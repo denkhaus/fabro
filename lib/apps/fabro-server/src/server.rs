@@ -212,6 +212,7 @@ mod merge_door_tests;
 #[cfg(test)]
 mod pr_state_door_tests;
 mod schedule_when_empty;
+mod work_claim_pool;
 // pub(crate): test-support's run fixture reaches the intent handler;
 // extern stays hidden (denkhaus/work#991).
 pub(crate) mod handler;

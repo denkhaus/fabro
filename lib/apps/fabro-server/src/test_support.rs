@@ -435,35 +435,41 @@ pub(crate) fn test_secret_snapshot(pool: DbPool) -> anyhow::Result<Vault> {
     .expect("test secret snapshot thread should not panic")
 }
 
-/// A fully wired test project: the shape an automation binds to
-/// (tracker provider, repository, and label are what the fire gate checks).
-/// The grants a test run's workflow declares (ADR-0052). The slug is a
-/// label for the reader only: the doors authorize on the `[run.grants]`
-/// declaration in the run's spec, and this is the block the seeded run
-/// stands for. The verdict-writing workflow owns `merge` and closes
-/// items; the integrating one owns `closable` and the doors; the triaging
-/// one writes triage decisions; any other slug declares nothing.
-pub fn test_workflow_grants(workflow_slug: &str) -> RunGrantsSettings {
-    use fabro_types::OrchestrationField;
-    use fabro_types::settings::run::RunGrantsSettings;
-
-    let mut grants = RunGrantsSettings::default();
-    match workflow_slug {
-        "adjudicator" => {
-            grants.verdict_fields = vec![OrchestrationField::Merge];
-            grants.work_item_close = true;
-        }
-        "merger" => {
-            grants.verdict_fields = vec![OrchestrationField::Closable];
-            grants.merge = true;
-            grants.resolve_push = true;
-        }
-        "triager" => grants.observation_triage = true,
-        _ => {}
+/// The grants of a test run whose workflow writes content verdicts and
+/// closes work items (ADR-0052): `merge` and the close door.
+pub fn test_grants_verdict_writer() -> RunGrantsSettings {
+    RunGrantsSettings {
+        verdict_fields:     vec![fabro_types::OrchestrationField::Merge],
+        observation_triage: false,
+        work_item_close:    true,
+        merge:              false,
+        resolve_push:       false,
     }
-    grants
 }
 
+/// The grants of a test run whose workflow integrates: `closable`, the
+/// merge door and the resolve push door (ADR-0052).
+pub fn test_grants_integrator() -> RunGrantsSettings {
+    RunGrantsSettings {
+        verdict_fields:     vec![fabro_types::OrchestrationField::Closable],
+        observation_triage: false,
+        work_item_close:    false,
+        merge:              true,
+        resolve_push:       true,
+    }
+}
+
+/// The grants of a test run whose workflow writes observation triage
+/// decisions (ADR-0052); no verdict field.
+pub fn test_grants_triage_writer() -> RunGrantsSettings {
+    RunGrantsSettings {
+        observation_triage: true,
+        ..RunGrantsSettings::default()
+    }
+}
+
+/// A fully wired test project: the shape an automation binds to
+/// (tracker provider, repository, and label are what the fire gate checks).
 pub fn test_work_project(project_id: &str) -> fabro_work::WorkProject {
     fabro_work::WorkProject {
         project_id:               project_id.to_owned(),

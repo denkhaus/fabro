@@ -17,7 +17,6 @@ use crate::git_checkout::GitCommandError;
 use crate::git_checkout::{
     self, FileAtRef, FileAtRefInput, GitAuthConfig, GitCheckoutError, GitCheckoutSelector,
     GitRepoCache, WorkflowDefinitionPathError, WorktreeDepth, WorktreePrepareInput,
-    workflow_definition_path,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,7 +456,7 @@ impl AutomationWorkflowDefinitionReader for ProductionAutomationRunMaterializer 
             .map_err(
                 |source| AutomationWorkflowDefinitionError::InvalidWorkflowSource { source },
             )?;
-        let path = workflow_definition_path(&input.workflow)
+        let path = git_checkout::workflow_definition_path(&input.workflow)
             .map_err(|source| AutomationWorkflowDefinitionError::WorkflowSelector { source })?;
         // The definition lives in the checkout the materializer collects
         // from: the workflow source when it names another coordinate, else

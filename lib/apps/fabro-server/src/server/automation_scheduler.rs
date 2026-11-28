@@ -472,6 +472,32 @@ impl AutomationLagWatchdog {
     }
 }
 
+/// The newest moment each automation was visibly at work: its newest
+/// automation-created run, or — later — the last slot its own workflow
+/// definition declared idle (ADR-0052, denkhaus/work#1716). A skip record
+/// is the scheduler saying "I ticked, and the workflow chose to wait":
+/// an idle schedule is not a stalled one, so the record counts as activity
+/// exactly like a run. A record that stops refreshing ages out on its
+/// own, and the stall alert returns.
+fn newest_activity_at(
+    automations: &[Automation],
+    newest_run_at: HashMap<String, DateTime<Utc>>,
+) -> HashMap<String, DateTime<Utc>> {
+    let mut newest = newest_run_at;
+    for automation in automations {
+        for trigger in automation.enabled_schedule_triggers() {
+            let Some(skip) = &trigger.skip else {
+                continue;
+            };
+            newest
+                .entry(automation.id.to_string())
+                .and_modify(|at| *at = (*at).max(skip.at))
+                .or_insert(skip.at);
+        }
+    }
+    newest
+}
+
 /// Drive one watchdog pass against the live stores: newest automation-run
 /// timestamps plus the pure decision pass, emitting one WARN per new stall
 /// episode so log-ingesting monitors (rootprint-class) see it — unlike the
@@ -501,7 +527,8 @@ async fn check_automation_lag(
             *entry = run.timestamps.created_at;
         }
     }
-    let alerts = watchdog.check(automations, &newest_run_at, now);
+    let newest_activity_at = newest_activity_at(automations, newest_run_at);
+    let alerts = watchdog.check(automations, &newest_activity_at, now);
     for alert in &alerts {
         warn!(
             automation_id = %alert.automation_id,
@@ -1346,7 +1373,7 @@ pub(crate) mod tests {
                     std::time::Instant::now() < deadline,
                     "the spawned fire did not settle within the bound"
                 );
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
 
@@ -1473,7 +1500,7 @@ pub(crate) mod tests {
                     std::time::Instant::now() < deadline,
                     "the spawned fire did not settle within the bound"
                 );
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
 
@@ -1581,6 +1608,82 @@ pub(crate) mod tests {
 
             assert_eq!(world.materializer.captured_inputs().len(), 1);
         }
+    }
+
+    /// ADR-0052: an idle schedule is not a stalled one. The skip record
+    /// of an enabled trigger counts as activity; an older record than the
+    /// newest run changes nothing; a disabled trigger's record counts not.
+    #[test]
+    fn a_skip_record_counts_as_activity_for_the_lag_watchdog() {
+        use fabro_automation::{ScheduleSkipReason, ScheduleSkipState};
+
+        let ran_at = dt("2026-05-29T00:01:00Z");
+        let skipped_at = dt("2026-05-29T00:31:00Z");
+        let mut idle = automation("idle", "Idle", vec![schedule_trigger(
+            "schedule",
+            "* * * * *",
+            true,
+        )]);
+        let AutomationTrigger::Schedule(trigger) = &mut idle.triggers[0] else {
+            panic!("a schedule trigger");
+        };
+        trigger.skip = Some(ScheduleSkipState {
+            at:     skipped_at,
+            reason: ScheduleSkipReason::WorklistEmpty,
+        });
+
+        let newest = newest_activity_at(
+            std::slice::from_ref(&idle),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert_eq!(
+            newest.get("idle"),
+            Some(&skipped_at),
+            "the skip is the newest activity"
+        );
+
+        // End to end: a fresh record is no stall; a record nobody
+        // refreshed for more than two slots is.
+        let mut watchdog = AutomationLagWatchdog::default();
+        let fresh = newest_activity_at(
+            std::slice::from_ref(&idle),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert!(
+            watchdog
+                .check(
+                    std::slice::from_ref(&idle),
+                    &fresh,
+                    skipped_at + chrono::Duration::minutes(1)
+                )
+                .is_empty(),
+            "a freshly refreshed skip record is not a stall"
+        );
+        let stale = watchdog.check(
+            std::slice::from_ref(&idle),
+            &fresh,
+            skipped_at + chrono::Duration::minutes(10),
+        );
+        assert!(
+            !stale.is_empty(),
+            "a skip record nobody refreshed for ten slots is a stall again"
+        );
+
+        // A record older than the newest run does not move the marker back.
+        let mut late_run = idle.clone();
+        let AutomationTrigger::Schedule(trigger) = &mut late_run.triggers[0] else {
+            panic!("a schedule trigger");
+        };
+        trigger.skip.as_mut().expect("the record").at = dt("2026-05-29T00:00:30Z");
+        let newest = newest_activity_at(
+            std::slice::from_ref(&late_run),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert_eq!(
+            newest.get("idle"),
+            Some(&ran_at),
+            "the run stays the newest activity"
+        );
     }
 
     #[test]

@@ -4,14 +4,16 @@
 use fabro_types::run_projection::{OrchestrationField, OrchestrationVerdict};
 use fabro_types::settings::ScheduleNamespace;
 use fabro_types::settings::schedule::{VerdictRequirement, WhenEmptyCondition};
-use strum::{IntoEnumIterator, VariantNames};
+use strum::VariantNames;
 
 use super::ResolveError;
-use crate::parse::{SettingsSource, parse_settings, validate_settings_source};
-use crate::{Error, ScheduleLayer, WhenEmptyConditionLayer};
+use crate::parse::SettingsSource;
+use crate::{Error, ScheduleLayer, WhenEmptyConditionLayer, parse};
 
 /// The condition kinds, in the dense enum's order.
-#[derive(Clone, Copy, strum::IntoStaticStr, strum::EnumIter, strum::VariantNames)]
+#[derive(
+    Clone, Copy, strum::IntoStaticStr, strum::EnumIter, strum::EnumString, strum::VariantNames,
+)]
 #[strum(serialize_all = "snake_case")]
 enum ConditionKind {
     RunQueue,
@@ -23,7 +25,7 @@ enum ConditionKind {
 impl ConditionKind {
     /// The kind of a declared name; `None` for an unknown one.
     fn from_name(name: &str) -> Option<Self> {
-        Self::iter().find(|kind| kind.name() == name)
+        name.parse().ok()
     }
 
     /// The declared name.
@@ -71,12 +73,12 @@ pub fn resolve_schedule(
 /// The text does not parse, or a declared condition is refused.
 pub fn resolve_schedule_from_toml(source: &str) -> std::result::Result<ScheduleNamespace, Error> {
     const CONTEXT: &str = "the workflow definition's declared fire condition";
-    let layer = parse_settings(source).map_err(|source| Error::ParseSettings {
+    let layer = parse::parse_settings(source).map_err(|source| Error::ParseSettings {
         context: CONTEXT,
         path: None,
         source,
     })?;
-    validate_settings_source(&layer, SettingsSource::Workflow).map_err(|source| {
+    parse::validate_settings_source(&layer, SettingsSource::Workflow).map_err(|source| {
         Error::ParseSettings {
             context: CONTEXT,
             path: None,

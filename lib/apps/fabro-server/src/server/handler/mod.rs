@@ -39,7 +39,6 @@ mod usage;
 mod variables;
 mod wait;
 mod work_items;
-pub(in crate::server) use work_items::CLAIM_POOL;
 mod worker_control;
 mod workflow_versions;
 

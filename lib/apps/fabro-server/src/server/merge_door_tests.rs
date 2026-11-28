@@ -29,6 +29,7 @@ pub(super) async fn seed_run(
     state: &Arc<AppState>,
     run_id: &RunId,
     workflow_slug: &str,
+    grants: fabro_types::settings::run::RunGrantsSettings,
     pull_request: Option<fabro_types::PullRequestLink>,
 ) {
     let mut projection = fabro_types::RunProjection::new(
@@ -57,7 +58,7 @@ pub(super) async fn seed_run(
         reason: fabro_types::SuccessReason::Completed,
     };
     projection.pull_request = pull_request;
-    projection.spec.settings.run.grants = crate::test_support::test_workflow_grants(workflow_slug);
+    projection.spec.settings.run.grants = grants;
     let pool = state.stores.run_summaries.pool();
     let mut tx = pool.begin().await.expect("seed tx");
     fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, run_id, &projection)
@@ -151,12 +152,27 @@ async fn the_merger_door_merges_a_merge_enabled_pull_request() {
     let merger = RunId::new();
     let adjudicator = RunId::new();
     let target = RunId::new();
-    seed_run(&state, &merger, "merger", None).await;
-    seed_run(&state, &adjudicator, "adjudicator", None).await;
+    seed_run(
+        &state,
+        &merger,
+        "merger",
+        crate::test_support::test_grants_integrator(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &adjudicator,
+        "adjudicator",
+        crate::test_support::test_grants_verdict_writer(),
+        None,
+    )
+    .await;
     seed_run(
         &state,
         &target,
         "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
             owner:  "denkhaus".to_string(),
             repo:   "fabro".to_string(),
@@ -221,12 +237,27 @@ async fn a_conflicted_merge_answers_409_with_the_conflict_code() {
         let merger = RunId::new();
         let adjudicator = RunId::new();
         let target = RunId::new();
-        seed_run(&state, &merger, "merger", None).await;
-        seed_run(&state, &adjudicator, "adjudicator", None).await;
+        seed_run(
+            &state,
+            &merger,
+            "merger",
+            crate::test_support::test_grants_integrator(),
+            None,
+        )
+        .await;
+        seed_run(
+            &state,
+            &adjudicator,
+            "adjudicator",
+            crate::test_support::test_grants_verdict_writer(),
+            None,
+        )
+        .await;
         seed_run(
             &state,
             &target,
             "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
             Some(fabro_types::PullRequestLink {
                 owner:  "denkhaus".to_string(),
                 repo:   "fabro".to_string(),
@@ -271,12 +302,27 @@ async fn a_re_drive_of_an_already_merged_pull_request_answers_200() {
     let merger = RunId::new();
     let adjudicator = RunId::new();
     let target = RunId::new();
-    seed_run(&state, &merger, "merger", None).await;
-    seed_run(&state, &adjudicator, "adjudicator", None).await;
+    seed_run(
+        &state,
+        &merger,
+        "merger",
+        crate::test_support::test_grants_integrator(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &adjudicator,
+        "adjudicator",
+        crate::test_support::test_grants_verdict_writer(),
+        None,
+    )
+    .await;
     seed_run(
         &state,
         &target,
         "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
             owner:  "denkhaus".to_string(),
             repo:   "fabro".to_string(),
@@ -423,12 +469,27 @@ async fn the_merge_door_refuses_an_unaccounted_named_part() {
     let merger = RunId::new();
     let adjudicator = RunId::new();
     let target = RunId::new();
-    seed_run(&state, &merger, "merger", None).await;
-    seed_run(&state, &adjudicator, "adjudicator", None).await;
+    seed_run(
+        &state,
+        &merger,
+        "merger",
+        crate::test_support::test_grants_integrator(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &adjudicator,
+        "adjudicator",
+        crate::test_support::test_grants_verdict_writer(),
+        None,
+    )
+    .await;
     seed_run(
         &state,
         &target,
         "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
             owner:  "denkhaus".to_string(),
             repo:   "fabro".to_string(),
@@ -485,12 +546,27 @@ async fn a_part_verified_review_observation_accounts_the_part() {
     let merger = RunId::new();
     let adjudicator = RunId::new();
     let target = RunId::new();
-    seed_run(&state, &merger, "merger", None).await;
-    seed_run(&state, &adjudicator, "adjudicator", None).await;
+    seed_run(
+        &state,
+        &merger,
+        "merger",
+        crate::test_support::test_grants_integrator(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &adjudicator,
+        "adjudicator",
+        crate::test_support::test_grants_verdict_writer(),
+        None,
+    )
+    .await;
     seed_run(
         &state,
         &target,
         "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
             owner:  "denkhaus".to_string(),
             repo:   "fabro".to_string(),

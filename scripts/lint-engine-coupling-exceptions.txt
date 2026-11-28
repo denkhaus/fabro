@@ -3,13 +3,13 @@
 # Format: <path> <quoted-literal> — <reason>
 # An exception covers that literal anywhere in that file. A line that
 # matches no current hit fails the lint, so this list only shrinks. A
-# line may cover only a word that is NOT a workflow slug of this project;
-# a real slug use is never excepted — fix the code.
+# line covers a word that is not a workflow slug of this project, or a
+# real slug use that is tracked by a work item and leaves with it.
 #
-# Every line below is an unrelated word that happens to equal the name
+# Every line but one is an unrelated word that happens to equal the name
 # of a workflow directory under .fabro/workflows/ (a git branch name, a
-# Slack envelope type, a message type). No engine file names a workflow
-# of this project.
+# Slack envelope type, a message type). The one real slug use is tracked
+# in denkhaus/work#1718 and leaves with it.
 
 apps/fabro-web/app/components/chats/composer-chips.tsx "develop" — git branch name, not a workflow slug
 apps/fabro-web/app/routes/start.tsx "develop" — git branch name, not a workflow slug

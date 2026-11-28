@@ -30,7 +30,7 @@ use fabro_work::{
 
 use super::super::{
     ApiError, AppState, IntoResponse, Json, Path, Response, Router, State, StatusCode, get, post,
-    run_records,
+    run_records, work_claim_pool,
 };
 use crate::principal_middleware::{
     AuthContextSlot, RequestAuth, RequiredRunManagementActor, RequiredUser, request_worker_scopes,
@@ -755,7 +755,7 @@ async fn close_work_item(
     // (decision 1); the closing pass is the closer (decision 6). The
     // authorized close LANDS the claim
     // (merge-complete) instead of releasing it.
-    let adjudicator_claim =
+    let worker_close_claim =
         worker_close_authority(&state, &auth, project, &request.item_key).await?;
     // The closure-radius gate (ADR-0038), blocking half only (work#1434):
     // a claimed item whose BLOCKING radius is open — open work items
@@ -804,8 +804,8 @@ async fn close_work_item(
         .close(project, &request.item_key, &request.reason)
         .await
         .map_err(tracker_failed)?;
-    if let Some(claim) = adjudicator_claim {
-        // The adjudicator's close is merge-complete (stage E): the claim
+    if let Some(claim) = worker_close_claim {
+        // The worker close is merge-complete (stage E): the claim
         // LANDS — the supervisor's land path, moved into the door when
         // its merge arms retired. A failed land fails the close loudly;
         // the tracker item is closed, the claim heals through the
@@ -1439,23 +1439,6 @@ async fn served_item(
     Ok(served.pop().expect("one served item per input item"))
 }
 
-/// The claim pool (denkhaus/work#1488): the one bounded lane read the claim
-/// door serves. `Open` is the claimable reality — the pool answers "is there
-/// work a lap could claim", not "is there any item".
-pub(in crate::server) const CLAIM_POOL: ClaimPoolSpec = ClaimPoolSpec {
-    page:  50,
-    state: WorkItemStateFilter::Open,
-};
-
-/// The claim pool's read parameters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::server) struct ClaimPoolSpec {
-    /// The lane read's page size (claim_next's `limit`).
-    pub(in crate::server) page:  usize,
-    /// Which item states the pool enumerates.
-    pub(in crate::server) state: WorkItemStateFilter,
-}
-
 async fn claim_next(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -1491,12 +1474,12 @@ async fn claim_next(
             lane:     Some(request.lane.clone()),
             // The claim pool reads OPEN items on one bounded page
             // (work#1488): `Open` is the claimable reality, not `All`.
-            limit:    CLAIM_POOL.page,
+            limit:    work_claim_pool::CLAIM_POOL.page,
             query:    None,
             label:    None,
             priority: None,
             page:     1,
-            state:    CLAIM_POOL.state,
+            state:    work_claim_pool::CLAIM_POOL.state,
         })
         .await
         .map_err(tracker_failed)?;

@@ -471,6 +471,15 @@ impl WorkflowSettingsBuilder {
             environments: self.server.environments,
             ..SettingsLayer::default()
         };
+        // Grants are the workflow definition's declaration alone
+        // (ADR-0052): whatever another layer (a run override, a project
+        // file) carries under `[run.grants]`, the workflow layer's
+        // declaration — or its absence — is what the run gets.
+        let declared_grants = self
+            .workflow
+            .run
+            .as_ref()
+            .and_then(|run| run.grants.clone());
         let mut layer = self
             .args
             .combine(self.workflow)
@@ -478,6 +487,9 @@ impl WorkflowSettingsBuilder {
             .combine(self.user)
             .combine(server_defaults);
         layer = layer.combine(DEFAULTS_LAYER.clone());
+        if let Some(run) = layer.run.as_mut() {
+            run.grants = declared_grants;
+        }
         layer.server = None;
         layer.cli = None;
         layer

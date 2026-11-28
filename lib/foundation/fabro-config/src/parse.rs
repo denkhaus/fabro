@@ -164,6 +164,17 @@ impl SettingsSource {
     fn allows_schedule(self) -> bool {
         matches!(self, Self::Workflow | Self::DirectRun)
     }
+
+    /// `[run.grants]` is the workflow definition's declaration of what
+    /// its runs may do at the engine's doors (ADR-0052). Server, user and
+    /// project files cannot grant — one file must never open a door for
+    /// every workflow. `DirectRun` parses here because the manifest
+    /// bundler reads a `workflow.toml` under that source; the builder
+    /// keeps grants to the workflow layer whatever the source.
+    #[must_use]
+    fn allows_run_grants(self) -> bool {
+        matches!(self, Self::Workflow | Self::DirectRun)
+    }
 }
 
 impl fmt::Display for SettingsSource {
@@ -192,6 +203,12 @@ pub fn validate_settings_source(
                 });
             }
         }
+    }
+    if layer.run.as_ref().is_some_and(|run| run.grants.is_some()) && !source.allows_run_grants() {
+        return Err(ParseError::WorkflowDefinitionOnlyBlock {
+            path: "run.grants".to_string(),
+            source,
+        });
     }
     if layer.schedule.is_some() && !source.allows_schedule() {
         return Err(ParseError::WorkflowDefinitionOnlyBlock {

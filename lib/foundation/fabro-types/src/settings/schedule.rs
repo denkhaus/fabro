@@ -23,7 +23,8 @@ pub struct ScheduleNamespace {
 
 /// One declared worklist of `[[schedule.when_empty]]`. The kinds are the
 /// engine's generic worklists; no kind names a workflow.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, strum::EnumDiscriminants)]
+#[strum_discriminants(derive(strum::VariantNames), strum(serialize_all = "snake_case"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WhenEmptyCondition {
     /// Terminal runs whose latest verdict on `field` is unsettled, or —
@@ -56,16 +57,13 @@ pub enum WhenEmptyCondition {
 }
 
 impl WhenEmptyCondition {
-    /// The stable name of this condition's worklist, for logs and skip
-    /// records.
+    /// The stable name of this condition's worklist: the `kind` tag the
+    /// definition and the wire share, read off the derived variant names
+    /// (never a second, hand-written map).
     #[must_use]
     pub fn worklist_name(&self) -> &'static str {
-        match self {
-            Self::RunQueue { .. } => "run_queue",
-            Self::ObservationFeed { .. } => "observation_feed",
-            Self::ClaimPool { .. } => "claim_pool",
-            Self::LabeledPullRequests { .. } => "labeled_pull_requests",
-        }
+        let discriminant = WhenEmptyConditionDiscriminants::from(self);
+        <WhenEmptyConditionDiscriminants as strum::VariantNames>::VARIANTS[discriminant as usize]
     }
 }
 
