@@ -79,7 +79,14 @@ async fn the_close_door_records_the_closed_state() {
     let github = MockServer::start();
     let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
     let target = RunId::new();
-    seed_run(&state, &target, "develop", Some(pull_request_link())).await;
+    seed_run(
+        &state,
+        &target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        Some(pull_request_link()),
+    )
+    .await;
 
     let close_mock = github.mock(|when, then| {
         when.method("PATCH")
@@ -118,7 +125,14 @@ async fn the_merged_wait_records_an_externally_merged_pull_request() {
     let github = MockServer::start();
     let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
     let target = RunId::new();
-    seed_run(&state, &target, "develop", Some(pull_request_link())).await;
+    seed_run(
+        &state,
+        &target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        Some(pull_request_link()),
+    )
+    .await;
 
     github.mock(|when, then| {
         when.method("GET")

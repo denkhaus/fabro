@@ -314,12 +314,14 @@ fn orchestration_app_counting() -> (
     (app, state, store, get_calls)
 }
 
-/// Seed a run row the projector's way, with a workflow slug and a
-/// terminal status.
+/// Seed a run row the projector's way, with a workflow slug (a label
+/// for the reader), the grants its workflow declares, and a terminal
+/// status.
 async fn seed_run(
     store: &Arc<fabro_store::Database>,
     run_id: RunId,
     workflow_slug: &str,
+    grants: fabro_types::settings::run::RunGrantsSettings,
     terminal: bool,
 ) {
     let status = if terminal {
@@ -352,8 +354,7 @@ async fn seed_run(
         chrono::Utc::now(),
     );
     projection.status = status;
-    projection.spec.settings.run.grants =
-        fabro_server::test_support::test_workflow_grants(workflow_slug);
+    projection.spec.settings.run.grants = grants;
     let pool = store.run_summary_store().pool();
     let mut tx = pool.begin().await.expect("seed tx");
     fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, &run_id, &projection)
@@ -406,10 +407,38 @@ async fn the_mark_door_enforces_one_writer_per_field() {
     let merger = RunId::new();
     let developer = RunId::new();
     let target = RunId::new();
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, merger, "merger", true).await;
-    seed_run(&store, developer, "develop", true).await;
-    seed_run(&store, target, "develop", true).await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        developer,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let adjudicator_token = state.test_issue_worker_token_with_run_tools(&adjudicator);
     let merger_token = state.test_issue_worker_token_with_run_tools(&merger);
     let developer_token = state.test_issue_worker_token_with_run_tools(&developer);
@@ -513,7 +542,14 @@ async fn the_mark_door_refuses_user_principals() {
     );
     let app = build_test_router(state);
     let target = RunId::new();
-    seed_run(&store, target, "develop", true).await;
+    seed_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let request = Request::builder()
         .method(Method::POST)
         .uri(api(&format!("/runs/{target}/orchestration")))
@@ -545,10 +581,38 @@ async fn the_queue_lists_terminal_runs_minus_the_field_verdicts() {
     let unadjudicated = RunId::new();
     let verdicted = RunId::new();
     let live = RunId::new();
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, unadjudicated, "develop", true).await;
-    seed_run(&store, verdicted, "develop", true).await;
-    seed_run(&store, live, "develop", false).await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        unadjudicated,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        verdicted,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        live,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        false,
+    )
+    .await;
     let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
 
     // verdicted carries merge = refused already.
@@ -639,10 +703,38 @@ async fn the_queue_with_a_verdict_filter_lists_exactly_the_settled_runs() {
     let merged = RunId::new();
     let parked = RunId::new();
     let fresh = RunId::new();
-    seed_run(&store, merger, "merger", true).await;
-    seed_run(&store, merged, "develop", true).await;
-    seed_run(&store, parked, "develop", true).await;
-    seed_run(&store, fresh, "develop", true).await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        merged,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        parked,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        fresh,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let token = state.test_issue_worker_token_with_run_tools(&merger);
 
     // The merger merged `merged` (closable = enabled); a conflict parked
@@ -701,10 +793,31 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
     let pending = RunId::new();
     let refused = RunId::new();
     let drained = RunId::new();
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, merger, "merger", true).await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
     for run in [&enabled, &pending, &refused, &drained] {
-        seed_run(&store, *run, "develop", true).await;
+        seed_run(
+            &store,
+            *run,
+            "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
+            true,
+        )
+        .await;
     }
     let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
     let merger_token = state.test_issue_worker_token_with_run_tools(&merger);
@@ -825,11 +938,46 @@ async fn the_merge_door_refuses_every_non_merger_shape() {
     let plain = RunId::new();
     let merged = RunId::new();
     let pr_less = RunId::new();
-    seed_run(&store, merger, "merger", true).await;
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, plain, "develop", true).await;
-    seed_run(&store, merged, "develop", true).await;
-    seed_run(&store, pr_less, "develop", true).await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        plain,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        merged,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        pr_less,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
 
     // The merged run carries a PR and merge = enabled (the adjudicator's
     // content verdict); the PR-less run carries neither.
@@ -954,13 +1102,62 @@ async fn the_resolution_push_door_refuses_every_unauthorized_shape() {
     let pr_less = RunId::new();
     let not_enabled = RunId::new();
     let no_branch = RunId::new();
-    seed_run(&store, merger, "merger", true).await;
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, plain, "develop", true).await;
-    seed_run(&store, targeted, "develop", true).await;
-    seed_run(&store, pr_less, "develop", true).await;
-    seed_run(&store, not_enabled, "develop", true).await;
-    seed_run(&store, no_branch, "develop", true).await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        plain,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        targeted,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        pr_less,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        not_enabled,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        no_branch,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
 
     // The targeted run carries a PR and merge = enabled (the
     // adjudicator's content verdict); not_enabled carries only the PR;
@@ -1097,7 +1294,14 @@ async fn the_resolution_push_door_refuses_every_unauthorized_shape() {
 async fn the_observations_read_lists_a_runs_records() {
     let (app, state, store) = orchestration_app();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for (category, text) in [
         (
@@ -1241,7 +1445,14 @@ async fn the_observations_read_lists_a_runs_records() {
 async fn the_observations_read_resolves_the_claim_ledgers_in_progress() {
     let (app, state, store) = orchestration_app();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     store
         .run_summary_store()
         .platform_records()
@@ -1320,8 +1531,22 @@ async fn the_global_observations_feed_derives_and_filters_triage() {
     let (app, state, store) = orchestration_app();
     let older = RunId::new();
     let newer = RunId::new();
-    seed_run(&store, older, "develop", true).await;
-    seed_run(&store, newer, "develop", true).await;
+    seed_run(
+        &store,
+        older,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        newer,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for (run, text) in [(older, "unlinked painpoint"), (newer, "claimed painpoint")] {
         records
@@ -1468,7 +1693,14 @@ async fn link_record(
 async fn the_global_observations_feed_resolves_each_distinct_item_once_per_request() {
     let (app, state, store, get_calls) = orchestration_app_counting();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for text in [
         "linked painpoint one",
@@ -1548,7 +1780,14 @@ async fn the_global_observations_feed_resolves_each_distinct_item_once_per_reque
 async fn the_feed_colors_a_closed_item_merged_when_its_landed_claim_carries_the_pr_url() {
     let (app, state, store, _get_calls) = orchestration_app_counting();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     records
         .append(
@@ -1630,7 +1869,14 @@ async fn the_feed_colors_a_closed_item_merged_when_its_landed_claim_carries_the_
 async fn the_untriaged_read_resolves_no_tracker_state() {
     let (app, state, store, get_calls) = orchestration_app_counting();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for text in ["unlinked painpoint", "linked painpoint"] {
         records
@@ -1751,10 +1997,38 @@ async fn the_queue_decorates_work_items_keeps_parked_and_filters_by_workflow() {
     let claimed = RunId::new();
     let parked = RunId::new();
     let smoke = RunId::new();
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, claimed, "develop", true).await;
-    seed_run(&store, parked, "develop", true).await;
-    seed_run(&store, smoke, "smoke", true).await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        claimed,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        parked,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        smoke,
+        "smoke",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     seed_work_project(&state).await;
     seed_claim(&state, &claimed, "denkhaus/work#1").await;
     seed_claim(&state, &parked, "denkhaus/work#2").await;
@@ -1861,10 +2135,38 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
     let pending = RunId::new();
     let enabled = RunId::new();
     let unclaimed = RunId::new();
-    seed_run(&store, adjudicator, "adjudicator", true).await;
-    seed_run(&store, pending, "develop", true).await;
-    seed_run(&store, enabled, "develop", true).await;
-    seed_run(&store, unclaimed, "smoke", true).await;
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        pending,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        enabled,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        unclaimed,
+        "smoke",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     seed_work_project(&state).await;
     let enabled_claim_id = seed_claim(&state, &enabled, "denkhaus/work#2").await;
     seed_claim(&state, &pending, "denkhaus/work#1").await;
@@ -1944,9 +2246,30 @@ async fn the_manage_door_decides_reviews_and_links_existing() {
     let recording = RunId::new();
     let triager = RunId::new();
     let develop = RunId::new();
-    seed_run(&store, recording, "develop", true).await;
-    seed_run(&store, triager, "triager", true).await;
-    seed_run(&store, develop, "develop", true).await;
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        triager,
+        "triager",
+        fabro_server::test_support::test_grants_triage_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        develop,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for text in ["decided painpoint", "linked painpoint"] {
         records
@@ -2119,7 +2442,14 @@ async fn triage_feed_page(app: &axum::Router, token: &str, query: &str) -> Value
 async fn create_work_item_links_its_observation_refs() {
     let (_app, state, store) = orchestration_app();
     let recording = RunId::new();
-    seed_run(&store, recording, "develop", true).await;
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     store
         .run_summary_store()
         .platform_records()
@@ -2195,8 +2525,22 @@ async fn the_write_doors_materialize_the_triage_state() {
     let (app, state, store) = orchestration_app();
     let recording = RunId::new();
     let triager = RunId::new();
-    seed_run(&store, recording, "develop", true).await;
-    seed_run(&store, triager, "triager", true).await;
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        triager,
+        "triager",
+        fabro_server::test_support::test_grants_triage_writer(),
+        true,
+    )
+    .await;
     store
         .run_summary_store()
         .platform_records()
@@ -2290,7 +2634,14 @@ async fn a_materialized_filed_record_whose_item_closed_drops_from_the_filed_page
     );
     let app = build_router_with_options(state.clone(), &test_auth_mode(), RouterOptions::default());
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     store
         .run_summary_store()
         .platform_records()
@@ -2393,7 +2744,14 @@ async fn a_materialized_filed_record_whose_item_closed_drops_from_the_filed_page
 async fn a_triage_filtered_page_resolves_only_its_own_rows() {
     let (app, state, store, get_calls) = orchestration_app_counting();
     let run = RunId::new();
-    seed_run(&store, run, "develop", true).await;
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for text in [
         "linked painpoint one",
@@ -2463,9 +2821,30 @@ async fn the_manage_door_parks_a_failed_filing_for_the_ttl() {
     let recording = RunId::new();
     let triager = RunId::new();
     let develop = RunId::new();
-    seed_run(&store, recording, "develop", true).await;
-    seed_run(&store, triager, "triager", true).await;
-    seed_run(&store, develop, "develop", true).await;
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        triager,
+        "triager",
+        fabro_server::test_support::test_grants_triage_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        develop,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
     let records = store.run_summary_store().platform_records();
     for text in ["parked painpoint", "untouched painpoint"] {
         records
@@ -2610,8 +2989,22 @@ async fn a_park_past_the_ttl_returns_to_the_untriaged_page() {
     let (app, state, store) = orchestration_app();
     let recording = RunId::new();
     let triager = RunId::new();
-    seed_run(&store, recording, "develop", true).await;
-    seed_run(&store, triager, "triager", true).await;
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        triager,
+        "triager",
+        fabro_server::test_support::test_grants_triage_writer(),
+        true,
+    )
+    .await;
     store
         .run_summary_store()
         .platform_records()

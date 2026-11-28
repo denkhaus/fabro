@@ -23,6 +23,20 @@ provider = "docker"
 [environments.toolchain.image]
 dockerfile = { path = "../../Dockerfile.toolchain" }
 
+# When a scheduled lap is idle (ADR-0052, denkhaus/work#1716): this
+# workflow's OWN declaration — the scheduler skips the fire when EVERY
+# worklist below is empty. The lap's internal sweep stays the
+# authoritative re-check; this is an admission optimization only.
+[[schedule.when_empty]]
+kind = "run_queue"
+field = "closable"
+requires = "merge=enabled"
+workflow = "develop"
+
+[[schedule.when_empty]]
+kind = "labeled_pull_requests"
+label = "merge:enabled"
+
 # merger (ADR-0039 stage E, denkhaus/work#1107): the technical-
 # integration gear. One pass = one run: the fast path reads the closable
 # queue (runs the adjudicator marked merge:enabled), merges the clean

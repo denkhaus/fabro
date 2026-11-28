@@ -472,6 +472,32 @@ impl AutomationLagWatchdog {
     }
 }
 
+/// The newest moment each automation was visibly at work: its newest
+/// automation-created run, or — later — the last slot its own workflow
+/// definition declared idle (ADR-0052, denkhaus/work#1716). A skip record
+/// is the scheduler saying "I ticked, and the workflow chose to wait":
+/// an idle schedule is not a stalled one, so the record counts as activity
+/// exactly like a run. A record that stops refreshing ages out on its
+/// own, and the stall alert returns.
+fn newest_activity_at(
+    automations: &[Automation],
+    newest_run_at: HashMap<String, DateTime<Utc>>,
+) -> HashMap<String, DateTime<Utc>> {
+    let mut newest = newest_run_at;
+    for automation in automations {
+        for trigger in automation.enabled_schedule_triggers() {
+            let Some(skip) = &trigger.skip else {
+                continue;
+            };
+            newest
+                .entry(automation.id.to_string())
+                .and_modify(|at| *at = (*at).max(skip.at))
+                .or_insert(skip.at);
+        }
+    }
+    newest
+}
+
 /// Drive one watchdog pass against the live stores: newest automation-run
 /// timestamps plus the pure decision pass, emitting one WARN per new stall
 /// episode so log-ingesting monitors (rootprint-class) see it — unlike the
@@ -501,7 +527,8 @@ async fn check_automation_lag(
             *entry = run.timestamps.created_at;
         }
     }
-    let alerts = watchdog.check(automations, &newest_run_at, now);
+    let newest_activity_at = newest_activity_at(automations, newest_run_at);
+    let alerts = watchdog.check(automations, &newest_activity_at, now);
     for alert in &alerts {
         warn!(
             automation_id = %alert.automation_id,
@@ -841,6 +868,15 @@ pub(crate) async fn fire_scheduled_automation_run(
             }
         }
     }
+    // The declared fire condition (ADR-0052, denkhaus/work#1716): the
+    // workflow definition says which worklists must all be empty for this
+    // slot to be skipped. The scheduler reads it here and asks nothing
+    // else — it knows no workflow by name. Any undecided read fires.
+    if let super::schedule_when_empty::FireCondition::Skip =
+        super::schedule_when_empty::fire_condition(state.as_ref(), &automation, &trigger_id).await
+    {
+        return;
+    }
     let run_id = RunId::new();
     let environment_id = match handler::automations::resolve_automation_environment(
         state.as_ref(),
@@ -1149,6 +1185,7 @@ pub(crate) mod tests {
             breaker_threshold: None,
             breaker: None,
             provider_window: None,
+            skip: None,
         })
     }
 
@@ -1328,6 +1365,17 @@ pub(crate) mod tests {
         let mut planner = AutomationSchedulePlanner::default();
         run_due_schedules_once(state.clone(), &mut planner, prime_time()).await;
         run_due_schedules_once(state.clone(), &mut planner, first_due_time()).await;
+        // The tick spawns the fire; wait for its outcome with a bound.
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while materializer.captured_inputs().is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the spawned fire did not settle within the bound"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
 
         assert_eq!(
             materializer.captured_inputs().len(),
@@ -1343,6 +1391,298 @@ pub(crate) mod tests {
             stored_runs(state.as_ref()).await.len(),
             1,
             "the empty queues hold nobody back — one run exists behind the fire"
+        );
+    }
+
+    /// The declared fire condition (ADR-0052, denkhaus/work#1716): the
+    /// WORKFLOW DEFINITION says which worklists must all be empty for a
+    /// scheduled fire to be skipped. The engine knows no workflow by name
+    /// — `sweeper` is a name no engine table ever held.
+    mod declared_fire_condition {
+        use fabro_automation::{ScheduleSkipReason, ScheduleSkipState, ScheduleTrigger};
+        use fabro_types::ObservationCategory;
+
+        use super::*;
+        use crate::automation_materializer::TestAutomationWorkflowDefinitionReader;
+
+        fn definition(condition: &str) -> TestAutomationWorkflowDefinitionReader {
+            TestAutomationWorkflowDefinitionReader::succeed(format!(
+                "_version = 1\n\n[[schedule.when_empty]]\n{condition}"
+            ))
+        }
+
+        const RUN_QUEUE: &str =
+            "kind = \"run_queue\"\nfield = \"closable\"\nrequires = \"merge=enabled\"\n";
+        const OBSERVATION_FEED: &str = "kind = \"observation_feed\"\ncategory = \"painpoint\"\n";
+
+        struct World {
+            state:        Arc<AppState>,
+            planner:      AutomationSchedulePlanner,
+            materializer: TestAutomationRunMaterializer,
+        }
+
+        /// A world with no forge: the store-backed conditions and the
+        /// definition read are all a fire needs.
+        async fn world(reader: TestAutomationWorkflowDefinitionReader) -> World {
+            let materializer = succeeding_materializer();
+            let state = TestAppStateBuilder::new()
+                .env_lookup(|_| None)
+                .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+                .automation_materializer(materializer.clone())
+                .automation_definition_reader(reader)
+                .build();
+            seed_work_project(state.as_ref()).await;
+            state
+                .automation_store()
+                .create(AutomationDraft {
+                    work_project:    Some("fabro".to_owned()),
+                    on_overlap:      None,
+                    id:              AutomationId::new("sweeper")
+                        .expect("test automation id should be valid"),
+                    name:            "sweeper".to_string(),
+                    description:     None,
+                    environment_id:  Some("default".to_string()),
+                    target:          target(),
+                    workflow_source: None,
+                    workflow:        "sweeper".to_string(),
+                    triggers:        vec![schedule_trigger("schedule", "* * * * *", true)],
+                })
+                .await
+                .expect("test automation should be created");
+            World {
+                state,
+                planner: AutomationSchedulePlanner::default(),
+                materializer,
+            }
+        }
+
+        /// Two ticks: the first arms the cursor, the second fires it.
+        async fn run_one_slot(world: &mut World) {
+            run_due_schedules_once(Arc::clone(&world.state), &mut world.planner, prime_time())
+                .await;
+            run_due_schedules_once(
+                Arc::clone(&world.state),
+                &mut world.planner,
+                first_due_time(),
+            )
+            .await;
+        }
+
+        async fn skip_record(world: &World) -> Option<ScheduleSkipState> {
+            let automation = world
+                .state
+                .automation_store()
+                .list()
+                .await
+                .expect("automations list")
+                .into_iter()
+                .find(|automation| automation.id.as_str() == "sweeper")
+                .expect("the sweeper automation exists");
+            let Some(fabro_automation::AutomationTrigger::Schedule(ScheduleTrigger {
+                skip, ..
+            })) = automation.triggers.first()
+            else {
+                panic!("the sweeper automation carries a schedule trigger");
+            };
+            skip.clone()
+        }
+
+        /// The tick SPAWNS the fire; wait for its observable outcome with
+        /// a bound instead of racing it.
+        async fn eventually<F, Fut>(mut predicate: F)
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = bool>,
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !predicate().await {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the spawned fire did not settle within the bound"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+
+        async fn wait_for_the_fire(world: &World, runs: usize) {
+            eventually(|| async { stored_runs(world.state.as_ref()).await.len() >= runs }).await;
+        }
+
+        async fn wait_for_the_skip(world: &World) -> ScheduleSkipState {
+            eventually(|| async { skip_record(world).await.is_some() }).await;
+            skip_record(world).await.expect("the skip is recorded")
+        }
+
+        fn assert_no_fire(world: &World) {
+            assert!(
+                world.materializer.captured_inputs().is_empty(),
+                "the fire must not reach the materializer"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_fire_is_skipped_when_every_declared_worklist_is_empty() {
+            let mut world = world(definition(RUN_QUEUE)).await;
+
+            run_one_slot(&mut world).await;
+
+            let record = wait_for_the_skip(&world).await;
+            assert_eq!(record.reason, ScheduleSkipReason::WorklistEmpty);
+            assert!(
+                record.at <= chrono::Utc::now(),
+                "the record carries the wall clock of the skip"
+            );
+            assert_no_fire(&world);
+            assert!(
+                stored_runs(world.state.as_ref()).await.is_empty(),
+                "no run may exist behind the skipped fire"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_fire_proceeds_when_a_declared_worklist_holds_work() {
+            use fabro_store::platform_records::{ObservationRecordedRecord, PlatformRecord};
+
+            let mut world = world(definition(OBSERVATION_FEED)).await;
+            // One untriaged painpoint: the declared feed holds work.
+            world
+                .state
+                .stores
+                .run_summaries
+                .platform_records()
+                .append(
+                    &fabro_types::RunId::new(),
+                    &PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+                        category:  ObservationCategory::Painpoint,
+                        text:      "the door refused a healthy run".to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    }),
+                    None,
+                )
+                .await
+                .expect("observation seed");
+
+            run_one_slot(&mut world).await;
+            wait_for_the_fire(&world, 1).await;
+
+            assert_eq!(
+                world.materializer.captured_inputs().len(),
+                1,
+                "an untriaged painpoint is work — the fire proceeds"
+            );
+            assert_eq!(stored_runs(world.state.as_ref()).await.len(), 1);
+            assert!(
+                skip_record(&world).await.is_none(),
+                "a fire clears the skip record"
+            );
+        }
+
+        /// Fail-open: a definition the scheduler cannot read never
+        /// silences a gear.
+        #[tokio::test]
+        async fn a_scheduled_fire_proceeds_when_the_definition_cannot_be_read() {
+            let mut world =
+                world(TestAutomationWorkflowDefinitionReader::fail_invalid_target()).await;
+
+            run_one_slot(&mut world).await;
+            wait_for_the_fire(&world, 1).await;
+
+            assert_eq!(
+                world.materializer.captured_inputs().len(),
+                1,
+                "an unreadable declaration fires"
+            );
+            assert!(skip_record(&world).await.is_none());
+        }
+
+        #[tokio::test]
+        async fn a_workflow_that_declares_no_condition_fires_at_every_slot() {
+            let mut world = world(TestAutomationWorkflowDefinitionReader::succeed(
+                "_version = 1\n",
+            ))
+            .await;
+
+            run_one_slot(&mut world).await;
+            wait_for_the_fire(&world, 1).await;
+
+            assert_eq!(world.materializer.captured_inputs().len(), 1);
+        }
+    }
+
+    /// ADR-0052: an idle schedule is not a stalled one. The skip record
+    /// of an enabled trigger counts as activity; an older record than the
+    /// newest run changes nothing; a disabled trigger's record counts not.
+    #[test]
+    fn a_skip_record_counts_as_activity_for_the_lag_watchdog() {
+        use fabro_automation::{ScheduleSkipReason, ScheduleSkipState};
+
+        let ran_at = dt("2026-05-29T00:01:00Z");
+        let skipped_at = dt("2026-05-29T00:31:00Z");
+        let mut idle = automation("idle", "Idle", vec![schedule_trigger(
+            "schedule",
+            "* * * * *",
+            true,
+        )]);
+        let AutomationTrigger::Schedule(trigger) = &mut idle.triggers[0] else {
+            panic!("a schedule trigger");
+        };
+        trigger.skip = Some(ScheduleSkipState {
+            at:     skipped_at,
+            reason: ScheduleSkipReason::WorklistEmpty,
+        });
+
+        let newest = newest_activity_at(
+            std::slice::from_ref(&idle),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert_eq!(
+            newest.get("idle"),
+            Some(&skipped_at),
+            "the skip is the newest activity"
+        );
+
+        // End to end: a fresh record is no stall; a record nobody
+        // refreshed for more than two slots is.
+        let mut watchdog = AutomationLagWatchdog::default();
+        let fresh = newest_activity_at(
+            std::slice::from_ref(&idle),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert!(
+            watchdog
+                .check(
+                    std::slice::from_ref(&idle),
+                    &fresh,
+                    skipped_at + chrono::Duration::minutes(1)
+                )
+                .is_empty(),
+            "a freshly refreshed skip record is not a stall"
+        );
+        let stale = watchdog.check(
+            std::slice::from_ref(&idle),
+            &fresh,
+            skipped_at + chrono::Duration::minutes(10),
+        );
+        assert!(
+            !stale.is_empty(),
+            "a skip record nobody refreshed for ten slots is a stall again"
+        );
+
+        // A record older than the newest run does not move the marker back.
+        let mut late_run = idle.clone();
+        let AutomationTrigger::Schedule(trigger) = &mut late_run.triggers[0] else {
+            panic!("a schedule trigger");
+        };
+        trigger.skip.as_mut().expect("the record").at = dt("2026-05-29T00:00:30Z");
+        let newest = newest_activity_at(
+            std::slice::from_ref(&late_run),
+            HashMap::from([("idle".to_string(), ran_at)]),
+        );
+        assert_eq!(
+            newest.get("idle"),
+            Some(&ran_at),
+            "the run stays the newest activity"
         );
     }
 
@@ -2632,6 +2972,7 @@ dockerfile = { path = "Dockerfile" }
             breaker_threshold: threshold,
             breaker:           None,
             provider_window:   None,
+            skip:              None,
         };
         seed_work_project(state).await;
         state

@@ -35,7 +35,9 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
 use crate::auth;
-pub use crate::automation_materializer::TestAutomationRunMaterializer;
+pub use crate::automation_materializer::{
+    TestAutomationRunMaterializer, TestAutomationWorkflowDefinitionReader,
+};
 use crate::interp::process_env_var;
 use crate::jwt_auth::{AuthMode, ConfiguredAuth};
 #[cfg(test)]
@@ -109,6 +111,7 @@ pub struct TestAppStateBuilder {
     work_overlay:                 WorkLayer,
     work_projects:                Vec<fabro_work::WorkProject>,
     automation_materializer:      Option<TestAutomationRunMaterializer>,
+    automation_definition_reader: Option<TestAutomationWorkflowDefinitionReader>,
     automation_breaker_notifier:  Option<Arc<dyn AutomationBreakerNotifier>>,
     work_tracker:                 Option<Arc<dyn fabro_work::TrackerProvider>>,
     /// Whether the scripted tracker sits UNDER the materializing adapter
@@ -140,6 +143,7 @@ impl Default for TestAppStateBuilder {
             work_overlay:                 WorkLayer::default(),
             work_projects:                Vec::new(),
             automation_materializer:      None,
+            automation_definition_reader: None,
             automation_breaker_notifier:  None,
             work_tracker:                 None,
             work_tracker_materialized:    false,
@@ -216,6 +220,16 @@ impl TestAppStateBuilder {
 
     pub fn automation_materializer(mut self, materializer: TestAutomationRunMaterializer) -> Self {
         self.automation_materializer = Some(materializer);
+        self
+    }
+
+    /// Script the scheduler's workflow-definition read (the pre-fire fire
+    /// condition, ADR-0052) so scheduler tests never touch git.
+    pub fn automation_definition_reader(
+        mut self,
+        reader: TestAutomationWorkflowDefinitionReader,
+    ) -> Self {
+        self.automation_definition_reader = Some(reader);
         self
     }
 
@@ -355,6 +369,13 @@ impl TestAppStateBuilder {
         )?;
         let preloaded_vault = test_secret_snapshot(db_pool.clone())?;
         seed_test_work_projects(db_pool.clone(), std::mem::take(&mut self.work_projects))?;
+        // A test that scripts no reader gets a definition that declares
+        // nothing: no scheduled fire of a test reaches the network.
+        let automation_definition_reader_override = Some(
+            self.automation_definition_reader
+                .unwrap_or_else(|| TestAutomationWorkflowDefinitionReader::succeed(""))
+                .into_reader(),
+        );
         let automation_materializer_override = self.automation_materializer.map(|materializer| {
             materializer.into_materializer(fabro_workflow_version::WorkflowVersionStore::new(
                 store.blobs(),
@@ -388,6 +409,7 @@ impl TestAppStateBuilder {
             #[cfg(test)]
             worker_runtime: self.worker_runtime,
             automation_materializer_override,
+            automation_definition_reader_override,
             work_tracker_override: self.work_tracker,
             work_tracker_override_materialized: self.work_tracker_materialized,
             automation_breaker_notifier_override: self.automation_breaker_notifier,
@@ -413,35 +435,41 @@ pub(crate) fn test_secret_snapshot(pool: DbPool) -> anyhow::Result<Vault> {
     .expect("test secret snapshot thread should not panic")
 }
 
-/// A fully wired test project: the shape an automation binds to
-/// (tracker provider, repository, and label are what the fire gate checks).
-/// The grants a test run's workflow declares (ADR-0052). The slug is a
-/// label for the reader only: the doors authorize on the `[run.grants]`
-/// declaration in the run's spec, and this is the block the seeded run
-/// stands for. The verdict-writing workflow owns `merge` and closes
-/// items; the integrating one owns `closable` and the doors; the triaging
-/// one writes triage decisions; any other slug declares nothing.
-pub fn test_workflow_grants(workflow_slug: &str) -> RunGrantsSettings {
-    use fabro_types::OrchestrationField;
-    use fabro_types::settings::run::RunGrantsSettings;
-
-    let mut grants = RunGrantsSettings::default();
-    match workflow_slug {
-        "adjudicator" => {
-            grants.verdict_fields = vec![OrchestrationField::Merge];
-            grants.work_item_close = true;
-        }
-        "merger" => {
-            grants.verdict_fields = vec![OrchestrationField::Closable];
-            grants.merge = true;
-            grants.resolve_push = true;
-        }
-        "triager" => grants.observation_triage = true,
-        _ => {}
+/// The grants of a test run whose workflow writes content verdicts and
+/// closes work items (ADR-0052): `merge` and the close door.
+pub fn test_grants_verdict_writer() -> RunGrantsSettings {
+    RunGrantsSettings {
+        verdict_fields:     vec![fabro_types::OrchestrationField::Merge],
+        observation_triage: false,
+        work_item_close:    true,
+        merge:              false,
+        resolve_push:       false,
     }
-    grants
 }
 
+/// The grants of a test run whose workflow integrates: `closable`, the
+/// merge door and the resolve push door (ADR-0052).
+pub fn test_grants_integrator() -> RunGrantsSettings {
+    RunGrantsSettings {
+        verdict_fields:     vec![fabro_types::OrchestrationField::Closable],
+        observation_triage: false,
+        work_item_close:    false,
+        merge:              true,
+        resolve_push:       true,
+    }
+}
+
+/// The grants of a test run whose workflow writes observation triage
+/// decisions (ADR-0052); no verdict field.
+pub fn test_grants_triage_writer() -> RunGrantsSettings {
+    RunGrantsSettings {
+        observation_triage: true,
+        ..RunGrantsSettings::default()
+    }
+}
+
+/// A fully wired test project: the shape an automation binds to
+/// (tracker provider, repository, and label are what the fire gate checks).
 pub fn test_work_project(project_id: &str) -> fabro_work::WorkProject {
     fabro_work::WorkProject {
         project_id:               project_id.to_owned(),

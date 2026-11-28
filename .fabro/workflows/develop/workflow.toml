@@ -29,6 +29,13 @@ provider = "docker"
 [environments.toolchain.image]
 dockerfile = { path = "../../Dockerfile.toolchain" }
 
+# When a scheduled lap is idle (ADR-0052, denkhaus/work#1716): this
+# workflow's OWN declaration — the scheduler skips the fire when EVERY
+# worklist below is empty. The lap's internal sweep stays the
+# authoritative re-check; this is an admission optimization only.
+[[schedule.when_empty]]
+kind = "claim_pool"
+
 # Run-level run-tools switch (ADR-0030, user grill approval 2026-10-18):
 # node-level x.fabro_tools grants are INERT without this — the engine
 # resolves agent.fabro_tools with unwrap_or(false) and only then mints

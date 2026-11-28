@@ -80,6 +80,8 @@ models/automation-provider-window-fact.ts
 models/automation-provider-window-state.ts
 models/automation-ref.ts
 models/automation-schedule-breaker-state.ts
+models/automation-schedule-skip-reason.ts
+models/automation-schedule-skip-state.ts
 models/automation-schedule-trigger.ts
 models/automation-trigger.ts
 models/automation.ts
@@ -522,6 +524,7 @@ models/sandbox-tool-file-response.ts
 models/sandbox-workspace-ownership.ts
 models/save-query-request.ts
 models/saved-query.ts
+models/schedule-namespace.ts
 models/secret-list-response.ts
 models/secret-metadata.ts
 models/secret-type.ts
@@ -634,6 +637,11 @@ models/variable-list-response.ts
 models/variable.ts
 models/vnc-preview-response.ts
 models/webhook-strategy.ts
+models/when-empty-claim-pool-condition.ts
+models/when-empty-condition.ts
+models/when-empty-labeled-pull-requests-condition.ts
+models/when-empty-observation-feed-condition.ts
+models/when-empty-run-queue-condition.ts
 models/work-claim-event-list-response.ts
 models/work-claim-event.ts
 models/work-claim-grant-outcome.ts

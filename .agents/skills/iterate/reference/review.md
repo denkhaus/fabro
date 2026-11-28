@@ -39,9 +39,10 @@ classes, and the architecture gate.
   in `lib/**` or `apps/**` is a FINDING, not a judgement call — including in
   tests: a test that pins the coupling is as much a finding as the code.
   Fold it into a declaration in `workflow.toml` or `project.toml`. The
-  mechanical net is the engine-coupling lint named in
-  `scripts/qualitygate.nu`; until it is registered, the review reads the
-  diff by hand for it.
+  mechanical net is `scripts/lint-engine-coupling.nu` (`just
+  lint-engine-coupling`, registered in the battery runner). It scans
+  production code and cannot tell a fixture label from a coupling, so the
+  review reads TEST code by hand for a literal that carries meaning.
 
 ## Fork-feature regression check
 

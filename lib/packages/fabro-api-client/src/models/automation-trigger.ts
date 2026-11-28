@@ -24,6 +24,9 @@ import type { AutomationProviderWindowState } from './automation-provider-window
 import type { AutomationScheduleBreakerState } from './automation-schedule-breaker-state';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AutomationScheduleSkipState } from './automation-schedule-skip-state';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AutomationScheduleTrigger } from './automation-schedule-trigger';
 
 /**

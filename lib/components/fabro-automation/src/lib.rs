@@ -19,7 +19,7 @@ pub use migrations::{
 pub use model::{
     ApiTrigger, Automation, AutomationDraft, AutomationGitWorkflowSource, AutomationOverlapPolicy,
     AutomationReplace, AutomationTrigger, ModelProviderRequirement, ProviderWindowFact,
-    ProviderWindowKind, ProviderWindowState, ScheduleTrigger, parse_schedule_expression,
-    validate_workflow_source,
+    ProviderWindowKind, ProviderWindowState, ScheduleSkipReason, ScheduleSkipState,
+    ScheduleTrigger, parse_schedule_expression, validate_workflow_source,
 };
 pub use store::AutomationStore;

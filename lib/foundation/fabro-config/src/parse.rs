@@ -10,6 +10,7 @@ const ALLOWED_TOP_LEVEL_KEYS: &[&str] = &[
     "workflow",
     "environments",
     "run",
+    "schedule",
     "cli",
     "server",
     "ask",
@@ -40,6 +41,10 @@ pub enum ParseError {
         path:   String,
         source: SettingsSource,
     },
+    WorkflowDefinitionOnlyBlock {
+        path:   String,
+        source: SettingsSource,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -53,10 +58,15 @@ impl fmt::Display for ParseError {
                 } else {
                     write!(
                         f,
-                        "unknown top-level settings key `{key}`: expected one of `_version`, `project`, `workflow`, `environments`, `run`, `cli`, `server`, `ask`, `llm`"
+                        "unknown top-level settings key `{key}`: expected one of `_version`, `project`, `workflow`, `environments`, `run`, `schedule`, `cli`, `server`, `ask`, `llm`"
                     )
                 }
             }
+            Self::WorkflowDefinitionOnlyBlock { path, source } => write!(
+                f,
+                "`{path}` is a workflow definition's declaration and cannot be set in {source} \
+                 settings; declare it in the workflow's `workflow.toml`."
+            ),
             Self::ServerManagedEnvironmentCwd { path, source } => write!(
                 f,
                 "`{path}` is server-managed and cannot be set in {source} settings; configure cwd on a server-managed environment instead."
@@ -145,6 +155,26 @@ impl SettingsSource {
     fn allows_environment_cwd(self) -> bool {
         matches!(self, Self::ActiveSettings)
     }
+
+    /// `[schedule]` is a workflow definition's declaration about its own
+    /// scheduled fires (ADR-0052). `DirectRun` is allowed because the
+    /// manifest bundler reads a `workflow.toml` under that source
+    /// (`parse_run_layer_from_settings_toml`).
+    #[must_use]
+    fn allows_schedule(self) -> bool {
+        matches!(self, Self::Workflow | Self::DirectRun)
+    }
+
+    /// `[run.grants]` is the workflow definition's declaration of what
+    /// its runs may do at the engine's doors (ADR-0052). Server, user and
+    /// project files cannot grant — one file must never open a door for
+    /// every workflow. `DirectRun` parses here because the manifest
+    /// bundler reads a `workflow.toml` under that source; the builder
+    /// keeps grants to the workflow layer whatever the source.
+    #[must_use]
+    fn allows_run_grants(self) -> bool {
+        matches!(self, Self::Workflow | Self::DirectRun)
+    }
 }
 
 impl fmt::Display for SettingsSource {
@@ -173,6 +203,18 @@ pub fn validate_settings_source(
                 });
             }
         }
+    }
+    if layer.run.as_ref().is_some_and(|run| run.grants.is_some()) && !source.allows_run_grants() {
+        return Err(ParseError::WorkflowDefinitionOnlyBlock {
+            path: "run.grants".to_string(),
+            source,
+        });
+    }
+    if layer.schedule.is_some() && !source.allows_schedule() {
+        return Err(ParseError::WorkflowDefinitionOnlyBlock {
+            path: "schedule".to_string(),
+            source,
+        });
     }
     Ok(())
 }

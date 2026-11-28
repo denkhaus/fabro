@@ -4,13 +4,15 @@ use fabro_api::types::{
     AutomationProviderWindowFact as ApiProviderWindowFact,
     AutomationProviderWindowState as ApiProviderWindowState,
     AutomationScheduleBreakerState as ApiScheduleBreakerState,
-    AutomationTrigger as ApiAutomationTrigger,
+    AutomationScheduleSkipReason as ApiScheduleSkipReason,
+    AutomationScheduleSkipState as ApiScheduleSkipState, AutomationTrigger as ApiAutomationTrigger,
     CreateAutomationRequest as ApiCreateAutomationRequest,
     ReplaceAutomationRequest as ApiReplaceAutomationRequest,
 };
 use fabro_automation::{
     Automation, AutomationDraft, AutomationGitWorkflowSource, AutomationReplace, AutomationTrigger,
-    ProviderWindowFact, ProviderWindowState, ScheduleBreakerState,
+    ProviderWindowFact, ProviderWindowState, ScheduleBreakerState, ScheduleSkipReason,
+    ScheduleSkipState,
 };
 use serde_json::json;
 
@@ -30,6 +32,10 @@ const _: fn(ApiProviderWindowFact) -> ProviderWindowFact = |value| value;
 // Fork (fabro-3d97): the breaker read model reuses the domain type, so the
 // scheduler's bookkeeping and the API payload cannot drift.
 const _: fn(ApiScheduleBreakerState) -> ScheduleBreakerState = |value| value;
+// Fork (denkhaus/work#1716): the skip record reuses the domain types, so
+// the scheduler's bookkeeping and the API payload cannot drift.
+const _: fn(ApiScheduleSkipState) -> ScheduleSkipState = |value| value;
+const _: fn(ApiScheduleSkipReason) -> ScheduleSkipReason = |value| value;
 // Fork (fabro-0611): the admission-derived model providers reuse the domain
 // type, so the gate's stored fallback and the API payload cannot drift.
 const _: fn(ApiModelProvider) -> fabro_automation::ModelProviderRequirement = |value| value;
@@ -255,4 +261,65 @@ fn the_breaker_read_model_round_trips_the_public_json_shape() {
     assert_eq!(breaker.consecutive_count, 3);
     assert!(breaker.paused_at.is_some());
     assert_eq!(serde_json::to_value(breaker).unwrap(), value);
+}
+
+#[test]
+fn the_skip_record_round_trips_the_public_json_shape() {
+    // The trigger read model as the scheduler writes it
+    // (denkhaus/work#1716): when the slot was skipped, and why.
+    let value = json!({
+        "at": "2026-11-28T09:30:00Z",
+        "reason": "worklist_empty"
+    });
+
+    let skip: ApiScheduleSkipState = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        skip.reason,
+        fabro_automation::ScheduleSkipReason::WorklistEmpty
+    );
+    assert_eq!(skip.reason.to_string(), "worklist_empty");
+    let encoded = serde_json::to_value(&skip).unwrap();
+    assert_eq!(encoded, value);
+
+    // The record is optional on the schedule trigger and absent by default.
+    let automation = |trigger: serde_json::Value| {
+        json!({
+            "id": "merger",
+            "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "name": "Merger",
+            "description": null,
+            "environment_id": "toolchain",
+            "last_error": null,
+            "target": { "kind": "git", "repo": "fabro-sh/fabro", "branch": "main" },
+            "workflow": "merger",
+            "triggers": [trigger]
+        })
+    };
+    let with_skip = automation(json!({
+        "id": "schedule",
+        "type": "schedule",
+        "enabled": true,
+        "expression": "*/15 * * * *",
+        "skip": value
+    }));
+    let api: ApiAutomation = serde_json::from_value(with_skip.clone()).unwrap();
+    let fabro_automation::AutomationTrigger::Schedule(schedule) = &api.triggers[0] else {
+        panic!("the trigger should be a schedule");
+    };
+    assert_eq!(schedule.skip.as_ref(), Some(&skip));
+    assert_eq!(serde_json::to_value(&schedule.skip).unwrap(), value.clone());
+    assert_eq!(serde_json::to_value(api).unwrap(), with_skip);
+
+    let without_skip = automation(json!({
+        "id": "schedule",
+        "type": "schedule",
+        "enabled": true,
+        "expression": "*/15 * * * *"
+    }));
+    let api: ApiAutomation = serde_json::from_value(without_skip.clone()).unwrap();
+    let fabro_automation::AutomationTrigger::Schedule(schedule) = &api.triggers[0] else {
+        panic!("the trigger should be a schedule");
+    };
+    assert!(schedule.skip.is_none());
+    assert_eq!(serde_json::to_value(api).unwrap(), without_skip);
 }

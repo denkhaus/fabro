@@ -468,6 +468,101 @@ merge_everything = true
     );
 }
 
+/// ADR-0052 (denkhaus/work#1716): grants are the WORKFLOW DEFINITION's
+/// declaration. No other layer may grant: a project file that carries
+/// `[run.grants]` is refused, so one file can never open a door for
+/// every workflow of the project.
+#[test]
+fn a_project_file_cannot_declare_grants() {
+    let error = crate::WorkflowSettingsBuilder::new()
+        .workflow_toml("_version = 1")
+        .expect("the workflow definition parses")
+        .project_toml(
+            "
+_version = 1
+
+[run.grants]
+merge = true
+",
+        )
+        .expect_err("a project file must not declare grants");
+
+    assert!(
+        error.to_string().contains("run.grants"),
+        "the refusal names the block: {error}"
+    );
+}
+
+/// The builder with the one environment the default run layer names.
+fn builder_with_default_environment() -> crate::WorkflowSettingsBuilder {
+    crate::WorkflowSettingsBuilder::new().server_manifest_defaults(
+        crate::RunLayer::default(),
+        catalog(
+            r#"
+[environments.default]
+provider = "docker"
+"#,
+        ),
+    )
+}
+
+/// A run override is no declaration either: whatever a create request
+/// layers over the workflow (`run_overrides` is the admission path's
+/// entry), the grants stay the workflow's own.
+#[test]
+fn a_run_override_layer_cannot_declare_grants() {
+    let settings = builder_with_default_environment()
+        .workflow_toml("_version = 1")
+        .expect("the workflow definition parses")
+        .run_overrides(crate::RunLayer {
+            grants: Some(crate::RunGrantsLayer {
+                merge: Some(true),
+                ..crate::RunGrantsLayer::default()
+            }),
+            ..crate::RunLayer::default()
+        })
+        .build()
+        .expect("the layers resolve");
+
+    assert_eq!(
+        settings.run.grants,
+        RunGrantsSettings::default(),
+        "the override's grant must not reach the run"
+    );
+}
+
+/// The workflow layer keeps the last word in the other direction too: an
+/// override cannot REVOKE what the workflow declares by declaring
+/// nothing.
+#[test]
+fn a_run_override_cannot_revoke_the_declared_grants() {
+    let settings = builder_with_default_environment()
+        .workflow_toml(
+            "
+_version = 1
+
+[run.grants]
+merge = true
+        ",
+        )
+        .expect("the workflow definition parses")
+        .run_overrides(crate::RunLayer {
+            grants: Some(crate::RunGrantsLayer {
+                merge: Some(false),
+                ..crate::RunGrantsLayer::default()
+            }),
+            ..crate::RunLayer::default()
+        })
+        .build()
+        .expect("the layers resolve");
+
+    assert!(
+        settings.run.grants.merge,
+        "the workflow's declaration stands: {:?}",
+        settings.run.grants
+    );
+}
+
 #[test]
 fn rejects_negative_clone_depth() {
     let error = super::workflow_settings_from_toml(

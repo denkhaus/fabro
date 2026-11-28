@@ -9947,6 +9947,40 @@ components:
             Scheduler-maintained provider window facts (fork, fabro-b869):
             one fact per provider the provider-window gate last held this
             trigger's fires for. Read-only; input values are stripped.
+        skip:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AutomationScheduleSkipState"
+          description: >-
+            The newest slot the scheduler skipped, and why
+            (denkhaus/work#1716): a quiet with a known cause, surfaced as
+            the `idle` state and never as fire drift. The scheduler
+            refreshes or clears it at every slot. Read-only; input values
+            are stripped.
+
+    AutomationScheduleSkipState:
+      description: >-
+        The newest slot a schedule trigger skipped (denkhaus/work#1716):
+        when it was skipped and why. Runtime state outside the automation
+        revision.
+      type: object
+      additionalProperties: false
+      required:
+        - at
+        - reason
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When the slot was skipped.
+        reason:
+          $ref: "#/components/schemas/AutomationScheduleSkipReason"
+
+    AutomationScheduleSkipReason:
+      description: Why a scheduled slot was skipped.
+      type: string
+      enum: [worklist_empty]
+      example: worklist_empty
 
     AutomationScheduleBreakerState:
       description: >-
@@ -19575,6 +19609,7 @@ components:
         - workflow
         - environments
         - run
+        - schedule
       properties:
         project:
           $ref: "#/components/schemas/ProjectNamespace"
@@ -19586,6 +19621,135 @@ components:
             $ref: "#/components/schemas/EnvironmentSettings"
         run:
           $ref: "#/components/schemas/RunNamespace"
+        schedule:
+          $ref: "#/components/schemas/ScheduleNamespace"
+
+    ScheduleNamespace:
+      description: |-
+        The workflow definition's `[schedule]` declaration: when a scheduled
+        fire is skipped. The engine knows no workflow by name (ADR-0052); this
+        declaration is the only thing that decides a lap is idle. A workflow
+        without it fires at every slot.
+      type: object
+      additionalProperties: false
+      required: [when_empty]
+      properties:
+        when_empty:
+          type: array
+          description: >-
+            The fire is skipped when EVERY listed worklist is empty. An empty
+            list means the workflow fires at every slot.
+          items:
+            $ref: "#/components/schemas/WhenEmptyCondition"
+
+    WhenEmptyCondition:
+      description: |-
+        One declared worklist of `[[schedule.when_empty]]`. Unknown `kind`
+        values are reported as configuration errors when the workflow
+        definition is resolved.
+      oneOf:
+        - $ref: "#/components/schemas/WhenEmptyRunQueueCondition"
+        - $ref: "#/components/schemas/WhenEmptyObservationFeedCondition"
+        - $ref: "#/components/schemas/WhenEmptyClaimPoolCondition"
+        - $ref: "#/components/schemas/WhenEmptyLabeledPullRequestsCondition"
+      discriminator:
+        propertyName: kind
+        mapping:
+          run_queue: "#/components/schemas/WhenEmptyRunQueueCondition"
+          observation_feed: "#/components/schemas/WhenEmptyObservationFeedCondition"
+          claim_pool: "#/components/schemas/WhenEmptyClaimPoolCondition"
+          labeled_pull_requests: "#/components/schemas/WhenEmptyLabeledPullRequestsCondition"
+
+    WhenEmptyRunQueueCondition:
+      description: >-
+        Terminal runs whose latest verdict on `field` is unsettled (the
+        adjudication queue, optionally narrowed by `requires` and `workflow`),
+        or, with `verdict`, runs settled on exactly that verdict (the verdict
+        queue). `verdict` and `requires` name different reads and are never
+        combined.
+      type: object
+      additionalProperties: false
+      required: [kind, field]
+      properties:
+        kind:
+          type: string
+          enum: [run_queue]
+        field:
+          $ref: "#/components/schemas/OrchestrationField"
+        verdict:
+          $ref: "#/components/schemas/OrchestrationVerdict"
+          description: >-
+            Exactly this settled verdict on `field`. Absent: the unsettled
+            anti-join.
+        requires:
+          $ref: "#/components/schemas/VerdictRequirement"
+          description: >-
+            A settled verdict on another field the runs must carry. Only for
+            the unsettled read.
+        workflow:
+          type: string
+          description: >-
+            Only runs of this workflow. Absent: runs of every workflow.
+          example: develop
+
+    VerdictRequirement:
+      type: string
+      pattern: '^[a-z_]+=[a-z_]+$'
+      description: >-
+        A settled verdict on another orchestration field, written
+        `<field>=<verdict>`.
+      example: merge=enabled
+
+    WhenEmptyObservationFeedCondition:
+      type: object
+      additionalProperties: false
+      required: [kind, category]
+      properties:
+        kind:
+          type: string
+          enum: [observation_feed]
+        category:
+          type: string
+          description: The observation record category the feed reads.
+          example: painpoint
+        triage:
+          type: string
+          description: >-
+            The derived triage state the feed reads. Absent: the feed's
+            default (`untriaged`).
+          example: untriaged
+
+    WhenEmptyClaimPoolCondition:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [claim_pool]
+        lanes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: >-
+            Free work items of these lanes of the automation's bound work
+            project. Absent: every lane the project declares.
+
+    WhenEmptyLabeledPullRequestsCondition:
+      type: object
+      additionalProperties: false
+      required: [kind, label]
+      properties:
+        kind:
+          type: string
+          enum: [labeled_pull_requests]
+        label:
+          type: string
+          description: >-
+            Open pull requests carrying this label on the automation's git
+            target.
+          example: merge:enabled
 
     InterpString:
       description: Config string that can contain typed interpolation tokens.

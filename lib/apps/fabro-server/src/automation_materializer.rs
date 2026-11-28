@@ -12,9 +12,11 @@ use fabro_types::{
 use fabro_workflow_version::{WorkflowVersionStore, WorkflowVersionStoreError};
 use tokio::{fs, task};
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::git_checkout::GitCommandError;
 use crate::git_checkout::{
-    self, GitAuthConfig, GitCheckoutError, GitCheckoutSelector, GitRepoCache, WorktreeDepth,
-    WorktreePrepareInput,
+    self, FileAtRef, FileAtRefInput, GitAuthConfig, GitCheckoutError, GitCheckoutSelector,
+    GitRepoCache, WorkflowDefinitionPathError, WorktreeDepth, WorktreePrepareInput,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +205,17 @@ impl ProductionAutomationRunMaterializer {
             .map_err(|source| RunMaterializeError::Credentials { role, source })
     }
 
+    async fn resolve_remote_definition(
+        &self,
+        role: CheckoutRole,
+        repo: &GitHubRepositorySlug,
+    ) -> Result<GitRemote, AutomationWorkflowDefinitionError> {
+        self.remote_resolver
+            .resolve(repo)
+            .await
+            .map_err(|source| AutomationWorkflowDefinitionError::Credentials { role, source })
+    }
+
     async fn prepare_checkout(
         &self,
         role: CheckoutRole,
@@ -350,11 +363,288 @@ fn package_error(error: WorkflowVersionCollectError) -> RunMaterializeError {
     }
 }
 
+/// What the scheduler needs to read one automation's workflow definition:
+/// the materializer's inputs minus everything a checkout needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutomationWorkflowDefinitionInput {
+    pub automation_id:   AutomationId,
+    pub target:          GitRunTarget,
+    pub workflow_source: Option<AutomationGitWorkflowSource>,
+    pub workflow:        String,
+}
+
+/// A workflow definition read at a ref, with where it was read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WorkflowDefinitionText {
+    /// The commit the selector resolved to on the remote.
+    pub sha:      String,
+    /// The definition's repository-relative path.
+    pub path:     String,
+    /// The definition file's text, as stored at `sha`.
+    pub source:   String,
+    /// The repository (`owner/name`) the definition was read from: the
+    /// workflow source when one names a different coordinate, else the
+    /// target.
+    pub repo:     String,
+    /// The selector (`branch`, `tag`, or exact `sha`) that resolved to `sha`.
+    pub selector: String,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub(crate) enum AutomationWorkflowDefinitionError {
+    #[error("invalid automation Git target")]
+    InvalidTarget {
+        #[source]
+        source: GitCoordinateValidationError,
+    },
+    #[error("invalid automation workflow source")]
+    InvalidWorkflowSource {
+        #[source]
+        source: GitCoordinateValidationError,
+    },
+    #[error("invalid automation workflow selector")]
+    WorkflowSelector {
+        #[source]
+        source: WorkflowDefinitionPathError,
+    },
+    #[error("failed to resolve automation {role} credentials")]
+    Credentials {
+        role:   CheckoutRole,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to read automation {role} workflow definition")]
+    Checkout {
+        role:   CheckoutRole,
+        #[source]
+        source: GitCheckoutError,
+    },
+    #[error("failed to load server GitHub credentials")]
+    LoadCredentials {
+        #[source]
+        source: anyhow::Error,
+    },
+}
+
+/// Reads an automation's workflow definition file at its selector without
+/// paying for a checkout. The scheduler consults it before a scheduled fire
+/// to evaluate the workflow's declared fire condition (ADR-0052).
+#[async_trait]
+pub(crate) trait AutomationWorkflowDefinitionReader: Send + Sync {
+    async fn read_workflow_definition(
+        &self,
+        input: AutomationWorkflowDefinitionInput,
+    ) -> Result<WorkflowDefinitionText, AutomationWorkflowDefinitionError>;
+}
+
+#[async_trait]
+impl AutomationWorkflowDefinitionReader for ProductionAutomationRunMaterializer {
+    async fn read_workflow_definition(
+        &self,
+        input: AutomationWorkflowDefinitionInput,
+    ) -> Result<WorkflowDefinitionText, AutomationWorkflowDefinitionError> {
+        let validated_target = input
+            .target
+            .validate()
+            .map_err(|source| AutomationWorkflowDefinitionError::InvalidTarget { source })?;
+        let target_repo = validated_target.repository().clone();
+        let exact_target = validated_target.into_target();
+        let workflow_source = input
+            .workflow_source
+            .map(GitRunTarget::validate)
+            .transpose()
+            .map_err(
+                |source| AutomationWorkflowDefinitionError::InvalidWorkflowSource { source },
+            )?;
+        let path = git_checkout::workflow_definition_path(&input.workflow)
+            .map_err(|source| AutomationWorkflowDefinitionError::WorkflowSelector { source })?;
+        // The definition lives in the checkout the materializer collects
+        // from: the workflow source when it names another coordinate, else
+        // the target.
+        let (role, repo, selector) = match workflow_source.as_ref().filter(|source| {
+            source.repository() != &target_repo
+                || GitCheckoutSelector::from(source.target())
+                    != GitCheckoutSelector::from(&exact_target)
+        }) {
+            Some(source) => (
+                CheckoutRole::WorkflowSource,
+                source.repository().clone(),
+                GitCheckoutSelector::from(source.target()),
+            ),
+            None => (
+                CheckoutRole::Target,
+                target_repo,
+                GitCheckoutSelector::from(&exact_target),
+            ),
+        };
+        let remote = self.resolve_remote_definition(role, &repo).await?;
+        let file = self
+            .repo_cache
+            .read_file_at_selector(
+                FileAtRefInput {
+                    repo: &repo,
+                    selector,
+                    path: &path,
+                    auth: remote.auth.as_ref(),
+                },
+                &remote.clone_url,
+            )
+            .await
+            .map_err(|source| AutomationWorkflowDefinitionError::Checkout { role, source })?;
+        let FileAtRef { sha, bytes } = file;
+        let source =
+            String::from_utf8(bytes).map_err(|_| AutomationWorkflowDefinitionError::Checkout {
+                role,
+                source: GitCheckoutError::NotUtf8 {
+                    path: path.clone(),
+                    sha:  sha.clone(),
+                },
+            })?;
+        Ok(WorkflowDefinitionText {
+            sha,
+            path,
+            source,
+            repo: repo.to_string(),
+            selector: selector.selector().into_owned(),
+        })
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub struct TestAutomationRunMaterializer {
     inner:         std::sync::Arc<std::sync::Mutex<TestAutomationRunMaterializerState>>,
     version_store: Option<WorkflowVersionStore>,
+}
+
+/// The scheduler tests' definition reader: no git is touched, every input
+/// is captured, and the answer is scripted.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct TestAutomationWorkflowDefinitionReader {
+    inner: std::sync::Arc<std::sync::Mutex<TestAutomationWorkflowDefinitionReaderState>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct TestAutomationWorkflowDefinitionReaderState {
+    captured_inputs: Vec<AutomationWorkflowDefinitionInput>,
+    response:        Result<WorkflowDefinitionText, TestDefinitionFailure>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+enum TestDefinitionFailure {
+    PathNotFound(String),
+    InvalidTarget,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<TestDefinitionFailure> for AutomationWorkflowDefinitionError {
+    fn from(failure: TestDefinitionFailure) -> Self {
+        match failure {
+            TestDefinitionFailure::PathNotFound(path) => Self::Checkout {
+                role:   CheckoutRole::Target,
+                source: GitCheckoutError::PathNotFound {
+                    path,
+                    sha: "ffffffffffffffffffffffffffffffffffffffff".to_string(),
+                    source: GitCommandError::Exit {
+                        message: "scripted: path missing".to_string(),
+                    },
+                },
+            },
+            TestDefinitionFailure::InvalidTarget => Self::InvalidTarget {
+                source: GitCoordinateValidationError::Repository,
+            },
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestAutomationWorkflowDefinitionReader {
+    /// The definition `source` at commit `ffff…`, path
+    /// `.fabro/workflows/<slug>/workflow.toml`.
+    pub fn succeed(source: impl Into<String>) -> Self {
+        Self::succeed_with(
+            "ffffffffffffffffffffffffffffffffffffffff",
+            ".fabro/workflows/demo/workflow.toml",
+            source,
+        )
+    }
+
+    pub fn succeed_with(
+        sha: impl Into<String>,
+        path: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Self {
+        Self::new(Ok(WorkflowDefinitionText {
+            sha: sha.into(),
+            path: path.into(),
+            source: source.into(),
+            ..WorkflowDefinitionText::default()
+        }))
+    }
+
+    /// The selector misses at the ref: the read-error arm, which the
+    /// scheduler answers by firing.
+    pub fn fail_path_not_found(path: &str) -> Self {
+        Self::new(Err(TestDefinitionFailure::PathNotFound(path.to_string())))
+    }
+
+    pub fn fail_invalid_target() -> Self {
+        Self::new(Err(TestDefinitionFailure::InvalidTarget))
+    }
+
+    fn new(response: Result<WorkflowDefinitionText, TestDefinitionFailure>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(
+                TestAutomationWorkflowDefinitionReaderState {
+                    captured_inputs: Vec::new(),
+                    response,
+                },
+            )),
+        }
+    }
+
+    pub(crate) fn captured_inputs(&self) -> Vec<AutomationWorkflowDefinitionInput> {
+        self.inner
+            .lock()
+            .expect("test definition reader lock poisoned")
+            .captured_inputs
+            .clone()
+    }
+
+    /// The captured `(workflow selector, target, workflow source)` triples.
+    pub fn captured_workflow_selections(
+        &self,
+    ) -> Vec<(String, GitRunTarget, Option<AutomationGitWorkflowSource>)> {
+        self.captured_inputs()
+            .into_iter()
+            .map(|input| (input.workflow, input.target, input.workflow_source))
+            .collect()
+    }
+
+    pub(crate) fn into_reader(self) -> std::sync::Arc<dyn AutomationWorkflowDefinitionReader> {
+        std::sync::Arc::new(self)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[async_trait]
+impl AutomationWorkflowDefinitionReader for TestAutomationWorkflowDefinitionReader {
+    async fn read_workflow_definition(
+        &self,
+        input: AutomationWorkflowDefinitionInput,
+    ) -> Result<WorkflowDefinitionText, AutomationWorkflowDefinitionError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("test definition reader lock poisoned");
+        guard.captured_inputs.push(input);
+        guard
+            .response
+            .clone()
+            .map_err(AutomationWorkflowDefinitionError::from)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1339,5 +1629,239 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, RunMaterializeError::Package { .. }));
+    }
+
+    fn definition_input(
+        target_repo: &str,
+        workflow_source: Option<AutomationGitWorkflowSource>,
+        workflow: &str,
+    ) -> AutomationWorkflowDefinitionInput {
+        AutomationWorkflowDefinitionInput {
+            automation_id: AutomationId::new("nightly").unwrap(),
+            target: target(target_repo),
+            workflow_source,
+            workflow: workflow.to_string(),
+        }
+    }
+
+    fn production_definition_reader(
+        root: &Path,
+        resolver: Arc<RecordingCredentialResolver>,
+        clone_urls: HashMap<GitHubRepositorySlug, String>,
+    ) -> ProductionAutomationRunMaterializer {
+        production_materializer(root, test_version_store(), resolver, clone_urls)
+    }
+
+    async fn read_definition(
+        reader: &ProductionAutomationRunMaterializer,
+        input: AutomationWorkflowDefinitionInput,
+    ) -> Result<WorkflowDefinitionText, AutomationWorkflowDefinitionError> {
+        reader.read_workflow_definition(input).await
+    }
+
+    #[tokio::test]
+    async fn definition_read_without_a_source_reads_the_target_repository() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_repository(temp.path(), "target", "target workflow");
+        let target_repo = repository("fabro-sh/target");
+        let resolver = Arc::new(RecordingCredentialResolver::succeeds());
+        let reader = production_definition_reader(
+            temp.path(),
+            Arc::clone(&resolver),
+            HashMap::from([(
+                target_repo.clone(),
+                fixture.bare.to_string_lossy().into_owned(),
+            )]),
+        );
+
+        let definition =
+            read_definition(&reader, definition_input("fabro-sh/target", None, "demo"))
+                .await
+                .unwrap();
+
+        assert_eq!(definition, WorkflowDefinitionText {
+            sha:      fixture.initial_sha,
+            path:     ".fabro/workflows/demo/workflow.toml".to_string(),
+            source:   "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n".to_string(),
+            repo:     "fabro-sh/target".to_string(),
+            selector: "main".to_string(),
+        });
+        assert_eq!(resolver.repositories(), vec!["fabro-sh/target"]);
+        // No checkout: the run root stays untouched and the cache holds no worktree.
+        assert!(!temp.path().join("runs").exists());
+        let bare_dir = temp.path().join("cache/fabro-sh/target.git");
+        let worktrees = git_output(&["-C", bare_dir.to_str().unwrap(), "worktree", "list"]);
+        assert_eq!(worktrees.lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn definition_read_with_an_independent_source_reads_the_source_repository() {
+        let temp = TempDir::new().unwrap();
+        seed_repository(temp.path(), "target", "target workflow");
+        let source_fixture = seed_repository(temp.path(), "source", "source workflow");
+        let target_repo = repository("fabro-sh/target");
+        let source_repo = repository("fabro-sh/workflows");
+        let resolver = Arc::new(RecordingCredentialResolver::succeeds());
+        let reader = production_definition_reader(
+            temp.path(),
+            Arc::clone(&resolver),
+            HashMap::from([
+                (target_repo, "unused".to_string()),
+                (
+                    source_repo,
+                    source_fixture.bare.to_string_lossy().into_owned(),
+                ),
+            ]),
+        );
+
+        let definition = read_definition(
+            &reader,
+            definition_input(
+                "fabro-sh/target",
+                Some(source("fabro-sh/workflows", "main", None, None)),
+                "demo",
+            ),
+        )
+        .await
+        .unwrap();
+
+        // The target repository is never contacted: its clone URL is unusable.
+        assert_eq!(resolver.repositories(), vec!["fabro-sh/workflows"]);
+        assert_eq!(definition.repo, "fabro-sh/workflows");
+        assert_eq!(definition.selector, "main");
+        assert_eq!(definition.sha, source_fixture.initial_sha);
+    }
+
+    #[tokio::test]
+    async fn definition_read_with_the_same_coordinate_reads_the_target_once() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_repository(temp.path(), "shared", "shared workflow");
+        let repo = repository("fabro-sh/shared");
+        let resolver = Arc::new(RecordingCredentialResolver::succeeds());
+        let reader = production_definition_reader(
+            temp.path(),
+            Arc::clone(&resolver),
+            HashMap::from([(repo, fixture.bare.to_string_lossy().into_owned())]),
+        );
+
+        let definition = read_definition(
+            &reader,
+            definition_input(
+                "fabro-sh/shared",
+                Some(source("fabro-sh/shared", "main", None, None)),
+                "demo",
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resolver.repositories(), vec!["fabro-sh/shared"]);
+        assert_eq!(definition.sha, fixture.initial_sha);
+    }
+
+    #[tokio::test]
+    async fn definition_read_failures_stay_distinct_and_token_free() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_repository(temp.path(), "target", "target workflow");
+        let target_repo = repository("fabro-sh/target");
+        let missing_repo = repository("fabro-sh/missing");
+        let reader = production_definition_reader(
+            temp.path(),
+            Arc::new(RecordingCredentialResolver::succeeds()),
+            HashMap::from([(target_repo, fixture.bare.to_string_lossy().into_owned())]),
+        );
+
+        let missing_path =
+            read_definition(&reader, definition_input("fabro-sh/target", None, "absent"))
+                .await
+                .expect_err("absent workflow should fail");
+        assert!(matches!(
+            missing_path,
+            AutomationWorkflowDefinitionError::Checkout {
+                role:   CheckoutRole::Target,
+                source: GitCheckoutError::PathNotFound { .. },
+            }
+        ));
+        // Walk the chain: the checkout error names the path and the commit.
+        let checkout = std::error::Error::source(&missing_path).expect("checkout error chain");
+        let rendered = checkout.to_string();
+        assert!(
+            rendered.contains(".fabro/workflows/absent/workflow.toml")
+                && rendered.contains(&fixture.initial_sha),
+            "{rendered}"
+        );
+
+        let traversal = reader
+            .read_workflow_definition(definition_input("fabro-sh/target", None, "../demo"))
+            .await
+            .expect_err("traversal should fail");
+        assert!(matches!(
+            traversal,
+            AutomationWorkflowDefinitionError::WorkflowSelector { .. }
+        ));
+
+        let denied = production_definition_reader(
+            temp.path(),
+            Arc::new(RecordingCredentialResolver::fails_for(missing_repo.clone())),
+            HashMap::new(),
+        );
+        let credentials = denied
+            .read_workflow_definition(definition_input("fabro-sh/missing", None, "demo"))
+            .await
+            .expect_err("denied credentials should fail");
+        assert!(matches!(
+            credentials,
+            AutomationWorkflowDefinitionError::Credentials {
+                role: CheckoutRole::Target,
+                ..
+            }
+        ));
+        assert!(!format!("{credentials:#}").contains(FAKE_TOKEN));
+
+        let invalid_target = reader
+            .read_workflow_definition(AutomationWorkflowDefinitionInput {
+                automation_id:   AutomationId::new("nightly").unwrap(),
+                target:          GitRunTarget {
+                    repo:   "not a slug".to_string(),
+                    branch: "main".to_string(),
+                    tag:    None,
+                    sha:    None,
+                },
+                workflow_source: None,
+                workflow:        "demo".to_string(),
+            })
+            .await
+            .expect_err("invalid target should fail");
+        assert!(matches!(
+            invalid_target,
+            AutomationWorkflowDefinitionError::InvalidTarget { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_definition_reader_captures_inputs_and_scripts_answers() {
+        let reader = TestAutomationWorkflowDefinitionReader::succeed("_version = 1\n");
+        let input = definition_input("fabro-sh/target", None, "demo");
+
+        let definition = reader
+            .read_workflow_definition(input.clone())
+            .await
+            .unwrap();
+        assert_eq!(definition.source, "_version = 1\n");
+        assert_eq!(reader.captured_inputs(), vec![input]);
+
+        let failing =
+            TestAutomationWorkflowDefinitionReader::fail_path_not_found("x/workflow.toml");
+        let error = failing
+            .read_workflow_definition(definition_input("fabro-sh/target", None, "demo"))
+            .await
+            .expect_err("scripted failure should fail");
+        assert!(matches!(
+            error,
+            AutomationWorkflowDefinitionError::Checkout {
+                source: GitCheckoutError::PathNotFound { .. },
+                ..
+            }
+        ));
     }
 }

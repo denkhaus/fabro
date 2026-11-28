@@ -41,10 +41,15 @@ that skip from a dead scheduler (denkhaus/work#1716).
    generic worklist kinds). A workflow without the declaration fires at every
    slot. The scheduler never decides that a workflow is idle.
 4. **Permissions are declared** by the workflow (`[run.grants]`) and carried
-   by its run. A door checks the grant, never the slug.
+   by its run. A door checks the grant, never the slug. The workflow
+   definition is the ONLY layer that may declare a grant: server, user and
+   project files refuse the block, and a run override layered over the
+   workflow can neither add nor revoke one.
 5. **The rule is enforced mechanically.** A lint turns the gate red when a
-   project workflow name appears as a literal in engine code. Reviews treat
-   such a literal as a finding, not a judgement call.
+   project workflow name appears as a quoted literal in the engine's
+   production code. It cannot tell a fixture label from a coupling in test
+   code, so test code is the review's to read: there too such a literal
+   that carries meaning is a finding, not a judgement call.
 
 ## Consequences
 
@@ -53,5 +58,9 @@ that skip from a dead scheduler (denkhaus/work#1716).
   the fabro project, never a special case.
 - A grill that arrives at "the engine knows workflow X" has taken a wrong
   turn and stops there.
-- Removing the existing coupling is tracked in denkhaus/work#1716; until it
-  lands, every remaining slug literal in engine code is named debt.
+- The existing coupling was removed in denkhaus/work#1716. One literal stays
+  excepted in the lint and is tracked until it is gone: a tracker lane id in
+  the web work view that equals a workflow's name (denkhaus/work#1718).
+- A scheduled fire is skipped only on the workflow's own declaration
+  (`[schedule.when_empty]`); a workflow that declares nothing fires at every
+  slot, and a read the scheduler cannot decide fires.

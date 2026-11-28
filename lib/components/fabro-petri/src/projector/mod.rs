@@ -446,6 +446,13 @@ impl Projector {
 
     /// Whether a test asked this pass to stop before its view transaction;
     /// never outside tests.
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            clippy::unused_self,
+            reason = "without the fault switch the receiver is unused"
+        )
+    )]
     fn take_fault(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         {

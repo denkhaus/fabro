@@ -30,6 +30,10 @@ pub mod types {
         // like the window facts, so the scheduler's bookkeeping and the API
         // payload cannot drift into parallel shapes.
         ScheduleBreakerState as AutomationScheduleBreakerState,
+        // Fork (denkhaus/work#1716): the skip record rides the domain types,
+        // so the scheduler's bookkeeping and the API payload cannot drift.
+        ScheduleSkipReason as AutomationScheduleSkipReason,
+        ScheduleSkipState as AutomationScheduleSkipState,
     };
     pub use fabro_environment::Environment;
     pub use fabro_types::settings::run::{

@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Style, Table};
 use fabro_api::types;
-use fabro_automation::{ProviderWindowKind, ScheduleTrigger};
+use fabro_automation::{ProviderWindowKind, ScheduleSkipState, ScheduleTrigger};
 use fabro_types::{Run, RunStatus};
 use fabro_util::terminal::Styles;
 use tokio::time::sleep;
@@ -63,6 +63,7 @@ pub(super) async fn status_command(
 }
 
 /// One automation's drift summary row.
+#[derive(Clone)]
 struct StatusRow {
     id:           String,
     schedule:     String,
@@ -115,7 +116,12 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
 /// successful fire within 2x its cron interval has drifted; a non-zero
 /// breaker count or a non-null `last_error` flags drift too. A schedule
 /// the provider-window gate is holding gets its own hold state, distinct
-/// from drift (denkhaus/work#1411).
+/// from drift (denkhaus/work#1411). A schedule whose newest slot was
+/// skipped because its declared worklist was empty is `idle`, its own
+/// state and never drift (denkhaus/work#1716) — but only while the
+/// record is fresh: the scheduler refreshes or clears it at every slot,
+/// so a record older than the drift threshold means the scheduler itself
+/// went quiet, and the drift rule applies again.
 fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>) -> Vec<String> {
     let mut flags = Vec::new();
 
@@ -130,6 +136,13 @@ fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>)
         }
         if let Ok(Some(interval)) = cron_interval(&schedule.expression, now) {
             let threshold = interval * DRIFT_INTERVALS;
+            // Idle before the drift rule (denkhaus/work#1716): a fresh skip
+            // record explains the quiet, so the drift rule is short-
+            // circuited exactly like the provider-window hold above.
+            if let Some(idle) = idle_flag(schedule, now, threshold) {
+                flags.push(idle);
+                continue;
+            }
             let last_success = last_success(runs);
             let stalled = match last_success {
                 Some(success) => (now - success).num_seconds() > threshold,
@@ -197,6 +210,30 @@ fn closed_provider_window_flag(schedule: &ScheduleTrigger) -> Option<String> {
         "provider window closed: schedule {} fires held (never attempted) by {providers}; next \
          probe {next_probe}",
         schedule.expression,
+    ))
+}
+
+/// The `idle` state (denkhaus/work#1716): the workflow's declared
+/// worklist was empty at the newest slot, so the scheduler skipped it —
+/// no run, no error. Deliberately NOT prefixed `fire drift` (an idle
+/// line never counts toward the scheduler-wedge signature). `None` when
+/// the trigger carries no record, or when the record is older than
+/// `threshold_seconds` (a stale record is a silent scheduler, which the
+/// drift rule must still report).
+fn idle_flag(
+    schedule: &ScheduleTrigger,
+    now: DateTime<Utc>,
+    threshold_seconds: i64,
+) -> Option<String> {
+    let skip: &ScheduleSkipState = schedule.skip.as_ref()?;
+    let age_seconds = (now - skip.at).num_seconds();
+    if age_seconds > threshold_seconds {
+        return None;
+    }
+    Some(format!(
+        "idle: schedule {} skipped at {}, worklist empty",
+        schedule.expression,
+        skip.at.to_rfc3339(),
     ))
 }
 
@@ -337,6 +374,13 @@ mod tests {
     use fabro_api::types::Automation;
 
     use super::{StatusRow, drift_flags, last_success, wedge_warning};
+
+    /// A fixed clock for the skip-record rules: a quarter past the hour.
+    fn test_now() -> chrono::DateTime<Utc> {
+        chrono::Utc
+            .with_ymd_and_hms(2026, 11, 28, 9, 15, 0)
+            .unwrap()
+    }
 
     fn row(id: &str, enabled: bool, flags: &[&str]) -> StatusRow {
         StatusRow {
@@ -548,6 +592,123 @@ mod tests {
         assert!(
             !flags[0].starts_with("fire drift"),
             "a hold is not drift: {flags:?}"
+        );
+    }
+
+    /// A schedule fixture carrying a skip record written `minutes_ago`.
+    fn automation_with_skip(minutes_ago: i64) -> Automation {
+        automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "skip": {
+                    "at": (test_now() - chrono::Duration::minutes(minutes_ago)).to_rfc3339(),
+                    "reason": "worklist_empty"
+                }
+            }),
+        )
+    }
+
+    /// denkhaus/work#1716: a fresh skip record is the `idle` state — its
+    /// own flag, never `fire drift` — and short-circuits the drift rule.
+    #[test]
+    fn a_fresh_skip_record_is_idle_not_drift() {
+        // Skip written one interval ago; no run inside the 30-minute
+        // drift window, so the drift rule alone would flag the schedule.
+        let automation = automation_with_skip(15);
+        let runs = vec![run_json(
+            "2026-11-27T13:00:00Z",
+            &serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
+        )];
+
+        let flags = drift_flags(&automation, &runs, test_now());
+
+        assert_eq!(flags.len(), 1, "exactly the idle flag: {flags:?}");
+        assert_eq!(
+            flags[0],
+            format!(
+                "idle: schedule */15 * * * * skipped at {}, worklist empty",
+                (test_now() - chrono::Duration::minutes(15)).to_rfc3339()
+            )
+        );
+        assert!(
+            !flags[0].starts_with("fire drift"),
+            "idle is not drift: {flags:?}"
+        );
+        let row = StatusRow {
+            id:           automation.id.to_string(),
+            schedule:     "*/15 * * * *".to_string(),
+            enabled:      true,
+            last_success: last_success(&runs),
+            flags:        flags.clone(),
+            fire_drift:   flags.iter().any(|flag| flag.starts_with("fire drift")),
+        };
+        assert!(!row.fire_drift);
+        assert!(
+            wedge_warning(&[row.clone(), row]).is_none(),
+            "idle rows never raise the wedge alarm"
+        );
+    }
+
+    /// denkhaus/work#1716: a skip record must not hide a real stall. The
+    /// scheduler refreshes or clears the record at every slot, so one
+    /// older than the drift threshold means the scheduler went silent.
+    #[test]
+    fn a_stale_skip_record_falls_through_to_the_drift_rule() {
+        // `*/15` has a 15-minute interval, so the threshold is 30 minutes.
+        let automation = automation_with_skip(31);
+        let flags = drift_flags(&automation, &[], test_now());
+
+        assert_eq!(flags.len(), 1, "exactly the drift flag: {flags:?}");
+        assert!(
+            flags[0].starts_with("fire drift"),
+            "a stale record is drift again: {flags:?}"
+        );
+        assert!(
+            !flags[0].starts_with("idle"),
+            "the stale record is not rendered as idle: {flags:?}"
+        );
+    }
+
+    /// denkhaus/work#1716: a record exactly at the threshold is still
+    /// fresh (the rule is strictly older-than), so the boundary is pinned.
+    #[test]
+    fn a_skip_record_at_the_drift_threshold_is_still_idle() {
+        let automation = automation_with_skip(30);
+        let flags = drift_flags(&automation, &[], test_now());
+
+        assert_eq!(flags.len(), 1, "exactly the idle flag: {flags:?}");
+        assert!(flags[0].starts_with("idle"), "{flags:?}");
+    }
+
+    /// denkhaus/work#1716: without a record the drift rule is unchanged.
+    #[test]
+    fn no_skip_record_keeps_the_drift_rule() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 17, 16, 25, 0).unwrap();
+        let automation = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *"
+            }),
+        );
+        let flags = drift_flags(&automation, &[], now);
+
+        assert_eq!(flags.len(), 1, "exactly the drift flag: {flags:?}");
+        assert!(
+            flags[0].starts_with("fire drift: schedule */15 * * * * enabled but no fire attempted"),
+            "an unexplained quiet is still drift: {flags:?}"
         );
     }
 

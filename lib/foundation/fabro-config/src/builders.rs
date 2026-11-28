@@ -11,8 +11,8 @@ use crate::defaults::DEFAULTS_LAYER;
 use crate::load::load_settings_path;
 use crate::parse::{SettingsSource, validate_settings_source};
 use crate::resolve::{
-    ResolveError, resolve_ask, resolve_cli, resolve_project, resolve_run, resolve_server,
-    resolve_workflow,
+    ResolveError, resolve_ask, resolve_cli, resolve_project, resolve_run, resolve_schedule,
+    resolve_server, resolve_workflow,
 };
 use crate::user::load_settings_config;
 use crate::{
@@ -471,6 +471,15 @@ impl WorkflowSettingsBuilder {
             environments: self.server.environments,
             ..SettingsLayer::default()
         };
+        // Grants are the workflow definition's declaration alone
+        // (ADR-0052): whatever another layer (a run override, a project
+        // file) carries under `[run.grants]`, the workflow layer's
+        // declaration — or its absence — is what the run gets.
+        let declared_grants = self
+            .workflow
+            .run
+            .as_ref()
+            .and_then(|run| run.grants.clone());
         let mut layer = self
             .args
             .combine(self.workflow)
@@ -478,6 +487,9 @@ impl WorkflowSettingsBuilder {
             .combine(self.user)
             .combine(server_defaults);
         layer = layer.combine(DEFAULTS_LAYER.clone());
+        if let Some(run) = layer.run.as_mut() {
+            run.grants = declared_grants;
+        }
         layer.server = None;
         layer.cli = None;
         layer
@@ -514,6 +526,7 @@ impl WorkflowSettingsBuilder {
                 project,
                 workflow,
                 run,
+                schedule: resolve_schedule(layer.schedule.as_ref(), &mut errors),
             },
             errors,
         )

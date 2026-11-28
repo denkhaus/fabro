@@ -92,6 +92,18 @@ pub enum AutomationStoreError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("stored automation {id} has an unreadable skip record")]
+    StoredSkipState {
+        id:     AutomationId,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the skip record for automation {id} could not be encoded")]
+    SkipStateEncode {
+        id:     AutomationId,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("stored automation {id} has unreadable model providers")]
     StoredModelProviders {
         id:     AutomationId,
@@ -201,6 +213,8 @@ impl AutomationStoreError {
             Self::StoredTriggerShape { .. } => "stored_trigger_shape",
             Self::StoredProviderWindow { .. } => "stored_provider_window",
             Self::ProviderWindowEncode { .. } => "provider_window_encode",
+            Self::StoredSkipState { .. } => "stored_skip_state",
+            Self::SkipStateEncode { .. } => "skip_state_encode",
             Self::StoredModelProviders { .. } => "stored_model_providers",
             Self::ModelProvidersEncode { .. } => "model_providers_encode",
             Self::StoredWorkflowSourceShape { .. } => "stored_workflow_source_shape",
