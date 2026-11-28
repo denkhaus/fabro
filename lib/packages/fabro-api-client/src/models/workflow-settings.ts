@@ -24,6 +24,9 @@ import type { ProjectNamespace } from './project-namespace';
 import type { RunNamespace } from './run-namespace';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ScheduleNamespace } from './schedule-namespace';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { WorkflowNamespace } from './workflow-namespace';
 
 /**
@@ -34,4 +37,5 @@ export interface WorkflowSettings {
     'workflow': WorkflowNamespace;
     'environments': { [key: string]: EnvironmentSettings; };
     'run': RunNamespace;
+    'schedule': ScheduleNamespace;
 }

@@ -16,6 +16,7 @@ use super::llm::LlmLayer;
 use super::maps::MergeMap;
 use super::project::ProjectLayer;
 use super::run::RunLayer;
+use super::schedule::ScheduleLayer;
 use super::server::ServerLayer;
 use super::work::WorkLayer;
 use super::workflow::WorkflowLayer;
@@ -34,6 +35,10 @@ pub struct SettingsLayer {
     pub environments: MergeMap<EnvironmentLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run:          Option<RunLayer>,
+    /// The workflow definition's declaration of when a scheduled fire is
+    /// skipped; a workflow-definition source only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule:     Option<ScheduleLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli:          Option<CliLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

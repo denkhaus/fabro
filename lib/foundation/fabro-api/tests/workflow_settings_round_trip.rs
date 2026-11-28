@@ -98,6 +98,65 @@ skip_git_hooks = true
     assert!(round_trip.run.checkpoint.skip_git_hooks);
 }
 
+/// The `[schedule]` declaration rides the persisted settings in its serde
+/// shape (ADR-0052): an empty list is an array, and every condition kind
+/// keeps its optional keys absent rather than null.
+#[test]
+fn workflow_settings_json_carries_the_schedule_declaration() {
+    let settings = workflow_settings_from_toml(
+        r#"
+_version = 1
+
+[[schedule.when_empty]]
+kind = "run_queue"
+field = "closable"
+requires = "merge=enabled"
+workflow = "develop"
+
+[[schedule.when_empty]]
+kind = "labeled_pull_requests"
+label = "merge:enabled"
+
+[[schedule.when_empty]]
+kind = "observation_feed"
+category = "painpoint"
+
+[[schedule.when_empty]]
+kind = "claim_pool"
+lanes = ["planner"]
+"#,
+    );
+
+    let json = serde_json::to_value(&settings).expect("workflow settings should serialize");
+    assert_eq!(
+        json["schedule"],
+        serde_json::json!({
+            "when_empty": [
+                {
+                    "kind": "run_queue",
+                    "field": "closable",
+                    "requires": "merge=enabled",
+                    "workflow": "develop",
+                },
+                {"kind": "labeled_pull_requests", "label": "merge:enabled"},
+                {"kind": "observation_feed", "category": "painpoint"},
+                {"kind": "claim_pool", "lanes": ["planner"]},
+            ],
+        })
+    );
+
+    let round_trip: ApiWorkflowSettings =
+        serde_json::from_value(json).expect("workflow settings should deserialize");
+    assert_eq!(round_trip, settings);
+}
+
+#[test]
+fn workflow_settings_without_a_schedule_serializes_an_empty_list() {
+    let settings = workflow_settings_from_toml("_version = 1\n");
+    let json = serde_json::to_value(&settings).expect("workflow settings should serialize");
+    assert_eq!(json["schedule"], serde_json::json!({"when_empty": []}));
+}
+
 #[test]
 fn workflow_settings_default_run_checkpoint_skip_git_hooks_is_false() {
     let settings = workflow_settings_from_toml("_version = 1\n");

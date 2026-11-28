@@ -5,6 +5,7 @@ mod resolve_cli;
 mod resolve_project;
 mod resolve_root;
 mod resolve_run;
+mod resolve_schedule;
 mod resolve_server;
 mod resolve_workflow;
 

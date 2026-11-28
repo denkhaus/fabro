@@ -51,17 +51,18 @@ pub use layers::{
     RunEnvironmentLayer, RunExecutionLayer, RunGitLayer, RunGoalLayer, RunGrantsLayer,
     RunIntegrationsGithubLayer, RunIntegrationsLayer, RunLayer, RunMetaBranchLayer,
     RunModelControlsLayer, RunModelLayer, RunPrepareLayer, RunPullRequestLayer, RunRunBranchLayer,
-    RunScmLayer, ScmGitHubLayer, ServerApiLayer, ServerArtifactsLayer, ServerAuthGithubLayer,
-    ServerAuthLayer, ServerIntegrationsLayer, ServerLayer, ServerListenLayer, ServerLoggingLayer,
-    ServerSandboxLayer, ServerSandboxProviderLayer, ServerSandboxProvidersLayer,
-    ServerSchedulerLayer, ServerStorageLayer, ServerWebLayer, SettingsLayer, SlackIntegrationLayer,
-    StickyMap, StringOrSplice, WorkLayer, WorkProjectLayer, WorkflowLayer,
+    RunScmLayer, ScheduleLayer, ScmGitHubLayer, ServerApiLayer, ServerArtifactsLayer,
+    ServerAuthGithubLayer, ServerAuthLayer, ServerIntegrationsLayer, ServerLayer,
+    ServerListenLayer, ServerLoggingLayer, ServerSandboxLayer, ServerSandboxProviderLayer,
+    ServerSandboxProvidersLayer, ServerSchedulerLayer, ServerStorageLayer, ServerWebLayer,
+    SettingsLayer, SlackIntegrationLayer, StickyMap, StringOrSplice, WhenEmptyConditionLayer,
+    WorkLayer, WorkProjectLayer, WorkflowLayer,
 };
 pub use logging::{resolve_log_destination, resolve_log_destination_with_env};
 pub use parse::ParseError;
 pub use resolve::{
     ResolveError, resolve_ask, resolve_cli, resolve_environment_layer, resolve_project,
-    resolve_run, resolve_server, resolve_workflow,
+    resolve_run, resolve_schedule, resolve_server, resolve_workflow,
 };
 use serde::de::DeserializeOwned;
 pub use storage::{RunScratch, RuntimeDirectory, Storage};

@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::Path;
 
 use fabro_types::settings::run::McpServerSettings;
-use fabro_types::settings::{RunNamespace, ScheduleNamespace, WorkflowNamespace};
+use fabro_types::settings::{RunNamespace, WorkflowNamespace};
 use fabro_types::{ServerSettings, UserSettings, WorkflowSettings};
 use fabro_util::error::SharedError;
 
@@ -11,8 +11,8 @@ use crate::defaults::DEFAULTS_LAYER;
 use crate::load::load_settings_path;
 use crate::parse::{SettingsSource, validate_settings_source};
 use crate::resolve::{
-    ResolveError, resolve_ask, resolve_cli, resolve_project, resolve_run, resolve_server,
-    resolve_workflow,
+    ResolveError, resolve_ask, resolve_cli, resolve_project, resolve_run, resolve_schedule,
+    resolve_server, resolve_workflow,
 };
 use crate::user::load_settings_config;
 use crate::{
@@ -514,9 +514,7 @@ impl WorkflowSettingsBuilder {
                 project,
                 workflow,
                 run,
-                // Replaced by the resolver of the `[schedule]` layer
-                // (denkhaus/work#1716 step 2).
-                schedule: ScheduleNamespace::default(),
+                schedule: resolve_schedule(layer.schedule.as_ref(), &mut errors),
             },
             errors,
         )

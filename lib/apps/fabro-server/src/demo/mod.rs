@@ -1931,6 +1931,7 @@ mod runs {
                 ),
                 ..RunNamespace::default()
             },
+            schedule: fabro_types::settings::ScheduleNamespace::default(),
         };
 
         serde_json::to_value(settings).expect("demo workflow settings should serialize")

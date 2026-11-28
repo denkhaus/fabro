@@ -21,6 +21,15 @@ provider = "docker"
 [environments.toolchain.image]
 dockerfile = { path = "../../Dockerfile.toolchain" }
 
+# When a scheduled lap is idle (ADR-0052, denkhaus/work#1716): this
+# workflow's OWN declaration — the scheduler skips the fire when EVERY
+# worklist below is empty. The lap's internal sweep stays the
+# authoritative re-check; this is an admission optimization only.
+[[schedule.when_empty]]
+kind = "observation_feed"
+category = "painpoint"
+triage = "untriaged"
+
 # triager (ADR-0044, denkhaus/work#1365): the global painpoint triage
 # gear. One pass = one run: the sweep reads the observation feed's
 # untriaged painpoints (feed-driven, workflow-agnostic — no verdict
