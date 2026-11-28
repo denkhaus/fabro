@@ -1894,6 +1894,7 @@ mod runs {
         };
         let settings = WorkflowSettings {
             project:  ProjectNamespace::default(),
+            schedule: Default::default(),
             workflow: WorkflowNamespace {
                 graph: "workflow.fabro".into(),
                 ..WorkflowNamespace::default()

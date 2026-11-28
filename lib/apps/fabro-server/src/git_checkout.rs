@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -63,6 +64,96 @@ pub(crate) enum GitCheckoutError {
         #[source]
         source: GitCommandError,
     },
+    #[error("path {path:?} does not exist at commit {sha}")]
+    PathNotFound {
+        path:   String,
+        sha:    String,
+        #[source]
+        source: GitCommandError,
+    },
+    #[error("path {path:?} is not a file at commit {sha}")]
+    NotAFile { path: String, sha: String },
+    #[error("path {path:?} at commit {sha} is not UTF-8 text")]
+    NotUtf8 { path: String, sha: String },
+    #[error("failed to read path {path:?} at commit {sha}")]
+    ReadFile {
+        path:   String,
+        sha:    String,
+        #[source]
+        source: GitCommandError,
+    },
+}
+
+/// A file's bytes as stored in one commit of the bare cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileAtRef {
+    /// The commit the selector resolved to on the remote.
+    pub sha:   String,
+    pub bytes: Vec<u8>,
+}
+
+/// The inputs of a file read at a selector: the bare-cache half of
+/// [`WorktreePrepareInput`], without a worktree.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FileAtRefInput<'a> {
+    pub repo:     &'a GitHubRepositorySlug,
+    pub selector: GitCheckoutSelector<'a>,
+    /// Repository-relative path of the file, using `/` separators.
+    pub path:     &'a str,
+    pub auth:     Option<&'a GitAuthConfig>,
+}
+
+/// Why an automation's workflow selector does not name a definition file
+/// inside its repository.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum WorkflowDefinitionPathError {
+    #[error("workflow selector {selector:?} must be a relative path inside the repository")]
+    OutsideRepository { selector: String },
+}
+
+const GIT_SHOW_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The repository path of the workflow definition an automation's
+/// `workflow` selector names, by the rule the version collector applies
+/// (`fabro_manifest::collect_workflow_versions`): an extensionless value is
+/// a slug under `.fabro/workflows/`, a `.toml` path is the definition
+/// itself, and any other file is a graph whose sibling `workflow.toml`
+/// defines it.
+///
+/// # Errors
+///
+/// Returns [`WorkflowDefinitionPathError::OutsideRepository`] when the
+/// selector is empty, absolute, or contains a `.`/`..`/empty component —
+/// a definition is only ever read from inside the repository root.
+pub(crate) fn workflow_definition_path(
+    workflow: &str,
+) -> Result<String, WorkflowDefinitionPathError> {
+    let refuse = || WorkflowDefinitionPathError::OutsideRepository {
+        selector: workflow.to_string(),
+    };
+    let path = Path::new(workflow);
+    if path.is_absolute()
+        || workflow.contains('\\')
+        || workflow
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(refuse());
+    }
+    let definition = if path.is_relative() && path.extension().is_none() {
+        Path::new(".fabro/workflows")
+            .join(path)
+            .join("workflow.toml")
+    } else if path.extension().is_some_and(|ext| ext == "toml") {
+        path.to_path_buf()
+    } else {
+        path.with_file_name("workflow.toml")
+    };
+    definition
+        .to_str()
+        .filter(|definition| !definition.is_empty())
+        .map(str::to_string)
+        .ok_or_else(refuse)
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -126,92 +217,193 @@ impl GitRepoCache {
         args: WorktreePrepareInput<'_>,
         clone_url: &str,
     ) -> Result<String, GitCheckoutError> {
-        let _guard = self
-            .locks
-            .lock((args.repo.owner().to_string(), args.repo.repo().to_string()))
-            .await;
+        let _guard = self.lock_repo(args.repo).await;
         let bare_dir = self.bare_dir(args.repo);
 
-        match self.try_prepare_worktree(&bare_dir, &args, clone_url).await {
-            Ok(sha) => Ok(sha),
-            Err(first_err) if bare_clone_may_be_corrupt(&bare_dir).await => {
-                // Best-effort wipe and one retry. Corruption is rare; auth
-                // and network failures don't trip this branch because
-                // `bare_clone_may_be_corrupt` only returns true when the
-                // bare repo's `HEAD` file is missing or empty.
-                if let Err(remove_err) = fs::remove_dir_all(&bare_dir).await {
-                    tracing::warn!(
-                        path = %bare_dir.display(),
-                        error = %remove_err,
-                        "failed to remove corrupt cached git repository"
-                    );
-                    return Err(first_err);
-                }
-                self.try_prepare_worktree(&bare_dir, &args, clone_url)
-                    .await
-                    .map_err(|_| first_err)
-            }
-            Err(err) => Err(err),
-        }
+        with_bare_cache_recovery(&bare_dir, |bare_dir| {
+            try_prepare_worktree(bare_dir, &args, clone_url)
+        })
+        .await
     }
 
-    async fn try_prepare_worktree(
+    /// Read one file out of the commit a selector names on the remote,
+    /// without a checkout: the bare cache is cloned or fetched exactly as
+    /// [`Self::prepare_worktree`] does — under the same per-repository
+    /// lock, so the two cannot race — the commit is resolved, and `git show`
+    /// runs in the bare cache. No worktree and no temporary checkout is
+    /// written. The fetch always runs, so a branch selector yields the
+    /// remote's current bytes, never a stale copy of an earlier read.
+    pub(crate) async fn read_file_at_selector(
         &self,
-        bare_dir: &Path,
-        args: &WorktreePrepareInput<'_>,
+        args: FileAtRefInput<'_>,
         clone_url: &str,
-    ) -> Result<String, GitCheckoutError> {
-        let bare_exists = fs::try_exists(&bare_dir.join("HEAD"))
-            .await
-            .unwrap_or(false);
-        if !bare_exists {
-            if let Some(parent) = bare_dir.parent() {
-                fs::create_dir_all(parent).await.map_err(|err| {
-                    GitCheckoutError::CacheDirectory {
-                        path:   parent.to_path_buf(),
-                        source: err,
-                    }
-                })?;
-            }
-            let clone_plan = match args.depth {
-                WorktreeDepth::Shallow => build_bare_clone_plan(clone_url, bare_dir, args.auth),
-                WorktreeDepth::Full => build_full_bare_clone_plan(clone_url, bare_dir, args.auth),
-            };
-            run_git_plan(clone_plan)
-                .await
-                .map_err(|source| GitCheckoutError::Clone { source })?;
-        } else if args.depth == WorktreeDepth::Full && is_shallow(bare_dir).await {
-            // A shallow cache from the materializer's default deepens once;
-            // `fetch --unshallow` makes the shared cache complete for every
-            // later caller.
-            run_git_plan(build_unshallow_plan(bare_dir, clone_url, args.auth))
-                .await
-                .map_err(|source| GitCheckoutError::FetchBranch {
-                    branch: "<unshallow>".to_string(),
-                    source,
-                })?;
-        }
+    ) -> Result<FileAtRef, GitCheckoutError> {
+        let _guard = self.lock_repo(args.repo).await;
+        let bare_dir = self.bare_dir(args.repo);
 
-        let fetch_target = args.selector;
-        run_git_plan(build_bare_fetch_plan(
-            bare_dir,
-            clone_url,
-            &fetch_target.selector(),
-            args.auth,
-            args.depth,
+        let sha = with_bare_cache_recovery(&bare_dir, |bare_dir| {
+            fetch_selector_head(
+                bare_dir,
+                args.selector,
+                args.auth,
+                clone_url,
+                WorktreeDepth::Shallow,
+            )
+        })
+        .await?;
+        let object = format!("{}:{}", sha, args.path);
+        let kind = run_git_plan(build_cat_file_type_plan(
+            &bare_dir, clone_url, &object, args.auth,
         ))
         .await
-        .map_err(|source| fetch_target.checkout_error(source))?;
-
-        let checked_out_sha = run_git_plan(build_rev_parse_fetch_head_plan(bare_dir))
+        .map_err(|source| GitCheckoutError::PathNotFound {
+            path: args.path.to_string(),
+            sha: sha.clone(),
+            source,
+        })?;
+        if kind.trim_ascii() != b"blob" {
+            return Err(GitCheckoutError::NotAFile {
+                path: args.path.to_string(),
+                sha,
+            });
+        }
+        let bytes = run_git_plan(build_show_plan(&bare_dir, clone_url, &object, args.auth))
             .await
-            .map_err(|source| GitCheckoutError::ResolveCommit { source })
-            .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())?;
+            .map_err(|source| GitCheckoutError::ReadFile {
+                path: args.path.to_string(),
+                sha: sha.clone(),
+                source,
+            })?;
 
-        add_worktree_with_stale_retry(bare_dir, args.worktree_dir, &checked_out_sha).await?;
-
-        Ok(checked_out_sha)
+        tracing::debug!(
+            clone_url = %safe_clone_url(clone_url),
+            selector = %args.selector.selector(),
+            path = args.path,
+            sha,
+            bytes = bytes.len(),
+            "read a file at a selector from the bare git cache"
+        );
+        Ok(FileAtRef { sha, bytes })
     }
+
+    async fn lock_repo(
+        &self,
+        repo: &GitHubRepositorySlug,
+    ) -> fabro_store::KeyedMutexGuard<'_, (String, String)> {
+        self.locks
+            .lock((repo.owner().to_string(), repo.repo().to_string()))
+            .await
+    }
+}
+
+/// Run `operation` against the bare cache, and once more after a wipe when
+/// the cache looks corrupt.
+///
+/// Corruption is rare; auth and network failures don't trip the retry
+/// because [`bare_clone_may_be_corrupt`] only returns true when the bare
+/// repo's `HEAD` file is missing or empty.
+async fn with_bare_cache_recovery<'a, T, F, Fut>(
+    bare_dir: &'a Path,
+    operation: F,
+) -> Result<T, GitCheckoutError>
+where
+    F: Fn(&'a Path) -> Fut,
+    Fut: Future<Output = Result<T, GitCheckoutError>> + 'a,
+{
+    match operation(bare_dir).await {
+        Ok(value) => Ok(value),
+        Err(first_err) if bare_clone_may_be_corrupt(bare_dir).await => {
+            if let Err(remove_err) = fs::remove_dir_all(bare_dir).await {
+                tracing::warn!(
+                    path = %bare_dir.display(),
+                    error = %remove_err,
+                    "failed to remove corrupt cached git repository"
+                );
+                return Err(first_err);
+            }
+            operation(bare_dir).await.map_err(|_| first_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The clone URL as a log field: never carrying userinfo or credential-like
+/// query keys, and never a raw unparseable value.
+fn safe_clone_url(clone_url: &str) -> Cow<'_, str> {
+    fabro_redact::DisplaySafeUrl::parse(clone_url).map_or_else(
+        |_| Cow::Borrowed("<unparseable>"),
+        |url| Cow::Owned(url.redacted_string()),
+    )
+}
+
+/// Bring the bare cache to `args.selector` and return the commit it names
+/// on the remote.
+async fn try_prepare_worktree(
+    bare_dir: &Path,
+    args: &WorktreePrepareInput<'_>,
+    clone_url: &str,
+) -> Result<String, GitCheckoutError> {
+    let checked_out_sha =
+        fetch_selector_head(bare_dir, args.selector, args.auth, clone_url, args.depth).await?;
+
+    add_worktree_with_stale_retry(bare_dir, args.worktree_dir, &checked_out_sha).await?;
+
+    Ok(checked_out_sha)
+}
+
+/// Clone the bare cache when it does not exist, fetch the selector, and
+/// resolve the fetched tip to a commit SHA. With [`WorktreeDepth::Full`] an
+/// existing shallow cache deepens once first.
+async fn fetch_selector_head(
+    bare_dir: &Path,
+    selector: GitCheckoutSelector<'_>,
+    auth: Option<&GitAuthConfig>,
+    clone_url: &str,
+    depth: WorktreeDepth,
+) -> Result<String, GitCheckoutError> {
+    let bare_exists = fs::try_exists(bare_dir.join("HEAD")).await.unwrap_or(false);
+    if !bare_exists {
+        if let Some(parent) = bare_dir.parent() {
+            fs::create_dir_all(parent).await.map_err(|source| {
+                GitCheckoutError::CacheDirectory {
+                    path: parent.to_path_buf(),
+                    source,
+                }
+            })?;
+        }
+        let clone_plan = match depth {
+            WorktreeDepth::Shallow => build_bare_clone_plan(clone_url, bare_dir, auth),
+            WorktreeDepth::Full => build_full_bare_clone_plan(clone_url, bare_dir, auth),
+        };
+        run_git_plan(clone_plan)
+            .await
+            .map_err(|source| GitCheckoutError::Clone { source })?;
+    } else if depth == WorktreeDepth::Full && is_shallow(bare_dir).await {
+        // A shallow cache from the materializer's default deepens once;
+        // `fetch --unshallow` makes the shared cache complete for every
+        // later caller.
+        run_git_plan(build_unshallow_plan(bare_dir, clone_url, auth))
+            .await
+            .map_err(|source| GitCheckoutError::FetchBranch {
+                branch: "<unshallow>".to_string(),
+                source,
+            })?;
+    }
+
+    run_git_plan(build_bare_fetch_plan(
+        bare_dir,
+        clone_url,
+        &selector.selector(),
+        auth,
+        depth,
+    ))
+    .await
+    .map_err(|source| selector.checkout_error(source))?;
+
+    run_git_plan(build_rev_parse_fetch_head_plan(bare_dir))
+        .await
+        .map_err(|source| GitCheckoutError::ResolveCommit { source })
+        .map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
 pub(crate) struct WorktreePrepareInput<'a> {
@@ -258,7 +450,7 @@ impl<'a> From<&'a GitRunTarget> for GitCheckoutSelector<'a> {
 }
 
 impl GitCheckoutSelector<'_> {
-    fn selector(&self) -> Cow<'_, str> {
+    pub(crate) fn selector(&self) -> Cow<'_, str> {
         match self {
             Self::Branch(selector) | Self::Commit(selector) => Cow::Borrowed(selector),
             Self::Tag(tag) => Cow::Owned(format!("refs/tags/{tag}")),
@@ -509,6 +701,20 @@ async fn is_shallow(bare_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// `git cat-file -t <object>`: the type of one object, which tells a file
+/// (`blob`) apart from a missing path (non-zero exit) and a directory
+/// (`tree`).
+fn build_cat_file_type_plan(
+    bare_dir: &Path,
+    clone_url: &str,
+    object: &str,
+    auth: Option<&GitAuthConfig>,
+) -> GitCommandPlan {
+    GitCommandPlan::new(["cat-file", "-t", object], GIT_SHOW_TIMEOUT)
+        .current_dir(bare_dir)
+        .with_auth(clone_url, auth)
+}
+
 fn build_worktree_add_plan(bare_dir: &Path, worktree_dir: &Path, target: &str) -> GitCommandPlan {
     GitCommandPlan::new(
         [
@@ -522,6 +728,19 @@ fn build_worktree_add_plan(bare_dir: &Path, worktree_dir: &Path, target: &str) -
         GIT_WORKTREE_ADD_TIMEOUT,
     )
     .current_dir(bare_dir)
+}
+
+/// `git show <sha>:<path>` inside the bare cache. Credentials travel the
+/// same `GIT_CONFIG_*` environment channel as the clone and fetch plans.
+fn build_show_plan(
+    bare_dir: &Path,
+    clone_url: &str,
+    object: &str,
+    auth: Option<&GitAuthConfig>,
+) -> GitCommandPlan {
+    GitCommandPlan::new(["show", object], GIT_SHOW_TIMEOUT)
+        .current_dir(bare_dir)
+        .with_auth(clone_url, auth)
 }
 
 fn build_worktree_prune_plan(bare_dir: &Path) -> GitCommandPlan {
@@ -1230,5 +1449,427 @@ mod tests {
             commit_error,
             GitCheckoutError::FetchCommit { sha, .. } if sha == unavailable_sha
         ));
+    }
+
+    const DEMO_WORKFLOW_DEFINITION: &str = "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n";
+
+    /// A working repository holding the files the definition read exercises,
+    /// and a bare clone of it on disk that serves as the file-path remote.
+    struct DefinitionFixture {
+        work: PathBuf,
+        bare: PathBuf,
+        sha:  String,
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git command should start");
+        assert!(status.success(), "git command failed: {args:?}");
+    }
+
+    fn git_output_in(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git command should start");
+        assert!(output.status.success(), "git command failed: {args:?}");
+        String::from_utf8(output.stdout)
+            .expect("git output should be UTF-8")
+            .trim()
+            .to_string()
+    }
+
+    fn seed_definition_repository(root: &Path) -> DefinitionFixture {
+        let workdir = root.join("origin-work");
+        let bare = root.join("origin.git");
+        git_in(root, &[
+            "init",
+            "--initial-branch=main",
+            workdir.to_str().unwrap(),
+        ]);
+        for (key, value) in [
+            ("user.email", "test@fabro.sh"),
+            ("user.name", "Fabro Test"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_in(&workdir, &["config", key, value]);
+        }
+        fs::create_dir_all(workdir.join(".fabro/workflows/demo")).unwrap();
+        fs::write(
+            workdir.join(".fabro/workflows/demo/workflow.toml"),
+            DEMO_WORKFLOW_DEFINITION,
+        )
+        .unwrap();
+        fs::create_dir_all(workdir.join(".fabro/workflows/graph")).unwrap();
+        fs::write(
+            workdir.join(".fabro/workflows/graph/workflow.fabro"),
+            "digraph Graph { start -> exit }\n",
+        )
+        .unwrap();
+        fs::write(
+            workdir.join(".fabro/workflows/graph/workflow.toml"),
+            "graph\n",
+        )
+        .unwrap();
+        fs::write(workdir.join("empty.toml"), "").unwrap();
+        fs::write(workdir.join("utf8.toml"), "Grüße — 🎉\n").unwrap();
+        fs::write(workdir.join("literal.toml"), "a\0b\r\nc").unwrap();
+        git_in(&workdir, &["add", "."]);
+        git_in(&workdir, &["commit", "-m", "definition files"]);
+        // `--bare` clones carry no worktrees; this is the file-path remote.
+        git_in(root, &[
+            "clone",
+            "--bare",
+            workdir.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ]);
+        let sha = git_output_in(&workdir, &["rev-parse", "HEAD"]);
+        DefinitionFixture {
+            work: workdir,
+            bare,
+            sha,
+        }
+    }
+
+    fn advance_definition_repository(fixture: &DefinitionFixture, marker: &str) -> String {
+        fs::write(
+            fixture.work.join(".fabro/workflows/demo/workflow.toml"),
+            format!("{DEMO_WORKFLOW_DEFINITION}# {marker}\n"),
+        )
+        .unwrap();
+        git_in(&fixture.work, &["add", "."]);
+        git_in(&fixture.work, &["commit", "-m", "advance definition"]);
+        git_in(&fixture.work, &[
+            "push",
+            fixture.bare.to_str().unwrap(),
+            "main",
+        ]);
+        git_output_in(&fixture.work, &["rev-parse", "HEAD"])
+    }
+
+    fn definition_fixture_input<'a>(
+        repo: &'a GitHubRepositorySlug,
+        selector: GitCheckoutSelector<'a>,
+        path: &'a str,
+    ) -> FileAtRefInput<'a> {
+        FileAtRefInput {
+            repo,
+            selector,
+            path,
+            auth: None,
+        }
+    }
+
+    fn worktree_entries(bare: &Path) -> Vec<String> {
+        let listing = git_output_in(bare, &["worktree", "list", "--porcelain"]);
+        listing
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .map(|line| line.trim_start_matches("worktree ").to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_returns_committed_bytes_without_a_worktree() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let clone_url = fixture.bare.to_str().unwrap().to_string();
+
+        let file = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Branch("main"),
+                    ".fabro/workflows/demo/workflow.toml",
+                ),
+                &clone_url,
+            )
+            .await
+            .expect("definition should read");
+
+        assert_eq!(file.sha, fixture.sha);
+        assert_eq!(file.bytes, DEMO_WORKFLOW_DEFINITION.as_bytes());
+        let bare_dir = cache.bare_dir(&repo);
+        assert_eq!(
+            worktree_entries(&bare_dir),
+            vec![bare_dir.display().to_string()],
+            "a definition read must not create a worktree"
+        );
+        assert_eq!(
+            fs::read_dir(temp.path().join("cache")).unwrap().count(),
+            1,
+            "the cache holds the owner directory and nothing else"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_missing_path_names_path_and_sha() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+
+        let error = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Branch("main"),
+                    ".fabro/workflows/absent/workflow.toml",
+                ),
+                fixture.bare.to_str().unwrap(),
+            )
+            .await
+            .expect_err("a missing path should fail");
+
+        assert!(
+            matches!(
+                &error,
+                GitCheckoutError::PathNotFound { path, sha, .. }
+                    if path == ".fabro/workflows/absent/workflow.toml" && sha == &fixture.sha
+            ),
+            "unexpected error: {error:?}"
+        );
+        assert!(error.to_string().contains("absent/workflow.toml"));
+        assert!(error.to_string().contains(&fixture.sha));
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_directory_is_not_a_file() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+
+        let error = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Branch("main"),
+                    ".fabro/workflows/demo",
+                ),
+                fixture.bare.to_str().unwrap(),
+            )
+            .await
+            .expect_err("a directory should not read as a file");
+
+        assert!(matches!(
+            &error,
+            GitCheckoutError::NotAFile { path, .. } if path == ".fabro/workflows/demo"
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_refetches_the_branch_tip() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let clone_url = fixture.bare.to_str().unwrap().to_string();
+
+        let first = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Branch("main"),
+                    ".fabro/workflows/demo/workflow.toml",
+                ),
+                &clone_url,
+            )
+            .await
+            .expect("first read");
+        let advanced_sha = advance_definition_repository(&fixture, "advanced");
+        let second = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Branch("main"),
+                    ".fabro/workflows/demo/workflow.toml",
+                ),
+                &clone_url,
+            )
+            .await
+            .expect("second read");
+
+        assert_eq!(first.sha, fixture.sha);
+        assert_eq!(second.sha, advanced_sha);
+        assert_ne!(second.sha, first.sha, "the second read must fetch");
+        assert_eq!(
+            String::from_utf8(second.bytes).unwrap(),
+            format!("{DEMO_WORKFLOW_DEFINITION}# advanced\n")
+        );
+        // A pinned commit keeps reading its own bytes after the branch moved.
+        let pinned = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Commit(fixture.sha.as_str()),
+                    ".fabro/workflows/demo/workflow.toml",
+                ),
+                &clone_url,
+            )
+            .await
+            .expect("pinned read");
+        assert_eq!(pinned.sha, fixture.sha);
+        assert_eq!(pinned.bytes, DEMO_WORKFLOW_DEFINITION.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_round_trips_utf8_empty_and_raw_bytes() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let clone_url = fixture.bare.to_str().unwrap().to_string();
+
+        for (path, expected) in [
+            ("utf8.toml", "Grüße — 🎉\n".as_bytes()),
+            ("empty.toml", b"".as_slice()),
+            ("literal.toml", b"a\0b\r\nc".as_slice()),
+        ] {
+            let file = cache
+                .read_file_at_selector(
+                    definition_fixture_input(&repo, GitCheckoutSelector::Branch("main"), path),
+                    &clone_url,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{path} should read: {error}"));
+            assert_eq!(file.bytes, expected, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_follows_a_tag_selector() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        git_in(&fixture.work, &["tag", "-a", "v9", "-m", "v9"]);
+        git_in(&fixture.work, &[
+            "push",
+            fixture.bare.to_str().unwrap(),
+            "v9",
+        ]);
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+
+        let file = cache
+            .read_file_at_selector(
+                definition_fixture_input(
+                    &repo,
+                    GitCheckoutSelector::Tag("v9"),
+                    ".fabro/workflows/demo/workflow.toml",
+                ),
+                fixture.bare.to_str().unwrap(),
+            )
+            .await
+            .expect("tagged definition should read");
+
+        assert_eq!(file.sha, fixture.sha);
+        assert_eq!(file.bytes, DEMO_WORKFLOW_DEFINITION.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn read_file_at_selector_recovers_from_a_corrupt_cache() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_definition_repository(temp.path());
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let clone_url = fixture.bare.to_str().unwrap().to_string();
+
+        cache
+            .read_file_at_selector(
+                definition_fixture_input(&repo, GitCheckoutSelector::Branch("main"), "empty.toml"),
+                &clone_url,
+            )
+            .await
+            .expect("first read");
+        fs::write(cache.bare_dir(&repo).join("HEAD"), "").unwrap();
+
+        let file = cache
+            .read_file_at_selector(
+                definition_fixture_input(&repo, GitCheckoutSelector::Branch("main"), "empty.toml"),
+                &clone_url,
+            )
+            .await
+            .expect("the read should recover from a corrupt cache");
+
+        assert_eq!(file.sha, fixture.sha);
+    }
+
+    #[test]
+    fn workflow_definition_path_maps_slugs_toml_paths_and_graph_siblings() {
+        for (selector, expected) in [
+            ("demo", ".fabro/workflows/demo/workflow.toml"),
+            ("nested/demo", ".fabro/workflows/nested/demo/workflow.toml"),
+            (
+                ".fabro/workflows/demo/workflow.toml",
+                ".fabro/workflows/demo/workflow.toml",
+            ),
+            (
+                ".fabro/workflows/graph/workflow.fabro",
+                ".fabro/workflows/graph/workflow.toml",
+            ),
+            ("graphs/release.dot", "graphs/workflow.toml"),
+        ] {
+            assert_eq!(
+                workflow_definition_path(selector).expect("selector should map"),
+                expected,
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn workflow_definition_path_refuses_traversal_and_non_relative_selectors() {
+        for selector in [
+            "../x",
+            ".fabro/workflows/../x/workflow.toml",
+            "demo/../workflow.toml",
+            "/etc/passwd",
+            ".fabro/workflows/./demo",
+            "",
+            ".fabro//workflow.toml",
+        ] {
+            let error = workflow_definition_path(selector).expect_err("selector should be refused");
+            assert_eq!(
+                error,
+                WorkflowDefinitionPathError::OutsideRepository {
+                    selector: selector.to_string(),
+                },
+                "{selector:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn show_plan_runs_in_the_bare_cache_with_the_auth_environment() {
+        let bare_dir = Path::new("/tmp/fabro-checkout/repo.git");
+        let auth = GitAuthConfig::from_parts("x-access-token", "ghu_secret");
+        let plan = build_show_plan(
+            bare_dir,
+            "https://github.com/fabro-sh/fabro.git",
+            "0123456789abcdef0123456789abcdef01234567:.fabro/workflows/demo/workflow.toml",
+            Some(&auth),
+        );
+
+        assert_eq!(plan.args, vec![
+            "show",
+            "0123456789abcdef0123456789abcdef01234567:.fabro/workflows/demo/workflow.toml",
+        ]);
+        assert_eq!(plan.current_dir.as_deref(), Some(bare_dir));
+        assert_eq!(plan.env_value("GIT_CONFIG_COUNT"), Some("1"));
+        assert!(
+            plan.env_value("GIT_CONFIG_VALUE_0")
+                .is_some_and(|value| value.starts_with("AUTHORIZATION: basic "))
+        );
+        assert!(
+            plan.args.iter().all(|arg| !arg.contains("ghu_secret")),
+            "credentials belong in the environment, never in argv"
+        );
+        assert_eq!(plan.sensitive_values, auth.sensitive_values());
     }
 }

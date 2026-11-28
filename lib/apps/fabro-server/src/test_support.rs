@@ -35,7 +35,9 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
 use crate::auth;
-pub use crate::automation_materializer::TestAutomationRunMaterializer;
+pub use crate::automation_materializer::{
+    TestAutomationRunMaterializer, TestAutomationWorkflowDefinitionReader,
+};
 use crate::interp::process_env_var;
 use crate::jwt_auth::{AuthMode, ConfiguredAuth};
 #[cfg(test)]
@@ -109,6 +111,7 @@ pub struct TestAppStateBuilder {
     work_overlay:                 WorkLayer,
     work_projects:                Vec<fabro_work::WorkProject>,
     automation_materializer:      Option<TestAutomationRunMaterializer>,
+    automation_definition_reader: Option<TestAutomationWorkflowDefinitionReader>,
     automation_breaker_notifier:  Option<Arc<dyn AutomationBreakerNotifier>>,
     work_tracker:                 Option<Arc<dyn fabro_work::TrackerProvider>>,
     /// Whether the scripted tracker sits UNDER the materializing adapter
@@ -140,6 +143,7 @@ impl Default for TestAppStateBuilder {
             work_overlay:                 WorkLayer::default(),
             work_projects:                Vec::new(),
             automation_materializer:      None,
+            automation_definition_reader: None,
             automation_breaker_notifier:  None,
             work_tracker:                 None,
             work_tracker_materialized:    false,
@@ -216,6 +220,16 @@ impl TestAppStateBuilder {
 
     pub fn automation_materializer(mut self, materializer: TestAutomationRunMaterializer) -> Self {
         self.automation_materializer = Some(materializer);
+        self
+    }
+
+    /// Script the scheduler's workflow-definition read (the pre-fire fire
+    /// condition, ADR-0052) so scheduler tests never touch git.
+    pub fn automation_definition_reader(
+        mut self,
+        reader: TestAutomationWorkflowDefinitionReader,
+    ) -> Self {
+        self.automation_definition_reader = Some(reader);
         self
     }
 
@@ -355,6 +369,9 @@ impl TestAppStateBuilder {
         )?;
         let preloaded_vault = test_secret_snapshot(db_pool.clone())?;
         seed_test_work_projects(db_pool.clone(), std::mem::take(&mut self.work_projects))?;
+        let automation_definition_reader_override = self
+            .automation_definition_reader
+            .map(TestAutomationWorkflowDefinitionReader::into_reader);
         let automation_materializer_override = self.automation_materializer.map(|materializer| {
             materializer.into_materializer(fabro_workflow_version::WorkflowVersionStore::new(
                 store.blobs(),
@@ -388,6 +405,7 @@ impl TestAppStateBuilder {
             #[cfg(test)]
             worker_runtime: self.worker_runtime,
             automation_materializer_override,
+            automation_definition_reader_override,
             work_tracker_override: self.work_tracker,
             work_tracker_override_materialized: self.work_tracker_materialized,
             automation_breaker_notifier_override: self.automation_breaker_notifier,

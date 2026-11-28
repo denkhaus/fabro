@@ -134,7 +134,9 @@ use tracing::{Instrument, debug, error, info, warn};
 use crate::auth::{self, GithubEndpoints, auth_translation_middleware, demo_routing_middleware};
 use crate::automation_materializer::{
     AutomationRunMaterializeInput, AutomationRunMaterialized, AutomationRunMaterializer,
-    ProductionAutomationRunMaterializer, RunMaterializeError,
+    AutomationWorkflowDefinitionError, AutomationWorkflowDefinitionInput,
+    AutomationWorkflowDefinitionReader, ProductionAutomationRunMaterializer, RunMaterializeError,
+    WorkflowDefinitionText,
 };
 use crate::canonical_origin::{canonical_origin_from_effective_web_url, effective_web_url};
 use crate::error::ApiError;
@@ -1211,6 +1213,10 @@ pub struct AppState {
     /// documented `503` instead of guessing a checkout (fabro-3488).
     #[cfg(any(test, feature = "test-support"))]
     automation_materializer_override: Option<Arc<dyn AutomationRunMaterializer>>,
+    /// The scheduler tests' workflow-definition reader; production reads
+    /// the definition file from the bare git cache.
+    #[cfg(any(test, feature = "test-support"))]
+    automation_definition_reader_override: Option<Arc<dyn AutomationWorkflowDefinitionReader>>,
     /// The work tracker provider override (ADR-0032): tests script the
     /// provider; production resolves GitHub credentials per project.
     #[cfg(any(test, feature = "test-support"))]
@@ -1445,6 +1451,45 @@ impl AppState {
         .await
     }
 
+    /// Read an automation's workflow definition file at its git selector
+    /// without a checkout (no worktree, no bundle): the scheduler's read
+    /// before a scheduled fire evaluates the workflow's declared fire
+    /// condition (ADR-0052). A read error is the caller's to answer — the
+    /// scheduler fires.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the scheduler's fire path calls this once denkhaus/work#1716 wires it"
+        )
+    )]
+    pub(crate) async fn read_automation_workflow_definition(
+        &self,
+        input: AutomationWorkflowDefinitionInput,
+    ) -> Result<WorkflowDefinitionText, AutomationWorkflowDefinitionError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(reader) = self.automation_definition_reader_override.as_ref() {
+            return reader.read_workflow_definition(input).await;
+        }
+
+        let settings = self.server_settings();
+        let credentials = self
+            .github_credentials(&settings.server.integrations.github)
+            .await
+            .map_err(|source| AutomationWorkflowDefinitionError::LoadCredentials { source })?;
+        AutomationWorkflowDefinitionReader::read_workflow_definition(
+            &ProductionAutomationRunMaterializer::new(
+                credentials,
+                self.github_api_base_url.clone(),
+                self.http_client.clone(),
+                Arc::clone(&self.automation_repo_cache),
+                fabro_workflow_version::WorkflowVersionStore::new(self.store_ref().blobs()),
+            ),
+            input,
+        )
+        .await
+    }
+
     pub(crate) fn notify_automation_scheduler(&self) {
         self.automation_scheduler_notify.notify_one();
     }
@@ -1536,6 +1581,11 @@ pub(crate) struct AppStateConfig {
     pub(crate) worker_runtime: Option<Arc<dyn WorkerRuntime>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) automation_materializer_override: Option<Arc<dyn AutomationRunMaterializer>>,
+    /// The scheduler tests' workflow-definition reader override; production
+    /// reads the definition file from the bare git cache.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) automation_definition_reader_override:
+        Option<Arc<dyn AutomationWorkflowDefinitionReader>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) work_tracker_override: Option<Arc<dyn fabro_work::TrackerProvider>>,
     /// Whether the test tracker override sits UNDER the materializing
@@ -2862,6 +2912,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,
         #[cfg(any(test, feature = "test-support"))]
+        automation_definition_reader_override,
+        #[cfg(any(test, feature = "test-support"))]
         work_tracker_override,
         #[cfg(any(test, feature = "test-support"))]
         work_tracker_override_materialized,
@@ -3043,6 +3095,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         tracker_token_sources: tracker_token_cache::TrackerTokenSourceCache::default(),
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override,
+        #[cfg(any(test, feature = "test-support"))]
+        automation_definition_reader_override,
         #[cfg(any(test, feature = "test-support"))]
         work_tracker_override,
         #[cfg(any(test, feature = "test-support"))]

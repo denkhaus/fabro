@@ -761,6 +761,8 @@ where
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override: None,
         #[cfg(any(test, feature = "test-support"))]
+        automation_definition_reader_override: None,
+        #[cfg(any(test, feature = "test-support"))]
         work_tracker_override: None,
         #[cfg(any(test, feature = "test-support"))]
         work_tracker_override_materialized: false,

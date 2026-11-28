@@ -46,7 +46,9 @@ use tracing_subscriber::{Layer, Registry};
 use ulid::Ulid;
 
 use super::*;
-use crate::automation_materializer::AutomationRunMaterializeInput;
+use crate::automation_materializer::{
+    AutomationRunMaterializeInput, AutomationWorkflowDefinitionInput,
+};
 use crate::github_webhooks::compute_signature;
 use crate::jwt_auth::{AuthMode, ConfiguredAuth};
 use crate::run_files_security::SUPERVISOR_READ_MAX_BYTES;
@@ -2110,6 +2112,7 @@ fn slack_app_state_with_settings_and_secret_sources(
         worker_control_bus: None,
         worker_runtime: None,
         automation_materializer_override: None,
+        automation_definition_reader_override: None,
         work_tracker_override: None,
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
@@ -5286,6 +5289,41 @@ async fn create_run_from_intent_helper_persists_automation_version_and_exact_tar
 }
 
 #[tokio::test]
+async fn fake_definition_reader_injection_captures_input_and_returns_text() {
+    let fake = TestAutomationWorkflowDefinitionReader::succeed_with(
+        "0123456789abcdef0123456789abcdef01234567",
+        ".fabro/workflows/demo/workflow.toml",
+        "_version = 1\n[schedule]\n",
+    );
+    let state = TestAppStateBuilder::new()
+        .automation_definition_reader(fake.clone())
+        .build();
+    let target = GitRunTarget {
+        repo:   "fabro-sh/fabro".to_string(),
+        branch: "main".to_string(),
+        tag:    None,
+        sha:    None,
+    };
+
+    let definition = state
+        .read_automation_workflow_definition(AutomationWorkflowDefinitionInput {
+            automation_id:   AutomationId::new("nightly").unwrap(),
+            target:          target.clone(),
+            workflow_source: None,
+            workflow:        "demo".to_string(),
+        })
+        .await
+        .expect("fake definition reader should succeed");
+
+    assert_eq!(definition.sha, "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(definition.path, ".fabro/workflows/demo/workflow.toml");
+    assert_eq!(definition.source, "_version = 1\n[schedule]\n");
+    let captured = fake.captured_workflow_selections();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0], ("demo".to_string(), target, None));
+}
+
+#[tokio::test]
 async fn fake_automation_materializer_injection_captures_input_and_returns_version() {
     let fake = TestAutomationRunMaterializer::succeed(GitRunTarget {
         repo:   "fabro-sh/fabro".to_string(),
@@ -5734,6 +5772,7 @@ fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
         worker_control_bus: None,
         worker_runtime: None,
         automation_materializer_override: None,
+        automation_definition_reader_override: None,
         work_tracker_override: None,
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
@@ -12196,6 +12235,7 @@ methods = ["dev-token"]
         worker_control_bus: None,
         worker_runtime: None,
         automation_materializer_override: None,
+        automation_definition_reader_override: None,
         work_tracker_override: None,
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
@@ -12259,6 +12299,7 @@ fn slack_service_respects_disabled_server_config_even_with_vault_tokens() {
         worker_control_bus: None,
         worker_runtime: None,
         automation_materializer_override: None,
+        automation_definition_reader_override: None,
         work_tracker_override: None,
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
