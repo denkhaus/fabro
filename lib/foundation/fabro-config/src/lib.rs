@@ -62,7 +62,7 @@ pub use logging::{resolve_log_destination, resolve_log_destination_with_env};
 pub use parse::ParseError;
 pub use resolve::{
     ResolveError, resolve_ask, resolve_cli, resolve_environment_layer, resolve_project,
-    resolve_run, resolve_schedule, resolve_server, resolve_workflow,
+    resolve_run, resolve_schedule, resolve_schedule_from_toml, resolve_server, resolve_workflow,
 };
 use serde::de::DeserializeOwned;
 pub use storage::{RunScratch, RuntimeDirectory, Storage};

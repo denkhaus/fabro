@@ -211,6 +211,7 @@ mod fork_worker_exit_park_tests;
 mod merge_door_tests;
 #[cfg(test)]
 mod pr_state_door_tests;
+mod schedule_when_empty;
 // pub(crate): test-support's run fixture reaches the intent handler;
 // extern stays hidden (denkhaus/work#991).
 pub(crate) mod handler;
@@ -1456,13 +1457,6 @@ impl AppState {
     /// before a scheduled fire evaluates the workflow's declared fire
     /// condition (ADR-0052). A read error is the caller's to answer — the
     /// scheduler fires.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the scheduler's fire path calls this once denkhaus/work#1716 wires it"
-        )
-    )]
     pub(crate) async fn read_automation_workflow_definition(
         &self,
         input: AutomationWorkflowDefinitionInput,

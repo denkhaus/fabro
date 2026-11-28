@@ -369,9 +369,13 @@ impl TestAppStateBuilder {
         )?;
         let preloaded_vault = test_secret_snapshot(db_pool.clone())?;
         seed_test_work_projects(db_pool.clone(), std::mem::take(&mut self.work_projects))?;
-        let automation_definition_reader_override = self
-            .automation_definition_reader
-            .map(TestAutomationWorkflowDefinitionReader::into_reader);
+        // A test that scripts no reader gets a definition that declares
+        // nothing: no scheduled fire of a test reaches the network.
+        let automation_definition_reader_override = Some(
+            self.automation_definition_reader
+                .unwrap_or_else(|| TestAutomationWorkflowDefinitionReader::succeed(""))
+                .into_reader(),
+        );
         let automation_materializer_override = self.automation_materializer.map(|materializer| {
             materializer.into_materializer(fabro_workflow_version::WorkflowVersionStore::new(
                 store.blobs(),

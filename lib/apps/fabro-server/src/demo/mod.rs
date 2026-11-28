@@ -1894,12 +1894,10 @@ mod runs {
         };
         let settings = WorkflowSettings {
             project:  ProjectNamespace::default(),
-            schedule: Default::default(),
             workflow: WorkflowNamespace {
                 graph: "workflow.fabro".into(),
                 ..WorkflowNamespace::default()
             },
-            schedule: fabro_types::settings::ScheduleNamespace::default(),
             run:      RunNamespace {
                 goal: Some(RunGoal::Inline(InterpString::parse(
                     "Add rate limiting to auth endpoints",

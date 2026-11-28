@@ -1442,18 +1442,18 @@ async fn served_item(
 /// The claim pool (denkhaus/work#1488): the one bounded lane read the claim
 /// door serves. `Open` is the claimable reality — the pool answers "is there
 /// work a lap could claim", not "is there any item".
-const CLAIM_POOL: ClaimPoolSpec = ClaimPoolSpec {
+pub(in crate::server) const CLAIM_POOL: ClaimPoolSpec = ClaimPoolSpec {
     page:  50,
     state: WorkItemStateFilter::Open,
 };
 
 /// The claim pool's read parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClaimPoolSpec {
+pub(in crate::server) struct ClaimPoolSpec {
     /// The lane read's page size (claim_next's `limit`).
-    page:  usize,
+    pub(in crate::server) page:  usize,
     /// Which item states the pool enumerates.
-    state: WorkItemStateFilter,
+    pub(in crate::server) state: WorkItemStateFilter,
 }
 
 async fn claim_next(

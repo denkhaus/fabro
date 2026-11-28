@@ -16,7 +16,7 @@ pub use error::ResolveError;
 use fabro_types::settings::InterpString;
 pub use project::resolve_project;
 pub use run::resolve_run;
-pub use schedule::resolve_schedule;
+pub use schedule::{resolve_schedule, resolve_schedule_from_toml};
 pub use server::resolve_server;
 pub use workflow::resolve_workflow;
 

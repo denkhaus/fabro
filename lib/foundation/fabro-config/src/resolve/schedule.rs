@@ -7,7 +7,8 @@ use fabro_types::settings::schedule::{VerdictRequirement, WhenEmptyCondition};
 use strum::{IntoEnumIterator, VariantNames};
 
 use super::ResolveError;
-use crate::{ScheduleLayer, WhenEmptyConditionLayer};
+use crate::parse::{SettingsSource, parse_settings, validate_settings_source};
+use crate::{Error, ScheduleLayer, WhenEmptyConditionLayer};
 
 /// The condition kinds, in the dense enum's order.
 #[derive(Clone, Copy, strum::IntoStaticStr, strum::EnumIter, strum::VariantNames)]
@@ -57,6 +58,40 @@ pub fn resolve_schedule(
             .enumerate()
             .map(|(index, condition)| resolve_condition(condition, index, errors))
             .collect(),
+    }
+}
+
+/// Resolve the `[schedule]` block of ONE workflow definition text — the
+/// read the scheduler performs at a tick before a scheduled fire
+/// (denkhaus/work#1716). Nothing else of the definition is resolved here:
+/// the rest is admitted when a run is created.
+///
+/// # Errors
+///
+/// The text does not parse, or a declared condition is refused.
+pub fn resolve_schedule_from_toml(source: &str) -> std::result::Result<ScheduleNamespace, Error> {
+    const CONTEXT: &str = "the workflow definition's declared fire condition";
+    let layer = parse_settings(source).map_err(|source| Error::ParseSettings {
+        context: CONTEXT,
+        path: None,
+        source,
+    })?;
+    validate_settings_source(&layer, SettingsSource::Workflow).map_err(|source| {
+        Error::ParseSettings {
+            context: CONTEXT,
+            path: None,
+            source,
+        }
+    })?;
+    let mut errors = Vec::new();
+    let schedule = resolve_schedule(layer.schedule.as_ref(), &mut errors);
+    if errors.is_empty() {
+        Ok(schedule)
+    } else {
+        Err(Error::Resolve {
+            context: CONTEXT,
+            errors,
+        })
     }
 }
 
