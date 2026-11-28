@@ -95,10 +95,10 @@ type Column = {
   items: RunItem[];
 };
 
-function visibleBoardColumnIds(includeArchived: boolean): readonly BoardColumn[] {
-  return columnStatuses.filter(
-    (id) => id !== "removing" && (includeArchived || id !== "archived"),
-  );
+// The board shows no "Archived" column: an archived run sits in the
+// column of its outcome and wears the archive as its card label.
+function visibleBoardColumnIds(_includeArchived: boolean): readonly BoardColumn[] {
+  return columnStatuses.filter((id) => id !== "removing" && id !== "archived");
 }
 
 function buildSkeletonColumns(includeArchived: boolean): Column[] {
@@ -125,6 +125,16 @@ export function buildBoardColumns(
     grouped.set(id, []);
   }
   for (const apiRun of response.data) {
+    // The archive overlay off: archived runs stay off the board — except
+    // a needs-human park, which awaits the operator's disposition
+    // whatever its bookkeeping says (work#1508).
+    if (
+      apiRun.lifecycle.archived
+      && !includeArchived
+      && columnForRun(apiRun) !== "human_needed"
+    ) {
+      continue;
+    }
     const column = columnForRun(apiRun);
     if (column != null && grouped.has(column)) {
       grouped.get(column)?.push(mapRunListItem(apiRun));
@@ -154,13 +164,6 @@ export function buildFilterOptions(
   // e.g. a stored repo filter while paginating the list view.
   if (selected !== "all") values.add(selected);
   return Array.from(values).sort();
-}
-
-export function placeArchivedColumnLast(columns: Column[], includeArchived: boolean): Column[] {
-  if (!includeArchived) return columns;
-  const archived = columns.find((column) => column.id === "archived");
-  if (archived == null) return columns;
-  return [...columns.filter((column) => column.id !== "archived"), archived];
 }
 
 // The owner-park gesture (work#1345): the columns that accept a drop —
@@ -1128,7 +1131,7 @@ export default function Runs() {
     statusFilter.size === 0
       ? filteredColumns
       : filteredColumns.filter((col) => statusFilter.has(col.id));
-  const visibleColumns = placeArchivedColumnLast(statusVisibleColumns, includeArchived).filter(
+  const visibleColumns = statusVisibleColumns.filter(
     (col) => col.id !== "pending" || col.items.length > 0,
   );
 

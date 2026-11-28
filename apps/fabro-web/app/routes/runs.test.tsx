@@ -9,7 +9,6 @@ import {
   buildBoardColumns,
   buildFilterOptions,
   loadStoredRunsWorkspaceSearchParams,
-  placeArchivedColumnLast,
   persistRunsWorkspacePreferences,
   PrCard,
   resolveBoardDrop,
@@ -78,6 +77,14 @@ function boardRun(id: string, column: BoardColumn, questionText?: string): Run {
   };
 }
 
+/// A run with the archive overlay on, carrying a real outcome.
+function archivedBoardRun(id: string, column: BoardColumn, questionText?: string): Run {
+  const run = boardRun(id, column, questionText);
+  run.lifecycle.archived = true;
+  run.lifecycle.archived_at = "2026-11-19T00:52:27Z";
+  return run;
+}
+
 describe("claimed seed lift (fabro-9711/3a5e)", () => {
   test("mapRunListItem carries claimed_seed_id when a run claimed", () => {
     const run = boardRun("claimed-run", "running");
@@ -122,14 +129,9 @@ describe("runs route board mapping", () => {
     expect(columns.find((column) => column.id === "blocked")?.items[0]?.question).toBe("Older unresolved question?");
   });
 
-  test("renders an archived column when includeArchived is true", () => {
+  test("the board has no archived column, whatever the archive toggle says", () => {
     const columns = buildBoardColumns(
-      {
-        data: [
-          boardRun("succeeded-run", "succeeded"),
-          boardRun("archived-run", "archived"),
-        ],
-      },
+      { data: [boardRun("succeeded-run", "succeeded")] },
       true,
     );
 
@@ -142,80 +144,69 @@ describe("runs route board mapping", () => {
       "human_needed",
       "succeeded",
       "failed",
-      "archived",
     ]);
-    expect(
-      columns.find((column) => column.id === "archived")?.items.map((item) => item.id),
-    ).toEqual(["archived-run"]);
-    expect(
-      columns.find((column) => column.id === "succeeded")?.items.map((item) => item.id),
-    ).toEqual(["succeeded-run"]);
   });
 
-  test("omits the archived column when includeArchived is false", () => {
-    const columns = buildBoardColumns(
-      { data: [boardRun("succeeded-run", "succeeded")] },
-      false,
-    );
-
-    expect(columns.some((column) => column.id === "archived")).toBe(false);
-  });
-
-  test("places the archived column last when active", () => {
+  test("an archived run sits in the column of its outcome (operator decision 2026-11-29)", () => {
     const columns = buildBoardColumns(
       {
         data: [
-          boardRun("running-run", "running"),
           boardRun("succeeded-run", "succeeded"),
-          boardRun("archived-run", "archived"),
+          archivedBoardRun("archived-success", "succeeded"),
+          archivedBoardRun("archived-failure", "failed"),
         ],
       },
       true,
     );
 
-    expect(placeArchivedColumnLast(columns, true).map((column) => column.id)).toEqual([
-      "pending",
-      "runnable",
-      "initializing",
-      "running",
-      "blocked",
-      "human_needed",
-      "succeeded",
-      "failed",
-      "archived",
-    ]);
+    expect(
+      columns.find((column) => column.id === "succeeded")?.items.map((item) => item.id),
+    ).toEqual(["succeeded-run", "archived-success"]);
+    expect(
+      columns.find((column) => column.id === "failed")?.items.map((item) => item.id),
+    ).toEqual(["archived-failure"]);
+    // The archive stays on the item: the card's label and the unarchive
+    // affordance key on it.
+    expect(
+      columns.find((column) => column.id === "succeeded")?.items[1]?.lifecycleStatus,
+    ).toBe("archived");
+  });
+
+  test("omits archived runs when includeArchived is false", () => {
+    const columns = buildBoardColumns(
+      { data: [archivedBoardRun("archived-success", "succeeded")] },
+      false,
+    );
+
+    expect(columns.flatMap((column) => column.items.map((item) => item.id))).toEqual([]);
   });
 
   test("an archived needs-human park stays in the Needs human column (work#1508)", () => {
     // The fork.43 incident: the operator looked under Needs human and
     // found nothing while `fabro ps -a` showed the park plainly.
-    const archivedPark = boardRun("archived-park", "human_needed");
-    archivedPark.lifecycle.archived = true;
-    archivedPark.lifecycle.archived_at = "2026-11-19T00:52:27Z";
+    const archivedPark = archivedBoardRun("archived-park", "human_needed");
 
-    // Without the archived column (the board's default), the park must
+    // Without the archive overlay (the board's default), the park must
     // still surface under Needs human; the plain archived run drops.
     const columns = buildBoardColumns(
-      { data: [archivedPark, boardRun("archived-run", "archived")] },
+      { data: [archivedPark, archivedBoardRun("archived-success", "succeeded")] },
       false,
     );
     expect(
       columns.find((column) => column.id === "human_needed")?.items.map((item) => item.id),
     ).toEqual(["archived-park"]);
-    expect(columns.some((column) => column.id === "archived")).toBe(false);
+    expect(columns.flatMap((column) => column.items.map((item) => item.id))).toEqual([
+      "archived-park",
+    ]);
 
-    // With the archived column open, the park stays a Needs-human
-    // citizen — only the plain archived run lands there.
+    // With the overlay on, the park stays a Needs-human citizen.
     const withArchived = buildBoardColumns(
-      { data: [archivedPark, boardRun("archived-run", "archived")] },
+      { data: [archivedPark, archivedBoardRun("archived-success", "succeeded")] },
       true,
     );
     expect(
       withArchived.find((column) => column.id === "human_needed")?.items.map((item) => item.id),
     ).toEqual(["archived-park"]);
-    expect(
-      withArchived.find((column) => column.id === "archived")?.items.map((item) => item.id),
-    ).toEqual(["archived-run"]);
   });
 
   test("an archived park keeps its archived lifecycle mapping (work#1508)", () => {

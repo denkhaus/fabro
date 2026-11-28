@@ -190,13 +190,14 @@ export function columnForStatus(status: ApiRunStatus | null | undefined): BoardC
 }
 
 export function columnForRun(run: Run): BoardColumn | null {
-  const column = columnForStatus(run.lifecycle.status);
-  // A needs-human park stays a Needs-human column citizen under the
-  // archival overlay (ADR-0045, work#1508): the archive is bookkeeping,
-  // the park still awaits the operator's disposition. Every other
-  // archived status keeps the archived column.
-  if (run.lifecycle.archived && column !== "human_needed") return "archived";
-  return column;
+  // The board buckets a run by its OUTCOME, archived or not (operator
+  // decision 2026-11-29): one "Archived" column mixed every terminal
+  // state into one pile, so an archived failure was indistinguishable
+  // from an archived success. The archive is an overlay on the item
+  // (lifecycleStatus, the card's label), never a column. A needs-human
+  // park stays a Needs-human citizen under the overlay too (ADR-0045,
+  // work#1508).
+  return columnForStatus(run.lifecycle.status);
 }
 
 export function toRunWithStatus(run: Run): RunWithStatus {
