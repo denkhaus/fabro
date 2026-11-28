@@ -2,7 +2,11 @@ import { Link, useOutlet, useSearchParams } from "react-router";
 import useSWR from "swr";
 
 import { workItemsApi } from "../lib/api-client";
-import type { ListWorkItemsSortEnum, ListWorkItemsStateEnum } from "@qltysh/fabro-api-client";
+import type {
+  ListWorkItemsSortEnum,
+  ListWorkItemsStateEnum,
+  WorkItem,
+} from "@qltysh/fabro-api-client";
 import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { Markdown } from "../components/stage-renderers/primitives";
@@ -48,6 +52,56 @@ interface WorkItemRow {
 
 function labelValue(labels: string[], prefix: string): string {
   return labels.find((label) => label.startsWith(prefix))?.slice(prefix.length) ?? "—";
+}
+
+/** The project whose items the table lists. */
+const PROJECT = "fabro";
+
+/**
+ * Whether a search text is an item key rather than a title/body search:
+ * a bare number (relative to the project's tracker repository) or a
+ * full key (`owner/repo#12`). The list's text query searches title and
+ * body only, so a key goes through the key-addressed door instead —
+ * which also finds closed items whatever the status filter says.
+ */
+export function isItemKeyQuery(query: string): boolean {
+  const trimmed = query.trim();
+  return (
+    (trimmed.length > 0 && [...trimmed].every((char) => char >= "0" && char <= "9")) ||
+    /^[\w.-]+\/[\w.-]+#\d+$/.test(trimmed)
+  );
+}
+
+/** One item by key search text; null when no item answers. */
+async function fetchItemRow(query: string): Promise<WorkItemRow | null> {
+  let key = query.trim();
+  if (!key.includes("#")) {
+    const project = await workItemsApi.retrieveWorkProject(PROJECT);
+    key = `${project.data.trackerRepo ?? ""}#${key}`;
+  }
+  try {
+    const item = (await workItemsApi.getWorkItem(key, PROJECT)).data;
+    return item ? toRow(item) : null;
+  } catch {
+    return null;
+  }
+}
+
+function toRow(item: WorkItem): WorkItemRow {
+  return {
+    id: item.itemKey ?? item.url,
+    key: item.itemKey ?? "",
+    title: item.title ?? "",
+    priority: labelValue(item.labels ?? [], "prio:"),
+    lane: labelValue(item.labels ?? [], "lane:"),
+    type: labelValue(item.labels ?? [], "type:"),
+    // work#1511: the raw tracker state joins the shared live-state
+    // vocabulary (completed-only closures ARE merged work) so the
+    // table's links wear the observations table's per-state colors.
+    state: trackerItemState(item.state ?? null),
+    url: item.url ?? "",
+    updatedAt: item.updatedAt ?? "",
+  };
 }
 
 const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
@@ -113,7 +167,7 @@ const FILTERS: DataTableFilter[] = [
   { key: "label", label: "Type", kind: "select", options: TYPE_OPTIONS },
   { key: "priority", label: "Priority", kind: "select", options: PRIORITY_OPTIONS },
   { key: "status", label: "Status", kind: "select", options: STATUS_OPTIONS },
-  { key: "query", label: "Search", kind: "text", placeholder: "Search title and body…" },
+  { key: "query", label: "Search", kind: "text", placeholder: "Search title, body, or key…" },
 ];
 
 export default function WorkItemsView() {
@@ -131,6 +185,10 @@ export default function WorkItemsView() {
       filters={FILTERS}
       emptyLabel="No open work items."
       fetcher={async ({ page, limit, sort, filters }) => {
+        if (filters.query && isItemKeyQuery(filters.query)) {
+          const row = await fetchItemRow(filters.query);
+          return { rows: row ? [row] : [], total: row ? 1 : 0 };
+        }
         // The work listing pages by (page, limit); the pager's total is
         // the tracker's exact count (GitHub search's total_count,
         // denkhaus/work#1296) — the page-window estimate is only the
@@ -155,20 +213,7 @@ export default function WorkItemsView() {
           page,
         );
         const items = response.data?.data ?? [];
-        const rows: WorkItemRow[] = items.map((item) => ({
-          id: item.itemKey ?? item.url,
-          key: item.itemKey ?? "",
-          title: item.title ?? "",
-          priority: labelValue(item.labels ?? [], "prio:"),
-          lane: labelValue(item.labels ?? [], "lane:"),
-          type: labelValue(item.labels ?? [], "type:"),
-          // work#1511: the raw tracker state joins the shared live-state
-          // vocabulary (completed-only closures ARE merged work) so the
-          // table's links wear the observations table's per-state colors.
-          state: trackerItemState(item.state ?? null),
-          url: item.url ?? "",
-          updatedAt: item.updatedAt ?? "",
-        }));
+        const rows: WorkItemRow[] = items.map(toRow);
         const served = response.data?.total;
         const total = served ?? estimatePageTotal(rows.length, page, limit);
         return { rows, total };

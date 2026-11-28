@@ -9,6 +9,8 @@ let listResult: { data: WorkItem[]; total: number | null } | undefined;
 // The denkhaus/work#1665 wiring probe: the list call's filter params,
 // captured for the fetcher-wiring assertions.
 let listCall: { priority?: string; state?: string } | null = null;
+// Every query text the list call received (null = no text search).
+let listQueries: Array<string | null> = [];
 
 // Partial-mock (the run-observations test's pattern): spread the REAL
 // module so every export stays available to later files in the same
@@ -35,8 +37,10 @@ mock.module("../lib/api-client", () => ({
       state?: string,
     ) => {
       listCall = { priority, state };
+      listQueries.push(_query ?? null);
       return { data: { data: listResult?.data ?? [], total: listResult?.total ?? null } };
     },
+    retrieveWorkProject: async () => ({ data: { trackerRepo: "denkhaus/work" } }),
   },
 }));
 
@@ -48,7 +52,7 @@ mock.module("../components/stage-renderers/primitives", () => ({
   Markdown: ({ content }: { content: string }) => <div>{content}</div>,
 }));
 
-const { WorkItemDetail, default: WorkItemsView } = await import("./work");
+const { WorkItemDetail, default: WorkItemsView, isItemKeyQuery } = await import("./work");
 
 function renderDetail(item: WorkItem | null): TestRenderer.ReactTestRenderer {
   currentItem = item;
@@ -243,6 +247,66 @@ describe("WorkItemsView filter wiring", () => {
     const renderer = await renderListWithFilters("", 8);
     expect(textFromNode(renderer.toJSON())).toContain("denkhaus/work#41");
     expect(listCall).toEqual({ priority: undefined, state: undefined });
+  });
+});
+
+// A key typed into the search field never reaches the title/body query
+// (which cannot match a key): it goes through the key-addressed door,
+// which answers closed items too.
+describe("WorkItemsView key search", () => {
+  afterEach(() => {
+    currentItem = null;
+    listResult = undefined;
+    listCall = null;
+    listQueries = [];
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function renderListWithSearch(query: string): Promise<TestRenderer.ReactTestRenderer> {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const router = createMemoryRouter([
+      { path: "/work", element: <WorkItemsView /> },
+      { path: "/work/item", element: <div>detail</div> },
+    ], { initialEntries: [`/work?query=${encodeURIComponent(query)}`] });
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(<RouterProvider router={router} />);
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    return renderer!;
+  }
+
+  test("a bare number and a full key are key searches, words are not", () => {
+    expect(isItemKeyQuery("1514")).toBe(true);
+    expect(isItemKeyQuery(" 42 ")).toBe(true);
+    expect(isItemKeyQuery("denkhaus/work#1514")).toBe(true);
+    expect(isItemKeyQuery("retention pass")).toBe(false);
+    expect(isItemKeyQuery("work 1514")).toBe(false);
+    expect(isItemKeyQuery("")).toBe(false);
+  });
+
+  test("a bare number reads the item by key, closed items included", async () => {
+    currentItem = { ...ITEM, itemKey: "denkhaus/work#1514", state: "closed", title: "Retention pass becomes archive-gated" };
+    const renderer = await renderListWithSearch("1514");
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("denkhaus/work#1514");
+    expect(text).toContain("Retention pass becomes archive-gated");
+    expect(listQueries).toEqual([]);
+  });
+
+  test("a key no item answers renders an empty table, not a text search", async () => {
+    currentItem = null;
+    const renderer = await renderListWithSearch("denkhaus/work#999999");
+    expect(textFromNode(renderer.toJSON())).not.toContain("denkhaus/work#999999");
+    expect(listQueries).toEqual([]);
+  });
+
+  test("words still reach the title/body query", async () => {
+    listResult = { data: [ITEM], total: 1 };
+    await renderListWithSearch("retention pass");
+    expect(listQueries).toEqual(["retention pass"]);
   });
 });
 
