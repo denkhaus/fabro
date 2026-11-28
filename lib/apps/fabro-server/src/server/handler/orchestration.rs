@@ -436,7 +436,9 @@ async fn manage_observation(
         _ => {
             return Err(ApiError::with_code(
                 StatusCode::FORBIDDEN,
-                "Only users and the triager workflow write triage decisions.",
+                "Only users and workflow runs whose workflow declares `observation_triage = true` under \
+                 `[run.grants]` write triage decisions (ADR-0052)."
+                    .to_string(),
                 "triage_manage_not_allowed",
             ));
         }

@@ -106,7 +106,7 @@ export const ObservationsApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
-         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow is the triager (the mark door\'s allowlist posture).
+         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow declares the `observation_triage` grant (`[run.grants]`, ADR-0052).
          * @summary Record a triage decision on an observation record
          * @param {ObservationManageRequest} observationManageRequest
          * @param {*} [options] Override http request option.
@@ -175,7 +175,7 @@ export const ObservationsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow is the triager (the mark door\'s allowlist posture).
+         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow declares the `observation_triage` grant (`[run.grants]`, ADR-0052).
          * @summary Record a triage decision on an observation record
          * @param {ObservationManageRequest} observationManageRequest
          * @param {*} [options] Override http request option.
@@ -213,7 +213,7 @@ export const ObservationsApiFactory = function (configuration?: Configuration, b
             return localVarFp.listObservations(category, triage, run, q, sort, limit, page, options).then((request) => request(axios, basePath));
         },
         /**
-         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow is the triager (the mark door\'s allowlist posture).
+         * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow declares the `observation_triage` grant (`[run.grants]`, ADR-0052).
          * @summary Record a triage decision on an observation record
          * @param {ObservationManageRequest} observationManageRequest
          * @param {*} [options] Override http request option.
@@ -247,7 +247,7 @@ export class ObservationsApi extends BaseAPI {
     }
 
     /**
-     * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow is the triager (the mark door\'s allowlist posture).
+     * The triager\'s decision door (ADR-0044): records a triage decision keyed to the observation\'s append-only (runId, seq) identity — `no_filing` means the triager judged the friction needs no work item, and the feed derives `reviewed` for the record. A later filing overrides the decision: link rows beat the decision row. Upsert: the latest decision on a record wins. Door symmetry: the agent tool `fabro_observation_manage` and the CLI facade `fabro observation manage` ride this endpoint. Writers: user principals always; a workflow run only when its workflow declares the `observation_triage` grant (`[run.grants]`, ADR-0052).
      * @summary Record a triage decision on an observation record
      * @param {ObservationManageRequest} observationManageRequest
      * @param {*} [options] Override http request option.

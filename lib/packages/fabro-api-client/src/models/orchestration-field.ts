@@ -15,7 +15,7 @@
 
 
 /**
- * Which orchestration field of a run a verdict names (ADR-0039): the adjudicator\'s `merge` or the merger\'s `closable`. The field pairs each verdict with exactly one writer gear.
+ * Which orchestration field of a run a verdict names (ADR-0039): `merge` or `closable`. Which workflow may write it is the project\'s declaration, never the engine\'s.
  */
 
 export const OrchestrationField = {
