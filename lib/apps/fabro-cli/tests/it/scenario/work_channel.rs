@@ -383,8 +383,9 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
     );
 
     // close (ADR-0039 stage E): a run NEVER closes its own item — the
-    // own-claim arm retired with the adjudicator close door (decision
-    // 6: the adjudicator is the only closer). The channel grammar is
+    // own-claim arm retired with the worker close door (decision 6,
+    // ADR-0052: only a run whose workflow declares `work_item_close`
+    // closes). The channel grammar is
     // the scenario's subject; the happy-path close (adjudicator +
     // closable:enabled, the claim landing) is pinned in the server ITs.
     let close = cli_over_channel(
@@ -407,8 +408,8 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
     );
     let close_text = format!("{}{}", stdout_of(&close), stderr_of(&close)).to_lowercase();
     assert!(
-        close_text.contains("only the adjudicator closes"),
-        "the refusal teaches the only closer: {close_text}"
+        close_text.contains("work_item_close = true"),
+        "the refusal teaches the declaration the run lacks: {close_text}"
     );
 
     // beyond scope: another project than the run's target repository —
@@ -429,9 +430,9 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
         "the refusal names the boundary: {refusal_text}"
     );
 
-    // beyond scope (second refusal path): a non-adjudicator run closing
-    // anything — the close door checks the adjudicator workflow BEFORE
-    // the claim, so a foreign item refuses with the same teaching
+    // beyond scope (second refusal path): a run whose workflow declares
+    // no close grant closing anything — the close door checks the declared
+    // grant BEFORE the claim, so a foreign item refuses with the same teaching
     // (the claim-held check it replaced, denkhaus/work#991, retired with
     // stage E's ownership change).
     seed_foreign_claim(&state, &RunId::new()).await;
@@ -456,7 +457,7 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
     let close_text =
         format!("{}{}", stdout_of(&close_refusal), stderr_of(&close_refusal)).to_lowercase();
     assert!(
-        close_text.contains("only the adjudicator closes"),
-        "the refusal names the only closer: {close_text}"
+        close_text.contains("work_item_close = true"),
+        "the refusal names the declaration the run lacks: {close_text}"
     );
 }

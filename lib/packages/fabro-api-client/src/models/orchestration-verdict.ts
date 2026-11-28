@@ -15,7 +15,7 @@
 
 
 /**
- * A gear\'s verdict on one orchestration field of a run (ADR-0039): the adjudicator writes `merge`, the merger writes `closable` — one writer per field. `parked` marks an open operator escalation (an adjudication policy fork or an unresolvable merge conflict). `pending` is deliberately not a value: it is the ABSENCE of a verdict.
+ * A gear\'s verdict on one orchestration field of a run (ADR-0039). A run writes a field only when its workflow declares it under `verdict_fields` (`[run.grants]`, ADR-0052); a project keeps exactly one declaring workflow per field. `parked` marks an open operator escalation (an adjudication policy fork or an unresolvable merge conflict). `pending` is deliberately not a value: it is the ABSENCE of a verdict.
  */
 
 export const OrchestrationVerdict = {

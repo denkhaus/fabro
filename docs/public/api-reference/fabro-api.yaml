@@ -2001,7 +2001,8 @@ paths:
         land a conflict-resolution commit on the target run's OWN branch
         (`fabro/run/<id>`) server-side. Authorization mirrors the merge
         door: the caller's worker token names the WRITER run, the
-        writer's workflow must be the merger, and the TARGET must carry
+        writer's workflow must declare the `resolve_push` grant
+        (`[run.grants]`, ADR-0052), and the TARGET must carry
         a pull request whose latest `merge` verdict is `enabled`. The
         branch scope is fixed server-side — the door pushes only
         `fabro/run/<id>` for the run named in the path; main, any other
@@ -7849,7 +7850,8 @@ paths:
         Door symmetry: the agent tool `fabro_observation_manage` and
         the CLI facade `fabro observation manage` ride this endpoint.
         Writers: user principals always; a workflow run only when its
-        workflow is the triager (the mark door's allowlist posture).
+        workflow declares the `observation_triage` grant (`[run.grants]`,
+        ADR-0052).
       requestBody:
         required: true
         content:
@@ -16436,8 +16438,9 @@ components:
       enum: [parked, enabled, refused]
       description: |-
         A gear's verdict on one orchestration field of a run
-        (ADR-0039): the adjudicator writes `merge`, the merger writes
-        `closable` — one writer per field. `parked` marks an open
+        (ADR-0039). A run writes a field only when its workflow declares
+        it under `verdict_fields` (`[run.grants]`, ADR-0052); a project
+        keeps exactly one declaring workflow per field. `parked` marks an open
         operator escalation (an adjudication policy fork or an
         unresolvable merge conflict). `pending` is deliberately not a
         value: it is the ABSENCE of a verdict.
@@ -16447,8 +16450,8 @@ components:
       enum: [merge, closable]
       description: |-
         Which orchestration field of a run a verdict names (ADR-0039):
-        the adjudicator's `merge` or the merger's `closable`. The field
-        pairs each verdict with exactly one writer gear.
+        `merge` or `closable`. Which workflow may write it is the
+        project's declaration, never the engine's.
 
     RunOrchestrationMarkRequest:
       type: object
@@ -19649,6 +19652,7 @@ components:
         - pull_request
         - artifacts
         - integrations
+        - grants
       properties:
         goal:
           oneOf:
@@ -19702,6 +19706,34 @@ components:
           $ref: "#/components/schemas/ArtifactsSettings"
         integrations:
           $ref: "#/components/schemas/RunIntegrationsSettings"
+        grants:
+          $ref: "#/components/schemas/RunGrantsSettings"
+
+    RunGrantsSettings:
+      type: object
+      description: >-
+        The permissions the workflow definition declares for its runs
+        (`[run.grants]`). Every engine door a run calls checks the declared
+        grant, never the workflow's name.
+      required:
+        - verdict_fields
+        - observation_triage
+        - work_item_close
+        - merge
+        - resolve_push
+      properties:
+        verdict_fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrchestrationField"
+        observation_triage:
+          type: boolean
+        work_item_close:
+          type: boolean
+        merge:
+          type: boolean
+        resolve_push:
+          type: boolean
 
     RunIntegrationsSettings:
       type: object
