@@ -609,6 +609,64 @@ The `:-` fallback keeps the same entry working for local `fabro run` invocations
 
 See [Hooks](/agents/hooks) for hook types beyond scripts (HTTP, prompt, agent).
 
+
+### `[run.grants]`
+
+Declares which engine doors the workflow's runs may use. Fabro never decides this from the workflow's name: a door checks the grant of the run that calls it, and a run without the grant is refused with a message that names the missing declaration.
+
+```toml title="workflow.toml"
+[run.grants]
+verdict_fields = ["closable"]
+observation_triage = false
+work_item_close = true
+merge = false
+resolve_push = false
+```
+
+| Field | Description |
+|---|---|
+| `verdict_fields` | Orchestration fields whose verdict the runs may write, for example `closable` or `merge`. Default: `[]`. |
+| `observation_triage` | The runs may write triage decisions on observation records. Default: `false`. |
+| `work_item_close` | The runs may close work items, under the claim rules of the close door. Default: `false`. |
+| `merge` | The runs may use the merge door. Default: `false`. |
+| `resolve_push` | The runs may use the resolve push door. Default: `false`. |
+
+Every field defaults to "not granted". The block belongs in the workflow definition only: it is not read from `.fabro/project.toml`, from the machine's `settings.toml`, or from server settings, and a run override cannot add a grant.
+
+A verdict field should be declared by one workflow per project. Fabro reads one definition at a time and cannot check this across workflows; a project that needs the check keeps an allow-list lint of its own.
+
+### `[schedule]`
+
+Declares how the scheduler treats a scheduled fire of the workflow. A workflow without this block fires at every slot of its automation.
+
+```toml title="workflow.toml"
+[[schedule.when_empty]]
+kind = "run_queue"
+field = "closable"
+requires = "merge=enabled"
+
+[[schedule.when_empty]]
+kind = "labeled_pull_requests"
+label = "merge:enabled"
+```
+
+`when_empty` lists the worklists the workflow works on. The scheduler skips the fire when every listed worklist is empty, and records the skip. `fabro automations status` shows such an automation as idle. When any listed worklist holds work, the slot fires as usual.
+
+Each entry has a `kind` and the keys of that kind:
+
+| `kind` | Keys | The worklist holds |
+|---|---|---|
+| `run_queue` | `field`; optional `verdict`, `requires`, `workflow` | Terminal runs whose latest verdict on `field` is unsettled, or exactly `verdict` when given. `requires` narrows to runs settled on another field, written `<field>=<verdict>`. `workflow` narrows to the runs of one workflow. |
+| `observation_feed` | `category`; optional `triage` (default `untriaged`) | Observation records of that category in that triage state. |
+| `claim_pool` | optional `lanes` | Free work items of the automation's work project. Without `lanes`: every lane the project declares. |
+| `labeled_pull_requests` | `label` | Open pull requests with that label on the automation's git target. |
+
+<Note>
+The check reads each worklist before the fire. A read that cannot decide does not skip: the slot fires and the run's own pass re-checks. The same holds when no forge is configured for `labeled_pull_requests`.
+</Note>
+
+Like `[run.grants]`, `[schedule]` is read from the workflow definition only.
+
 ## Graph path resolution
 
 The `[workflow].graph` path is resolved relative to the TOML file's parent directory, not the current working directory. This means a run config and its workflow can live side by side:
@@ -673,6 +731,7 @@ Fabro validates the run config when it loads:
 
 - **`_version` check** — Only `_version = 1` (or missing, which defaults to `1`) is accepted. The legacy top-level `version` key is rejected with a rename hint.
 - **Unknown keys** — Any top-level key not in `[project]`, `[workflow]`, `[run]`, `[cli]`, `[server]`, or `_version` is rejected with a targeted rename hint pointing at the v2 replacement path.
+- **Workflow-definition-only blocks** — `[run.grants]` and `[schedule]` are read from a workflow definition. In `.fabro/project.toml`, machine settings, or server settings they are refused.
 - **Variable check** — Undefined workflow or prompt template variables produce diagnostics. `fabro validate` reports them as warnings; run-style commands treat them as errors before creating or starting a run.
 
 The CLI also continues to parse and validate its active machine settings and a
