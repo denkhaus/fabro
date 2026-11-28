@@ -379,6 +379,30 @@ impl RunSummaryStore {
         decode_run_rows(&rows, now)
     }
 
+    /// The newest run that may anchor a run-less Ask-Fabro conversation
+    /// (work#1521): not archived, not terminal, newest by creation. The
+    /// predicate's one home is [`fabro_types::RunLifecycle::is_anchorable`];
+    /// this SQL mirrors it over the `runs` row's status column and
+    /// archived overlay, and
+    /// `newest_anchorable_run_matches_the_lifecycle_predicate` pins the two
+    /// together so they cannot drift.
+    pub async fn newest_anchorable_run(&self, now: DateTime<Utc>) -> Result<Option<Run>> {
+        let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
+        query.push(format!(
+            " WHERE archived_at_ms IS NULL AND status NOT IN ({list})",
+            list = TERMINAL_STATUS_LIST_SQL.as_str()
+        ));
+        push_order(
+            &mut query,
+            RunSummarySort::CreatedAt,
+            RunSummarySortDirection::Desc,
+            now,
+        );
+        query.push(" LIMIT 1");
+        let row = query.build().fetch_optional(&self.pool).await?;
+        row.map(|row| decode_run_row(&row, now)).transpose()
+    }
+
     /// Terminal runs of one automation, newest first. The automation
     /// breaker replays these chronologically to count consecutive
     /// same-signature failures (fabro-3d97, fork).
@@ -1941,6 +1965,43 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The live-anchor SQL answers exactly what
+    /// `RunLifecycle::is_anchorable` decides (work#1521): one run per
+    /// status kind, half of them archived — the store query and the
+    /// lifecycle predicate share one meaning, and the newest anchorable
+    /// run wins.
+    #[tokio::test]
+    async fn newest_anchorable_run_matches_the_lifecycle_predicate() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-11-28T12:00:00Z");
+        let mut expected_newest = None;
+        for (index, kind) in RunStatusKind::VARIANTS.iter().enumerate() {
+            let id = run_id(
+                created_at.timestamp_millis().cast_unsigned() + u64::try_from(index).unwrap(),
+                u128::try_from(index).unwrap() + 1,
+            );
+            let mut projected = projection(id, &kind.to_string(), id.created_at());
+            projected.status = sample_status(*kind);
+            let archived = index % 2 == 0;
+            if archived {
+                projected.archived_at = Some(id.created_at());
+            }
+            let lifecycle = {
+                let mut lifecycle = fabro_types::RunLifecycle::new(projected.status);
+                lifecycle.archived = archived;
+                lifecycle
+            };
+            if lifecycle.is_anchorable() {
+                expected_newest = Some(id);
+            }
+            write(&store, &projected).await;
+        }
+
+        let answer = store.newest_anchorable_run(created_at).await.unwrap();
+        assert_eq!(answer.as_ref().map(|run| run.id), expected_newest);
+        assert!(answer.is_some_and(|run| run.lifecycle.is_anchorable()));
     }
 
     #[tokio::test]

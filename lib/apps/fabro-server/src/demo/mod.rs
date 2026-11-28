@@ -1234,16 +1234,13 @@ mod runs {
             created_by: DEMO_PRINCIPAL.clone(),
             origin: RunOrigin::default(),
             labels: labels(entries),
-            lifecycle: RunLifecycle {
-                conclusion_failure: None,
-                status: parse_run_status(status, status_reason)
-                    .unwrap_or_else(|| panic!("demo run status `{status}` is a hardcoded constant and must be a valid RunStatus variant")),
-                approval: None,
-                pending_control,
-                queue_position: None,
-                error: None,
-                archived: false,
-                archived_at: None,
+            lifecycle: {
+                let mut lifecycle = RunLifecycle::new(
+                    parse_run_status(status, status_reason)
+                        .unwrap_or_else(|| panic!("demo run status `{status}` is a hardcoded constant and must be a valid RunStatus variant")),
+                );
+                lifecycle.pending_control = pending_control;
+                lifecycle
             },
             sandbox: None,
             workflow_version_id: None,

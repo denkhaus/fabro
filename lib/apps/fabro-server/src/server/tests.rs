@@ -12099,6 +12099,38 @@ async fn list_runs_returns_run_list_items() {
     assert!(item["usage"].get("cost").is_none());
 }
 
+#[tokio::test]
+async fn live_anchor_run_returns_the_newest_live_run() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = create_and_start_run(&app, MINIMAL_DOT).await;
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(api("/runs/live-anchor"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    let body = response_json!(response, StatusCode::OK).await;
+    assert_eq!(run_json_id(&body["run"]), Some(run_id.as_str()));
+    assert!(run_json_status(&body["run"]).is_object());
+}
+
+#[tokio::test]
+async fn live_anchor_run_is_null_without_a_live_run() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(api("/runs/live-anchor"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    let body = response_json!(response, StatusCode::OK).await;
+    assert!(body["run"].is_null());
+}
+
 #[test]
 fn validate_github_slug_accepts_real_names() {
     assert!(super::validate_github_slug("owner", "anthropic", 39).is_ok());

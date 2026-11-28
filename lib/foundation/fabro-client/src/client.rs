@@ -2973,6 +2973,17 @@ impl Client {
         convert_type(response.into_inner())
     }
 
+    /// The server-owned live-anchor answer (work#1521): the newest run
+    /// that may anchor a run-less Ask-Fabro conversation, or `None` when
+    /// the server has no live run. The anchor predicate lives on the
+    /// server (`RunLifecycle::is_anchorable`); no client re-derives it.
+    pub async fn live_anchor_run(&self) -> Result<Option<Run>> {
+        let response = self
+            .send_api(|client| async move { client.get_live_anchor_run().send().await })
+            .await?;
+        Ok(response.into_inner().run)
+    }
+
     pub async fn get_run_state(&self, run_id: &RunId) -> Result<RunProjection> {
         let response = self
             .send_api(

@@ -78,6 +78,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runs", get(list_runs).post(create_run))
         .route("/runs/resolve", get(resolve_run))
+        .route("/runs/live-anchor", get(live_anchor_run))
         .route(
             "/runs/{id}",
             get(get_run_status).patch(update_run).delete(delete_run),
@@ -308,6 +309,41 @@ async fn list_runs(
     ExtraQuery(params): ExtraQuery<ListRunsParams>,
 ) -> Response {
     run_summary_page_response(&state, &params.summary_query()).await
+}
+
+/// The live-anchor response envelope (work#1521): `run` is `null` when the
+/// server has no live run to anchor.
+#[derive(Debug, serde::Serialize)]
+struct LiveAnchorRunResponse {
+    run: Option<Run>,
+}
+
+/// The server-owned live-anchor door (work#1521): the newest run that may
+/// anchor a run-less Ask-Fabro conversation. The anchor predicate's one
+/// home is the lifecycle type (`RunLifecycle::is_anchorable`); this door
+/// answers it in one call so no client paginates the store to re-derive
+/// it.
+async fn live_anchor_run(
+    _auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let run = match state
+        .stores
+        .run_summaries
+        .newest_anchorable_run(Utc::now())
+        .await
+    {
+        Ok(run) => run,
+        Err(err) => {
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                .into_response();
+        }
+    };
+    let run = match run {
+        Some(run) => Some(state.decorate_run_summary(run).await),
+        None => None,
+    };
+    (StatusCode::OK, Json(LiveAnchorRunResponse { run })).into_response()
 }
 
 /// List run summaries matching `query`, decorate them, and wrap them in the

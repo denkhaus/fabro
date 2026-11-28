@@ -987,6 +987,16 @@ impl RunProjection {
         self.status().is_terminal()
     }
 
+    /// Whether the projection has settled (work#1521): a conclusion is
+    /// recorded OR the status is terminal. Wider than [`Self::is_terminal`]
+    /// — the attach loop's exit form, which the free function it replaces
+    /// spelled `state_is_terminal` without a name for its wideness. A
+    /// quota park (blocked with a conclusion) is settled for attach even
+    /// though its status is not terminal.
+    pub fn is_settled(&self) -> bool {
+        self.conclusion.is_some() || self.is_terminal()
+    }
+
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }
