@@ -1149,6 +1149,7 @@ pub(crate) mod tests {
             breaker_threshold: None,
             breaker: None,
             provider_window: None,
+            skip: None,
         })
     }
 
@@ -2632,6 +2633,7 @@ dockerfile = { path = "Dockerfile" }
             breaker_threshold: threshold,
             breaker:           None,
             provider_window:   None,
+            skip:              None,
         };
         seed_work_project(state).await;
         state

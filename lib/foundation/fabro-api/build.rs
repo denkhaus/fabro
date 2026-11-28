@@ -828,6 +828,19 @@ fn main() {
             "fabro_automation::ProviderWindowFact",
             &[],
         ),
+        // Fork (denkhaus/work#1716): the skip record rides the domain
+        // types, so the scheduler's bookkeeping and the API output cannot
+        // drift into parallel shapes.
+        (
+            "AutomationScheduleSkipState",
+            "fabro_automation::ScheduleSkipState",
+            &[],
+        ),
+        (
+            "AutomationScheduleSkipReason",
+            "fabro_automation::ScheduleSkipReason",
+            &[],
+        ),
         // Fork (fabro-0611, b869 step 3): the admission-derived model
         // providers ride the domain type, so the gate's stored fallback and
         // the API output cannot drift into parallel shapes.

@@ -80,6 +80,8 @@ models/automation-provider-window-fact.ts
 models/automation-provider-window-state.ts
 models/automation-ref.ts
 models/automation-schedule-breaker-state.ts
+models/automation-schedule-skip-reason.ts
+models/automation-schedule-skip-state.ts
 models/automation-schedule-trigger.ts
 models/automation-trigger.ts
 models/automation.ts

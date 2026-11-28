@@ -44,7 +44,8 @@ macro_rules! select_automations_sql {
                 t.breaker_consecutive_count AS trigger_breaker_consecutive_count,
                 t.breaker_last_run_id AS trigger_breaker_last_run_id,
                 t.breaker_paused_at_ms AS trigger_breaker_paused_at_ms,
-                t.provider_windows AS trigger_provider_windows
+                t.provider_windows AS trigger_provider_windows,
+                t.skip_state AS trigger_skip_state
             FROM automations AS a
             LEFT JOIN automation_triggers AS t ON t.automation_id = a.id
             ",
@@ -237,6 +238,45 @@ impl AutomationStore {
         .bind(trigger_id.as_str())
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Record the newest slot one schedule trigger skipped, and why
+    /// (denkhaus/work#1716). `None` clears the record. A bare update
+    /// outside the revision; the rewrite path (create/replace) resets the
+    /// column to NULL by never writing it, exactly like the provider
+    /// window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AutomationStoreError::NotFound`] when no trigger row
+    /// matches (the automation or the trigger is gone), and
+    /// [`AutomationStoreError::SkipStateEncode`] when the record cannot
+    /// be encoded.
+    pub async fn apply_schedule_skip(
+        &self,
+        id: &AutomationId,
+        trigger_id: &AutomationTriggerId,
+        state: Option<&crate::ScheduleSkipState>,
+    ) -> Result<(), AutomationStoreError> {
+        let stored = state
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|source| AutomationStoreError::SkipStateEncode {
+                id: id.clone(),
+                source,
+            })?;
+        let result = sqlx::query(
+            "UPDATE automation_triggers SET skip_state = ? WHERE automation_id = ? AND id = ?",
+        )
+        .bind(stored)
+        .bind(id.as_str())
+        .bind(trigger_id.as_str())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AutomationStoreError::NotFound { id: id.clone() });
+        }
         Ok(())
     }
 
@@ -445,6 +485,7 @@ impl StoredAutomation {
             breaker_threshold,
             breaker: stored_breaker_state(row, &self.id)?,
             provider_window: stored_provider_window(row, &self.id)?,
+            skip: stored_skip_state(row, &self.id)?,
         });
         Ok(())
     }
@@ -463,6 +504,11 @@ impl StoredAutomation {
             .schedule_triggers
             .iter()
             .map(|trigger| (trigger.id.clone(), trigger.provider_window.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        let skip_by_id = self
+            .schedule_triggers
+            .iter()
+            .map(|trigger| (trigger.id.clone(), trigger.skip.clone()))
             .collect::<std::collections::HashMap<_, _>>();
         // `from_stored` canonicalizes trigger order and the manual API trigger.
         let mut triggers = self
@@ -493,6 +539,7 @@ impl StoredAutomation {
             if let AutomationTrigger::Schedule(trigger) = trigger {
                 trigger.breaker = breaker_by_id.get(&trigger.id).cloned().flatten();
                 trigger.provider_window = window_by_id.get(&trigger.id).cloned().flatten();
+                trigger.skip = skip_by_id.get(&trigger.id).cloned().flatten();
             }
         }
         Ok(automation)
@@ -670,6 +717,27 @@ fn stored_provider_window(
     serde_json::from_str::<crate::ProviderWindowState>(&stored)
         .map(Some)
         .map_err(|source| AutomationStoreError::StoredProviderWindow {
+            id: id.clone(),
+            source,
+        })
+}
+
+/// The skip record loaded from a trigger row (denkhaus/work#1716): a
+/// JSON object written by the scheduler tick; NULL means the trigger
+/// skipped nothing (or the scheduler cleared the record).
+fn stored_skip_state(
+    row: &SqliteRow,
+    id: &AutomationId,
+) -> Result<Option<crate::ScheduleSkipState>, AutomationStoreError> {
+    let Some(stored) = row
+        .try_get::<Option<String>, _>("trigger_skip_state")?
+        .filter(|stored| !stored.is_empty())
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str::<crate::ScheduleSkipState>(&stored)
+        .map(Some)
+        .map_err(|source| AutomationStoreError::StoredSkipState {
             id: id.clone(),
             source,
         })

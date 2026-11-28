@@ -42,6 +42,7 @@ fn schedule(id: &str, expression: &str, enabled: bool) -> AutomationTrigger {
         enabled,
         expression: expression.to_string(),
         provider_window: None,
+        skip: None,
     })
 }
 
@@ -171,6 +172,194 @@ async fn provider_window_facts_round_trip_and_a_replace_clears_them() {
             );
         }
     }
+}
+
+/// denkhaus/work#1716: the newest slot a schedule skipped because its
+/// declared worklist was empty.
+fn skip_state(minutes_ago: i64) -> fabro_automation::ScheduleSkipState {
+    fabro_automation::ScheduleSkipState {
+        at:     chrono::Utc::now() - chrono::Duration::minutes(minutes_ago),
+        reason: fabro_automation::ScheduleSkipReason::WorklistEmpty,
+    }
+}
+
+async fn schedule_trigger_of(
+    store: &AutomationStore,
+    id: &AutomationId,
+    trigger_id: &str,
+) -> ScheduleTrigger {
+    let stored = store.get(id).await.unwrap().unwrap();
+    let schedule = stored
+        .triggers
+        .iter()
+        .find(|trigger| trigger.id().as_str() == trigger_id)
+        .expect("the schedule trigger should exist");
+    let AutomationTrigger::Schedule(schedule) = schedule else {
+        panic!("stored trigger should be a schedule: {schedule:?}");
+    };
+    schedule.clone()
+}
+
+#[tokio::test]
+async fn a_skip_record_reads_back_through_list_and_get() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store.create(draft("skip-record", true)).await.unwrap();
+    let trigger_id = AutomationTriggerId::new("a-first").unwrap();
+    assert!(
+        schedule_trigger_of(&store, &automation.id, "a-first")
+            .await
+            .skip
+            .is_none(),
+        "a fresh trigger carries no skip record"
+    );
+
+    let state = skip_state(5);
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, Some(&state))
+        .await
+        .unwrap();
+
+    // The write is targeted: no revision bump.
+    let read = schedule_trigger_of(&store, &automation.id, "a-first").await;
+    assert_eq!(read.skip.as_ref(), Some(&state));
+
+    let listed = store.list().await.unwrap();
+    let listed = listed
+        .iter()
+        .find(|listed| listed.id == automation.id)
+        .expect("the automation should be listed");
+    assert_eq!(listed.revision, automation.revision);
+    let listed = listed
+        .triggers
+        .iter()
+        .find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id == trigger_id => Some(schedule),
+            _ => None,
+        })
+        .expect("the schedule trigger should be listed");
+    assert_eq!(listed.skip.as_ref(), Some(&state));
+    assert_eq!(
+        store.get(&automation.id).await.unwrap().unwrap().revision,
+        automation.revision
+    );
+}
+
+#[tokio::test]
+async fn a_second_skip_overwrites_the_first() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store.create(draft("skip-overwrite", true)).await.unwrap();
+    let trigger_id = AutomationTriggerId::new("a-first").unwrap();
+
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, Some(&skip_state(30)))
+        .await
+        .unwrap();
+    let newest = skip_state(1);
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, Some(&newest))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        schedule_trigger_of(&store, &automation.id, "a-first")
+            .await
+            .skip
+            .as_ref(),
+        Some(&newest)
+    );
+}
+
+#[tokio::test]
+async fn a_none_skip_clears_the_record() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store.create(draft("skip-clear", true)).await.unwrap();
+    let trigger_id = AutomationTriggerId::new("a-first").unwrap();
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, Some(&skip_state(2)))
+        .await
+        .unwrap();
+
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, None)
+        .await
+        .unwrap();
+
+    assert!(
+        schedule_trigger_of(&store, &automation.id, "a-first")
+            .await
+            .skip
+            .is_none(),
+        "a cleared record reads back as absent"
+    );
+}
+
+#[tokio::test]
+async fn a_replace_of_the_automation_drops_the_skip_record() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store.create(draft("skip-replace", true)).await.unwrap();
+    store
+        .apply_schedule_skip(
+            &automation.id,
+            &AutomationTriggerId::new("a-first").unwrap(),
+            Some(&skip_state(2)),
+        )
+        .await
+        .unwrap();
+
+    store
+        .replace(
+            &automation.id,
+            &automation.revision,
+            replacement("Fresh", "0 4 * * *"),
+        )
+        .await
+        .unwrap();
+
+    let stored = store.get(&automation.id).await.unwrap().unwrap();
+    for trigger in &stored.triggers {
+        if let AutomationTrigger::Schedule(schedule) = trigger {
+            assert!(
+                schedule.skip.is_none(),
+                "a replace drops the skip record: {schedule:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_skip_on_an_unknown_trigger_or_automation_is_not_found() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store.create(draft("skip-unknown", true)).await.unwrap();
+    let state = skip_state(1);
+
+    let unknown_automation = AutomationId::new("missing").unwrap();
+    let error = store
+        .apply_schedule_skip(
+            &unknown_automation,
+            &AutomationTriggerId::new("a-first").unwrap(),
+            Some(&state),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, AutomationStoreError::NotFound { ref id } if *id == unknown_automation),
+        "an unknown automation is NotFound: {error}"
+    );
+
+    let unknown_trigger = AutomationTriggerId::new("no-such-trigger").unwrap();
+    let error = store
+        .apply_schedule_skip(&automation.id, &unknown_trigger, Some(&state))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, AutomationStoreError::NotFound { ref id } if *id == automation.id),
+        "an unknown trigger is NotFound: {error}"
+    );
 }
 
 #[tokio::test]

@@ -19,6 +19,9 @@ import type { AutomationProviderWindowState } from './automation-provider-window
 // May contain unused imports in some cases
 // @ts-ignore
 import type { AutomationScheduleBreakerState } from './automation-schedule-breaker-state';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AutomationScheduleSkipState } from './automation-schedule-skip-state';
 
 /**
  * Cron schedule trigger evaluated in UTC.
@@ -43,6 +46,10 @@ export interface AutomationScheduleTrigger {
      * Scheduler-maintained provider window facts (fork, fabro-b869): one fact per provider the provider-window gate last held this trigger\'s fires for. Read-only; input values are stripped.
      */
     'provider_window'?: AutomationProviderWindowState;
+    /**
+     * The newest slot the scheduler skipped, and why (denkhaus/work#1716): a quiet with a known cause, surfaced as the `idle` state and never as fire drift. The scheduler refreshes or clears it at every slot. Read-only; input values are stripped.
+     */
+    'skip'?: AutomationScheduleSkipState;
 }
 
 export const AutomationScheduleTriggerTypeEnum = {

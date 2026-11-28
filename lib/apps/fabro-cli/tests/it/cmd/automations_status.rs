@@ -109,6 +109,67 @@ fn status_flags_fire_drift_breaker_and_last_error() {
     );
 }
 
+/// denkhaus/work#1716: a schedule whose newest slot was skipped because
+/// the worklist was empty renders as `idle`, never as fire drift.
+#[test]
+fn status_renders_a_worklist_empty_skip_as_idle() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let skipped_at = (Utc::now() - Duration::minutes(2)).to_rfc3339();
+    let mut automation = automation_json("*/5 * * * *", None, 0);
+    automation["triggers"][1]["skip"] = serde_json::json!({
+        "at": skipped_at,
+        "reason": "worklist_empty"
+    });
+    server.mock(|when, then| {
+        when.method("GET").path("/api/v1/automations");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [automation],
+                    "meta": { "total": 1 }
+                })
+                .to_string(),
+            );
+    });
+    // No runs at all: without the skip record the drift rule would flag
+    // the schedule.
+    server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/automations/conductor-fabro/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(runs_response(None).to_string());
+    });
+    context.set_http_target(&server.base_url());
+
+    let output = context
+        .command()
+        .args(["automations", "status"])
+        .output()
+        .expect("command should run");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("idle: schedule */5 * * * * skipped at"),
+        "status should render the skip as idle: {stdout}"
+    );
+    assert!(
+        stdout.contains("worklist empty"),
+        "the idle flag names the reason: {stdout}"
+    );
+    assert!(
+        !stdout.contains("fire drift"),
+        "an idle schedule is not drifting: {stdout}"
+    );
+}
+
 #[test]
 fn status_reports_healthy_automations_as_ok() {
     let context = test_context!();

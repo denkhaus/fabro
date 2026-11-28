@@ -308,6 +308,35 @@ pub struct ScheduleTrigger {
     /// for. Read-only through the API; input paths strip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_window:   Option<crate::ProviderWindowState>,
+    /// The newest slot the scheduler skipped because the workflow's
+    /// declared worklist was empty (denkhaus/work#1716). Runtime state,
+    /// not part of the revision: the scheduler refreshes or clears it at
+    /// every slot, the store re-attaches it on read, and input paths
+    /// strip it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip:              Option<crate::ScheduleSkipState>,
+}
+
+/// Why a scheduled slot was skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum ScheduleSkipReason {
+    /// The workflow's declared worklist was empty, so there was nothing
+    /// to run (ADR-0052: the workflow declares the condition, the engine
+    /// never names one).
+    WorklistEmpty,
+}
+
+/// The newest slot a schedule trigger skipped (denkhaus/work#1716):
+/// when, and why. Written by the scheduler tick through
+/// [`crate::AutomationStore::apply_schedule_skip`]; never accepted as
+/// input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleSkipState {
+    pub at:     chrono::DateTime<chrono::Utc>,
+    pub reason: ScheduleSkipReason,
 }
 
 /// The provider-window gate's per-trigger read model (fork, fabro-b869
@@ -551,6 +580,8 @@ fn normalize_replace(
     for schedule in &mut schedules {
         schedule.breaker = None;
         schedule.provider_window = None;
+        // The skip record rides the same rule (denkhaus/work#1716).
+        schedule.skip = None;
     }
     schedules.sort_by(|left, right| left.id.cmp(&right.id));
 
@@ -693,6 +724,7 @@ mod tests {
             breaker_threshold: None,
             breaker: None,
             provider_window: None,
+            skip: None,
         })
     }
 
@@ -735,6 +767,31 @@ mod tests {
         assert!(
             stripped.provider_window.is_none(),
             "client-supplied window facts must be stripped: {stripped:?}"
+        );
+    }
+
+    #[test]
+    fn replace_strips_a_client_supplied_skip_record() {
+        let mut replacement = replace_with_source(None);
+        let AutomationTrigger::Schedule(mut schedule) = schedule_trigger("schedule", "* * * * *")
+        else {
+            panic!("test trigger should be a schedule");
+        };
+        schedule.skip = Some(crate::ScheduleSkipState {
+            at:     chrono::Utc::now(),
+            reason: crate::ScheduleSkipReason::WorklistEmpty,
+        });
+        replacement.triggers = vec![AutomationTrigger::Schedule(schedule)];
+
+        let (automation, _) =
+            Automation::from_replace(AutomationId::new("strip-skip").unwrap(), replacement)
+                .unwrap();
+        let AutomationTrigger::Schedule(stripped) = &automation.triggers[0] else {
+            panic!("stored trigger should be a schedule");
+        };
+        assert!(
+            stripped.skip.is_none(),
+            "client-supplied skip records must be stripped: {stripped:?}"
         );
     }
 

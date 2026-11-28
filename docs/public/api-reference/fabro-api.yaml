@@ -9947,6 +9947,40 @@ components:
             Scheduler-maintained provider window facts (fork, fabro-b869):
             one fact per provider the provider-window gate last held this
             trigger's fires for. Read-only; input values are stripped.
+        skip:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AutomationScheduleSkipState"
+          description: >-
+            The newest slot the scheduler skipped, and why
+            (denkhaus/work#1716): a quiet with a known cause, surfaced as
+            the `idle` state and never as fire drift. The scheduler
+            refreshes or clears it at every slot. Read-only; input values
+            are stripped.
+
+    AutomationScheduleSkipState:
+      description: >-
+        The newest slot a schedule trigger skipped (denkhaus/work#1716):
+        when it was skipped and why. Runtime state outside the automation
+        revision.
+      type: object
+      additionalProperties: false
+      required:
+        - at
+        - reason
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When the slot was skipped.
+        reason:
+          $ref: "#/components/schemas/AutomationScheduleSkipReason"
+
+    AutomationScheduleSkipReason:
+      description: Why a scheduled slot was skipped.
+      type: string
+      enum: [worklist_empty]
+      example: worklist_empty
 
     AutomationScheduleBreakerState:
       description: >-

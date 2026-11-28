@@ -140,6 +140,7 @@ async fn gate_line(namespace: String) -> GateLine {
                 breaker_threshold: None,
                 breaker:           None,
                 provider_window:   None,
+                skip:              None,
             })],
         })
         .await
