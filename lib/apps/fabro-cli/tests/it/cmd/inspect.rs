@@ -215,6 +215,9 @@ fn inspect_resolves_selector_via_server_endpoint() {
                 "merge": false,
                 "resolve_push": false
               }
+            },
+            "schedule": {
+              "when_empty": []
             }
           },
           "graph": {
