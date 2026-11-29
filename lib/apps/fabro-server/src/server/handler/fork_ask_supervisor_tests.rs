@@ -89,11 +89,14 @@ fn supervisor_registry_carries_run_gather_beside_run_wait_and_read_only_stays_wi
     );
 }
 
-/// The red-first pin (work#1451 acceptance): a read-only turn calling
-/// `fabro_run_mark` is denied AND the denial names the audited posture;
-/// a full-access turn is allowed the same call.
+/// The red-first pin (work#1451 acceptance), audited by ADR-0054
+/// (denkhaus/work#1755): a read-only turn calling `fabro_run_mark` is
+/// denied AND the denial names the audited posture; a full-access turn
+/// is denied TOO — the verdict door authorizes the writer run's
+/// `[run.grants]`, which no Ask Fabro session shape satisfies, so the
+/// grant is a dead letter and left the registry.
 #[test]
-fn run_mark_is_denied_at_read_only_with_the_audited_posture_and_allowed_at_full_access() {
+fn run_mark_is_denied_at_read_only_and_is_a_dead_letter_at_full_access() {
     let scope =
         pebble_coding_agent::SessionScope::root(pebble_coding_agent::SessionId::new("ses_test"));
     let run_mark = descriptor(fabro_tool::FABRO_RUN_MARK_TOOL_NAME);
@@ -114,10 +117,18 @@ fn run_mark_is_denied_at_read_only_with_the_audited_posture_and_allowed_at_full_
     let full_access_policy = AskFabroToolPolicy {
         capability: AskFabroCapability::FullAccess,
     };
-    assert_eq!(
-        full_access_policy.permission(&scope, &run_mark),
-        ToolPermission::Allow
-    );
+    match full_access_policy.permission(&scope, &run_mark) {
+        ToolPermission::Deny { reason } => {
+            assert!(
+                reason.contains("Ask Fabro supervisor"),
+                "the supervisor denial must name its posture: {reason}"
+            );
+        }
+        other => panic!(
+            "full-access run_mark must stay denied (ADR-0054: the verdict door \
+             authorizes the writer run's grants, not a supervisor session), got {other:?}"
+        ),
+    }
 
     // The supervisor does not inherit the sandbox: shell stays denied in
     // both postures, and the full-access denial names its own posture.
@@ -132,12 +143,64 @@ fn run_mark_is_denied_at_read_only_with_the_audited_posture_and_allowed_at_full_
     }
 }
 
-/// The supervisor prompt (ADR-0046 scope 4) replaces the analyst contract
-/// in full access and MANDATES the in-turn soft confirm before
-/// `fabro_run_merge`; the read-only prompt stays the analyst contract,
-/// byte-for-byte the pre-supervisor shape.
+/// The ADR-0054 audit pin (denkhaus/work#1755): every write door whose
+/// authorization rides the writer run's `[run.grants]` — plus the
+/// stage-bound observation recorder and the claim-bound work verbs —
+/// is a DEAD LETTER for an Ask Fabro session and must stay OUT of the
+/// supervisor registry. A re-added name re-advertises a tool no
+/// session shape can fire.
 #[test]
-fn supervisor_prompt_mandates_the_run_merge_soft_confirm() {
+fn supervisor_registry_carries_no_dead_letter_doors() {
+    let dead_letters = [
+        fabro_tool::FABRO_RUN_MARK_TOOL_NAME,
+        fabro_tool::FABRO_RUN_MERGE_TOOL_NAME,
+        fabro_tool::FABRO_WORK_CLOSE_TOOL_NAME,
+        fabro_tool::FABRO_WORK_NEXT_TOOL_NAME,
+        fabro_tool::FABRO_WORK_UPDATE_TOOL_NAME,
+        fabro_tool::FABRO_WORK_RELEASE_TOOL_NAME,
+        fabro_tool::FABRO_OBSERVATION_RECORD_TOOL_NAME,
+    ];
+    for name in dead_letters {
+        assert!(
+            !ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES.contains(&name),
+            "{name} is a dead letter for every Ask Fabro session shape (ADR-0054) — it must \
+             not ride the supervisor registry"
+        );
+        assert!(
+            !ASK_FABRO_RUN_TOOL_NAMES.contains(&name),
+            "{name} must never ride the read-only registry either"
+        );
+        assert!(
+            !ask_fabro_allows_tool(name, AskFabroCapability::FullAccess),
+            "full access must not allow the dead letter {name}"
+        );
+    }
+    // The doors the audit kept: one representative per family, so a
+    // registry rewrite that drops a live grant fails here too.
+    for name in [
+        fabro_tool::FABRO_RUN_CREATE_TOOL_NAME,
+        fabro_tool::FABRO_WORK_CREATE_TOOL_NAME,
+        fabro_tool::FABRO_WORK_COMMENTS_TOOL_NAME,
+        fabro_tool::FABRO_OBSERVATION_FEED_TOOL_NAME,
+    ] {
+        assert!(
+            ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES.contains(&name),
+            "{name} passed the ADR-0054 audit and belongs in the supervisor registry"
+        );
+    }
+}
+
+/// The supervisor prompt (ADR-0046 scope 4, amended by ADR-0054)
+/// replaces the analyst contract in full access. The merge soft-confirm
+/// mandate RETIRED with `fabro_run_merge` (a dead letter — the door
+/// authorizes the writer run's grants, never a supervisor session):
+/// the prompt must not advertise the merge tool, while the general
+/// confirm-before-irreversible-action discipline (naming
+/// `fabro_run_create`, the one granted irreversible act) stays. The
+/// read-only prompt stays the analyst contract, byte-for-byte the
+/// pre-supervisor shape.
+#[test]
+fn supervisor_prompt_carries_no_merge_mandate_and_keeps_the_create_confirm() {
     let environment = test_environment();
     let tools = supervisor_test_tools();
 
@@ -147,16 +210,24 @@ fn supervisor_prompt_mandates_the_run_merge_soft_confirm() {
         "the supervisor persona must be present"
     );
     assert!(
-        supervisor.contains("fabro_run_merge"),
-        "the merge mandate must name the tool"
+        !supervisor.contains("fabro_run_merge"),
+        "the merge mandate retired with the dead-letter tool (ADR-0054): {supervisor}"
     );
     assert!(
-        supervisor.contains("MANDATORY soft confirm"),
-        "the soft-confirm mandate must be present"
+        !supervisor.contains("MANDATORY soft confirm"),
+        "the retired merge soft-confirm block must be gone: {supervisor}"
     );
     assert!(
-        supervisor.contains(&format!("`{}`", fabro_tool::FABRO_RUN_MERGE_TOOL_NAME)),
-        "the tool guidance must list the merge tool at full access"
+        supervisor.contains("Confirm before irreversible actions"),
+        "the general confirm discipline must stay: {supervisor}"
+    );
+    assert!(
+        supervisor.contains(&format!("`{}`", fabro_tool::FABRO_RUN_CREATE_TOOL_NAME)),
+        "the confirm discipline must name the granted irreversible act"
+    );
+    assert!(
+        !supervisor.contains(&format!("`{}`", fabro_tool::FABRO_RUN_MERGE_TOOL_NAME)),
+        "the tool guidance must not list the removed merge tool at full access"
     );
 
     let analyst = build_ask_fabro_system_prompt(&environment, &tools);

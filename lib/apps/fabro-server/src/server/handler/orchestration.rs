@@ -980,12 +980,14 @@ pub(in crate::server) async fn grants_for_writer(
 /// pull request server-side — the technical integration act, the
 /// supervisor's merge machinery moved into a door. The authorization
 /// chain mirrors the verdict door: the worker token names the WRITER,
-/// the writer's workflow must be the merger (the hardcoded allowlist),
-/// and the TARGET must carry a pull request whose latest `merge`
-/// verdict is `enabled` — the adjudicator's content verdict; the merger
-/// never judges content. This door writes NO verdict (one door, one
-/// write): the merger marks `closable` through the verdict door after
-/// the merge (and its smoke) settles.
+/// and the writer's workflow must declare `merge = true` under
+/// `[run.grants]` (ADR-0052) — the engine knows no workflow by name,
+/// so the declaration is the allowlist, never a slug table. The TARGET
+/// must carry a pull request whose latest `merge` verdict is `enabled`
+/// — the adjudicator's content verdict; the merger never judges
+/// content. This door writes NO verdict (one door, one write): the
+/// merger marks `closable` through the verdict door after the merge
+/// (and its smoke) settles.
 async fn merge_run(
     RequiredRunManagementActor(principal): RequiredRunManagementActor,
     State(state): State<Arc<AppState>>,

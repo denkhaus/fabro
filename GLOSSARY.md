@@ -134,7 +134,12 @@ The two coupling fields on the run record (ADR-0039), one writer
 each: `merge: pending|parked|enabled|refused` (the adjudicator
 writes) and `closable: pending|parked|enabled|refused` (the merger
 writes). Dataset fields are the ONLY coupling between the scheduler
-gears — no messaging conventions. `parked` is an operator escalation.
+gears — no messaging conventions. `parked` is a verdict the field's
+owning writer issues (the adjudicator parks `merge`, the merger parks
+`closable`): no door lets a non-gear principal — operator, user, or
+Ask Fabro session — write it (ADR-0054). The operator escalates by
+commenting on the run's work item or steering the writer gear; a
+declared operator park door was considered and deferred (ADR-0054).
 
 - Not a **status enum on the item**: the verdict belongs to ONE run;
   an item can carry several runs.
