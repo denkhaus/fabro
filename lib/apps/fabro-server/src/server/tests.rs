@@ -8496,6 +8496,91 @@ async fn supervisor_is_refused_outside_the_diff_records_with_a_reason() {
     );
 }
 
+/// The run-self read scope on the timeline door (work#1760): the run's
+/// own worker — the reviewer seat's plain run token, no supervisor
+/// capability — reads its own run's diff inventory. The door's three
+/// actor arms: the run's own worker (this test), the supervisor token
+/// (`supervisor_worker_token_reads_another_runs_diff_inventory`), and
+/// the logged-in user (asserted there too).
+#[tokio::test]
+async fn run_worker_reads_its_own_diff_timeline() {
+    let (_state, app) = jwt_auth_app();
+    let (run_id, worker_token, _supervisor_token, _patch_blob) =
+        run_with_checkpoint_patch(&app, b"diff --git a/a b/a\n+one\n").await;
+
+    let timeline = response_json!(
+        get(&app, &format!("/runs/{run_id}/timeline"), &worker_token).await,
+        StatusCode::OK
+    )
+    .await;
+    assert!(
+        timeline["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()),
+        "the run's own worker reads its own diff timeline: {timeline}"
+    );
+}
+
+/// Cross-run reads keep the supervisor requirement (work#1760): a plain
+/// worker token bound to another run is refused on the timeline door,
+/// with the teaching detail, not a bare denial.
+#[tokio::test]
+async fn cross_run_worker_keeps_the_coded_diff_read_refusal() {
+    let (_state, app) = jwt_auth_app();
+    let (run_id, _worker_token, _supervisor_token, _patch_blob) =
+        run_with_checkpoint_patch(&app, b"diff --git a/a b/a\n+one\n").await;
+    let stranger = issue_test_worker_token(&RunId::new());
+
+    let response = get(&app, &format!("/runs/{run_id}/timeline"), &stranger).await;
+    let body = response_json!(response, StatusCode::FORBIDDEN).await;
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert_ne!(detail, "Access denied.", "no bare denial: {detail}");
+    assert!(
+        detail.contains("supervisor capability"),
+        "the cross-run refusal names the supervisor requirement: {detail}"
+    );
+}
+
+/// The per-file read doors (`fabro_run_files` / `fabro_run_file`, the
+/// paths the diff inventory drives) carry the same run-self read scope
+/// (work#1760): the run's own worker passes, a cross-run worker without
+/// the supervisor capability is refused. The run here has no sandbox
+/// yet, so the run-self pass shows as the not-created answer rather
+/// than a sandbox read — the probe isolates the actor check.
+#[tokio::test]
+async fn tool_file_doors_carry_the_run_self_read_scope() {
+    let (_state, app) = jwt_auth_app();
+    let user_jwt = issue_test_user_jwt();
+    let run_id = create_run_with_bearer(&app, &user_jwt).await;
+    let worker_token = issue_test_worker_token(&run_id);
+    let stranger = issue_test_worker_token(&RunId::new());
+
+    for path in [
+        format!("/runs/{run_id}/sandbox/tool-files?path=/workspace"),
+        format!("/runs/{run_id}/sandbox/tool-file?path=/workspace/README.md"),
+    ] {
+        let response = get(&app, &path, &worker_token).await;
+        let body = response_json!(response, StatusCode::NOT_FOUND).await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("sandbox was not created"),
+            "the run's own worker passes the actor check on {path}: {body}"
+        );
+
+        let refusal = get(&app, &path, &stranger).await;
+        let body = response_json!(refusal, StatusCode::FORBIDDEN).await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("supervisor capability"),
+            "the cross-run refusal names the supervisor requirement on {path}: {body}"
+        );
+    }
+}
+
 /// The blob door keeps the access it had before this change
 /// (operator decision 2026-11-28): a cross-run supervisor reads any blob
 /// of any run, not only one a diff record references, and gets it whole
