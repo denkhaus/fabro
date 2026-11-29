@@ -373,7 +373,7 @@ def check-workspace-compiles [condensed: bool] {
 #     implementer's. Exemptions: .fabro/journal/** (the stage-journal
 #     hook's own writes, hook-owned per fabro-b6c5). The .seeds tracker
 #     paths left these lists with the fs-envelope sweep (denkhaus/work#990).
-#   loop lane (loop tester calls `check-run-scope loop`): the diff may
+#   loop lane (manual `check-run-scope loop` probe): the diff may
 #     touch ONLY the loop assets the loop implementer's fs_write pins
 #     (.fabro/**, scripts/**, justfile) — a loop
 #     run editing lib/ or docs/ is out of lane and REDs.
@@ -758,8 +758,9 @@ def check-mode-preservation []: nothing -> nothing {
 }
 
 # Subcommand surface: `nu scripts/qualitygate.nu check-run-scope <lane>`
-# is the loop tester's touched-scope check (and the product lane's manual
-# probe). Bare invocation stays the full product gate.
+# (lane product|loop) — the touched-scope probe; the loop lane's own
+# tester gate retired with the loop workflow, the arm stays as the
+# manual probe. Bare invocation stays the full product gate.
 def "main check-run-scope" [lane: string = "product"]: nothing -> nothing {
     check-run-scope $lane
 }

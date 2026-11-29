@@ -10,9 +10,9 @@
 # Both callers route through this file:
 #   product gate:  nu .fabro/scripts/battery-runner.nu all
 #                  (replaces check-loop-assets' inline tier)
-#   loop gate:     nu .fabro/scripts/battery-runner.nu all
-#                  (lint + batteries tier; a red battery REDs the loop
-#                  lane's tester gate)
+#   manual probes: any scope name below, one surface for humans and
+#                  scripts alike (the retired loop lane's tester gate
+#                  shared this entry point before ADR-0039 stage G)
 #
 # Scope surface (target contract):
 #   lint      — lint-nu (every repo nu script) + prompt-lint
