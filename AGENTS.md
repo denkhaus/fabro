@@ -36,6 +36,13 @@ this repository. It is the single steering file (no `CLAUDE.md` twin).
   those three keys first, then the optional ones. After an edit block
   that reported failures, read `git status` before continuing: the
   calls that did not fail are already applied.
+- WORKTREES GO THROUGH WORKTRUNK (user directive 2026-11-29): every
+  isolated-tree operation — creating one for a subagent or parallel
+  work, merging, removing — runs through the `wt` CLI (the worktrunk
+  skill): `wt switch --create <branch> --no-cd`, `wt remove <branch>`.
+  Never the harness's worktree_create/worktree_remove tools and never
+  hand-rolled `git worktree add` — both bypass wt's paths, hooks, and
+  state. "@worktrunk" in a user prompt names exactly this tool.
 
 ## Build and test commands
 
