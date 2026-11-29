@@ -77,8 +77,8 @@ session (ADR-0038).
 | `fabro_run_gather` | multi-run fan-in | management | pass | pass | kept |
 | `fabro_run_interact` | run lifecycle actions | management | pass (user-only actions refused by design) | pass | kept |
 | `fabro_blob` | blob page read | worker-identity pattern | pass (explicit run selector) | pass | kept |
-| `fabro_run_files` / `fabro_run_file` | run content read | supervisor-scope + explicit run | pass | pass | kept |
-| `fabro_run_diffs` | diff inventory read | worker-identity pattern | pass (explicit run selector) | pass | kept |
+| `fabro_run_files` / `fabro_run_file` | run content read | user / worker-self / supervisor-scope + explicit run | pass | pass | kept |
+| `fabro_run_diffs` (the checkpoint timeline door behind it) | diff inventory read | user / worker-self / supervisor-scope | pass | pass | kept |
 | `fabro_work_list` / `fabro_work_show` | work read doors | supervisor-scope (work#1709) | pass (explicit project) | pass | kept |
 | `fabro_work_comments` | work comment read | supervisor-scope | pass | pass | kept |
 | `fabro_work_radius` | closure-radius read | supervisor-scope | pass | pass | kept |
@@ -102,6 +102,20 @@ shapes, a runless dead letter still violates the no-dead-letters rule, and
 a supervisor claiming under its throwaway run id would strand the claim on
 a run that never exists. The run's own stage agents keep the trio through
 the stage registry; the operator keeps the user-principal CLI.
+
+Amended 2026-11-29 (denkhaus/work#1760): the run-diff read doors — the
+checkpoint timeline door behind `fabro_run_diffs` and the per-file
+`fabro_run_file` / `fabro_run_files` doors it drives — learned the
+run-self case. A worker token whose bound run id equals the target run's
+id reads that run's OWN diff inventory without the supervisor capability
+(the reviewer seat's case; the operator approval is recorded on the
+item). The matrix rows above carry the three-actor posture (user /
+worker-self / supervisor-scope); cross-run reads keep the supervisor
+requirement, and the session-archaeology doors stay supervisor-only.
+Before the amendment the rows above claimed these doors passed from the
+supervisor shapes but named the wrong principal requirement — a plain
+run worker was refused with `worker_supervisor_scope_required` on its
+own run, which the run 01M8J7ARNM933J51MMYP6962JG incident proved.
 
 ## Consequences
 

@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -41,8 +41,7 @@ use fabro_workflow::operations::{self, ForkTarget, ResolvedForkTarget, RunTimeli
 use tracing::{error, warn};
 
 use super::super::{
-    ApiError, AppState, RequireRunManagementTarget, RequiredSupervisorActor, parse_run_id_path,
-    run_records,
+    ApiError, AppState, RequireRunManagementTarget, RequireRunSelfReader, run_records,
 };
 use super::lifecycle::{
     ArchiveAction, clear_owner_park, queue_run, run_archive_operation, run_response,
@@ -77,17 +76,14 @@ struct ForkOutcome {
     rerun_last:    bool,
 }
 
-/// The checkpoint timeline. A user reads it, and so does the supervisor
-/// (ADR-0046): `fabro_run_diffs` labels the run's diff inventory here.
+/// The checkpoint timeline. A user reads it, the run's own worker reads
+/// it (work#1760's run-self read scope — `fabro_run_diffs` labels the
+/// run's diff inventory here from the reviewer seat), and so does the
+/// supervisor (ADR-0046).
 async fn run_timeline(
-    _auth: RequiredSupervisorActor,
+    RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
 ) -> Response {
-    let id = match parse_run_id_path(&id) {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
     let projection = match run_records::require_projection(state.as_ref(), id).await {
         Ok(projection) => projection,
         Err(err) => return err.into_response(),

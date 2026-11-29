@@ -23,7 +23,7 @@ use super::super::{
     State, StatusCode, VncPreviewResponse, fs, get, octet_stream_response, parse_run_id_path, post,
     reject_if_archived,
 };
-use crate::principal_middleware::RequiredSupervisorActor;
+use crate::principal_middleware::RequireRunSelfReader;
 use crate::run_files_security::{SUPERVISOR_READ_MAX_BYTES, is_sensitive};
 use crate::sandbox_access::{self, ProviderAccess};
 
@@ -742,22 +742,18 @@ async fn get_sandbox_file(
     }
 }
 
-/// The supervisor tool-listing door (ADR-0046 phase 2, work#1680):
+/// The tool-listing door (ADR-0046 phase 2, work#1680):
 /// `GET /api/v1/runs/{id}/sandbox/tool-files` — the named run's
-/// directory entries for `fabro_run_files`. Supervisor actor only (the
-/// minted `agent:supervisor` worker token or a user); the read reaches
+/// directory entries for `fabro_run_files`. The actor is the run-self
+/// read scope (work#1760): the run's own worker, a user, or a worker
+/// token carrying the supervisor capability. The read reaches
 /// the sandbox through the same inspection reconnect the sandbox tab
 /// uses, and sensitive-path entries are dropped from the listing.
 async fn list_sandbox_tool_files(
-    _auth: RequiredSupervisorActor,
+    RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
     Query(params): Query<SandboxToolFilesParams>,
 ) -> Response {
-    let id = match parse_run_id_path(&id) {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
@@ -798,21 +794,18 @@ async fn list_sandbox_tool_files(
     }
 }
 
-/// The supervisor tool-read door (ADR-0046 phase 2, work#1680):
+/// The tool-read door (ADR-0046 phase 2, work#1680):
 /// `GET /api/v1/runs/{id}/sandbox/tool-file` — one bounded text read
-/// from the named run's sandbox for `fabro_run_file`. The read REFUSES
+/// from the named run's sandbox for `fabro_run_file`. The actor is the
+/// run-self read scope (work#1760): the run's own worker, a user, or a
+/// worker token carrying the supervisor capability. The read REFUSES
 /// instead of truncating: a sensitive path, a file over the size cap,
 /// and non-UTF-8 content each answer the teaching 400.
 async fn get_sandbox_tool_file(
-    _auth: RequiredSupervisorActor,
+    RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
     Query(params): Query<SandboxFileParams>,
 ) -> Response {
-    let id = match parse_run_id_path(&id) {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
