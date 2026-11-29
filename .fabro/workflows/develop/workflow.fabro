@@ -536,7 +536,8 @@ digraph Develop {
     // node's SOLE route to exit, and the planner keeps plain exit
     // siblings ("Tracker empty", "Stale basis", "Planner failed") — a
     // deadlock kind on a planner edge could never fire (the planner's
-    // "Blocked" edge is inert the same way). One extra hop is the whole
+    // "Blocked" edge was inert the same way until work#1586 routed it
+    // through the blocked_park node). One extra hop is the whole
     // mechanism: the already-landed route concludes through this node
     // and the projection folds the run needs-human; the adjudicator
     // parks a human_needed run LLM-free (no refused verdict), so the
@@ -547,6 +548,28 @@ digraph Develop {
         // Pure topology: the stage's only job is to be the run's last
         // stage, so the classifier reads the deadlock exit off its edge.
         // `true` is the POSIX no-op.
+        script="true",
+        timeout="30s",
+        max_retries=0
+    ]
+
+    // Blocked park (work#1586): the same pass-through shape for the
+    // planner's cycle-guard "Blocked" route. The old shape was a
+    // deadlock kind edge on the planner's own exit, which
+    // sole_exit_route (fabro-843d) could never fire — the planner keeps
+    // plain exit siblings ("Tracker empty", "Stale basis", "Planner
+    // failed") — so a planner-Blocked finish classified PLAIN-SUCCEEDED
+    // and the board showed green for a run that did nothing. Routing
+    // "Blocked" through this node makes the deadlock edge the routing
+    // node's sole exit route: the projection folds the finish
+    // human_needed and the run parks in the decision column with its
+    // claim pinned until the operator dispositions.
+    blocked_park [
+        label="Blocked park (needs a human)",
+        shape=parallelogram,
+        // Pure topology, the already_landed_park contract: the stage's
+        // only job is to be the run's last stage. `true` is the POSIX
+        // no-op.
         script="true",
         timeout="30s",
         max_retries=0
@@ -623,7 +646,20 @@ digraph Develop {
     // outcome=failed edge so the specific label wins the routing.
     // Label is exactly "Blocked" — the prompt declares that string and
     // the label contract requires an exact match (GRAPH-03).
-    planner -> exit [x.kind="deadlock", label="Blocked", condition="preferred_label=\"Blocked\""]
+    // work#1586: the route hops through the blocked_park node (see its
+    // declaration above) instead of carrying the deadlock kind on the
+    // planner's own exit edge — a kind edge beside the planner's plain
+    // siblings is inert (fabro-843d), and a planner-Blocked finish must
+    // classify human_needed, never plain-succeeded.
+    planner -> blocked_park [label="Blocked", condition="preferred_label=\"Blocked\""]
+    // The park hop is UNCONDITIONAL and the node's ONLY exit edge —
+    // the already_landed_park contract (work#1419): the classifier
+    // (fork_exit_kinds::classify) fires a deadlock kind on a green
+    // finish only as the routing node's sole exit route. The label
+    // stays "Blocked" for the terminal transition display; routing
+    // never reads it (the park is a command node and routes by
+    // outcome).
+    blocked_park -> exit [x.kind="deadlock", label="Blocked"]
     planner -> exit        [label="Planner failed", condition="outcome=failed"]
     // Verification-only fast path (fabro-9d26; basis run
     // 01M2N1G834RTCSZNX7EK40G3SE re-verified already-satisfied criteria

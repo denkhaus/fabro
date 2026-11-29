@@ -253,7 +253,8 @@ digraph Develop {
     /// node: a kind edge on a PLANNER exit can never fire, because
     /// `sole_exit_route` (fabro-843d) refuses to classify when plain exit
     /// siblings exist — the planner keeps "Tracker empty", "Stale basis"
-    /// and "Planner failed", so its "Blocked" kind edge is inert.
+    /// and "Planner failed", so its former "Blocked" kind edge was inert
+    /// until work#1586 routed that label through `blocked_park`.
     #[expect(
         clippy::disallowed_methods,
         reason = "the regression test reads the checked-in develop graph synchronously"
@@ -292,6 +293,50 @@ digraph Develop {
             kinds.classify("success", Some("planner"), "exit"),
             None,
             "a kind edge beside plain siblings stays inert (fabro-843d): the planner-edge park was impossible, the park node is the fix (work#1419)"
+        );
+    }
+
+    /// The regression pin for denkhaus/work#1586: a planner-Blocked
+    /// finish must classify `HumanNeeded`, never plain-succeeded. The
+    /// old shape carried `x.kind="deadlock"` on the planner's own exit
+    /// edge beside its plain siblings, so `sole_exit_route` (fabro-843d)
+    /// refused to fire and a Blocked run finished green on the board.
+    /// The fix routes "Blocked" through the `blocked_park` pass-through
+    /// node — the `already_landed_park` contract (work#1419) — whose
+    /// sole exit edge carries the deadlock kind. This pin is red against
+    /// the old graph shape.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the regression test reads the checked-in develop graph synchronously"
+    )]
+    #[test]
+    fn the_planner_blocked_route_parks_human_needed() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.fabro/workflows/develop/workflow.fabro");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let kinds = ExitKinds::parse(&source);
+        // The planner routes its exact "Blocked" label into the park hop.
+        assert!(
+            kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "blocked_park".to_string())),
+            "the planner's Blocked label must route through the blocked_park hop (work#1586)"
+        );
+        // The park node's exit edge: the sole route, deadlock-kind.
+        assert_eq!(
+            kinds.kind_of("blocked_park", "exit"),
+            Some("deadlock"),
+            "the park hop must carry the deadlock kind (work#1586)"
+        );
+        assert!(
+            !kinds.has_plain_edge("blocked_park", "exit"),
+            "the park node must keep its exit edge the SOLE route (fabro-843d)"
+        );
+        assert_eq!(
+            kinds.classify("success", Some("blocked_park"), "exit"),
+            Some(RunStatus::HumanNeeded),
+            "a planner-Blocked finish parks human_needed, never plain-succeeded (work#1586)"
         );
     }
 
