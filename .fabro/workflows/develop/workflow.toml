@@ -86,10 +86,16 @@ timeout = "15s"
 provider = "zai"
 name = "glm-5.3"
 
-# NO prepare steps: the toolchain environment bakes
-# everything (rust nightly pin, clippy/rustfmt, nextest, just, nu, rg, bun,
-# seeds/ml, pytest — .fabro/Dockerfile.toolchain). Runs start instantly; a
-# prepare no-op check would only burn tester time.
+# ONE prepare step (work#1336): the toolchain environment bakes the
+# tools (rust nightly pin, clippy/rustfmt, nextest, just, nu, rg, bun,
+# seeds/ml, pytest — .fabro/Dockerfile.toolchain) and the bun package
+# CACHE, but it cannot place node_modules into the checkout. This step
+# installs the JS workspace from that cache before the workflow starts,
+# so web tests and the client regeneration never hit a cold start. The
+# cache makes it a short step; without it, every run would download the
+# packages from the registry.
+[[run.prepare.steps]]
+command = ["bun", "install", "--frozen-lockfile"]
 
 # Canonical run target for MANUAL starts (fabro-70b5 era): this host's
 # origin is an SSH host alias, and the manifest's origin read resolves

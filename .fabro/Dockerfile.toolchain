@@ -335,3 +335,27 @@ RUN set -eux; \
 # way the self-compiled one did (scripts/validate-workflows.nu skips
 # the cargo build when this is set).
 ENV FABRO_VALIDATE_PREBUILT=1
+
+# JS dependencies of the bun workspace (denkhaus/work#1336): a run
+# started with no node_modules, and the first web test failed until
+# somebody ran bun install by hand. The image cannot place node_modules
+# into the checkout, so it warms bun's PACKAGE CACHE instead: the
+# manifests are copied into a scratch directory, installed once, and
+# the directory is removed. What stays is /root/.bun/install/cache.
+# A run's prepare step then runs `bun install --frozen-lockfile` against
+# the cache in seconds. The layer rebuilds only when a manifest or the
+# lockfile changes. The client package's devDependency on the pinned
+# openapi-generator-cli rides along, so `bun run generate` needs no
+# download in the sandbox either.
+COPY package.json bun.lock bunfig.toml /tmp/js-deps/
+COPY apps/fabro-web/package.json /tmp/js-deps/apps/fabro-web/
+COPY apps/marketing/package.json /tmp/js-deps/apps/marketing/
+COPY apps/remotion/package.json /tmp/js-deps/apps/remotion/
+COPY lib/packages/fabro-api-client/package.json /tmp/js-deps/lib/packages/fabro-api-client/
+RUN set -eux; \
+    cd /tmp/js-deps; \
+    bun install --frozen-lockfile; \
+    test -d /root/.bun/install/cache; \
+    du -sh /root/.bun/install/cache; \
+    cd /; \
+    rm -rf /tmp/js-deps
