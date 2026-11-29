@@ -15,13 +15,13 @@
 
 
 /**
- * Close a work item with a reason comment. A claimed item with an open closure radius (open work items linked to the observations discovered in its runs, ADR-0038) is refused with 409 unless `force` is true; a forced close keeps the mandatory reason and the response lists the overridden open items.
+ * Close a work item with a reason comment. A claimed item with an open closure radius (open work items linked to the observations discovered in its runs, ADR-0038) is refused with 409 unless `force` is true; an item whose body task list still carries unchecked parts (denkhaus/work#1552) is likewise refused. A forced close keeps the mandatory reason, the response lists the overridden open items, and the close reason records the unchecked parts the override rode over.
  */
 export interface WorkItemCloseRequest {
     'itemKey': string;
     'reason': string;
     /**
-     * Override an open closure radius. Omitted/false refuses with 409 while the radius is open; the reason stays mandatory either way.
+     * Override an open closure radius or unchecked task-list parts. Omitted/false refuses with 409 while either stands; the reason stays mandatory either way.
      */
     'force'?: boolean;
 }

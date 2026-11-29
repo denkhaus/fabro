@@ -2801,6 +2801,327 @@ mod closure_radius {
     }
 }
 
+/// The task-list gate (denkhaus/work#1552): an item's body names its
+/// parts as a GitHub task list, and the close door makes completion a
+/// MECHANICAL state — unchecked parts refuse the close with 409 naming
+/// them and suggesting the follow-up filing; `force` overrides, the
+/// response lists the parts the override rode over, and the close
+/// reason (the close comment) records them.
+mod task_list_gate {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use fabro_server::server::AppState;
+    use fabro_server::test_support::{TestAppStateBuilder, build_test_router};
+    use fabro_work::{TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::helpers::api;
+
+    /// The body of the closing item: two checked parts, two unchecked
+    /// parts — the #1463 shape (a landed half beside a vanished half).
+    const BODY: &str = "## Closes when\n\n\
+                        - [x] the door refuses unchecked parts\n\
+                        - [ ] the forced close names what it rode over\n\
+                        - [ ] the skill writes grill outcomes as task lists\n";
+
+    /// An in-memory tracker: `get` serves the task-list body, `close`
+    /// records the reason it was called with (the forced close must
+    /// carry the parts in the close comment).
+    struct TaskListTracker {
+        items:  Mutex<Vec<WorkItem>>,
+        closes: Mutex<Vec<(String, String)>>,
+    }
+
+    fn item(number: u64, body: &str) -> WorkItem {
+        WorkItem {
+            item_key:   format!("denkhaus/work#{number}"),
+            title:      "Multi-part item".to_string(),
+            body:       body.to_string(),
+            state:      "open".to_string(),
+            labels:     vec!["project:fabro".to_string()],
+            priority:   2,
+            url:        format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: None,
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    #[async_trait]
+    impl TrackerProvider for TaskListTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("tracker lock")
+                .iter()
+                .filter(|item| filter.query.is_none() && item.state == "open")
+                .cloned()
+                .collect())
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("tracker lock")
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed by the task-list fixtures")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed by the task-list fixtures")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+            reason: &str,
+        ) -> anyhow::Result<()> {
+            let mut items = self.items.lock().expect("tracker lock");
+            if let Some(entry) = items.iter_mut().find(|item| item.item_key == item_key) {
+                entry.state = "closed".to_string();
+            }
+            self.closes
+                .lock()
+                .expect("tracker lock")
+                .push((item_key.to_string(), reason.to_string()));
+            Ok(())
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn app_with_tracker(tracker: Arc<TaskListTracker>) -> (axum::Router, Arc<AppState>) {
+        let (store, artifacts) = fabro_server::test_support::test_store_bundle();
+        let state = TestAppStateBuilder::new()
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .store_bundle(store, artifacts)
+            .build();
+        let app = build_test_router(Arc::clone(&state));
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("project fixture should serialize"),
+            ))
+            .expect("project fixture should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("project put should run");
+        assert_eq!(response.status(), StatusCode::OK);
+        (app, state)
+    }
+
+    async fn close_call(app: &axum::Router, body: &Value) -> axum::http::Response<Body> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(api("/projects/fabro/work-items/close"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(body).expect("close fixture should serialize"),
+            ))
+            .expect("close request should build");
+        app.clone()
+            .oneshot(request)
+            .await
+            .expect("close request should run")
+    }
+
+    async fn body_json(response: axum::http::Response<Body>) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("close response body");
+        serde_json::from_slice(&bytes).expect("close response json")
+    }
+
+    #[tokio::test]
+    async fn unchecked_task_list_parts_refuse_the_close_and_force_names_them() {
+        let tracker = Arc::new(TaskListTracker {
+            items:  Mutex::new(vec![item(1, BODY)]),
+            closes: Mutex::new(Vec::new()),
+        });
+        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
+
+        // Without force: 409, the refusal names BOTH unchecked parts
+        // (never the checked one) and the follow-up rule.
+        let refused = close_call(
+            &app,
+            &json!({"itemKey": "denkhaus/work#1", "reason": "landed as abc123"}),
+        )
+        .await;
+        assert_eq!(
+            refused.status(),
+            StatusCode::CONFLICT,
+            "unchecked task-list parts refuse the close"
+        );
+        let refusal = body_json(refused).await;
+        let encoded = refusal.to_string();
+        assert!(
+            encoded.contains("close_task_parts_open"),
+            "the refusal carries the door's code: {encoded}"
+        );
+        assert!(
+            encoded.contains("the forced close names what it rode over")
+                && encoded.contains("the skill writes grill outcomes as task lists"),
+            "the refusal names every unchecked part: {encoded}"
+        );
+        assert!(
+            !encoded.contains("the door refuses unchecked parts"),
+            "a CHECKED part never blocks: {encoded}"
+        );
+        assert!(
+            encoded.contains("follow-up item"),
+            "the door suggests the filing rule: {encoded}"
+        );
+        assert!(
+            tracker.closes.lock().expect("tracker lock").is_empty(),
+            "a refused close never reaches the tracker"
+        );
+
+        // With force: the close lands, the response lists the parts the
+        // override rode over, and the close REASON records them.
+        let forced = close_call(
+            &app,
+            &json!({
+                "itemKey": "denkhaus/work#1",
+                "reason": "landed as abc123",
+                "force": true
+            }),
+        )
+        .await;
+        assert_eq!(forced.status(), StatusCode::OK);
+        let close = body_json(forced).await;
+        let parts = close["uncheckedParts"]
+            .as_array()
+            .expect("the uncheckedParts array");
+        assert_eq!(parts.len(), 2, "the forced close names both parts");
+        assert!(
+            close["uncheckedParts"]
+                .to_string()
+                .contains("the skill writes grill outcomes as task lists"),
+            "the response lists the deferred half: {}",
+            close["uncheckedParts"]
+        );
+        let closes = tracker.closes.lock().expect("tracker lock");
+        let (_, reason) = closes.last().expect("the forced close reached the tracker");
+        assert!(
+            reason.contains("landed as abc123") && reason.contains("unchecked task-list parts"),
+            "the reason keeps the caller's evidence and names the override: {reason}"
+        );
+        assert!(
+            reason.contains("- the forced close names what it rode over"),
+            "the close comment records each ridden-over part: {reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fully_checked_task_list_closes_without_force() {
+        let checked = "## Closes when\n\n- [x] part one\n- [x] part two\n";
+        let tracker = Arc::new(TaskListTracker {
+            items:  Mutex::new(vec![item(2, checked)]),
+            closes: Mutex::new(Vec::new()),
+        });
+        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
+        let closed = close_call(
+            &app,
+            &json!({"itemKey": "denkhaus/work#2", "reason": "every part landed"}),
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        let close = body_json(closed).await;
+        assert_eq!(
+            close["uncheckedParts"]
+                .as_array()
+                .expect("the uncheckedParts array")
+                .len(),
+            0,
+            "a mechanical done state: no parts, no override"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_without_a_task_list_closes_without_force() {
+        // The pre-door world (prose bodies) stays closeable: the gate
+        // only bites when the body NAMES parts as checkboxes.
+        let tracker = Arc::new(TaskListTracker {
+            items:  Mutex::new(vec![item(3, "the spec, no task list")]),
+            closes: Mutex::new(Vec::new()),
+        });
+        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
+        let closed = close_call(
+            &app,
+            &json!({"itemKey": "denkhaus/work#3", "reason": "landed"}),
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
+    }
+}
+
 mod lock_overlay {
     //! The overlay invariant (denkhaus/work#1420, work#1488): EVERY
     //! served-item read door stamps the operator-lock badge from the
