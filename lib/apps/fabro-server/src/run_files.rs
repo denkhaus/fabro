@@ -49,6 +49,8 @@ use sandbox_driver::{
 };
 use serde::Deserialize;
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
+use tokio::time::timeout;
+use tracing::warn;
 
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
@@ -65,6 +67,17 @@ pub(crate) const AGGREGATE_BYTES_CAP: u64 = 5 * 1024 * 1024;
 pub(crate) const FILE_COUNT_CAP: usize = 200;
 /// Sandbox git timeout. Matches Unit 3 helpers (10 s).
 const SANDBOX_GIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Whole-door budget on the live sandbox resolution (work#1588). A live
+/// path that never settles — the stale driver-handle hang observed after a
+/// sandbox container restart — surfaces as an error the final-patch
+/// fallback catches, so the door answers in bounded time instead of
+/// hanging. Sixty seconds leaves room for the slowest legitimate chain
+/// (a driver activation waiting out a state change plus the 10 s-per-command
+/// git budget) while still bounding the wait.
+const LIVE_RESOLUTION_BUDGET: Duration = Duration::from_mins(1);
+/// Error code marking the files door's live-resolution deadline error,
+/// so the fallback picks `sandbox_unreachable` over `sandbox_gone`.
+const LIVE_DEADLINE_CODE: &str = "run_files_live_deadline";
 
 /// A run's sandbox as the Run Files endpoints read it: the driver handle,
 /// brought to `Running`, and the directory the run's repository is checked
@@ -380,18 +393,25 @@ async fn materialize_sandbox_range_path(
 ) -> ListRunFilesResult {
     let start = Instant::now();
     let projection = load_projection(state, run_id).await?;
-    let sandbox = reconnect_run_sandbox(state, run_id, &projection).await?;
-    let (resolved_to_sha, to_sha_committed_at) = resolve_ref_sha_and_time(&sandbox, to_sha).await?;
-    materialize_committed_range_sandbox_path(
-        &sandbox,
-        None,
-        from_sha,
-        &resolved_to_sha,
-        to_sha_committed_at,
-        RunFilesMetaScope::Range,
-        run_id,
-        start,
-    )
+    // Same files-door deadline as the scoped path (work#1588): a live path
+    // that never settles surfaces as the deadline 503 for the client to
+    // retry instead of hanging the door.
+    with_live_deadline(|| async {
+        let sandbox = reconnect_run_sandbox(state, run_id, &projection).await?;
+        let (resolved_to_sha, to_sha_committed_at) =
+            resolve_ref_sha_and_time(&sandbox, to_sha).await?;
+        materialize_committed_range_sandbox_path(
+            &sandbox,
+            None,
+            from_sha,
+            &resolved_to_sha,
+            to_sha_committed_at,
+            RunFilesMetaScope::Range,
+            run_id,
+            start,
+        )
+        .await
+    })
     .await
 }
 
@@ -545,9 +565,11 @@ where
 }
 
 /// Materialize the response for `GET /runs/{id}/files`. Prefers the live
-/// sandbox path; falls through to a `final_patch`-based degraded response
-/// when the base objects are gone; falls through to an empty envelope when
-/// neither is available.
+/// sandbox path — bounded by [`LIVE_RESOLUTION_BUDGET`] (work#1588: a live
+/// path that never settles after a sandbox restart degrades instead of
+/// hanging the door); falls through to a `final_patch`-based degraded
+/// response when the live path fails or the base objects are gone; falls
+/// through to an empty envelope when neither is available.
 async fn materialize_sandbox_path(
     state: &Arc<AppState>,
     run_id: &RunId,
@@ -565,27 +587,58 @@ async fn materialize_sandbox_path(
         ));
     };
 
-    let sandbox = match reconnect_run_sandbox(state, run_id, &projection).await {
-        Ok(sandbox) => sandbox,
-        Err(err) if sandbox_read_error_should_fallback(&err) => {
-            return Ok(build_fallback_response(
+    let materialized = with_live_deadline(|| async {
+        let sandbox = match reconnect_run_sandbox(state, run_id, &projection).await {
+            Ok(sandbox) => sandbox,
+            Err(err) if sandbox_read_error_should_fallback(&err) => {
+                return Ok(build_fallback_response(
+                    &projection,
+                    RunFilesMetaDegradedReason::SandboxGone,
+                    run_id,
+                    start,
+                ));
+            }
+            Err(err) => return Err(err),
+        };
+        live_sandbox_materialization(&sandbox, &projection, &base_sha, scope, run_id, start).await
+    })
+    .await;
+
+    match materialized {
+        Ok(result) => Ok(result),
+        Err(err) if err.code() == Some(LIVE_DEADLINE_CODE) => {
+            warn!(
+                run_id = %run_id,
+                "live sandbox resolution exceeded the files door deadline; serving the stored final patch"
+            );
+            Ok(build_fallback_response(
                 &projection,
-                RunFilesMetaDegradedReason::SandboxGone,
+                RunFilesMetaDegradedReason::SandboxUnreachable,
                 run_id,
                 start,
-            ));
+            ))
         }
-        Err(err) => return Err(err),
-    };
+        Err(err) => Err(err),
+    }
+}
 
+/// The live half of [`materialize_sandbox_path`]: the sandbox is attached,
+/// and the requested scope is resolved against its working tree.
+async fn live_sandbox_materialization(
+    sandbox: &SandboxCheckout,
+    projection: &fabro_store::RunProjection,
+    base_sha: &str,
+    scope: ListRunFilesScope,
+    run_id: &RunId,
+    start: Instant,
+) -> ListRunFilesResult {
     let materialized = match scope {
         ListRunFilesScope::Committed => {
-            materialize_committed_sandbox_path(&sandbox, &projection, &base_sha, run_id, start)
-                .await
+            materialize_committed_sandbox_path(sandbox, projection, base_sha, run_id, start).await
         }
         ListRunFilesScope::Uncommitted => {
             materialize_working_tree_sandbox_path(
-                &sandbox,
+                sandbox,
                 "HEAD",
                 RunFilesMetaScope::Uncommitted,
                 run_id,
@@ -595,8 +648,8 @@ async fn materialize_sandbox_path(
         }
         ListRunFilesScope::All => {
             materialize_working_tree_sandbox_path(
-                &sandbox,
-                &base_sha,
+                sandbox,
+                base_sha,
                 RunFilesMetaScope::All,
                 run_id,
                 start,
@@ -608,7 +661,7 @@ async fn materialize_sandbox_path(
     match materialized {
         Ok(body) => Ok(body),
         Err(err) if sandbox_read_error_should_fallback(&err) => Ok(build_fallback_response(
-            &projection,
+            projection,
             RunFilesMetaDegradedReason::SandboxGone,
             run_id,
             start,
@@ -622,6 +675,27 @@ fn sandbox_read_error_should_fallback(err: &ApiError) -> bool {
         err.status(),
         StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
     )
+}
+
+/// Runs the live sandbox resolution under [`LIVE_RESOLUTION_BUDGET`]
+/// (work#1588). A live path that settles passes through unchanged; one that
+/// never settles — the stale-driver-handle hang observed after a sandbox
+/// container restart — yields the deadline error, a 503 carrying
+/// [`LIVE_DEADLINE_CODE`] so every fallback net catches it and the files
+/// door answers in bounded time through the stored final patch.
+async fn with_live_deadline<F, Fut>(live: F) -> ListRunFilesResult
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ListRunFilesResult>,
+{
+    match timeout(LIVE_RESOLUTION_BUDGET, live()).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(ApiError::with_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("Live sandbox resolution did not settle within {LIVE_RESOLUTION_BUDGET:?}."),
+            LIVE_DEADLINE_CODE,
+        )),
+    }
 }
 
 async fn materialize_committed_sandbox_path(
@@ -2257,6 +2331,55 @@ diff --git a/src/live.rs b/src/live.rs
             })
             .await;
         assert!(second.is_ok());
+    }
+
+    // ── Live-resolution deadline (work#1588) ─────────────────────────────
+    //
+    // A live sandbox path that never settles — the stale-driver-handle hang
+    // observed after a sandbox container restart — must surface as the
+    // deadline error the final-patch fallback net catches, never as a hang.
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_live_resolution_settles_as_the_deadline_error() {
+        let result =
+            with_live_deadline(|| async { std::future::pending::<ListRunFilesResult>().await })
+                .await;
+        let err = result.expect_err("the deadline settles a hanging live path");
+        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err.code(), Some(LIVE_DEADLINE_CODE));
+        // The deadline error must ride the existing fallback net: a 503 the
+        // door's degraded path catches.
+        assert!(sandbox_read_error_should_fallback(&err));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_live_resolution_passes_through_unchanged() {
+        let ok = with_live_deadline(|| async { Ok(ok_response()) }).await;
+        assert!(ok.is_ok());
+
+        let settled_err = with_live_deadline(|| async {
+            Err(ApiError::not_found("Run sandbox was not created."))
+        })
+        .await;
+        assert_eq!(settled_err.unwrap_err().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn deadline_fallback_reports_sandbox_unreachable() {
+        let body = serde_json::to_value(build_fallback_response(
+            &fallback_projection(&simple_patch("src/live.rs")),
+            RunFilesMetaDegradedReason::SandboxUnreachable,
+            &RunId::new(),
+            Instant::now(),
+        ))
+        .expect("fallback response should serialize");
+
+        assert_eq!(body["meta"]["degraded"].as_bool(), Some(true));
+        assert_eq!(
+            body["meta"]["degraded_reason"].as_str(),
+            Some("sandbox_unreachable")
+        );
+        assert_eq!(body["meta"]["source"].as_str(), Some("final_patch"));
     }
 
     #[tokio::test]
