@@ -23,11 +23,15 @@ model {
         description '''
           The automation scheduler: fires each gear's tick. One overlap
           policy for every gear: skip — never two passes of one gear,
-          never a blocked tick.
+          never a blocked tick. Whether a tick is idle is the
+          workflow's own declaration: `[schedule.when_empty]` names the
+          worklist kinds that must all be empty to skip; the skip is
+          recorded and shown as the status `idle` (ADR-0052 — the
+          engine knows worklist kinds, never workflow names).
         '''
         metadata {
           status "live"
-          code "lib/apps/fabro-server/src/server/automation_scheduler.rs"
+          code "lib/apps/fabro-server/src/server/automation_scheduler.rs, lib/apps/fabro-server/src/server/schedule_when_empty.rs"
         }
       }
 

@@ -92,11 +92,14 @@ model {
           Writes run.orchestration verdicts on a FOREIGN run — the only
           cross-run write in the system. Doors: `fabro_run_mark` (agent
           tool) and `fabro run mark` (CLI shim, an optional subcommand
-          of `fabro run`). The server accepts marks ONLY from runs whose
-          workflow is the adjudicator or the merger (hardcoded allowlist
-          pair, structural one-writer-per-field at the door: the
-          adjudicator owns `merge`, the merger owns `closable`; ADR-0039
-          stage D part 1). Landed with stage D part 1.
+          of `fabro run`). The server accepts marks only from runs whose
+          workflow DECLARES the verdict field in `[run.grants]` — the
+          engine checks the grant, never the workflow name (ADR-0052,
+          superseding the hardcoded adjudicator/merger allowlist pair);
+          one-writer-per-field is the project's lint duty. The shape is
+          unchanged: the adjudicator owns `merge`, the merger owns
+          `closable`. Landed with stage D part 1, grant-carried since
+          ADR-0052 (2026-11-28).
         '''
         metadata {
           status "live"
