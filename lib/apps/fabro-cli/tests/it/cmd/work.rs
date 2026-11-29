@@ -24,14 +24,16 @@ fn item_json_with_body(item_key: &str, title: &str, state: &str, body: &str) -> 
     })
 }
 
-/// The close response shape (ADR-0038, work#1434): the item plus the
-/// radius items a forced close overrode — empty for an unforced close —
-/// and the soft residual pointers.
+/// The close response shape (ADR-0038, work#1434; denkhaus/work#1552):
+/// the item plus the radius items a forced close overrode — empty for
+/// an unforced close — the soft residual pointers, and the unchecked
+/// task-list parts a forced close rode over (empty without `force`).
 fn close_response_json(item: &serde_json::Value) -> serde_json::Value {
     json!({
         "item": item,
         "overriddenRadius": [],
-        "residualRadius": []
+        "residualRadius": [],
+        "uncheckedParts": []
     })
 }
 
