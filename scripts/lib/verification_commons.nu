@@ -30,6 +30,9 @@
 #     just-failed verify tier also fails on the untouched base (git
 #     stash push/pop around ONE bounded re-run of the same argv), plus
 #     the failure-location extraction the verdict names.
+#   - the stale test-binary guard (denkhaus/work#1184): the failure
+#     signature, the tree digest, the trigger table, the tmp/ state and
+#     the ONE bounded forced rebuild + re-run.
 #
 # Regex hygiene (run 01M2GVW7GGGB, lint-nu's interpolated-regex scan):
 # every regex here is a PLAIN string; regex groups never travel inside
@@ -566,4 +569,187 @@ export def inherited-red-probe [
         ''
     })
     {verdict: $verdict, note: $note, output: ($res.stdout + $res.stderr)}
+}
+
+# --- Stale test-binary guard (denkhaus/work#1184) ----------------------------
+#
+# cargo's freshness check is mtime-driven. An edit whose resulting mtime
+# does not move past the last build's (reproduced 2026-11-29: a source
+# file backdated to its dep file's mtime) is served from the OLD test
+# binary — the same panic text, the old line number — and the lane
+# re-diagnoses a failure the implementer already fixed. The smell is
+# observable from the outside: a tier fails, the tree changes, the SAME
+# tier fails again with a byte-identical failure signature. The guard
+# persists the last red per checkout, and on that pattern forces ONE
+# rebuild of the touched files and re-runs the tier once.
+
+const STALE_STATE_FILE = 'tmp/verify-stale-test-binaries.json'
+
+# The state file path (tmp/ is gitignored — the deploy-window state's
+# location; never a tracked path).
+export def stale-state-file []: nothing -> path {
+    $STALE_STATE_FILE
+}
+
+# Pure: the byte-stable failure signature of a tier's combined output.
+# Everything timing-bound is dropped (durations, thread ids, ANSI); what
+# stays is the verdict-bearing text: nextest FAIL test names, panic
+# locations plus the line after each (the message), rustc/cargo error
+# heads, diagnostic locations, rustfmt diff markers, and the
+# left/right halves of assertions. An output with none of those hashes
+# WHOLE (stripped): timings then make the signature unstable, so the
+# guard fails open and never triggers — the safe direction.
+export def failure-signature [output: string]: nothing -> string {
+    let rows = ($output | ansi strip | lines | each {|l| $l | str trim })
+    mut keep = []
+    mut want_panic_message = false
+    for l in $rows {
+        if $want_panic_message {
+            $keep = ($keep | append $l)
+            $want_panic_message = false
+        } else if ($l | str starts-with 'thread ') and ($l | str contains 'panicked at') {
+            # The thread id in parens is run-bound: drop it, keep the
+            # location (the old line number IS the stale signal).
+            $keep = ($keep | append ($l | str replace --regex ' \(\d+\) panicked' ' panicked'))
+            $want_panic_message = true
+        } else {
+            let test = ($l | parse --regex '^FAIL\s+\[[^\]]*\]\s+(?P<name>\S+)')
+            if ($test | is-not-empty) {
+                $keep = ($keep | append ('FAIL ' + $test.name.0))
+            } else if (($l | str starts-with 'error') or ($l | str starts-with '--> ')
+                or ($l | str starts-with 'Diff in ') or ($l | str starts-with 'left:')
+                or ($l | str starts-with 'right:')) {
+                $keep = ($keep | append $l)
+            }
+        }
+    }
+    let text = (if ($keep | is-empty) { $rows | str join "\n" } else { $keep | str join "\n" })
+    $text | hash sha256
+}
+
+# The content digest of the checkout's uncommitted + untracked surface:
+# the tracked diff against `base` plus every untracked file's content.
+# Two verify invocations over an unchanged tree share the digest; any
+# edit moves it — the "the implementer edited sources" leg of the
+# trigger. '' when git cannot answer (the caller fails open).
+export def tree-digest [base: string]: nothing -> string {
+    let diff = (do { git diff --no-color $base } | complete)
+    if $diff.exit_code != 0 { return '' }
+    let untracked = (do { git ls-files --others --exclude-standard } | complete)
+    if $untracked.exit_code != 0 { return '' }
+    mut parts = [$diff.stdout]
+    for p in ($untracked.stdout | lines | compact) {
+        if ($p | path exists) and (($p | path type) != 'dir') {
+            $parts = ($parts | append (open --raw $p))
+        }
+    }
+    $parts | str join "\n\x00" | hash sha256
+}
+
+# Pure: the trigger. The previous red and the current red must name the
+# SAME tier, subject and argv with an IDENTICAL failure signature, over
+# a CHANGED tree, and the previous red must not already have forced its
+# one rebuild. Bounded by construction: a forced rebuild flips `rebuilt`
+# on the saved state, so an identical red never forces a second one
+# until a DIFFERENT failure intervenes.
+export def stale-trigger? [prev: any, current: record]: nothing -> bool {
+    if not ($prev | describe | str starts-with 'record') { return false }
+    # `rebuilt` is the guard's own bookkeeping: a caller's current red
+    # carries none and reads as "not yet forced".
+    let cur = ($current | upsert rebuilt false)
+    let cur = (if ($cur | describe | str starts-with 'record') { $cur } else { return false })
+    if not (($prev | columns | sort) == ($cur | columns | sort)) { return false }
+    if $prev.tier != $cur.tier { return false }
+    if $prev.subject != $cur.subject { return false }
+    if $prev.argv != $cur.argv { return false }
+    if $prev.tree == $cur.tree { return false }
+    if ($prev.tree | is-empty) or ($cur.tree | is-empty) { return false }
+    if $prev.rebuilt { return false }
+    $prev.sig == $cur.sig
+}
+
+# The state load: the previous red record, null when the file is absent,
+# unreadable or not a record (fail-open to the normal red).
+export def stale-state-load [file: path]: nothing -> any {
+    if not ($file | path exists) { return null }
+    let v = (try {
+        open --raw $file | from json
+    } catch {|err|
+        null
+    })
+    if not ($v | describe | str starts-with 'record') { return null }
+    $v
+}
+
+# The state save: best-effort — a write failure prints a note and the
+# lane continues (the guard is an optimization, never a gate).
+export def stale-state-save [file: path, state: record]: nothing -> nothing {
+    let dir = ($file | path dirname)
+    try {
+        if not ($dir | path exists) { mkdir $dir }
+        $state | to json | save --force $file
+    } catch {|err|
+        print $"verify: stale-guard state not saved \(($err.msg)\) — continuing"
+    }
+    try {
+        $state | to json | save --force $file
+    } catch {|err|
+        print $"verify: stale-guard state not saved \(($err.msg)\) — continuing"
+    }
+}
+
+# The guard itself — the ONE bounded rebuild. `rerun` is a closure
+# re-running the tier's exact command and returning `complete`'s record.
+# Returns {forced, verdict, output, note}:
+#   forced false, verdict 'none'  — no trigger: the caller keeps its red;
+#   forced true,  verdict 'pass'  — the rebuild cleared the red: the
+#                                   binary WAS stale;
+#   forced true,  verdict 'fail'  — the red survives a forced rebuild:
+#                                   it stands as a normal red.
+# Every red (forced or not) is saved as the new previous state, so a
+# changed signature resets the sequence and a forced one records
+# `rebuilt`.
+export def stale-test-guard [
+    file: path
+    current: record
+    touch_paths: list<string>
+    rerun: closure
+]: nothing -> record<forced: bool, verdict: string, output: string, note: string> {
+    let prev = (stale-state-load $file)
+    let paths = ($touch_paths | where {|p| $p | path exists })
+    if not (stale-trigger? $prev $current) or ($paths | is-empty) {
+        stale-state-save $file ($current | upsert rebuilt false)
+        let why = (if ($paths | is-empty) { ' (no touched file to rebuild from)' } else { '' })
+        return {forced: false, verdict: 'none', output: '', note: $why}
+    }
+    print $"verify: STALE-BINARY SUSPECT — ($current.tier) ($current.subject) failed byte-identically after a source edit \(($paths | length) touched file\(s\)\) — forcing ONE rebuild and re-running once \(denkhaus/work#1184\)"
+    # The forced rebuild: the touched files get a current mtime, which
+    # is exactly what the missed edit failed to give them.
+    mut touch_note = ''
+    for p in $paths {
+        let t = (do { ^touch $p } | complete)
+        if $t.exit_code != 0 {
+            let t2 = (do { touch $p } | complete)
+            if $t2.exit_code != 0 { $touch_note = $" \($p)" }
+        }
+    }
+    if $touch_note != '' {
+        print $"verify: stale-guard touch failed for:($touch_note) — failing open to the normal red"
+        stale-state-save $file ($current | upsert rebuilt false)
+        return {forced: false, verdict: 'none', output: '', note: 'touch failed'}
+    }
+    let res = (do $rerun)
+    if not (($res | describe | str starts-with 'record') and (($res | get -o exit_code) != null)) {
+        print 'verify: stale-guard re-run produced no result — failing open to the normal red'
+        stale-state-save $file ($current | upsert rebuilt false)
+        return {forced: false, verdict: 'none', output: '', note: 'rerun produced no result'}
+    }
+    stale-state-save $file ($current | upsert rebuilt true)
+    if $res.exit_code == 0 {
+        print 'verify: STALE BINARY CONFIRMED — the tier passes after the forced rebuild; the earlier red was a stale test binary (do not diagnose it)'
+        {forced: true, verdict: 'pass', output: ($res.stdout + $res.stderr), note: ''}
+    } else {
+        print 'verify: the red SURVIVES the forced rebuild — it stands as a normal red (not a stale binary)'
+        {forced: true, verdict: 'fail', output: ($res.stdout + $res.stderr), note: ''}
+    }
 }
