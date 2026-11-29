@@ -177,6 +177,28 @@ describe("RunObservations", () => {
     expect(text).toMatch(/3\s+of\s+3\s+observations/);
   });
 
+  // work#1775: the third category renders on the run tab — the badge
+  // carries the deferred category, and the type filter offers it.
+  test("a deferred observation renders its badge and the filter offers the category", () => {
+    const renderer = renderObservations([
+      {
+        seq: 1,
+        category: "deferred",
+        text: "deferred: bump the toolchain image after the release",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-11-28T09:00:00Z",
+        stage: null,
+        linked_work_items: [],
+      },
+    ]);
+    const json = renderer.toJSON();
+    const text = textFromNode(json);
+    expect(text).toContain("deferred: bump the toolchain image after the release");
+    expect(text).toContain("type: deferred");
+    expect(JSON.stringify(json)).toContain("border-ice-300/50");
+  });
+
   // denkhaus/work#1235: the tracker URL resolves server-side — the
   // linked key anchors to the tracker, never a client-built forge URL;
   // a null URL keeps plain text.

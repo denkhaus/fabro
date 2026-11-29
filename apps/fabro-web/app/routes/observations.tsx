@@ -129,6 +129,7 @@ const FILTERS: DataTableFilter[] = [
     options: [
       { value: "painpoint", label: "painpoint" },
       { value: "note", label: "note" },
+      { value: "deferred", label: "deferred" },
     ],
   },
   {
@@ -156,7 +157,7 @@ export default function ObservationsFeedView() {
       emptyLabel="No observations recorded yet."
       fetcher={async ({ page, limit, sort, filters }) => {
         const response = await observationsApi.listObservations(
-          (filters.category as "painpoint" | "note") ?? undefined,
+          (filters.category as "painpoint" | "note" | "deferred") ?? undefined,
           (filters.triage as
             | "untriaged"
             | "filed"

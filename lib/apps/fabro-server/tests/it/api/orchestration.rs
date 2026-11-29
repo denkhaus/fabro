@@ -1934,6 +1934,89 @@ async fn the_untriaged_read_resolves_no_tracker_state() {
     );
 }
 
+/// The third category's feed door (work#1775): a deferred record is
+/// filterable through `category=deferred`, and an unknown category
+/// still 400s — with the enumeration naming all three categories.
+#[tokio::test]
+async fn the_feed_filters_the_deferred_category_and_refuses_unknown_ones() {
+    let (app, state, store, _get_calls) = orchestration_app_counting();
+    let run = RunId::new();
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (category, text) in [
+        (
+            fabro_types::ObservationCategory::Deferred,
+            "a postponed follow-up",
+        ),
+        (
+            fabro_types::ObservationCategory::Note,
+            "nothing durable to record",
+        ),
+    ] {
+        records
+            .append(
+                &run,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category,
+                        text: text.to_owned(),
+                        execution: 1,
+                        firing: 1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    let token = state.test_issue_worker_token_with_run_tools(&run);
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?category=deferred"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("deferred feed request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "deferred feed").await;
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(1),
+        "exactly the deferred record matches: {body}"
+    );
+    assert_eq!(
+        body["observations"][0]["category"].as_str(),
+        Some("deferred"),
+        "the deferred category rides the feed row: {body}"
+    );
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?category=postponed"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("unknown-category request builds");
+    let response = app.oneshot(request).await.expect("request runs");
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "an unknown category never silently matches"
+    );
+    let body = response_json(response, StatusCode::BAD_REQUEST, "unknown category").await;
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("painpoint | note | deferred"),
+        "the 400 names all three categories (work#1775): {message}"
+    );
+}
+
 /// Seed the work project through the user surface (the run_channel
 /// precedent): the claims the decoration test grants need it.
 async fn seed_work_project(state: &Arc<fabro_server::server::AppState>) {

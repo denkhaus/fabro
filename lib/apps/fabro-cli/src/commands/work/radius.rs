@@ -37,7 +37,7 @@ pub(super) async fn radius_command(args: &WorkRadiusArgs, ctx: &CommandContext) 
         for residual in &radius.residual {
             fabro_util::printout!(
                 printer,
-                "  residual pointer (painpoint-born, does not block): {} ({})",
+                "  residual pointer (painpoint/deferred-born, does not block): {} ({})",
                 residual.item_key,
                 residual.title
             );

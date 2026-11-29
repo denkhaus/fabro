@@ -86,10 +86,15 @@ opening new themes — a preference, never a gate.
 A platform record of what a stage durably observed, persisted per
 project/run/stage through the `fabro_observation_record` agent tool.
 The genus is the observation (user decision 2026-10-30: an observation
-can contain painpoints, never the reverse); its two categories are
-`painpoint` (friction worth acting on) and `note` (context worth
-keeping, including the explicit "nothing durable to record" entry).
-Calling the tool at least once per agent stage under
+can contain painpoints, never the reverse); its categories are
+`painpoint` (friction worth acting on), `note` (context worth
+keeping, including the explicit "nothing durable to record" entry),
+and `deferred` (follow-on work deliberately postponed —
+"nachgezogene Arbeiten"; SUPERSEDES the 2026-10-30 two-category
+decision, denkhaus/work#1775: a deferred is a tracked demand, not run
+friction — soft in the closure radius like a painpoint, never a
+fast-path trigger, triager-disposed). Calling the tool at least once
+per agent stage under
 `x.observations="required"` is a presence contract — a stage that
 never called it is invalid (engine-validated beside the output
 schema). Work items link to observation records; the bird's-eye

@@ -110,8 +110,8 @@ describe("RunTableRow archived attribute", () => {
       }),
     );
     // Header order with every column shown: checkbox | Status | Archived |
-    // By | Repo | Title | Work item | Painpoints | Notes | ... (17 cells)
-    expect(cells).toHaveLength(17);
+    // By | Repo | Title | Work item | Painpoints | Notes | Deferred | ... (18 cells)
+    expect(cells).toHaveLength(18);
     expect(cells[0]).toBe(""); // the checkbox cell leads the row
     expect(cells[1]).toContain("Succeeded");
     expect(cells[1]).not.toContain("Archived");
@@ -131,7 +131,7 @@ describe("RunTableRow archived attribute", () => {
       ["archived"],
     );
     // Header order without Archived: checkbox | Status | By | Repo | Title | ...
-    expect(cells).toHaveLength(16);
+    expect(cells).toHaveLength(17);
     expect(cells[1]).toContain("Succeeded");
     expect(cells[1]).not.toContain("Archived");
     expect(cells[4]).toContain("A run");
@@ -184,10 +184,11 @@ describe("RunTableRow work item column", () => {
 
 describe("RunTableRow painpoints and notes columns", () => {
   const counts = {
-    total: 4,
+    total: 6,
     untriaged: 2,
     painpoints: { total: 3, untriaged: 1 },
     notes: { total: 1, untriaged: 1 },
+    deferred: { total: 2, untriaged: 0 },
   };
 
   test("the painpoints cell carries the painpoint category's triaged share before its total", () => {
@@ -202,6 +203,11 @@ describe("RunTableRow painpoints and notes columns", () => {
     expect(cells).toContain("0 / 1");
   });
 
+  test("the deferred cell carries the deferred category's triaged share before its total (work#1775)", () => {
+    const cells = renderCells(row({ observationCounts: counts }));
+    expect(cells).toContain("2 / 2");
+  });
+
   test("a fully triaged category shows its full count", () => {
     const cells = renderCells(
       row({
@@ -214,10 +220,10 @@ describe("RunTableRow painpoints and notes columns", () => {
     expect(cells).toContain("3 / 3");
   });
 
-  test("both category cells read a dash when the list read no counts", () => {
+  test("every category cell reads a dash when the list read no counts", () => {
     const cells = renderCells(row({ observationCounts: undefined }), ["work_item"]);
     const dashes = cells.filter((cell) => cell === "—");
-    expect(dashes.length).toBe(2);
+    expect(dashes.length).toBe(3);
     expect(cells.join(" ")).not.toMatch(/\d\s*\/\s*\d/);
   });
 });

@@ -62,6 +62,10 @@ write-shim-state $state {
         # work#1419: the note outranks the painpoint — a painpoint-carrying
         # already-landed run parks too (the note IS the verdict).
         {runId: "01LANDEDWITHPAIN000000000000B", workflowSlug: "develop", status: "succeeded", title: "already landed with a painpoint", pullRequest: null, claimedItem: null, project: null}
+        # work#1775: the deferred-bearing run — otherwise trivial, its
+        # observations carry ONLY a deferred record; the fast path must
+        # mark it directly (deferred never forces the agent pass).
+        {runId: "01DEFERREDBEARING00000000000", workflowSlug: "develop", status: "succeeded", title: "run with only a deferred record", pullRequest: {owner: "denkhaus", repo: "fabro", number: 504}, claimedItem: null, project: null}
         {runId: "01SMOKERUN000000000000000000", workflowSlug: "smoke", status: "succeeded", title: "another workflow's run", claimedItem: null, project: null}
         {runId: "01LIVERUN00000000000000000000", workflowSlug: "develop", status: "running", title: "still going", claimedItem: null, project: null}
     ],
@@ -83,6 +87,10 @@ write-shim-state $state {
         {runId: "01PAINPoinTRUN000000000000000", seq: 1, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234 item=denkhaus/work#2"}
         {runId: "01PAINPoinTRUN000000000000000", seq: 2, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234 item=denkhaus/work#2"}
         {runId: "01PAINPoinTRUN000000000000000", seq: 3, category: "painpoint", text: "fact=dockerfile-touch paths=.fabro/Dockerfile.toolchain"}
+        # work#1775: the deferred-bearing run's record — postponed
+        # follow-on work, not run friction; it must NOT force the
+        # agent pass (no packet, the trivial mark applies).
+        {runId: "01DEFERREDBEARING00000000000", seq: 1, category: "deferred", text: "deferred: bump the toolchain image after the release\nwindows stay open"}
         # 01PARKED: the prior pass's fork context rides observations.
         {runId: "01PARKEDRUN00000000000000000", seq: 1, category: "note", text: "parked-fork: should the residual file as unfinished or exempt?"}
         # work#1523: the gated re-entries carry their fork questions too.
@@ -126,12 +134,25 @@ if $adjudication == null {
 let marks = (open --raw $state | from json | get -o marks | default [])
 let merge_marks = ($marks | where {|m| $m.field == "merge" and $m.byRun == $ADJUDICATOR_RUN})
 let enabled = ($merge_marks | where {|m| $m.verdict == "enabled"})
-if ($enabled | length) != 1 or $enabled.0.runId != "01TRIVIALPR00000000000000000" {
-    fail $"the trivial pull-request run must be the only enabled mark: ($merge_marks | to json -r)"
+if ($enabled | length) != 2 {
+    fail $"the trivial pull-request run and the deferred-bearing run must be the enabled marks: ($merge_marks | to json -r)"
+}
+let enabled_ids = ($enabled | get runId | sort)
+if $enabled_ids != ["01DEFERREDBEARING00000000000", "01TRIVIALPR00000000000000000"] {
+    fail $"the enabled marks must be the trivial PR run and the deferred-bearing run: ($enabled_ids | to json -r)"
 }
 let refused = ($merge_marks | where {|m| $m.verdict == "refused"})
 if ($refused | length) != 1 or $refused.0.runId != "01TRIVIALNOPR0000000000000000" {
     fail $"the trivial no-pull-request run must be the only refused mark: ($merge_marks | to json -r)"
+}
+
+# work#1775: the deferred-bearing run stays OUT of the forcing set —
+# its only record is a deferred, and no packet may name it (the
+# triager owns the deferred's disposition; the fast path marked it
+# enabled directly, LLM-free).
+let deferred_packets = ($adjudication.packets | where {|p| $p.run_id == "01DEFERREDBEARING00000000000"})
+if ($deferred_packets | is-not-empty) {
+    fail $"a deferred record must never force the agent pass — no packet for the deferred-bearing run: ($deferred_packets | to json -r)"
 }
 
 # work#1615: the packet-list contract — the sweep records ONE
@@ -263,8 +284,8 @@ if ($human_rationales | is-not-empty) {
 let mark_calls = ($log | where {|l|
     (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'mark')
 })
-if ($mark_calls | length) != 5 {
-    fail $"exactly the five sweep marks must ride the log \(enabled, refused, three parks\): ($mark_calls | to json -r)"
+if ($mark_calls | length) != 6 {
+    fail $"exactly the six sweep marks must ride the log \(two enabled — the trivial PR run and the deferred-bearing one \(work#1775\) — refused, three parks\): ($mark_calls | to json -r)"
 }
 for call in $mark_calls {
     if ($call.argv | length) != 4 {

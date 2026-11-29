@@ -833,6 +833,7 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
             let kind = match record.get("category").and_then(Value::as_str) {
                 Some("painpoint") => "Painpoint",
                 Some("note") => "Note",
+                Some("deferred") => "Deferred",
                 // The wire is typed, so an unknown category is a newer
                 // kind this CLI does not know yet — render it plainly.
                 _ => "Observation",

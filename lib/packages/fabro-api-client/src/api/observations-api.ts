@@ -37,7 +37,7 @@ export const ObservationsApiAxiosParamCreator = function (configuration?: Config
         /**
          * The global observations feed: every run\'s observation records in one server-paged listing, newest first. Each item carries the run id, the workflow name, the record\'s category and text, and the derived triage state (untriaged, filed, in_progress, closed, reviewed, filing_blocked) with the linked work items and their live item states. Filters compose; the triage filter applies after derivation.
          * @summary List Observations across Runs (the global feed)
-         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists both.
+         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists all.
          * @param {ListObservationsTriageEnum} [triage] The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a no-filing decision exists; a later filing overrides it), filing_blocked (a failed filing write parked the record; it re-derives untriaged after the park\&#39;s TTL, work#1585).
          * @param {string} [run] Exact run id; narrows the feed to one run.
          * @param {string} [q] Case-insensitive text containment over the record body.
@@ -158,7 +158,7 @@ export const ObservationsApiFp = function(configuration?: Configuration) {
         /**
          * The global observations feed: every run\'s observation records in one server-paged listing, newest first. Each item carries the run id, the workflow name, the record\'s category and text, and the derived triage state (untriaged, filed, in_progress, closed, reviewed, filing_blocked) with the linked work items and their live item states. Filters compose; the triage filter applies after derivation.
          * @summary List Observations across Runs (the global feed)
-         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists both.
+         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists all.
          * @param {ListObservationsTriageEnum} [triage] The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a no-filing decision exists; a later filing overrides it), filing_blocked (a failed filing write parked the record; it re-derives untriaged after the park\&#39;s TTL, work#1585).
          * @param {string} [run] Exact run id; narrows the feed to one run.
          * @param {string} [q] Case-insensitive text containment over the record body.
@@ -199,7 +199,7 @@ export const ObservationsApiFactory = function (configuration?: Configuration, b
         /**
          * The global observations feed: every run\'s observation records in one server-paged listing, newest first. Each item carries the run id, the workflow name, the record\'s category and text, and the derived triage state (untriaged, filed, in_progress, closed, reviewed, filing_blocked) with the linked work items and their live item states. Filters compose; the triage filter applies after derivation.
          * @summary List Observations across Runs (the global feed)
-         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists both.
+         * @param {ListObservationsCategoryEnum} [category] The record category; absent lists all.
          * @param {ListObservationsTriageEnum} [triage] The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a no-filing decision exists; a later filing overrides it), filing_blocked (a failed filing write parked the record; it re-derives untriaged after the park\&#39;s TTL, work#1585).
          * @param {string} [run] Exact run id; narrows the feed to one run.
          * @param {string} [q] Case-insensitive text containment over the record body.
@@ -232,7 +232,7 @@ export class ObservationsApi extends BaseAPI {
     /**
      * The global observations feed: every run\'s observation records in one server-paged listing, newest first. Each item carries the run id, the workflow name, the record\'s category and text, and the derived triage state (untriaged, filed, in_progress, closed, reviewed, filing_blocked) with the linked work items and their live item states. Filters compose; the triage filter applies after derivation.
      * @summary List Observations across Runs (the global feed)
-     * @param {ListObservationsCategoryEnum} [category] The record category; absent lists both.
+     * @param {ListObservationsCategoryEnum} [category] The record category; absent lists all.
      * @param {ListObservationsTriageEnum} [triage] The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a no-filing decision exists; a later filing overrides it), filing_blocked (a failed filing write parked the record; it re-derives untriaged after the park\&#39;s TTL, work#1585).
      * @param {string} [run] Exact run id; narrows the feed to one run.
      * @param {string} [q] Case-insensitive text containment over the record body.
@@ -260,7 +260,8 @@ export class ObservationsApi extends BaseAPI {
 
 export const ListObservationsCategoryEnum = {
     PAINPOINT: 'painpoint',
-    NOTE: 'note'
+    NOTE: 'note',
+    DEFERRED: 'deferred'
 } as const;
 export type ListObservationsCategoryEnum = typeof ListObservationsCategoryEnum[keyof typeof ListObservationsCategoryEnum];
 export const ListObservationsTriageEnum = {

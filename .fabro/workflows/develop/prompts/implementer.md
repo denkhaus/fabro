@@ -172,6 +172,12 @@ the observation records now):
   observed failure mode this channel exists for). No deferred actions
   -> record no such fact (the presence contract's "none" note still
   applies); never record a bare `none` payload as a deferred action.
+  The `deferred-action:` channel is deliberately a PAINPOINT — it must
+  force the filing pass — and is NOT the `deferred` category
+  (work#1775): a deferred record is follow-on work you postpone as out
+  of scope, never run friction, and it escalates nothing. A human
+  follow-up the run owes is friction-class (painpoint); a nice-to-have
+  the run skips on purpose is deferred.
 The engine records it durably per stage (no restating, no rewriting);
 nobody re-reads your prose, only the JSON survives.
 

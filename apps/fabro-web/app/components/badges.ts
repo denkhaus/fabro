@@ -27,6 +27,7 @@ const PRIO_STYLES: Record<string, string> = {
 const CATEGORY_STYLES: Record<string, string> = {
   painpoint: "border-amber/50 text-amber",
   note: "border-line text-fg-3",
+  deferred: "border-ice-300/50 text-ice-300",
 };
 
 /** `type:bug` → red, `type:task` → blue, … unknown types stay neutral. */
@@ -39,7 +40,7 @@ export function prioBadgeClass(prio: string): string {
   return `${BADGE_BASE} ${PRIO_STYLES[prio] ?? "border-line text-fg-muted"}`;
 }
 
-/** `painpoint` → amber, `note` → neutral — the observation type badge. */
+/** `painpoint` → amber, `deferred` → ice, `note` → neutral — the observation type badge. */
 export function categoryBadgeClass(category: string): string {
   return `${BADGE_BASE} ${CATEGORY_STYLES[category] ?? "border-line text-fg-muted"}`;
 }

@@ -3,6 +3,7 @@ export const TOGGLEABLE_COLUMNS = [
   "work_item",
   "painpoints",
   "notes",
+  "deferred",
   "created_by",
   "repo",
   "workflow",
@@ -32,6 +33,7 @@ export const toggleableColumnLabels: Record<ToggleableColumn, string> = {
   work_item:  "Work item",
   painpoints: "Painpoints",
   notes:      "Notes",
+  deferred:   "Deferred",
 };
 
 export function parseHiddenColumns(raw: string | null): Set<ToggleableColumn> {

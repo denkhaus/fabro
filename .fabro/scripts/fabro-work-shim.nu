@@ -26,7 +26,7 @@
 #    log: [{argv,flags,stdin}],
 #    runs?: [{runId,workflowSlug,status,title?,pullRequest?,claimedItem?}],
 #    marks?: [{runId,field,verdict,byRun}],
-#    observations?: [{runId,seq,category,text}],
+#    observations?: [{runId,seq,category,text,triage?,recorded_at?}],
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
 #    radius?: {"<itemKey>": [{itemKey,title,state}...]}}
 #
@@ -108,6 +108,7 @@ const ARMS = [
     ["run" "set-title" [server run json] [server run json]]
     ["observation" "record" [server run_id category text execution firing json] [server run_id category text]]
     ["observation" "list" [server run_id json] [server run_id json]]
+    ["observation" "feed" [server category triage run_id sort limit page json] [server category triage sort limit page]]
     ["automations" "list" [server json] [server json]]
     ["ps" "" [server workflow json all] [server workflow json all]]
 ]
@@ -160,11 +161,14 @@ def main [
     --run: string,                # run set-title (the target run; own run by default)
     --all,                        # ps (the dead-man watch's pass read, stage F)
     # observation
-    --run-id: string,             # binds $run_id (observation list/record)
-    --category: string,           # observation record
+    --run-id: string,             # binds $run_id (observation list/record/feed)
+    --category: string,           # observation record/feed
     --text: string,               # observation record
     --execution: string,          # observation record
     --firing: string,             # observation record
+    --triage: string,             # observation feed (the triage-state filter)
+    --sort: string,               # observation feed (recorded = oldest first)
+    --page: string,               # observation feed (1-based page)
     --json,
     ...argv: string               # the subcommand chain and positionals
 ]: nothing -> nothing {
@@ -181,7 +185,7 @@ def main [
     # parse at the top level, so the second slot is ''.
     let sub = ($argv | get -o 1 | default '')
     let positional = ($argv | skip 2)
-    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, category: $category, text: $text, execution: $execution, firing: $firing, json: $json, all: $all}
+    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, json: $json, all: $all}
 
     match [$facade $sub] {
         ["work" "show"] => {
@@ -406,6 +410,33 @@ def main [
             let wanted_run = ($run_id | default '')
             let hits = ($logged | get -o observations | default [] | where {|o| $o.runId == $wanted_run} | each {|o| {seq: $o.seq, category: $o.category, text: $o.text}})
             {observations: $hits} | to json --raw | print
+        }
+        ["observation" "feed"] => {
+            # The GlobalObservationList fake (ADR-0044): the state's
+            # records in the CLI's --json wire form, filtered by
+            # category/triage, sorted by seq (recorded = oldest first,
+            # the sweep's worklist order), paged. A record without a
+            # triage field reads untriaged (the derived state's floor).
+            let logged = (enter (arm-spec "observation" "feed") $p $s $argv $stdin_text $provided)
+            let filtered = ($logged | get -o observations | default []
+                | where {|o| ($category | is-empty) or ($o.category == $category)}
+                | where {|o| ($triage | is-empty) or (($o | get -o triage | default 'untriaged') == $triage)}
+                | each {|o|
+                    {
+                        run_id: $o.runId,
+                        seq: $o.seq,
+                        category: $o.category,
+                        text: $o.text,
+                        recorded_at: ($o | get -o recorded_at | default null),
+                        triage: ($o | get -o triage | default 'untriaged'),
+                    }
+                })
+            let sorted = (if $sort == 'recorded' { $filtered | sort-by seq } else { $filtered | sort-by seq --reverse })
+            let page_n = (if ($page | is-empty) { 1 } else { $page | into int })
+            let limit_n = (if ($limit | is-empty) { 25 } else { $limit | into int })
+            let start = (($page_n - 1) * $limit_n)
+            let page_rows = ($sorted | skip $start | take $limit_n)
+            {observations: $page_rows, total: ($sorted | length)} | to json --raw | print
         }
         ["automations" "list"] => {
             # The dead-man watch's gear read (ADR-0039 stage F): the
