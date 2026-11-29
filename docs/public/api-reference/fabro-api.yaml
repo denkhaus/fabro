@@ -13282,6 +13282,7 @@ components:
             - import
             - dockerfile
             - hook_file
+            - script
         original:
           type: string
         from:
