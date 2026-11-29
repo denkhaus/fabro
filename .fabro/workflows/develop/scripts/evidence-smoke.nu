@@ -306,6 +306,76 @@ if "lib/apps/fabro-cli/src/main.rs" not-in ($lp_named.seed | get path) {
 }
 
 # ---------------------------------------------------------------------------
+# the planner brief tier (denkhaus/work#1759): the classification reads
+# the planner brief's named paths BEFORE churn tagging — a path the
+# brief names for this item is classification INPUT, not churn
+# ---------------------------------------------------------------------------
+
+# brief-named-paths (the shared lib's product-lane extraction, one home
+# with the loop lane's spec-named-loop-paths): the incident's spec path
+# extracts from brief prose; a URL and a glob drop (fail-safe — a
+# glob-naming brief degrades, never promotes wrongly).
+let brief_tier = "4. OpenAPI-first: edit docs/public/api-reference/fabro-api.yaml, then cargo build -p fabro-api and bun run generate; see https://host.io/x.md and .fabro/**."
+let brief_paths = (brief-named-paths $brief_tier)
+if $brief_paths != ["docs/public/api-reference/fabro-api.yaml"] {
+    fail $"brief-named-paths must extract exactly the spec path: ($brief_paths | to json -r)"
+}
+
+# The incident reproduced (run 01M8J7ARNM): a product run whose brief
+# names the spec yaml must classify that hunk as seed work (the
+# spec-first half of the item's own feature), while an UNRELATED loop
+# yaml stays churn — the over-match guard.
+let yaml_rows = [
+    {add: "36" del: "0" path: "docs/public/api-reference/fabro-api.yaml"}
+    {add: "3" del: "1" path: "lib/apps/fabro-server/src/server.rs"}
+    {add: "2" del: "0" path: "docs/schemas/unrelated.yaml"}
+]
+let yaml_body = "Implement the API spec change: handler and conformance test per demand 4."
+let yaml_brief = "Demand 4: OpenAPI-first — spec first, then cargo build -p fabro-api, handler, conformance test, bun run generate (edit docs/public/api-reference/fabro-api.yaml)."
+let yaml_named = ((spec-named-paths {description: $yaml_body}) | append (brief-named-paths $yaml_brief))
+let yaml_prod = (classify-rows $yaml_rows "product" $yaml_named)
+if "docs/public/api-reference/fabro-api.yaml" not-in ($yaml_prod.seed | get path) {
+    fail $"work#1759: the brief-named spec path must classify as seed work: ($yaml_prod.seed | get path | to json -r)"
+}
+if "docs/public/api-reference/fabro-api.yaml" in ($yaml_prod.churn | get path) {
+    fail $"work#1759: the brief-named spec path must not be anomaly churn: ($yaml_prod.churn | get path | to json -r)"
+}
+if "docs/schemas/unrelated.yaml" not-in ($yaml_prod.churn | get path) {
+    fail $"work#1759 guard: an unnamed loop yaml must stay anomaly churn: ($yaml_prod.churn | get path | to json -r)"
+}
+if "lib/apps/fabro-server/src/server.rs" not-in ($yaml_prod.seed | get path) {
+    fail "work#1759: product source must stay seed work"
+}
+
+# Degradation arm: an empty brief (the stream read failed or the
+# planner wrote none) classifies exactly like the pre-work#1759 stage —
+# tracker-body paths only, the unnamed spec path stays churn. Fail-open
+# by design: degradation, never a wrong promotion.
+let degraded = (classify-rows $yaml_rows "product" (spec-named-paths {description: $yaml_body}))
+if "docs/public/api-reference/fabro-api.yaml" not-in ($degraded.churn | get path) {
+    fail "work#1759 degradation: without a brief the unnamed spec path must stay churn"
+}
+
+# brief-from-stream (the pure parse over `fabro events --json`
+# JSON Lines): only visit.completed derived records carry a stage's
+# context updates, the stream is chronological so the LAST non-empty
+# brief wins (a re-plan's brief supersedes), and prose/malformed lines
+# never match.
+let stream_a = {run_id: "r", stream_seq: 1, kind: "petri", item: {subject: {node: {name: "env_guard"}}, derived: {event: "visit.completed", outcome: {context_updates: {command.output: "gate log"}}}}}
+let stream_b = {run_id: "r", stream_seq: 2, kind: "petri", item: {subject: {node: {name: "planner"}}, derived: {event: "visit.completed", outcome: {context_updates: {current_seed_brief: "first brief naming docs/a.md"}}}}}
+let stream_c = {run_id: "r", stream_seq: 5, kind: "petri", item: {subject: {node: {name: "planner"}}, derived: {event: "visit.completed", outcome: {context_updates: {current_seed_brief: "second brief naming docs/public/api-reference/fabro-api.yaml"}}}}}
+let stream_text = (($stream_a | to json --raw) + "\n" + ($stream_b | to json --raw) + "\nnot json at all\ncurrent_seed_brief prose only, no record\n" + ($stream_c | to json --raw))
+if (brief-from-stream $stream_text) != "second brief naming docs/public/api-reference/fabro-api.yaml" {
+    fail $"brief-from-stream must take the LAST non-empty planner brief: (brief-from-stream $stream_text)"
+}
+if (brief-from-stream "") != "" {
+    fail "brief-from-stream empty stream must yield no brief"
+}
+if (brief-from-stream "current_seed_brief prose only") != "" {
+    fail "brief-from-stream prose line must never match"
+}
+
+# ---------------------------------------------------------------------------
 # check-transcript.nu wrapper pins (the recording half — unchanged by
 # work#1624: the transcript stays the run's recorded proof)
 # ---------------------------------------------------------------------------
@@ -511,6 +581,13 @@ try {
     if ($ev_ok.stdout | str contains "diff --git") {
         fail "evidence output must carry NO diff text (work#1624, ADR-0051 — the reviewer pulls via fabro_run_diffs)"
     }
+    # work#1759: the shim has no events arm, so the brief read fails —
+    # the failure must degrade ADVISORY (a stderr notice, the stage still
+    # green, the classification from the tracker body alone), never a
+    # stage failure.
+    if not ($ev_ok.stderr | str contains "brief read failed") {
+        fail $"work#1759: the refused brief read must degrade advisory: ($ev_ok.stderr | str substring 0..200)"
+    }
 
     # (b) Foreign claim: another run holds the item -> hard-fail.
     let foreign_state = ($erepo | path join 'foreign-state.json')
@@ -565,7 +642,7 @@ try {
     rm -rf $erepo
 }
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/wrapper-pins/channel-resolve-and-claim-integrity verified"
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
