@@ -21,6 +21,11 @@
 #   3. REGROWTH pins — no mirror def/regex regrows beside the module in
 #      verify.nu, qualitygate.nu or run_anchor.nu; run_anchor's defs all
 #      delegate; verify.nu feeds the COMBINED streams to the verdict.
+#   2h. STALE-GUARD pins (denkhaus/work#1184) — the timing-invariant
+#      failure signature, the trigger table, the state round trip, and a
+#      scratch-repo arm whose mtime-driven canned "compiler" serves a
+#      stale "binary" until the guard forces its one rebuild; a changed
+#      signature is the control that never triggers.
 #
 # Every family was proven RED FIRST against the pre-fix behavior (the
 # observations are recorded in the work#1445 close comment): pre-fix
@@ -632,6 +637,165 @@ def test-inherited-red-probe []: nothing -> nothing {
     rm -rf $dir
 }
 
+# --- 2h. stale test-binary guard (denkhaus/work#1184) ------------------------
+#
+# The smell: a tier fails, the tree changes, the SAME tier fails again
+# byte-identically. Pins the pure signature (timing-invariant, verdict-
+# sensitive), the trigger table, the state round trip, and an
+# end-to-end scratch-repo arm whose canned "compiler" is mtime-driven
+# like cargo's — a backdated edit is served from the stale "binary"
+# until the guard forces its one rebuild.
+
+const OUT_A = (
+    "     Running unittests src/lib.rs (target/debug/deps/x-9fda)\n"
+    + "thread 't::a' (1257423) panicked at src/lib.rs:2:26:\n"
+    + "assertion `left == right` failed: OLD TEXT\n"
+    + "  left: 1\n right: 2\n"
+    + "        FAIL [  1.234s] x::t::a\n"
+    + "error: test failed, to rerun pass `--lib`\n"
+    + "Summary [ 123.456s] 12 tests run: 11 passed, 1 failed\n")
+
+def test-failure-signature []: nothing -> nothing {
+    let a = (verification_commons failure-signature $OUT_A)
+    # Timing, thread ids and the binary hash never reach the signature.
+    let timing = ($OUT_A | str replace '(1257423)' '(9999999)' | str replace '[  1.234s]' '[  9.876s]'
+        | str replace '123.456s' '1.001s' | str replace 'x-9fda' 'x-aaaa')
+    assert-eq (verification_commons failure-signature $timing) $a 'durations, thread ids and binary hashes do not move the signature'
+    let ansi = ($OUT_A | str replace 'FAIL' $"(ansi red)FAIL(ansi reset)")
+    assert-eq (verification_commons failure-signature $ansi) $a 'ANSI styling does not move the signature'
+    # The verdict-bearing text does.
+    let msg = ($OUT_A | str replace 'OLD TEXT' 'NEW TEXT')
+    assert-ne (verification_commons failure-signature $msg) $a 'a changed panic message changes the signature'
+    let line = ($OUT_A | str replace 'lib.rs:2:26' 'lib.rs:7:26')
+    assert-ne (verification_commons failure-signature $line) $a 'a moved panic location changes the signature'
+    let name = ($OUT_A | str replace 'x::t::a' 'x::t::b')
+    assert-ne (verification_commons failure-signature $name) $a 'a different failing test changes the signature'
+    let side = ($OUT_A | str replace 'left: 1' 'left: 3')
+    assert-ne (verification_commons failure-signature $side) $a 'a changed assertion half changes the signature'
+    let clippy = "error: this expression creates a boolean\n  --> lib/x/src/a.rs:10:5\n"
+    let clippy2 = "warning: x\nerror: this expression creates a boolean\n  --> lib/x/src/a.rs:11:5\n"
+    assert-ne (verification_commons failure-signature $clippy) (verification_commons failure-signature $clippy2) 'a moved rustc diagnostic location changes the signature'
+}
+
+def test-stale-trigger []: nothing -> nothing {
+    let cur = {tier: 'nextest', subject: 'x', argv: ['a'], sig: 'S1', tree: 'T2', rebuilt: false}
+    assert-eq (verification_commons stale-trigger? $cur ($cur | update tree 'T3')) true 'same red over a changed tree triggers'
+    assert-eq (verification_commons stale-trigger? $cur ($cur | update tree 'T2')) false 'an unchanged tree never triggers (the red is simply still there)'
+    assert-eq (verification_commons stale-trigger? ($cur | update sig 'S0') $cur) false 'a changed failure signature never triggers'
+    assert-eq (verification_commons stale-trigger? ($cur | update rebuilt true) ($cur | update tree 'T3')) false 'a red that already forced its rebuild never forces a second one'
+    assert-eq (verification_commons stale-trigger? ($cur | update subject 'y') ($cur | update tree 'T3')) false 'another subject never triggers'
+    assert-eq (verification_commons stale-trigger? ($cur | update tier 'clippy') ($cur | update tree 'T3')) false 'another tier never triggers'
+    assert-eq (verification_commons stale-trigger? ($cur | update argv ['b']) ($cur | update tree 'T3')) false 'another command never triggers'
+    assert-eq (verification_commons stale-trigger? $cur ($cur | update tree 'T3' | update tree '')) false 'an unreadable tree digest never triggers'
+    assert-eq (verification_commons stale-trigger? null $cur) false 'no previous state never triggers'
+    assert-eq (verification_commons stale-trigger? 'garbage' $cur) false 'a non-record previous state never triggers'
+}
+
+def test-stale-state []: nothing -> nothing {
+    let dir = (mktemp -d)
+    let file = ($dir | path join 'state.json')
+    assert-eq (verification_commons stale-state-load $file) null 'an absent state file loads null'
+    verification_commons stale-state-save $file {tier: 'nextest', argv: ['a', 'b'], sig: 'S', tree: 'T', subject: 'x', rebuilt: false}
+    let back = (verification_commons stale-state-load $file)
+    assert-eq $back.tier 'nextest' 'the state round-trips its tier'
+    assert-eq $back.argv ['a', 'b'] 'the state round-trips its argv'
+    assert-eq $back.rebuilt false 'the state round-trips its rebuilt flag'
+    '{not json' | save --force $file
+    assert-eq (verification_commons stale-state-load $file) null 'a corrupt state file loads null (fail-open)'
+    '[1, 2]' | save --force $file
+    assert-eq (verification_commons stale-state-load $file) null 'a non-record state file loads null (fail-open)'
+    rm -rf $dir
+}
+
+def test-stale-guard-scratch []: nothing -> nothing {
+    let dir = (mktemp -d)
+    do { ^git -C $dir init -q -b main } | ignore
+    do { ^git -C $dir config user.email fx@fabro.sh } | ignore
+    do { ^git -C $dir config user.name fx } | ignore
+    cd $dir
+    mkdir tmp
+    'bin.txt\ntmp/\n' | save .gitignore
+    'broken' | save src.txt
+    # The canned "compiler": a mtime-freshness check exactly like
+    # cargo's — the source is compiled into the "binary" only when it
+    # is NEWER than the binary; a backdated edit is missed and the old
+    # binary is served.
+    let tier = (
+        "mut src_newer = true\n"
+        + "if ('bin.txt' | path exists) { $src_newer = ((ls src.txt | get modified.0) > (ls bin.txt | get modified.0)) }\n"
+        + "if $src_newer { open --raw src.txt | save --force bin.txt }\n"
+        + "if (open --raw 'bin.txt') == 'fixed' { exit 0 }\n"
+        + "print \"thread 't::a' (1) panicked at src/lib.rs:2:26:\"\n"
+        + "print (open --raw 'bin.txt')\n"
+        + "print 'FAIL [  0.001s] x::t::a'\n"
+        + "exit 1\n")
+    $tier | save tier.nu
+    do { ^git add -A } | ignore
+    do { ^git commit -qm base } | ignore
+    let base = (git rev-parse HEAD)
+    let file = ($dir | path join 'tmp' 'state.json')
+    # Red 1: the genuine first failure (no previous state -> never forced).
+    let out1 = (do { ^nu tier.nu } | complete)
+    assert-eq $out1.exit_code 1 'the canned tier fails on the broken source'
+    let cur1 = {tier: 'nextest', subject: 'x', argv: ['nu' 'tier.nu'], sig: (verification_commons failure-signature ($out1.stdout + $out1.stderr)), tree: (verification_commons tree-digest $base), rebuilt: false}
+    let g1 = (verification_commons stale-test-guard $file $cur1 ['src.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g1.forced false 'the first red never forces a rebuild'
+    # The fix, written with a STALE mtime: cargo would miss it.
+    'fixed' | save --force src.txt
+    do { ^touch -r bin.txt src.txt } | complete | ignore
+    let out2 = (do { ^nu tier.nu } | complete)
+    assert-eq $out2.exit_code 1 'the backdated fix is served from the stale binary'
+    let cur2 = ($cur1 | update tree (verification_commons tree-digest $base))
+    assert-ne $cur2.tree $cur1.tree 'the edit moved the tree digest'
+    assert-eq $cur2.sig $cur1.sig 'the stale binary re-emits the identical failure signature'
+    let g2 = (verification_commons stale-test-guard $file $cur2 ['src.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g2.forced true 'the identical red over a changed tree forces the rebuild'
+    assert-eq $g2.verdict 'pass' 'the forced rebuild clears the stale red'
+    assert-eq (open --raw 'bin.txt') 'fixed' 'the re-run really recompiled (the binary carries the fix)'
+    assert-eq ((verification_commons stale-state-load $file).rebuilt) true 'the forced red records its rebuild in the state'
+    assert-eq (do { ^nu tier.nu } | complete | get exit_code) 0 'the tier stays green after the forced rebuild'
+    # Bounded: a third identical red (binary stale again) does not force
+    # a second rebuild — the state already recorded one.
+    'broken' | save --force bin.txt
+    'fixed2' | save --force src.txt
+    do { ^touch -r bin.txt src.txt } | complete | ignore
+    let out3 = (do { ^nu tier.nu } | complete)
+    let cur3 = ($cur1 | update tree (verification_commons tree-digest $base))
+    let g3 = (verification_commons stale-test-guard $file $cur3 ['src.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g3.forced false 'a red that already forced its rebuild never forces again'
+    # Control: a CHANGED failure signature does not trigger. Rebuild the
+    # sequence with a fresh state and a different panic text.
+    rm $file
+    $tier | str replace 'lib.rs:2:26' 'lib.rs:9:4' | save --force tier.nu
+    let out4 = (do { ^nu tier.nu } | complete)
+    let cur4 = ($cur1 | update sig (verification_commons failure-signature ($out4.stdout + $out4.stderr)) | update tree (verification_commons tree-digest $base))
+    let g4 = (verification_commons stale-test-guard $file $cur4 ['src.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g4.forced false 'a fresh sequence starts unforced'
+    'fixed3' | save --force src.txt
+    do { ^touch -r bin.txt src.txt } | complete | ignore
+    $tier | str replace 'lib.rs:2:26' 'lib.rs:7:1' | save --force tier.nu
+    let out5 = (do { ^nu tier.nu } | complete)
+    let cur5 = ($cur4 | update sig (verification_commons failure-signature ($out5.stdout + $out5.stderr)) | update tree (verification_commons tree-digest $base))
+    assert-ne $cur5.sig $cur4.sig 'the control red carries a changed signature'
+    let g5 = (verification_commons stale-test-guard $file $cur5 ['src.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g5.forced false 'a changed failure signature never triggers the rebuild'
+    assert-eq $g5.verdict 'none' 'the changed red keeps the normal verdict'
+    # Fail-open: a re-run that answers nothing, and a missing rebuild
+    # surface — both keep the normal red, never a crash or a green.
+    'fixed4' | save --force src.txt
+    do { ^touch -r bin.txt src.txt } | complete | ignore
+    let cur6 = ($cur5 | update tree (verification_commons tree-digest $base))
+    let g6 = (verification_commons stale-test-guard $file $cur6 ['src.txt'] { null })
+    assert-eq $g6.forced false 'a re-run without a result fails open'
+    assert-contains $g6.note 'no result' 'the fail-open note names the missing result'
+    let g7 = (verification_commons stale-test-guard $file $cur6 ['missing-file.txt'] { do { ^nu tier.nu } | complete })
+    assert-eq $g7.forced false 'a missing rebuild surface fails open'
+    assert-contains $g7.note 'no touched file' 'the fail-open note names the missing surface'
+    assert-eq (do { ^nu tier.nu } | complete | get exit_code) 1 'the red still stands after both fail-open arms'
+    cd $DIR
+    rm -rf $dir
+}
+
 # --- 3. regrowth pins: the extraction teeth ---------------------------------
 
 def test-consumers-source-the-module []: nothing -> nothing {
@@ -740,6 +904,18 @@ def test-verify-classifies-inherited-reds []: nothing -> nothing {
     assert-contains $VERIFY_SRC 'exit 4' 'verify.nu exits 4 on the inherited verdict'
 }
 
+def test-verify-guards-stale-test-binaries []: nothing -> nothing {
+    assert-contains $VERIFY_SRC 'stale-test-guard' 'verify.nu routes rebuild-eligible reds through the stale guard'
+    assert-contains $VERIFY_SRC 'failure-signature' 'verify.nu derives the failure signature through the module'
+    assert-contains $VERIFY_SRC 'tree-digest' 'verify.nu derives the tree digest through the module'
+    assert-contains $VERIFY_SRC '--rebuild-paths' 'verify.nu passes the touched files as the rebuild surface'
+    # The guard sits AFTER the inherited exit: an inherited red never
+    # triggers a rebuild (denkhaus/work#1184 composition rule).
+    let inherited_at = ($VERIFY_SRC | str index-of 'exit 4')
+    let guard_at = ($VERIFY_SRC | str index-of 'stale-test-guard (stale-state-file)')
+    assert-eq ($inherited_at < $guard_at) true 'the inherited exit (4) precedes the stale guard'
+}
+
 def main []: nothing -> nothing {
     test-run-id-parse
     test-subject-mark
@@ -771,5 +947,10 @@ def main []: nothing -> nothing {
     test-verify-feeds-combined-streams
     test-verify-attaches-help-snapshot-scope
     test-verify-classifies-inherited-reds
+    test-failure-signature
+    test-stale-trigger
+    test-stale-state
+    test-stale-guard-scratch
+    test-verify-guards-stale-test-binaries
     print 'verification-commons: all pins green'
 }

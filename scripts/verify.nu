@@ -45,6 +45,17 @@
 # predicate, clap-surface/help-snapshot scope (work#1429), and the
 # nextest Summary parser all live ONCE in scripts/lib/verification_
 # commons.nu — this script keeps stage dispatch + tier policy only.
+# Stale test-binary guard (denkhaus/work#1184): cargo's freshness check
+# is mtime-driven, so an edit it misses is served from the OLD test
+# binary — the tier re-fails with the previous run's exact panic text.
+# On a non-inherited red the nextest tiers record the failure signature
+# in tmp/verify-stale-test-binaries.json; when the next invocation fails
+# the SAME tier byte-identically over a CHANGED tree, the guard touches
+# the crate's touched files (one forced rebuild), re-runs the tier ONCE,
+# and reports which outcome stands: 'STALE BINARY CONFIRMED' + a PASS
+# line when the red clears, the normal red (exit 1) when it survives.
+# Bounded: one forced rebuild per identical-failure sequence; every
+# unreadable state, touch or re-run problem fails open to the red.
 # The stage comes from the engine-injected FABRO_STAGE env (fabro-6e7f /
 # fork_stage_env.rs) since v2 (fabro-a9cc); an explicit argument remains
 # as a manual override.
@@ -97,12 +108,20 @@ def output-tail [text: string, bound: int] {
 #   committed   -> exit 1, the red survives the stash but committed work
 #                  sits between base and HEAD, so the blame is unproven.
 #   diff-caused / fail-open -> exit 1, the normal red.
+# The stale test-binary guard (denkhaus/work#1184) sits AFTER the
+# inherited verdict — an inherited red is by definition not a stale
+# binary, so exit 4 never triggers a rebuild — and only on tiers that
+# pass --rebuild-paths (the nextest tiers: test binaries are what goes
+# stale). When the guard forces its one rebuild and the re-run PASSES,
+# this def RETURNS 'stale-cleared' instead of exiting: the tier is
+# green, the caller carries on. Every other path exits.
 def red-verdict-exit [
     base: string
     tier: string
     subject: string
     cmd_argv: list<string>
     fail_output: string
+    --rebuild-paths: list<string> = []
 ] {
     let probe = (inherited-red-probe $base $cmd_argv)
     let short = (rev-short $base)
@@ -124,8 +143,36 @@ def red-verdict-exit [
     if $probe.note != '' {
         print $"verify: probe note: ($probe.note)"
     }
+    if ($rebuild_paths | is-not-empty) {
+        # The guard sees the probe-restored tree (same content as the
+        # failed run — the stash pop gives it fresh mtimes, which is
+        # harmless: the digest is content-only).
+        let current = {
+            tier: $tier,
+            subject: $subject,
+            argv: $cmd_argv,
+            sig: (failure-signature $fail_output),
+            tree: (tree-digest $base),
+        }
+        let guard = (stale-test-guard (stale-state-file) $current $rebuild_paths {||
+            do { run-external ...$cmd_argv } | complete
+        })
+        if $guard.forced and ($guard.verdict == 'pass') {
+            return 'stale-cleared'
+        }
+        if $guard.forced and ($guard.verdict == 'fail') {
+            print (output-tail $guard.output 3000)
+        }
+    }
     $env.LAST_VERIFY_FAIL = $tier
     exit 1
+}
+
+# The rebuild surface of a test-touched crate (denkhaus/work#1184): the
+# crate's touched source and test files — the stale-binary guard touches
+# exactly these when a tier fails byte-identically after an edit.
+def paths-of-crate [t: record, crate: string] {
+    $t.paths | where {|p| (crate-of-path $p) == $crate } | uniq
 }
 
 # Test-file / inline-cfg(test) classification (is-test-file,
@@ -172,7 +219,7 @@ def touched [] {
     # The loop-asset surface (work#1701): checked-in workflow assets the
     # crate lanes cannot see — see the commons predicate.
     let loop_asset = ($paths | any {|p| loop-asset-path? $p})
-    {base: $base, how: $run.how, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, vendor: $vendor}
+    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, vendor: $vendor}
 }
 
 # Test function names declared under a test attribute in a file's Rust
@@ -328,6 +375,7 @@ def nextest-crate-tier [
     base: string
     label: string
     --fail-hint: string = ''
+    --rebuild-paths: list<string> = []
 ] {
     print $"== nextest -p ($crate) — ($label) =="
     let t0 = (date now)
@@ -336,7 +384,10 @@ def nextest-crate-tier [
     if $res.exit_code != 0 {
         print (output-tail ($res.stdout + $res.stderr) 3000)
         print $"verify: FAIL nextest ($crate) ($fail_hint)"
-        red-verdict-exit $base 'nextest' $crate ["cargo" "nextest" "run" "-p" $crate "--no-fail-fast" "--retries" "2"] ($res.stdout + $res.stderr)
+        let cleared = (red-verdict-exit $base 'nextest' $crate ["cargo" "nextest" "run" "-p" $crate "--no-fail-fast" "--retries" "2"] ($res.stdout + $res.stderr) --rebuild-paths $rebuild_paths)
+        if $cleared != 'stale-cleared' { exit 1 }
+        print $"verify: PASS nextest ($crate) \(after the forced rebuild\)"
+        return
     }
     print $"verify: PASS nextest ($crate) \(($secs)s\)"
 }
@@ -442,7 +493,7 @@ def stage-implementer [] {
                 nextest-names-tier $c $help_names 'help-snapshot tests, clap-surface diff (work#1429)'
             }
         } else {
-            nextest-crate-tier $c $t.base $"full crate suite: ($tm.reason)"
+            nextest-crate-tier $c $t.base $"full crate suite: ($tm.reason)" --rebuild-paths (paths-of-crate $t $c)
         }
     }
     # The loop-asset lane (work#1701): a diff touching checked-in
