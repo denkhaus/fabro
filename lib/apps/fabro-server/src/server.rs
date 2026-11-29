@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::str::FromStr;
@@ -99,8 +99,8 @@ use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_project
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
     ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink, QuestionType,
-    RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem,
-    RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    RunControlAction, RunId, RunObservationCounts, RunRunnableSource, RunStatus, RunStatusKind,
+    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -1782,14 +1782,75 @@ impl AppState {
         self.ask_fabro_readiness().await.decorate(run)
     }
 
+    /// The run summaries with the Ask Fabro readiness and the observation
+    /// counts (ADR-0038): `untriaged` is the share of a run's observation
+    /// records linked to no work item — the number the runs table shows
+    /// to find the triage backlog. One count read per page, never per row.
+    ///
+    /// Fail-open on display: when the count read fails the rows keep
+    /// serving without counts (`observation_counts` absent) and the loss
+    /// is logged; a list is never lost over a decoration.
     pub(crate) async fn decorate_run_summaries(
         &self,
         runs: Vec<fabro_types::Run>,
     ) -> Vec<fabro_types::Run> {
         let readiness = self.ask_fabro_readiness().await;
+        let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
+        let counts = match self.observation_counts(&run_ids).await {
+            Ok(counts) => Some(counts),
+            Err(error) => {
+                warn!(
+                    %error,
+                    runs = run_ids.len(),
+                    "run list observation counts read failed; serving the page without counts"
+                );
+                None
+            }
+        };
         runs.into_iter()
-            .map(|run| readiness.decorate(run))
+            .map(|mut run| {
+                if let Some(counts) = counts.as_ref() {
+                    run.observation_counts = Some(counts.get(&run.id).copied().unwrap_or_default());
+                }
+                readiness.decorate(run)
+            })
             .collect()
+    }
+
+    /// The observation counts of `run_ids`: each run's record total and
+    /// the share of it linked to no work item. Two reads, one per store:
+    /// the records live in the platform records, the links in the work
+    /// store (the retention gate's split, ADR-0038).
+    async fn observation_counts(
+        &self,
+        run_ids: &[RunId],
+    ) -> anyhow::Result<BTreeMap<RunId, RunObservationCounts>> {
+        let totals = self
+            .stores
+            .run_summaries
+            .platform_records()
+            .observation_totals(run_ids)
+            .await?;
+        let links = self
+            .work_store()
+            .linked_observations_for_runs(run_ids)
+            .await?;
+        let mut linked = BTreeMap::<RunId, u64>::new();
+        let mut seen = HashSet::new();
+        for link in &links {
+            // One observation linked to several items is one linked
+            // observation: the pair is counted once.
+            if seen.insert((link.run_id, link.seq)) {
+                *linked.entry(link.run_id).or_default() += 1;
+            }
+        }
+        Ok(totals
+            .into_iter()
+            .map(|(run_id, total)| {
+                let untriaged = total.saturating_sub(linked.remove(&run_id).unwrap_or(0));
+                (run_id, RunObservationCounts { total, untriaged })
+            })
+            .collect())
     }
 
     pub(crate) async fn ask_fabro_readiness(&self) -> AskFabroReadiness {

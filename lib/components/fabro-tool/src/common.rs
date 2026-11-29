@@ -1060,6 +1060,8 @@ mod tests {
             id:                  run_id("01KRBZW5C00000000000000001"),
             parent_id:           Some(parent_id),
             claimed_seed_id:     None,
+            current_work_item:   None,
+            observation_counts:  None,
             children_count:      3,
             title:               "test".to_string(),
             goal:                "test".to_string(),
@@ -1188,6 +1190,8 @@ mod tests {
             parent_id:           None,
             children_count:      0,
             claimed_seed_id:     None,
+            current_work_item:   None,
+            observation_counts:  None,
             title:               "test".to_string(),
             goal:                "test".to_string(),
             workflow:            WorkflowRef {

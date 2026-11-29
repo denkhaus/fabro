@@ -73,7 +73,9 @@ export function RunsListView({
         (!query ||
           item.title.toLowerCase().includes(query) ||
           item.repo.toLowerCase().includes(query) ||
-          item.lifecycleStatusLabel?.toLowerCase().includes(query) ||
+          (item.lifecycleStatusLabel?.toLowerCase().includes(query) ??
+            false) ||
+          (item.workItem?.toLowerCase().includes(query) ?? false) ||
           (item.number != null && `#${item.number}`.includes(query)))
       ) {
         next.push(item);
@@ -152,6 +154,9 @@ export function RunsListView({
                   />
                 </th>
                 <SortHeader label="Status" sortKey="status" activeSort={sort} direction={direction} onClick={onSortClick} />
+                {show("archived") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Archived</th>
+                )}
                 {show("created_by") && (
                   <th scope="col" className="w-8 whitespace-nowrap px-3 py-2.5 font-medium">
                     By
@@ -161,6 +166,12 @@ export function RunsListView({
                   <SortHeader label="Repo" sortKey="repo" activeSort={sort} direction={direction} onClick={onSortClick} />
                 )}
                 <SortHeader label="Title" sortKey="title" activeSort={sort} direction={direction} onClick={onSortClick} />
+                {show("work_item") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Work item</th>
+                )}
+                {show("observations") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Untriaged observations (linked to no work item) and the run's total">Observations</th>
+                )}
                 {show("workflow") && (
                   <SortHeader label="Workflow" sortKey="workflow" activeSort={sort} direction={direction} onClick={onSortClick} />
                 )}
