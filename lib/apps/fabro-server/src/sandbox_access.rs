@@ -481,6 +481,12 @@ impl Drop for InspectionSandbox {
 /// access-time caller. A host sandbox is returned as attached: its handle
 /// works in the directory in any recorded state, and starting it is the
 /// worker's alone.
+///
+/// The handle is attached fresh on every call — the server keeps no cached
+/// sandbox handle between requests — so a sandbox container restart cannot
+/// strand a stale handle here (work#1588); a restart that makes the
+/// activation or a read hang is bounded by the calling door's deadline,
+/// which surfaces as an error the degraded paths already catch.
 pub(crate) async fn attach_running_run_sandbox(
     access: &ProviderAccess,
     record: &RunSandboxInstance,

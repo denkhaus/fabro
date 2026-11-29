@@ -145,6 +145,32 @@ async fn invalid_scope_returns_400() {
 }
 
 #[tokio::test]
+async fn sandbox_files_door_is_worker_only_for_user_principals() {
+    // work#1588: `/runs/{id}/sandbox-files` serves the run-tool
+    // `files_from` collection and is worker-token only by design
+    // (`RequireWorkerRunScoped`, fabro-4b29); user principals — the board's
+    // file tab included — keep the run-files diff view on
+    // `/runs/{id}/files`. Pin the refusal so a policy regression cannot
+    // silently swap the doors.
+    let app = fabro_server::test_support::build_test_router(test_app_state());
+    let fake = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let req = Request::builder()
+        .method("GET")
+        .uri(api(&format!(
+            "/runs/{fake}/sandbox-files?directory=.fabro/workflows/develop"
+        )))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    response_status(
+        resp,
+        StatusCode::FORBIDDEN,
+        format!("GET /runs/{fake}/sandbox-files (user principal)"),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn submitted_run_without_sandbox_returns_empty_envelope() {
     let workspace = tempfile::tempdir().unwrap();
     // A run that has been created but not started has no base_sha or
