@@ -34,8 +34,9 @@ function row(overrides: Partial<RunWithStatus>): RunWithStatus {
   };
 }
 
-/** Each cell's text, left to right — the per-cell assertions the
- * category columns need (which cell carries painpoints, which notes). */
+// Renders the row and returns the text of each <td> in order, so tests
+// can assert a cell's POSITION under its header, not just its presence
+// (which cell carries the status, the archived mark, painpoints, notes).
 function renderCells(run: RunWithStatus, hidden: ToggleableColumn[] = []): string[] {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -55,7 +56,6 @@ function renderCells(run: RunWithStatus, hidden: ToggleableColumn[] = []): strin
     );
   });
   const json = renderer.toJSON();
-  const cells: string[] = [];
   const text = (node: unknown): string => {
     if (node == null || typeof node === "boolean") return "";
     if (typeof node === "string" || typeof node === "number") return String(node);
@@ -63,17 +63,29 @@ function renderCells(run: RunWithStatus, hidden: ToggleableColumn[] = []): strin
     const element = node as { children?: unknown; props?: { children?: unknown } };
     return text(element.children);
   };
-  const walk = (node: unknown): void => {
-    if (node == null || typeof node === "boolean") return;
+  // toJSON() returns the topmost host element (the <table> wrapper);
+  // find the row's <tr> beneath it before reading its <td> children.
+  const findTr = (node: unknown): { type?: string; children?: unknown[] } | undefined => {
+    if (node == null || typeof node !== "object") return undefined;
     if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
+      for (const child of node) {
+        const found = findTr(child);
+        if (found != null) return found;
+      }
+      return undefined;
     }
-    const element = node as { type?: unknown; children?: unknown };
-    if (element.type === "td") cells.push(text(element).trim().replace(/\s+/g, " "));
-    walk(element.children);
+    const element = node as { type?: string; children?: unknown[] };
+    if (element.type === "tr") return element;
+    return findTr(element.children);
   };
-  walk(json);
+  const cells = (findTr(json)?.children ?? [])
+    .filter(
+      (child): child is { children?: unknown } =>
+        typeof child === "object" &&
+        child !== null &&
+        (child as { type?: string }).type === "td",
+    )
+    .map((td) => text(td).trim().replace(/\s+/g, " "));
   act(() => renderer.unmount());
   return cells;
 }
@@ -85,31 +97,45 @@ function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string 
 // The status column shows the OUTCOME; the archive is a column of its
 // own (operator decision 2026-11-29): an archived success reads
 // "Succeeded" beside "Archived", never "Archived" as its status.
+// Assertions pin cell POSITION against the header order (checkbox,
+// Status, Archived, By, Repo, Title, ...) — presence-only assertions
+// would let a header/body column swap pass.
 describe("RunTableRow archived attribute", () => {
-  test("an archived success shows its outcome in the status column and the Archived mark", () => {
-    const text = renderRow(
+  test("an archived success shows its outcome under Status and the Archived mark under Archived", () => {
+    const cells = renderCells(
       row({
         archived: true,
         lifecycleStatus: "archived",
         lifecycleStatusLabel: "Archived",
       }),
     );
-    expect(text).toContain("Succeeded");
-    expect(text).toContain("Archived");
+    // Header order with every column shown: checkbox | Status | Archived |
+    // By | Repo | Title | Work item | Painpoints | Notes | ... (17 cells)
+    expect(cells).toHaveLength(17);
+    expect(cells[0]).toBe(""); // the checkbox cell leads the row
+    expect(cells[1]).toContain("Succeeded");
+    expect(cells[1]).not.toContain("Archived");
+    expect(cells[2]).toContain("Archived");
+    expect(cells[2]).not.toContain("Succeeded");
   });
 
   test("a run that is not archived leaves the Archived cell empty", () => {
-    const text = renderRow(row({ archived: false }));
-    expect(text).toContain("Succeeded");
-    expect(text).not.toContain("Archived");
+    const cells = renderCells(row({ archived: false }));
+    expect(cells[1]).toContain("Succeeded");
+    expect(cells[2]).toBe("");
   });
 
-  test("with the Archived column hidden, the title chip keeps the mark", () => {
-    const text = renderRow(
+  test("with the Archived column hidden, the mark moves into the title cell", () => {
+    const cells = renderCells(
       row({ archived: true, lifecycleStatus: "archived", lifecycleStatusLabel: "Archived" }),
       ["archived"],
     );
-    expect(text).toContain("Archived");
+    // Header order without Archived: checkbox | Status | By | Repo | Title | ...
+    expect(cells).toHaveLength(16);
+    expect(cells[1]).toContain("Succeeded");
+    expect(cells[1]).not.toContain("Archived");
+    expect(cells[4]).toContain("A run");
+    expect(cells[4]).toContain("Archived");
   });
 });
 

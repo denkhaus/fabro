@@ -89,6 +89,12 @@ export function RunTableRow({
           ariaLabel={selected ? `Deselect run ${run.title}` : `Select run ${run.title}`}
         />
       </td>
+      <td className="whitespace-nowrap px-3 py-2.5">
+        <span className="inline-flex items-center gap-2">
+          <span className={`size-1.5 shrink-0 rounded-full ${statusDisplay.dot}`} aria-hidden="true" />
+          <span className={`font-mono text-xs ${statusDisplay.text}`}>{run.statusLabel}</span>
+        </span>
+      </td>
       {show("archived") && (
         <td className="whitespace-nowrap px-3 py-2.5">
           {run.archived && (
@@ -98,12 +104,6 @@ export function RunTableRow({
           )}
         </td>
       )}
-      <td className="whitespace-nowrap px-3 py-2.5">
-        <span className="inline-flex items-center gap-2">
-          <span className={`size-1.5 shrink-0 rounded-full ${statusDisplay.dot}`} aria-hidden="true" />
-          <span className={`font-mono text-xs ${statusDisplay.text}`}>{run.statusLabel}</span>
-        </span>
-      </td>
       {show("created_by") && (
         <td className="relative z-10 w-8 whitespace-nowrap px-3 py-2.5">
           <Tooltip label={creator.label}>
