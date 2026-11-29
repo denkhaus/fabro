@@ -52,6 +52,12 @@ pub(super) async fn close_command(args: &WorkCloseArgs, ctx: &CommandContext) ->
                 residual.title
             );
         }
+        // Unchecked task-list parts the force flag rode over
+        // (denkhaus/work#1552): a deferred half stays named in the
+        // close, never silently gone.
+        for part in &response.unchecked_parts {
+            fabro_util::printerr!(printer, "  overridden unchecked task-list part: {part}");
+        }
     }
     Ok(())
 }
