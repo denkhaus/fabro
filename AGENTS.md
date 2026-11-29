@@ -1,6 +1,7 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to coding agents when working with code in
+this repository. It is the single steering file (no `CLAUDE.md` twin).
 
 ## Communication conventions
 
@@ -31,6 +32,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   harness, not in repo content. Anchor edits on backtick-free lines:
   split the replacement into two backtick-free edits, or rewrite the
   whole file with `write_file` for template-literal-heavy spots.
+- Every `edit` call carries `path`, `oldString` and `newString`; build
+  those three keys first, then the optional ones. After an edit block
+  that reported failures, read `git status` before continuing: the
+  calls that did not fail are already applied.
 
 ## Build and test commands
 
@@ -140,7 +145,11 @@ The OpenAPI spec at `docs/public/api-reference/fabro-api.yaml` is the source of 
 2. `cargo build -p fabro-api` — build.rs regenerates Rust types and client via progenitor
 3. Write/update handler in `lib/apps/fabro-server/src/server.rs`, add route to `build_router()`
 4. `cargo nextest run -p fabro-server` — conformance test catches spec/router drift
-5. `cd lib/packages/fabro-api-client && bun run generate` — regenerates TypeScript Axios client
+5. Edit the spec LINE-BASED inside the named schema: property blocks
+   recur verbatim across schemas (a text anchor matched `RunProjection`
+   and a server settings schema before it matched `Run`), and the
+   conformance test is the net that catches the miss one build later.
+6. `cd lib/packages/fabro-api-client && bun run generate` — regenerates TypeScript Axios client
 
 ### API type ownership
 
@@ -152,6 +161,7 @@ The OpenAPI spec at `docs/public/api-reference/fabro-api.yaml` is the source of 
 - Treat `ApiFoo` aliases and `foo_to_api` / `foo_from_api` adapters as a smell unless they represent a real semantic boundary. They should not exist only to bridge accidental duplicate types.
 - If a type is shared across crates and is part of the core product vocabulary, move it to a shared crate first, then make `fabro-api` reuse it.
 - For every new `with_replacement(...)`, add a `fabro-api` test that proves type identity and JSON parity with the OpenAPI schema.
+- A struct nested ONLY inside a replaced type gets no generated type (progenitor emits nothing for it: `RunSize`, `RunObservationCounts`), so it gets no `with_replacement` entry; its parity is proven by the parent's JSON test.
 
 ## Test support boundaries
 
@@ -207,7 +217,7 @@ live under `lib/components/`, the foundational ones under
 - **fabro-workflow** (`lib/components/`) — Fabro's platform half of a run: creates a run around Petri's admission (the run's display graph is read off the admitted graph), archives, forks and retries runs, and holds the run tools and the pull request pipeline. Compilation and execution are Petri's, through `fabro-petri`
 - **fabro-dot** (`lib/components/`) — The workflow graph as written, read through Petri's DOT parser: its name, goal, node and edge counts, and the files it references (`import`, `stack.child_workflow`, `@file` prompts, the goal). The bundler and the workflow-version store walk references through it; `fabro-graphviz` re-emits Fabro DOT for Graphviz through it
 - **fabro-petri** (`lib/components/`) — Fabro's adapters over Petri, the workflow engine: the one crate that imports the Petri packages (tracking Petri `main`; see the workspace `Cargo.toml`), holding the run store over SQLite and the platform adapters
-- **fabro-work** (`lib/components/`) — the tracker abstraction: the `TrackerProvider` seam, the claim ledger store, work projects (ADR-0032)
+- **fabro-work** (`lib/components/`) — the tracker abstraction: the `TrackerProvider` seam, the claim ledger store, work projects (ADR-0032). Its tables — work projects, claims, observation links — live in the work store, a store beside the platform records: a query that joins both reads an empty table; count or read them separately (the retention gate's split)
 - **fabro-store** (`lib/components/`) — the platform-records store over SQLite (observations, projections)
 - **fabro-tool** (`lib/components/`) — the run tools (`fabro_work_next` &c.) the engine grants to agent sandboxes
 - **fabro-llm** (`lib/components/`) — Unified LLM client with providers: Anthropic, OpenAI, Gemini, OpenAI-compatible, plus retry/middleware/streaming

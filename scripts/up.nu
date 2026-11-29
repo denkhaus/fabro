@@ -59,6 +59,27 @@ def reconcile-toolchain-catalog [] {
     print "up: toolchain catalog entry nulled (the inert production shape)"
 }
 
+# The store relocks on its own (~30 min). A locked store used to fail
+# this pipeline at compose-up, AFTER the image build, on a missing
+# .envrc secret (2026-11-28: five workflows died that way in one
+# session). Probe BLOCKING, first thing: any key unlocks the whole
+# store, so the probe takes the first listed key and reads nothing but
+# the exit code — the value is never printed.
+def assert-gopass-warm [] {
+    let keys = (mise exec -- gopass ls --flat | complete)
+    let key = ($keys.stdout | lines | where {|l| ($l | str trim) != '' } | first | default '')
+    let probe = (do { mise exec -- gopass show -o $key } | complete)
+    if ($key | is-empty) or $probe.exit_code != 0 {
+        print -e ""
+        print -e "╔══ ALARM: the gopass store is locked ═══════════════════════════════╗"
+        print -e "║ `just up` needs the store (the .envrc secrets, the git            ║"
+        print -e "║ credential helper). Warm it, then run `just up` again. Nothing   ║"
+        print -e "║ was built yet.                                                    ║"
+        print -e "╚════════════════════════════════════════════════════════════════════╝"
+        exit 1
+    }
+}
+
 def main [--locked] {
     if not $locked {
         # Entry: acquire the pipeline-wide flock by re-execing this script
@@ -84,6 +105,7 @@ def main [--locked] {
     }
     # Locked branch: the flock is held for the whole pipeline.
     $nu.pid | save --force tmp/just-up.lock.pid
+    assert-gopass-warm
     just clean
     just build-image
     just install-cli

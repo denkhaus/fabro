@@ -87,7 +87,9 @@ index (`incidents.md`) carries the full stories.
   fine (fail-closed park); a PARKED pass with a non-empty queue, a
   PARALLEL pass, or a lost `on_overlap:skip` is an incident. While the
   workflow works the tracker, this session claims nothing — one line,
-  one executor.
+  one executor. The reads are BOUNDED: the plain run list pages; the
+  all-runs form prints hundreds of rows on production and goes to a
+  file and a filter, never into the context.
 
 ## Sprint ledger and the review gates
 
