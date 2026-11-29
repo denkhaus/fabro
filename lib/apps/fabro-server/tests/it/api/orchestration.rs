@@ -2010,7 +2010,7 @@ async fn the_feed_filters_the_deferred_category_and_refuses_unknown_ones() {
         "an unknown category never silently matches"
     );
     let body = response_json(response, StatusCode::BAD_REQUEST, "unknown category").await;
-    let message = body["message"].as_str().unwrap_or_default();
+    let message = body["errors"][0]["detail"].as_str().unwrap_or_default();
     assert!(
         message.contains("painpoint | note | deferred"),
         "the 400 names all three categories (work#1775): {message}"
@@ -2801,7 +2801,8 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
             "total": 3,
             "untriaged": 2,
             "painpoints": {"total": 2, "untriaged": 1},
-            "notes": {"total": 1, "untriaged": 1}
+            "notes": {"total": 1, "untriaged": 1},
+            "deferred": {"total": 0, "untriaged": 0}
         }),
         "two painpoints and a note, one painpoint linked to a work item"
     );
@@ -2815,7 +2816,8 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
             "total": 0,
             "untriaged": 0,
             "painpoints": {"total": 0, "untriaged": 0},
-            "notes": {"total": 0, "untriaged": 0}
+            "notes": {"total": 0, "untriaged": 0},
+            "deferred": {"total": 0, "untriaged": 0}
         }),
         "a run without records counts zero"
     );
