@@ -1,12 +1,11 @@
 ---
 source: lib/components/fabro-dot/src/tests.rs
-assertion_line: 256
 expression: report
 ---
 .fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=7 edges=17
   goal-inline
   file:prompt:prompts/adjudicate.md@adjudicate
-.fabro/workflows/develop/workflow.fabro: Develop nodes=11 edges=27
+.fabro/workflows/develop/workflow.fabro: Develop nodes=12 edges=28
   goal-inline
   file:output_schema:schemas/planner-output.schema.json@planner
   file:prompt:prompts/planner.md@planner
