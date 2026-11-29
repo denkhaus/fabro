@@ -72,6 +72,35 @@ use ../../../scripts/lib/work_channel.nu [
 const CALLER = 'adjudicator-fast-path'
 const FIELD = 'merge'
 const WORKFLOW = 'develop'
+const GRAPH = '.fabro/workflows/adjudicator/workflow.fabro'
+
+# The lap's batch size (denkhaus/work#1778, operator decision
+# 2026-11-29): one lap emits at most this many packets, and the queue
+# keeps the rest for the next slot. The value is the adjudicate node's
+# x.batch_size in the workflow graph — the one place it is declared.
+# The agent pass works one packet per firing, so the batch stays below
+# the node's max_visits and the firing budget is never reached.
+export def batch-size [graph: string]: nothing -> int {
+    let text = (open --raw $graph)
+    let hits = ($text | parse --regex 'x\.batch_size=(?<size>\d+)')
+    if ($hits | is-empty) {
+        error make {msg: $"($CALLER): no x.batch_size in ($graph)"}
+    }
+    let size = ($hits.0.size | into int)
+    if $size < 1 {
+        error make {msg: $"($CALLER): x.batch_size must be at least 1, got ($size)"}
+    }
+    $size
+}
+
+# Pure: the batch cut. A queue longer than the batch keeps its first
+# `batch` packets and reports how many stay in the queue for the next
+# slot; a queue within the batch passes through unchanged.
+export def cap-batch [packets: list<any>, batch: int]: nothing -> record {
+    let total = ($packets | length)
+    let remaining = (if $total > $batch { $total - $batch } else { 0 })
+    {packets: (if $remaining > 0 { $packets | first $batch } else { $packets }), remaining: $remaining}
+}
 
 # The routed note classes (work#1146): note FACT names (the machine
 # head's `fact=` token) that deterministically escalate a run to the
@@ -341,11 +370,21 @@ def main [--smoke]: nothing -> nothing {
         }
     }
 
+    # The batch cap (denkhaus/work#1778): a queue larger than one lap's
+    # batch is normal. This lap takes the first packets, the rest stay
+    # in the queue (the anti-join keeps them), and the next slot
+    # continues. Nothing is refused and no budget is exhausted.
+    let batch = (batch-size $GRAPH)
+    let capped = (cap-batch $packets $batch)
+    $packets = $capped.packets
+    let remaining = $capped.remaining
+    let more = (if $remaining > 0 { $"; \(($remaining)) more in the queue, next slot continues" } else { '' })
+
     # The pass title (#1159 follow-through): the sweep shape lands on
     # the board tile — the operator reads what THIS pass did without
     # opening the run, the parked classes named (work#1419: the park is
     # the attention signal). Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting"
+    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting($more)"
     print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\)"
 
     # The packet-list contract (work#1615): the reconcile stage after
@@ -372,6 +411,8 @@ def main [--smoke]: nothing -> nothing {
         parked_already_landed: $parked_landed,
         parked_reentered: $skipped_parked,
         parked_waiting: $parked_waiting,
+        batch_size: $batch,
+        remaining_in_queue: $remaining,
     }
     let label = (if ($packets | is-empty) { "Queue empty" } else { "Runs pending adjudication" })
     emit-envelope $label 'adjudication' $adjudication $smoke

@@ -70,6 +70,11 @@ digraph Adjudicator {
         output_schema="routing",
         output_retries=2,
         max_visits=30,
+        // The lap's batch (work#1778): the fast path emits at most this
+        // many packets; the queue keeps the rest for the next slot. The
+        // batch stays below max_visits, so a full queue never reaches
+        // the firing budget.
+        x.batch_size=25,
         retry_policy="standard",
         reasoning_effort="low",
         fidelity="summary:high",
@@ -141,6 +146,11 @@ digraph Adjudicator {
     // generation caps below.
     adjudicate -> adjudicate [label="Next run", condition="preferred_label=\"Next run\""]
     adjudicate -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
+    // The batch end (work#1778): every packet of this batch is
+    // adjudicated and the fast path reported more runs in the queue.
+    // The run is a normal partial lap — the reconcile checks this
+    // batch, the closing pass runs, the next slot takes the rest.
+    adjudicate -> reconcile [label="Batch done, queue not empty", condition="preferred_label=\"Batch done, queue not empty\""]
     // The reconcile's two doors: a settled sweep continues to the
     // closing pass; a hole (a packet run the agent pass left pending)
     // takes the SOFT exit — the queue stays, the next pass re-enters,

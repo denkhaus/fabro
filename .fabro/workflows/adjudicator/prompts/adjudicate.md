@@ -8,7 +8,9 @@ list them.
 ## Input
 
 The `output.adjudication` context key carries your worklist: a list of
-packets. Each packet names a run, the work item it claimed (when it
+packets. This pass is ONE BATCH: the key also carries
+`remaining_in_queue`, the number of runs the fast path left in the
+queue for the next slot. A number above zero is normal. Each packet names a run, the work item it claimed (when it
 claimed one), its pending-or-parked verdict state, its distinct
 painpoints (already deduplicated on the fact head — trust the list, do
 not recount), its routed notes (deterministic escalation classes,
@@ -118,10 +120,19 @@ record is how the next pass and the operator see what you decided.
 - `preferred_next_label: "Next run"` — you wrote this run's verdict and
   recorded your observation; more packets remain.
 - `preferred_next_label: "Queue settled"` — the last packet is
-  adjudicated.
+  adjudicated AND `remaining_in_queue` is 0.
+- `preferred_next_label: "Batch done, queue not empty"` — the last
+  packet of this batch is adjudicated AND `remaining_in_queue` is above
+  zero. The run then ends as a normal partial lap; the next slot takes
+  the rest. Do not read the queue yourself to decide this; trust the
+  number.
 - `preferred_next_label: "Parked a fork"` — you parked this run and
   recorded the parked-fork note; continue with the next packet on the
   next response.
+
+Every response, a park included, carries `outcome: "succeeded"`. A
+parked run is finished work for this pass, not work in progress;
+`in_progress` is not a legal outcome and costs a repair turn.
 
 Also update `context_updates.journal` with one line per run you
 adjudicated: the run, the verdict, and the reason in a sentence.
