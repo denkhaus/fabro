@@ -8251,9 +8251,7 @@ paths:
             Work item closed. `overriddenRadius` lists the open items a
             forced close overrode (empty otherwise); `residualRadius`
             lists the soft painpoint-born links the close passed over
-            with a pointer note (work#1434); `uncheckedParts` lists the
-            unchecked task-list parts a forced close rode over
-            (denkhaus/work#1552).
+            with a pointer note (work#1434).
           content:
             application/json:
               schema:
@@ -8269,10 +8267,8 @@ paths:
             The claimed item's closure radius is open — open work items
             are linked through non-painpoint observations of the item's
             runs (ADR-0038; work#1434: painpoint-born links are soft
-            residuals and never block) — or the item's body task list
-            still carries unchecked parts (denkhaus/work#1552). Retry
-            with `force` to override; the error message lists the open
-            items and the unchecked parts.
+            residuals and never block). Retry with `force` to override;
+            the error message lists the open items.
           content:
             application/json:
               schema:
@@ -10733,8 +10729,6 @@ components:
             claim ever landed — the closed-with-unlanded-halves class,
             work#1463) and `closable_landed` (integrated, item not
             closed — the landed-but-open class when nothing closes it).
-            The close door consumes the same fold as its precondition
-            in the work#1552 follow-up.
 
     RunQueueList:
       description: The adjudication queue with work-item decoration.
@@ -22072,11 +22066,10 @@ components:
         Close a work item with a reason comment. A claimed item with an
         open closure radius (open work items linked to the observations
         discovered in its runs, ADR-0038) is refused with 409 unless
-        `force` is true; an item whose body task list still carries
-        unchecked parts (denkhaus/work#1552) is likewise refused. A
-        forced close keeps the mandatory reason, the response lists the
-        overridden open items, and the close reason records the
-        unchecked parts the override rode over.
+        `force` is true. A forced close keeps the mandatory reason, and
+        the response lists the overridden open items. Whether work was
+        done is never inferred from the item body's prose format
+        (denkhaus/work#1776).
       type: object
       required:
         - itemKey
@@ -22089,9 +22082,8 @@ components:
         force:
           type: boolean
           description: >-
-            Override an open closure radius or unchecked task-list
-            parts. Omitted/false refuses with 409 while either stands;
-            the reason stays mandatory either way.
+            Override an open closure radius. Omitted/false refuses with
+            409 while it stands; the reason stays mandatory either way.
 
     WorkItemUpdateRequest:
       description: Edit a work item's title and/or body in place.
@@ -22140,16 +22132,14 @@ components:
     WorkItemCloseResponse:
       description: >-
         The closed item plus the closure-radius items a forced close
-        overrode (empty when the close needed no override), the soft
+        overrode (empty when the close needed no override) and the soft
         painpoint-born residuals the close passed over with a pointer
-        note (work#1434), and the unchecked task-list parts a forced
-        close rode over (denkhaus/work#1552).
+        note (work#1434).
       type: object
       required:
         - item
         - overriddenRadius
         - residualRadius
-        - uncheckedParts
       properties:
         item:
           $ref: "#/components/schemas/WorkItem"
@@ -22169,16 +22159,6 @@ components:
             (work#1434).
           items:
             $ref: "#/components/schemas/WorkItem"
-        uncheckedParts:
-          type: array
-          description: >-
-            The unchecked task-list parts of the item body the `force`
-            flag overrode (denkhaus/work#1552), listed so the deferred
-            halves stay named; the close reason records them too. Empty
-            without `force`.
-          items:
-            type: string
-
     WorkObservationLinkRequest:
       description: >-
         Link or unlink one work item to one observation record, named by

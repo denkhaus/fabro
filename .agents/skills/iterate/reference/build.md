@@ -28,19 +28,19 @@ directives, and verification recipes. Edit mechanics also live in
   decided space, and the operator asked why we circle. A grill over a
   space with a recorded decision CITES the record and grills only the
   delta; an unlanded named half gets its own open item at close time
-  (never closed implicitly — the work#1463 lesson's structural half,
-  enforced mechanically by work#1552's door once landed).
+  (never closed implicitly — the work#1463 lesson's structural half).
 - CLOSE = SCOPE ACCOUNTED (the #1463 lesson, user decision 2026-11-21):
-  before `work close`, re-read the item's title, body, and task list
-  and account for EVERY named part — landed (name where), deferred
-  (name the follow-up item), or rejected (name the decision). A part
-  with no account BLOCKS the close. A close reason that verifies only
-  the landed half is the #1463 failure mode: the probe landed, the
-  title's "full serialization" vanished, and the absence surfaced
-  three weeks later as a production storm. The work#1552 door makes
-  this mechanical for task lists; until it ships, the check is this
-  session's own step — it runs BEFORE the close command, every time,
-  and the account lands in the close reason.
+  before `work close`, re-read the item's title and body and account
+  for every piece of its demand — landed (name where), deferred (name
+  the follow-up item), or rejected (name the decision) — in the close
+  reason. The close door never reads the body's prose format (work#1776
+  rolled work#1552 back: prose is never machine-checkable evidence),
+  so this accounting is the session's own discipline, not a gate; a
+  demand too big for one honest close reason is MULTIPLE items with
+  targeted dependency trailers instead. A close reason that verifies
+  only the landed half is the #1463 failure mode: the probe landed, the
+  title's "full serialization" vanished, and the absence surfaced three
+  weeks later as a production storm.
 - Run the touched tests IMMEDIATELY after each refactor edit, not at
   the end of the batch: three self-inflicted scanner bugs (two byte
   offsets, chain legs) each cost a hung 120s/20s test round; the unit
