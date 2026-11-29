@@ -255,6 +255,14 @@ export function DataTable<Row extends { id: string }>({
         </select>
         {currentPage > 1 && (
           <Link
+            to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: "1" }).toString()}`}
+            className="rounded border border-line px-2 py-1 hover:text-fg"
+          >
+            first
+          </Link>
+        )}
+        {currentPage > 1 && (
+          <Link
             to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: String(currentPage - 1) }).toString()}`}
             className="rounded border border-line px-2 py-1 hover:text-fg"
           >
@@ -276,6 +284,14 @@ export function DataTable<Row extends { id: string }>({
             className="rounded border border-line px-2 py-1 hover:text-fg"
           >
             next
+          </Link>
+        )}
+        {currentPage < pageCount && (
+          <Link
+            to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: String(pageCount) }).toString()}`}
+            className="rounded border border-line px-2 py-1 hover:text-fg"
+          >
+            last
           </Link>
         )}
         <span>
