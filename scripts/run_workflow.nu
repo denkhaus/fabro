@@ -360,19 +360,13 @@ def main [
         fail $"run ($run_id) ended ($status) ($reason) — nothing integrated; inspect ($server)/runs/($run_id)"
     }
 
-    # Orchestration runs disable PRs: no PR means nothing to auto-merge —
-    # skip the integration wait instead of polling a merge that cannot
-    # happen (the journal stays on the run branch; the UI and Slack carry
-    # the outcomes). PR-less workflows are distinguished by SLUG, never by
-    # PR absence: the wait JSON's pull_request field is only populated
-    # while the wait event stream saw the PR, and the platform can create
-    # the PR ~seconds AFTER terminal status (fabro-4acd race) — treating
-    # absence as orchestration silently skipped integration.
-    const prless_workflows = ['conductor']
-    if $workflow in $prless_workflows {
-        print $"run_workflow: orchestration workflow ($workflow) disables PRs - nothing to integrate"
-        exit 0
-    }
+    # PR-less orchestration fast-exit retired with the conductor workflow
+    # (ADR-0053; the only PR-less slug, 'conductor', was deleted in the
+    # sprint-80 cull). Every current workflow runs PRs; a future PR-less
+    # workflow reintroduces the slug list — the fabro-4acd race note below
+    # still applies: absence of a PR in the wait JSON is never evidence a
+    # run is orchestration (the platform can create the PR seconds AFTER
+    # terminal status).
     let has_pr = (($info | get -o pull_request | default null) != null)
     if not $has_pr {
         wait-for-late-pr $run_id
