@@ -412,7 +412,7 @@ do {
 # already-landed-note-of returns the matched note's exact text (case
 # and whitespace as recorded), null on every non-trigger — the text
 # the park carries as its verdict rationale.
-use fast-path.nu [has-already-landed-note, already-landed-note-of]
+use fast-path.nu [has-already-landed-note, already-landed-note-of, cap-batch, batch-size]
 def expect-park [notes: list<string>, want: bool]: nothing -> nothing {
     let observations = ($notes | enumerate | each {|pair|
         {seq: $pair.index, category: "note", text: $pair.item}
@@ -446,6 +446,38 @@ expect-note ["  " + $LANDED_NOTE_B] $LANDED_NOTE_B
 expect-note [$LANDED_NOTE_A, $LANDED_NOTE_B] $LANDED_NOTE_A
 expect-note ["the analyst suspected the fix had already landed, but the claim predates it"] null
 expect-note [] null
+# --- The batch (work#1778): one lap takes at most x.batch_size packets,
+# the queue keeps the rest. Pinned on the pure cut, then on the declared
+# attribute, then on the driven envelope.
+def expect-batch [want_len: int, want_remaining: int, want_first: int, packets: list<any>, batch: int, what: string]: nothing -> nothing {
+    let cut = (cap-batch $packets $batch)
+    if (($cut.packets | length) != $want_len) or ($cut.remaining != $want_remaining) or ($cut.packets.0 != $want_first) {
+        print -e $"smoke: FAIL — cap-batch ($what) gave \(($cut.packets | length)) packets, remaining \(($cut.remaining)), first \(($cut.packets.0)); wanted ($want_len), ($want_remaining), ($want_first)"
+        exit 1
+    }
+}
+let thirty = (0..29 | each {|i| $i })
+expect-batch 25 5 0 $thirty 25 "30 packets, batch 25: cut to the first 25"
+expect-batch 4 0 0 [0 1 2 3] 25 "4 packets, batch 25: untouched"
+expect-batch 25 0 0 (0..24 | each {|i| $i }) 25 "exactly the batch: untouched"
+if ($adjudication.remaining_in_queue) != 0 or ($adjudication.batch_size) != 25 {
+    print -e $"smoke: FAIL — the driven envelope carries batch_size \(($adjudication.batch_size)) and remaining_in_queue \(($adjudication.remaining_in_queue)); wanted 25 and 0 for the four-packet fixture"
+    exit 1
+}
+let graph_ok = (mktemp -t adjudicator-batch.XXXXXX.fabro)
+"x.batch_size=25," | save --force $graph_ok
+if (batch-size $graph_ok) != 25 {
+    print -e "smoke: FAIL — batch-size did not read x.batch_size from the graph"
+    exit 1
+}
+let graph_none = (mktemp -t adjudicator-batch.XXXXXX.fabro)
+"max_visits=30," | save --force $graph_none
+let refused = (try { batch-size $graph_none; 'accepted' } catch { 'refused' })
+if $refused != 'refused' {
+    print -e "smoke: FAIL — batch-size accepted a graph without x.batch_size"
+    exit 1
+}
+rm -f $graph_ok $graph_none
 
 rm -f $state $empty_state
 end-fail-gate
