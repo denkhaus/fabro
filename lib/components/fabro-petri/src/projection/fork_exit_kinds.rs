@@ -22,18 +22,27 @@ use fabro_types::{FailureReason, RunStatus, SuccessReason};
 
 use crate::fork_dot_edges;
 
+/// One `x.kind` edge to `exit`: its kind, its DOT label (work#1418 prose)
+/// and its condition as written — the sibling discriminator work#1735
+/// added (a (from, to) key alone cannot tell two kind edges apart).
+#[derive(Debug, Default, Clone, PartialEq)]
+struct KindEdge {
+    kind:      String,
+    label:     Option<String>,
+    condition: Option<String>,
+}
+
 /// Exit kinds by (from-node, to-node) parsed from the DOT `graph_source`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct ExitKinds {
-    edges:       BTreeMap<(String, String), String>,
+    /// Every `x.kind` edge per (from, to), in declaration order — sibling
+    /// kind edges (the develop reviewer's deadlock guard beside its soft
+    /// failure exit) stay distinguishable (work#1735).
+    edges:       BTreeMap<(String, String), Vec<KindEdge>>,
     /// Edges without an `x.kind` — the plain routes a success-shaped
     /// finish takes (fabro-843d: a kind edge beside a plain one is not
     /// the exit a green conclusion used).
     plain_edges: BTreeSet<(String, String)>,
-    /// The DOT `label` of every `x.kind` edge: the operator-facing prose
-    /// the graph's author wrote for the exit ("Reviewer failed (next run
-    /// re-enters)"), carried to the conclusion (work#1418).
-    labels:      BTreeMap<(String, String), String>,
 }
 
 impl ExitKinds {
@@ -42,42 +51,75 @@ impl ExitKinds {
     /// files' edge syntax (`a -> b [label="…", x.kind="soft"]`,
     /// multi-line attributes and comments included).
     pub(crate) fn parse(graph_source: &str) -> Self {
-        let mut edges = BTreeMap::new();
+        let mut edges: BTreeMap<(String, String), Vec<KindEdge>> = BTreeMap::new();
         let mut plain_edges = BTreeSet::new();
-        let mut labels = BTreeMap::new();
-        fork_dot_edges::for_each_edge(graph_source, |from, to, attrs| match parse_x_kind(attrs) {
-            Some(kind) => {
-                let key = (from.to_string(), to.to_string());
-                if let Some(label) = parse_quoted_attr(attrs, "label") {
-                    labels.insert(key.clone(), label.to_string());
+        fork_dot_edges::for_each_edge(graph_source, |from, to, attrs| {
+            let key = (from.to_string(), to.to_string());
+            match parse_x_kind(attrs) {
+                Some(kind) => {
+                    let entry = KindEdge {
+                        kind:      kind.to_string(),
+                        label:     parse_quoted_attr(attrs, "label").map(str::to_string),
+                        condition: parse_quoted_attr(attrs, "condition").map(str::to_string),
+                    };
+                    edges.entry(key).or_default().push(entry);
                 }
-                edges.insert(key, kind.to_string());
-            }
-            None => {
-                plain_edges.insert((from.to_string(), to.to_string()));
+                None => {
+                    plain_edges.insert(key);
+                }
             }
         });
-        Self {
-            edges,
-            plain_edges,
-            labels,
-        }
+        Self { edges, plain_edges }
     }
 
-    /// The exit kind of the edge `from -> to`, when it carries one.
+    /// The exit kind of the edge `from -> to`, when it carries one. With
+    /// sibling kind edges the key alone is ambiguous; this returns the
+    /// LAST declared sibling — the legacy reading `kind_of` callers had
+    /// before work#1735 (they assert single-edge shapes).
+    #[cfg(test)]
     pub(crate) fn kind_of(&self, from: &str, to: &str) -> Option<&str> {
+        self.siblings(from, to)
+            .and_then(|siblings| siblings.last())
+            .map(|edge| edge.kind.as_str())
+    }
+
+    /// The node's kind edges to `to`, in declaration order.
+    fn siblings(&self, from: &str, to: &str) -> Option<&[KindEdge]> {
         self.edges
             .get(&(from.to_string(), to.to_string()))
-            .map(String::as_str)
+            .map(Vec::as_slice)
     }
 
-    /// The DOT `label` prose of the `x.kind` edge `from -> to`: the
-    /// operator-facing WHY the graph's author wrote for this exit
-    /// (work#1418 — the enum alone is a lossy projection).
-    pub(crate) fn label_of(&self, from: &str, to: &str) -> Option<&str> {
-        self.labels
-            .get(&(from.to_string(), to.to_string()))
-            .map(String::as_str)
+    /// The kind edge a conclusion's finish actually took (work#1735).
+    ///
+    /// Sibling kind edges share their (from, to) key, so the finish word
+    /// is the discriminator: a SUCCESS-shaped finish cannot have taken an
+    /// edge whose condition is exactly `outcome=failed` — that condition
+    /// is false on this finish. When exactly one sibling survives, that
+    /// edge fired; when the filter decides nothing (no sibling is
+    /// outcome-gated, or several survive), the last declared sibling
+    /// keeps the legacy reading.
+    fn fired_edge(&self, from: &str, to: &str, finished: &str) -> Option<&KindEdge> {
+        let siblings = self.siblings(from, to)?;
+        let survivor = siblings
+            .iter()
+            .filter(|edge| !is_outcome_failed(edge.condition.as_deref()))
+            .collect::<Vec<_>>();
+        if finished == "success" && survivor.len() == 1 {
+            return survivor.first().copied();
+        }
+        siblings.last()
+    }
+
+    /// The DOT `label` prose of the `x.kind` edge `from -> to` the
+    /// finish took: the operator-facing WHY the graph's author wrote for
+    /// this exit (work#1418 — the enum alone is a lossy projection).
+    /// Sibling kind edges resolve through [`Self::fired_edge`], so a
+    /// green finish never voices an unfired soft sibling's label
+    /// (work#1735).
+    pub(crate) fn label_of(&self, from: &str, to: &str, finished: &str) -> Option<&str> {
+        self.fired_edge(from, to, finished)
+            .and_then(|edge| edge.label.as_deref())
     }
 
     /// Classify a conclusion by its exit route (ADR-0010 rev Option A).
@@ -90,7 +132,9 @@ impl ExitKinds {
     /// `Seed closed` next to its failure-gated soft exit — left through
     /// the plain route, and the kind classification must not fire on a
     /// route the run never took. Failure-shaped finishes keep the
-    /// unconditional reading.
+    /// unconditional reading. Sibling kind edges resolve through
+    /// [`Self::fired_edge`] (work#1735: the classification carries the
+    /// kind of the edge that FIRED, never an unfired sibling's).
     pub(crate) fn classify(
         &self,
         finished: &str,
@@ -98,9 +142,9 @@ impl ExitKinds {
         to_exit: &str,
     ) -> Option<RunStatus> {
         let from = last_stage?;
-        let kind = self.kind_of(from, to_exit)?;
+        let edge = self.fired_edge(from, to_exit, finished)?;
         let sole_exit_route = !self.has_plain_edge(from, to_exit);
-        match (kind, finished) {
+        match (edge.kind.as_str(), finished) {
             ("boundary", "success") => None, // green needs no upgrade
             ("boundary", _) => Some(RunStatus::Succeeded {
                 reason: SuccessReason::Boundary,
@@ -119,6 +163,14 @@ impl ExitKinds {
         self.plain_edges
             .contains(&(from.to_string(), to_exit.to_string()))
     }
+}
+
+/// Whether a condition, as written, is exactly the `outcome=failed` test —
+/// provably false on a success-shaped finish (work#1735's discriminator).
+/// Compound conditions stay unread: an `&&` sibling may be true on a green
+/// finish through its other arm, so only the exact spelling discriminates.
+fn is_outcome_failed(condition: Option<&str>) -> bool {
+    condition.is_some_and(|text| text.trim() == "outcome=failed")
 }
 
 fn parse_x_kind(block: &str) -> Option<&str> {
@@ -170,14 +222,20 @@ digraph Develop {
         // work#1418: the exit edge's label IS the operator-facing why —
         // the conclusion must voice it, not just the machine enum.
         let kinds = ExitKinds::parse(SOURCE);
-        assert_eq!(kinds.label_of("planner", "exit"), Some("Soft exit"));
-        assert_eq!(kinds.label_of("reviewer", "exit"), Some("Deadlock"));
         assert_eq!(
-            kinds.label_of("tester", "exit"),
+            kinds.label_of("planner", "exit", "success"),
+            Some("Soft exit")
+        );
+        assert_eq!(
+            kinds.label_of("reviewer", "exit", "success"),
+            Some("Deadlock")
+        );
+        assert_eq!(
+            kinds.label_of("tester", "exit", "success"),
             Some("Boundary"),
             "plain label attributes parse beside x.kind"
         );
-        assert_eq!(kinds.label_of("closeout", "exit"), None);
+        assert_eq!(kinds.label_of("closeout", "exit", "success"), None);
     }
 
     #[test]
@@ -219,6 +277,72 @@ digraph Develop {
         assert_eq!(
             kinds.classify("success", Some("flaky"), "exit"),
             Some(RunStatus::HumanNeeded)
+        );
+    }
+
+    /// work#1735: sibling kind edges share their (from, to) key, and the
+    /// finish word discriminates. The develop reviewer's shape: a
+    /// deadlock guard beside a soft `outcome=failed` exit — the incident's
+    /// run took the guard edge and classified `soft_stop` with the soft
+    /// sibling's label, an edge whose condition was FALSE on the finish.
+    /// A success-shaped finish resolves to the survivor, kind and label
+    /// both.
+    #[test]
+    fn a_success_finish_takes_the_sibling_the_outcome_gate_did_not_block() {
+        let source = r#"
+            reviewer -> exit [x.kind="deadlock", label="Review deadlock (3 cycles, needs a human)", condition="nodes.reviewer.generation >= 3"]
+            reviewer -> exit [x.kind="soft", label="Reviewer failed (next run re-enters)", condition="outcome=failed"]
+        "#;
+        let kinds = ExitKinds::parse(source);
+        assert_eq!(
+            kinds.classify("success", Some("reviewer"), "exit"),
+            Some(RunStatus::HumanNeeded),
+            "the guard edge fired; the soft sibling's outcome gate was false"
+        );
+        assert_eq!(
+            kinds.label_of("reviewer", "exit", "success"),
+            Some("Review deadlock (3 cycles, needs a human)"),
+            "the label of the edge that fired, not the unfired soft sibling's"
+        );
+    }
+
+    /// The discriminator is exact: a compound condition containing
+    /// `outcome=failed` may be true on a green finish through its other
+    /// arm, so it does not exclude the sibling — the legacy last-declared
+    /// reading stands (work#1735 keeps the rule provable, not heuristic).
+    #[test]
+    fn a_compound_outcome_condition_does_not_discriminate() {
+        let source = r#"
+            node -> exit [x.kind="deadlock", label="Guard", condition="nodes.node.generation >= 3"]
+            node -> exit [x.kind="soft", label="Soft", condition="outcome=failed && nodes.node.generation < 2"]
+        "#;
+        let kinds = ExitKinds::parse(source);
+        assert_eq!(
+            kinds.classify("success", Some("node"), "exit"),
+            Some(RunStatus::Failed {
+                reason: FailureReason::SoftStop,
+            }),
+            "no unique survivor: the last declared sibling keeps the legacy reading"
+        );
+        assert_eq!(kinds.label_of("node", "exit", "success"), Some("Soft"));
+    }
+
+    /// A failure-shaped finish never filters: the outcome-gated sibling
+    /// may well have fired, and failure finishes keep the unconditional
+    /// (legacy) reading (fabro-843d's failure arm).
+    #[test]
+    fn a_failure_finish_keeps_the_unfiltered_reading() {
+        let source = r#"
+            node -> exit [x.kind="soft", label="Soft", condition="outcome=failed"]
+            node -> exit [x.kind="boundary", label="Guarded boundary", condition="nodes.node.generation >= 3"]
+        "#;
+        let kinds = ExitKinds::parse(source);
+        assert_eq!(
+            kinds.classify("failed", Some("node"), "exit"),
+            Some(RunStatus::Succeeded {
+                reason: SuccessReason::Boundary,
+            }),
+            "the last declared sibling classifies a failure finish as before"
         );
     }
 

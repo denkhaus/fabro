@@ -34,7 +34,7 @@ Gate-red re-plans — the foreign-carrier rule: when the re-plan follows a TESTE
 
 ## Cycle guards — structural, not yours
 
-Deadlock guards live in the GRAPH (petri rework): at `nodes.reviewer.generation >= 3` or `nodes.tester.generation >= 3` the engine routes the reviewer/tester straight to the deadlock exit — the engine's own loop-generation counters, conditions outrank every other edge, no model compliance involved. You will never see a third cycle; if you do (older engine), route Blocked with `failure_reason` naming the deadlock and the count.
+Deadlock guards live in the GRAPH (petri rework): at `nodes.reviewer.generation >= 3` or `nodes.tester.generation >= 3` the engine routes the reviewer/tester straight to the deadlock exit — the engine's own loop-generation counters, conditions outrank every other edge, no model compliance involved. One exclusion (work#1735): the reviewer's guard spares a TERMINAL Approved verdict — an approval at any generation routes to the reporter, so a third-cycle approval still produces the PR. You will never see a third non-terminal cycle; if you do (older engine), route Blocked with `failure_reason` naming the deadlock and the count.
 
 The counters are engine state, not context: `nodes.<id>.generation` counts every back-edge re-entry of a node and only graph conditions can read it. You never see the counts and never need them — never count cycles yourself and never block on your own arithmetic.
 

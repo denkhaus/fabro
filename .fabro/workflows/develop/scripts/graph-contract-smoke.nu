@@ -302,6 +302,24 @@ def main [] {
         fail 'the tester deadlock fallback must stay UNCONDITIONAL — a condition on it would leave the third red and unroutable outcomes with no edge (work#1057)'
     }
 
+    # 8b. work#1735: the reviewer's cycle guard must EXCLUDE the terminal
+    # Approved verdict. Every reviewer edge carries a condition, so they
+    # all sit in the engine's FIRST routing tier, where equal weights
+    # resolve by lexical target order and "exit" beats "reporter" — a
+    # guard without the exclusion ate an APPROVED verdict at generation 3
+    # (run 01M8J7ARNM933J51MMYP6962JG: no reporter, no PR, the run read
+    # soft_stop with an unfired edge's label). The behavioral pin lives in
+    # fabro-petri's fork_review_guard_tiering twin; this arm holds the
+    # graph's own declaration in place.
+    let guard_exclusion = 'preferred_label != \"Approved\"'
+    let reviewer_guard = ($lines | where {|l| ($l | str contains 'reviewer -> exit') and ($l | str contains 'x.kind="deadlock"')})
+    if (($reviewer_guard | length) != 1) {
+        fail $"reviewer must have exactly ONE deadlock-kind edge to exit, found ($reviewer_guard | length)"
+    }
+    if not (($reviewer_guard | first) | str contains $guard_exclusion) {
+        fail $"the reviewer deadlock guard must exclude the terminal Approved verdict \($guard_exclusion\) — without it the guard outranks an Approved verdict at generation 3 and the reporter never runs (work#1735)"
+    }
+
     # 9. the failed-exit claim hygiene (denkhaus/work#1545): a planner
     # that claimed and then failed must not strand the claim. The
     # prompt carries the two teachings the incident demanded — the

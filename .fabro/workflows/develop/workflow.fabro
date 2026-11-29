@@ -700,7 +700,13 @@ digraph Develop {
     // Structural review-guard (fabro-6baf): conditions outrank unconditional
     // edges, so at nodes.reviewer.generation >= 3 the deadlock exit wins
     // over re-planning — the loop terminates without model compliance.
-    reviewer -> exit [x.kind="deadlock", label="Review deadlock (3 cycles, needs a human)", condition="nodes.reviewer.generation >= 3"]
+    // work#1735: the guard EXCLUDES the terminal Approved verdict — every
+    // reviewer edge carries a condition, so they share the engine's first
+    // tier where equal weights resolve by lexical target order and "exit"
+    // beats "reporter"; without the exclusion the guard ate an APPROVED
+    // verdict at generation 3 (run 01M8J7ARNM933J51MMYP6962JG: no reporter,
+    // no PR). A terminal verdict outranks the cycle counter.
+    reviewer -> exit [x.kind="deadlock", label="Review deadlock (3 cycles, needs a human)", condition="nodes.reviewer.generation >= 3 && preferred_label != \"Approved\""]
     // Minor-verdict fast path: a feedback bullet that is exactly one
     // mechanical, fully specified edit re-enters the implementer directly —
     // no reviewer re-plan hop (the planner's re-plan consumes review_verdict
