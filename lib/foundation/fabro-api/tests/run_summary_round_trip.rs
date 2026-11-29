@@ -105,17 +105,13 @@ fn run_summary_json_matches_openapi_shape() {
         created_by:          test_support::test_principal(),
         origin:              RunOrigin::default(),
         labels:              HashMap::from([("team".to_string(), "core".to_string())]),
-        lifecycle:           RunLifecycle {
-            conclusion_failure: None,
-            status:             RunStatus::Succeeded {
+        lifecycle:           {
+            let mut lifecycle = RunLifecycle::new(RunStatus::Succeeded {
                 reason: SuccessReason::PartialSuccess,
-            },
-            approval:           None,
-            pending_control:    None,
-            queue_position:     None,
-            error:              None,
-            archived:           true,
-            archived_at:        Some(archived_at),
+            });
+            lifecycle.archived = true;
+            lifecycle.archived_at = Some(archived_at);
+            lifecycle
         },
         sandbox:             None,
         workflow_version_id: None,

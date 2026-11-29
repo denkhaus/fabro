@@ -48,6 +48,8 @@ import type { ForkResponse } from '../models';
 // @ts-ignore
 import type { LinkRunPullRequestRequest } from '../models';
 // @ts-ignore
+import type { LiveAnchorRun } from '../models';
+// @ts-ignore
 import type { MergeRepositoryPullRequestRequest } from '../models';
 // @ts-ignore
 import type { MergeRepositoryPullRequestResponse } from '../models';
@@ -621,6 +623,42 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(forkRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The server-owned answer to \"which run anchors a run-less Ask Fabro conversation\" (the newest non-archived, non-terminal run). One call, one answer: the anchor predicate\'s single home is the server\'s `RunLifecycle::is_anchorable`, so no client re-derives it. `run` is `null` when the server has no live run to anchor.
+         * @summary Live Anchor Run
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getLiveAnchorRun: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/runs/live-anchor`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -2419,6 +2457,18 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The server-owned answer to \"which run anchors a run-less Ask Fabro conversation\" (the newest non-archived, non-terminal run). One call, one answer: the anchor predicate\'s single home is the server\'s `RunLifecycle::is_anchorable`, so no client re-derives it. `run` is `null` when the server has no live run to anchor.
+         * @summary Live Anchor Run
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getLiveAnchorRun(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LiveAnchorRun>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getLiveAnchorRun(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.getLiveAnchorRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Returns the stored pull request record for a run plus live GitHub details when available.
          * @summary Get Run Pull Request
          * @param {string} id Unique run identifier (ULID).
@@ -3055,6 +3105,15 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.forkRun(id, force, forkRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * The server-owned answer to \"which run anchors a run-less Ask Fabro conversation\" (the newest non-archived, non-terminal run). One call, one answer: the anchor predicate\'s single home is the server\'s `RunLifecycle::is_anchorable`, so no client re-derives it. `run` is `null` when the server has no live run to anchor.
+         * @summary Live Anchor Run
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getLiveAnchorRun(options?: RawAxiosRequestConfig): AxiosPromise<LiveAnchorRun> {
+            return localVarFp.getLiveAnchorRun(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Returns the stored pull request record for a run plus live GitHub details when available.
          * @summary Get Run Pull Request
          * @param {string} id Unique run identifier (ULID).
@@ -3590,6 +3649,16 @@ export class RunsApi extends BaseAPI {
      */
     public forkRun(id: string, force?: boolean, forkRequest?: ForkRequest, options?: RawAxiosRequestConfig) {
         return RunsApiFp(this.configuration).forkRun(id, force, forkRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The server-owned answer to \"which run anchors a run-less Ask Fabro conversation\" (the newest non-archived, non-terminal run). One call, one answer: the anchor predicate\'s single home is the server\'s `RunLifecycle::is_anchorable`, so no client re-derives it. `run` is `null` when the server has no live run to anchor.
+     * @summary Live Anchor Run
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getLiveAnchorRun(options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).getLiveAnchorRun(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

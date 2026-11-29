@@ -453,15 +453,10 @@ mod tests {
             created_by:          test_support::test_principal(),
             origin:              RunOrigin::default(),
             labels:              HashMap::from([("group".to_string(), group.to_string())]),
-            lifecycle:           RunLifecycle {
-                conclusion_failure: None,
-                status: RunStatus::Submitted,
-                approval: None,
-                pending_control: None,
-                queue_position: None,
-                error: None,
-                archived,
-                archived_at: None,
+            lifecycle:           {
+                let mut lifecycle = RunLifecycle::new(RunStatus::Submitted);
+                lifecycle.archived = archived;
+                lifecycle
             },
             sandbox:             None,
             workflow_version_id: None,

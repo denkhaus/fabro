@@ -1713,6 +1713,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/runs/live-anchor:
+    get:
+      operationId: getLiveAnchorRun
+      tags: [Runs]
+      summary: Live Anchor Run
+      description: >-
+        The server-owned answer to "which run anchors a run-less Ask Fabro
+        conversation" (the newest non-archived, non-terminal run). One call,
+        one answer: the anchor predicate's single home is the server's
+        `RunLifecycle::is_anchorable`, so no client re-derives it. `run` is
+        `null` when the server has no live run to anchor.
+      responses:
+        "200":
+          description: The newest anchorable run, or null when none exists
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveAnchorRun"
+
   /api/v1/runs/resolve:
     get:
       operationId: resolveRun
@@ -16806,6 +16828,20 @@ components:
           items:
             $ref: "#/components/schemas/TodoProjection"
 
+    LiveAnchorRun:
+      description: >-
+        The server's answer to the live-anchor question (work#1521): the
+        newest run that may anchor a run-less Ask Fabro conversation, or
+        `null` when the server has no live run. The lifecycle predicate is
+        server-owned; this envelope is the one door clients consume.
+      type: object
+      required:
+        - run
+      properties:
+        run:
+          oneOf:
+            - $ref: "#/components/schemas/Run"
+            - type: "null"
     Run:
       description: Canonical public run shape.
       type: object

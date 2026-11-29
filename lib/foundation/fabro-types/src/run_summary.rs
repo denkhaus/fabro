@@ -234,6 +234,37 @@ pub struct RunLifecycle {
     pub archived_at:        Option<DateTime<Utc>>,
 }
 
+impl RunLifecycle {
+    /// A lifecycle that carries a status and nothing else: every overlay
+    /// field empty, not archived. The constructor the hand-rolled
+    /// field-list copies around the workspace used to spell out
+    /// (work#1521) — each copy drifted the day a field was added; this
+    /// one cannot.
+    #[must_use]
+    pub fn new(status: RunStatus) -> Self {
+        Self {
+            status,
+            conclusion_failure: None,
+            approval: None,
+            pending_control: None,
+            queue_position: None,
+            error: None,
+            archived: false,
+            archived_at: None,
+        }
+    }
+
+    /// Whether this lifecycle may anchor a run-less Ask-Fabro conversation
+    /// (work#1506, work#1521): not archived and not terminal, so the run's
+    /// sandbox is either live or restartable by the supervisor's attach
+    /// path. The predicate's ONE home — the server's live-anchor read door
+    /// answers from it, and no client re-derives it.
+    #[must_use]
+    pub fn is_anchorable(&self) -> bool {
+        !self.archived && !self.status.is_terminal()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunApproval {
     pub state:         RunApprovalState,
@@ -334,7 +365,7 @@ impl RunSize {
 mod tests {
     use lithos_llm::types::{Cost, CostSource};
 
-    use super::RunSize;
+    use super::{RunLifecycle, RunSize};
 
     #[test]
     fn run_size_uses_cost_thresholds() {
@@ -359,6 +390,70 @@ mod tests {
     fn run_size_serializes_as_uppercase_string() {
         assert_eq!(serde_json::to_value(RunSize::Xs).unwrap(), "XS");
         assert_eq!(serde_json::to_value(RunSize::Xl).unwrap(), "XL");
+    }
+
+    /// The constructor leaves every overlay field empty: the field-list
+    /// copies it absorbs (work#1521) carried exactly this shape.
+    #[test]
+    fn lifecycle_new_carries_a_status_and_nothing_else() {
+        let lifecycle = RunLifecycle::new(crate::RunStatus::Running);
+        assert_eq!(lifecycle.status, crate::RunStatus::Running);
+        assert_eq!(lifecycle.conclusion_failure, None);
+        assert_eq!(lifecycle.approval, None);
+        assert_eq!(lifecycle.pending_control, None);
+        assert_eq!(lifecycle.queue_position, None);
+        assert_eq!(lifecycle.error, None);
+        assert!(!lifecycle.archived);
+        assert_eq!(lifecycle.archived_at, None);
+    }
+
+    /// The run-less anchor only accepts runs that own a live (or
+    /// attach-restartable) sandbox (work#1506): the incident anchored a
+    /// global conversation to a terminal run whose sandbox was already
+    /// reaped, and the first turn failed `sandbox_unavailable`. The
+    /// predicate's one home (work#1521) — the CLI copy this test replaced
+    /// is deleted.
+    #[test]
+    fn the_run_less_anchor_skips_terminal_and_archived_lifecycles() {
+        use crate::{FailureReason, RunStatus, SuccessReason};
+
+        let lifecycle = |status: RunStatus, archived: bool| {
+            let mut lifecycle = RunLifecycle::new(status);
+            lifecycle.archived = archived;
+            lifecycle
+        };
+
+        assert!(lifecycle(RunStatus::Running, false).is_anchorable());
+        assert!(
+            lifecycle(
+                RunStatus::Blocked {
+                    blocked_reason: crate::BlockedReason::HumanInputRequired,
+                },
+                false
+            )
+            .is_anchorable()
+        );
+        assert!(
+            !lifecycle(
+                RunStatus::Succeeded {
+                    reason: SuccessReason::Completed,
+                },
+                false
+            )
+            .is_anchorable()
+        );
+        assert!(
+            !lifecycle(
+                RunStatus::Failed {
+                    reason: FailureReason::WorkflowError,
+                },
+                false
+            )
+            .is_anchorable()
+        );
+        assert!(!lifecycle(RunStatus::HumanNeeded, false).is_anchorable());
+        // The archived overlay disqualifies even a live status.
+        assert!(!lifecycle(RunStatus::Running, true).is_anchorable());
     }
 }
 

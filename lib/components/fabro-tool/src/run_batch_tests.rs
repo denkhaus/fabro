@@ -54,18 +54,9 @@ fn kept_run() -> Run {
         created_by:          test_principal(),
         origin:              RunOrigin::default(),
         labels:              std::collections::HashMap::new(),
-        lifecycle:           RunLifecycle {
-            status:             RunStatus::Succeeded {
-                reason: SuccessReason::Completed,
-            },
-            approval:           None,
-            pending_control:    None,
-            queue_position:     None,
-            error:              None,
-            conclusion_failure: None,
-            archived:           false,
-            archived_at:        None,
-        },
+        lifecycle:           RunLifecycle::new(RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        }),
         sandbox:             None,
         workflow_version_id: None,
         models:              Vec::new(),
