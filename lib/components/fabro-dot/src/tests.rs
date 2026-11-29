@@ -21,6 +21,7 @@ fn describe(reference: &GraphReference<'_>) -> String {
         GraphReferenceKind::ChildWorkflow { reference } => format!("child:{reference}"),
         GraphReferenceKind::FileInline { key, reference } => format!("file:{key}:{reference}"),
         GraphReferenceKind::InlinePrompt { content } => format!("inline:{content}"),
+        GraphReferenceKind::Script { reference } => format!("script:{reference}"),
     };
     format!("{what}{where_}")
 }
@@ -99,6 +100,24 @@ fn visits_every_reference_kind_once_in_declaration_order() {
         "file:output_schema:schemas/out.json@file_prompt",
         "file:prompt:prompts/task.md@file_prompt",
         "inline:Do the {{ thing }}@inline",
+    ]);
+}
+
+#[test]
+fn script_tokens_become_file_references() {
+    let graph = parse(
+        r#"digraph Scripts {
+            guarded [script="sh .fabro/scripts/guard.sh develop"]
+            templated [script="nu scripts/run.nu {{ inputs.mode }}"]
+            absolute [script="cat /tmp/flag.txt"]
+            plain [script="just qualitygate --condensed"]
+            quiet [script="true"]
+        }"#,
+    );
+
+    assert_eq!(describe_all(&graph, GraphPosition::Entrypoint), [
+        "script:.fabro/scripts/guard.sh@guarded",
+        "script:scripts/run.nu@templated",
     ]);
 }
 

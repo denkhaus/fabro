@@ -1,28 +1,41 @@
 ---
 source: lib/components/fabro-dot/src/tests.rs
-assertion_line: 256
 expression: report
 ---
 .fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=7 edges=17
   goal-inline
+  script:.fabro/scripts/toolchain-guard.sh@env_guard
+  script:.fabro/workflows/adjudicator/scripts/fast-path.nu@fast_path
   file:prompt:prompts/adjudicate.md@adjudicate
+  script:.fabro/workflows/adjudicator/scripts/closing-pass.nu@closing_pass
+  script:.fabro/workflows/adjudicator/scripts/reconcile.nu@reconcile
 .fabro/workflows/develop/workflow.fabro: Develop nodes=11 edges=27
   goal-inline
+  script:.fabro/scripts/toolchain-guard.sh@env_guard
+  script:.fabro/workflows/develop/scripts/planner-preflight.nu@preflight
   file:output_schema:schemas/planner-output.schema.json@planner
   file:prompt:prompts/planner.md@planner
   file:prompt:prompts/implementer.md@implementer
+  script:.fabro/workflows/develop/scripts/evidence.nu@evidence
   file:prompt:prompts/reviewer.md@reviewer
+  script:.fabro/workflows/develop/scripts/reporter.nu@reporter
 .fabro/workflows/hello/workflow.fabro: Hello nodes=3 edges=2
   goal-inline
   inline@greet
 .fabro/workflows/merger/workflow.fabro: Merger nodes=5 edges=10
   goal-inline
+  script:.fabro/scripts/toolchain-guard.sh@env_guard
+  script:.fabro/workflows/merger/scripts/fast-path.nu@fast_path
   file:prompt:prompts/resolve.md@resolve
 .fabro/workflows/triager/workflow.fabro: Triager nodes=5 edges=7
   goal-inline
+  script:.fabro/scripts/toolchain-guard.sh@env_guard
+  script:.fabro/workflows/triager/scripts/sweep.nu@sweep
   file:prompt:prompts/triage.md@triage
 .fabro/workflows/watchdog/workflow.fabro: Watchdog nodes=4 edges=4
   goal-inline
+  script:.fabro/scripts/toolchain-guard.sh@env_guard
+  script:.fabro/workflows/watchdog/scripts/stall-check.nu@stall_check
 test/dot-compatibility/acp-agent-chain.fabro: AcpAgentChain nodes=4 edges=3
   goal-inline
 test/dot-compatibility/human-default-choice.fabro: HumanDefaultChoice nodes=5 edges=5
