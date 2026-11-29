@@ -32,6 +32,10 @@ this repository. It is the single steering file (no `CLAUDE.md` twin).
   harness, not in repo content. Anchor edits on backtick-free lines:
   split the replacement into two backtick-free edits, or rewrite the
   whole file with `write_file` for template-literal-heavy spots.
+- Every `edit` call carries `path`, `oldString` and `newString`; build
+  those three keys first, then the optional ones. After an edit block
+  that reported failures, read `git status` before continuing: the
+  calls that did not fail are already applied.
 
 ## Build and test commands
 
