@@ -21,6 +21,9 @@ const EMPTY_SELECTION = new Set<string>();
 const EMPTY_STATUS_FILTER: ReadonlySet<BoardColumn> = new Set();
 
 export type RunsListViewProps = {
+  /** `PaginatedRunList` covers both shapes handed in: the runs board
+   * route passes fetchAllPages' envelope (meta.has_more only), the
+   * server-paginated consumers pass the full meta (total optional). */
   data:             PaginatedRunList | undefined;
   isLoading:        boolean;
   emptyState:       ReactNode;
@@ -37,6 +40,11 @@ export type RunsListViewProps = {
   workflowFilter:   string;
   statusFilter?:    ReadonlySet<BoardColumn>;
   createdCutoffMs:  number | null;
+  /** When true, `data` carries the FULL run set (work#1764) and this
+   * component filters it and slices the page window itself, so the pager
+   * derives from the FILTERED total. When false, `data` is the server
+   * window for `page` (child runs, automation runs) and renders whole. */
+  paginateClientSide?: boolean;
 };
 
 export function RunsListView({
@@ -56,8 +64,11 @@ export function RunsListView({
   workflowFilter,
   statusFilter = EMPTY_STATUS_FILTER,
   createdCutoffMs,
+  paginateClientSide = false,
 }: RunsListViewProps) {
   const show = (col: ToggleableColumn) => !hiddenColumns.has(col);
+  // The filter runs over the whole of `data` — the FULL run set in the
+  // client-pagination mode (work#1764), the server window otherwise.
   const rows: RunWithStatus[] = useMemo(() => {
     const apiRuns = data?.data ?? [];
     const next: RunWithStatus[] = [];
@@ -84,12 +95,28 @@ export function RunsListView({
     return next;
   }, [data, repoFilter, workflowFilter, statusFilter, createdCutoffMs, query]);
 
+  // Client-pagination mode (work#1764): slice the FILTERED full set by
+  // page, so page 1 always fills up to `pageSize` matching rows and the
+  // pager never counts runs the filters hide. `has_more` only stays true
+  // when the fetch hit the fetchAllPages safety cap and truncated the set.
+  // Server mode: `data` is already the window for `page`; render it whole
+  // and derive the pager from the server's meta, as before.
+  const filteredTotal = rows.length;
+  const clientPageRows = useMemo(
+    () => rows.slice((page - 1) * pageSize, page * pageSize),
+    [rows, page, pageSize],
+  );
+  const pageRows = paginateClientSide ? clientPageRows : rows;
+  const hasRows = pageRows.length > 0;
   const hasMore = data?.meta.has_more ?? false;
-  const total = data?.meta.total ?? null;
-  const pageCount = total != null ? Math.max(1, Math.ceil(total / pageSize)) : null;
-  const hasRows = rows.length > 0;
-  const apiRunCount = data?.data.length ?? 0;
-  const isEmptyServerSide = data !== undefined && apiRunCount === 0 && page === 1;
+  const serverTotal = data?.meta.total ?? null;
+  const pageCount = paginateClientSide
+    ? Math.max(1, Math.ceil(filteredTotal / pageSize))
+    : serverTotal != null
+      ? Math.max(1, Math.ceil(serverTotal / pageSize))
+      : null;
+  const fetchedCount = data?.data.length ?? 0;
+  const isEmptyRunSet = data !== undefined && fetchedCount === 0 && page === 1;
 
   const statusScopeKey = [...statusFilter].sort().join(",");
   const selectionScopeKey = `${page}:${sort}:${direction}:${query}:${repoFilter}:${workflowFilter}:${statusScopeKey}:${createdCutoffMs ?? ""}`;
@@ -98,7 +125,7 @@ export function RunsListView({
     ids: Set<string>;
   }>(() => ({ scopeKey: selectionScopeKey, ids: new Set() }));
   const selectedIds = selection.scopeKey === selectionScopeKey ? selection.ids : EMPTY_SELECTION;
-  const visibleIds = useMemo(() => rows.map((r) => r.id), [rows]);
+  const visibleIds = useMemo(() => pageRows.map((r) => r.id), [pageRows]);
   const selectedVisibleCount = visibleIds.reduce(
     (n, id) => (selectedIds.has(id) ? n + 1 : n),
     0,
@@ -129,11 +156,11 @@ export function RunsListView({
     [selectionScopeKey],
   );
   const selectedRuns = useMemo(
-    () => rows.filter((r) => selectedIds.has(r.id)),
-    [rows, selectedIds],
+    () => pageRows.filter((r) => selectedIds.has(r.id)),
+    [pageRows, selectedIds],
   );
 
-  if (isEmptyServerSide && !isLoading) {
+  if (isEmptyRunSet && !isLoading) {
     return <>{emptyState}</>;
   }
 
@@ -199,7 +226,7 @@ export function RunsListView({
               </tr>
             </thead>
             <tbody>
-              {rows.map((run) => (
+              {pageRows.map((run) => (
                 <RunTableRow
                   key={run.id}
                   run={run}
@@ -217,14 +244,18 @@ export function RunsListView({
           <EmptyState
             title="No matching runs"
             description={
-              apiRunCount === 0
-                ? "Try a different page, sort, or filter combination."
-                : "Try clearing the search, repo, or workflow filter."
+              paginateClientSide
+                ? filteredTotal > 0
+                  ? "Try a different page, sort, or filter combination."
+                  : "Try clearing the search, repo, or workflow filter."
+                : fetchedCount === 0
+                  ? "Try a different page, sort, or filter combination."
+                  : "Try clearing the search, repo, or workflow filter."
             }
           />
         </div>
       )}
-      {(hasMore || (pageCount != null && pageCount > 1) || page > 1) && (
+      {(hasMore || pageCount > 1 || page > 1) && (
         <ListPager
           page={page}
           pageSize={pageSize}

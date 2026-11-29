@@ -38,7 +38,7 @@ import {
 import { RunsListView } from "../components/runs-list/runs-list-view";
 import { mutateRunListCaches } from "../lib/board-cache";
 import { shouldRefreshBoardForEvent, useBoardEvents } from "../lib/board-events";
-import { useAllRuns, useAuthConfig, useRunsPage, useSystemInfo } from "../lib/queries";
+import { useAllRuns, useAuthConfig, useSystemInfo } from "../lib/queries";
 import { approveRun, archiveRuns, canArchive, canDelete, canOwnerPark, deleteRuns, isOwnerPark, isQuotaPark, mapError, ownerParkRun, ownerUnparkRun, retryRun } from "../lib/run-actions";
 import { plural } from "../lib/plural";
 import { formatAbsoluteTs, formatRelativeAge, formatTileTimestamp } from "../lib/format";
@@ -1006,17 +1006,12 @@ export default function Runs() {
     handleSortClick,
   } = useRunsWorkspacePreferences();
 
-  const boardRuns = useAllRuns({ includeArchived }, view === "columns");
-  const listRunsPage = useRunsPage(
-    {
-      includeArchived,
-      sort,
-      direction,
-      limit:  pageSize,
-      offset: (page - 1) * pageSize,
-    },
-    view === "list",
-  );
+  // One data basis for both views (work#1764): the full run set from
+  // fetchAllPages, server-sorted per the shared sort preference. The list
+  // view filters this set and paginates it client-side, so its page
+  // window can no longer hide runs the board shows. Status filtering
+  // stays client-side in BOTH views for the same reason.
+  const boardRuns = useAllRuns({ includeArchived, sort, direction });
   const authConfig = useAuthConfig();
   const systemInfo = useSystemInfo();
   const isLandingReady =
@@ -1032,12 +1027,9 @@ export default function Runs() {
   );
   const hasGitHubAuth = authConfig.data?.methods.includes("github") === true;
   const serverUrl = systemInfo.data?.server_url;
-  // Filter options come from the loaded runs: all runs in columns view, the
-  // current page in list view (until a facets endpoint provides the full set).
-  const filterSourceItems: RunItem[] =
-    view === "list"
-      ? (listRunsPage.data?.data ?? []).map(mapRunListItem)
-      : initialColumns.flatMap((col: Column) => col.items);
+  // Filter options come from the full run set in both views (work#1764):
+  // the list no longer derives them from a single server window.
+  const filterSourceItems: RunItem[] = (boardRuns.data?.data ?? []).map(mapRunListItem);
   const allRepos = buildFilterOptions(filterSourceItems, (item) => item.repo, repoFilter);
   const allWorkflows = buildFilterOptions(
     filterSourceItems,
@@ -1191,8 +1183,9 @@ export default function Runs() {
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <RunsListView
-                data={listRunsPage.data}
-                isLoading={listRunsPage.data === undefined && listRunsPage.isLoading}
+                data={boardRuns.data}
+                isLoading={boardRuns.data === undefined && boardRuns.isLoading}
+                paginateClientSide
                 emptyState={
                   <RunsLandingEmpty hasGitHubAuth={hasGitHubAuth} serverUrl={serverUrl} />
                 }
