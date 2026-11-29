@@ -439,9 +439,15 @@ export function platformRecordsOf(stream: PetriStream): PlatformRecordEntry[] {
         break;
       case "observation.recorded": {
         // The genus is the observation; a painpoint is one category
-        // (ADR-0038). Render the category marker beside the text.
+        // (ADR-0038, work#1775 adds deferred). Render the category
+        // marker beside the text.
         const category = getString(rec, "category");
-        const marker = category === "painpoint" ? "Painpoint" : "Note";
+        const marker =
+          category === "painpoint"
+            ? "Painpoint"
+            : category === "deferred"
+              ? "Deferred"
+              : "Note";
         detail = `${marker}: ${getString(rec, "text") ?? ""}`;
         break;
       }

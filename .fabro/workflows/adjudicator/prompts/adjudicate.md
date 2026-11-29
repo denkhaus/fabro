@@ -14,7 +14,12 @@ painpoints (already deduplicated on the fact head — trust the list, do
 not recount), its routed notes (deterministic escalation classes,
 below), its remaining notes (context only — they never triggered
 anything), the number of open work items in its closure radius, and
-whether it carries a pull request.
+whether it carries a pull request. The run's observations may also
+carry `deferred` records (work#1775 — postponed follow-on work): they
+appear in NO packet field by design — a deferred is not run friction,
+never triggered the escalation, and is the triager's disposition, not
+yours. Do not treat a deferred record as a painpoint when you read the
+run's facts.
 
 ## The routed classes
 

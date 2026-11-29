@@ -1855,6 +1855,7 @@ impl AppState {
                 match categories.get(&(link.run_id, link.seq)) {
                     Some(ObservationCategory::Painpoint) => by_category.painpoint += 1,
                     Some(ObservationCategory::Note) => by_category.note += 1,
+                    Some(ObservationCategory::Deferred) => by_category.deferred += 1,
                     // A link naming no observation record (a stale pair)
                     // counts only in the aggregate.
                     None => {}
@@ -1879,6 +1880,10 @@ impl AppState {
                     notes:      RunObservationCategoryCounts {
                         total:     totals.note,
                         untriaged: totals.note.saturating_sub(linked_by_category.note),
+                    },
+                    deferred:   RunObservationCategoryCounts {
+                        total:     totals.deferred,
+                        untriaged: totals.deferred.saturating_sub(linked_by_category.deferred),
                     },
                 };
                 (run_id, counts)

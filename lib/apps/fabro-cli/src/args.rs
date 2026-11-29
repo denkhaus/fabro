@@ -2452,7 +2452,7 @@ pub(crate) struct ObservationListArgs {
 
 #[derive(Args)]
 pub(crate) struct ObservationFeedArgs {
-    /// The record category; absent lists both
+    /// The record category; absent lists all
     #[arg(long)]
     pub(crate) category: Option<ObservationCategoryArg>,
     /// The derived triage state; absent lists all (untriaged | filed |
@@ -2523,9 +2523,10 @@ pub(crate) enum ObservationManageActionArg {
 
 #[derive(Args)]
 pub(crate) struct ObservationRecordArgs {
-    /// Whether this entry is a painpoint (friction worth acting on) or a
+    /// Whether this entry is a painpoint (friction worth acting on), a
     /// note (context worth keeping, including the explicit
-    /// "nothing durable to record" empty entry)
+    /// "nothing durable to record" empty entry), or a deferred (a
+    /// follow-on work demand deliberately postponed — not run friction)
     #[arg(long)]
     pub(crate) category: ObservationCategoryArg,
 
@@ -2562,6 +2563,10 @@ pub(crate) enum ObservationCategoryArg {
     /// Context worth keeping without an action demand — including the
     /// explicit "nothing durable to record" empty entry
     Note,
+    /// Follow-on work deliberately postponed ("nachgezogene Arbeiten"):
+    /// a demand to be tracked, NOT run friction — deferred is not a
+    /// painpoint
+    Deferred,
 }
 
 impl From<ObservationCategoryArg> for fabro_tool::FabroObservationCategory {
@@ -2569,6 +2574,7 @@ impl From<ObservationCategoryArg> for fabro_tool::FabroObservationCategory {
         match category {
             ObservationCategoryArg::Painpoint => Self::Painpoint,
             ObservationCategoryArg::Note => Self::Note,
+            ObservationCategoryArg::Deferred => Self::Deferred,
         }
     }
 }

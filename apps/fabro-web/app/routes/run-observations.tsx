@@ -5,7 +5,7 @@ import type {
 } from "@qltysh/fabro-api-client";
 import { useMemo, useState } from "react";
 
-type TypeFilter = "all" | "painpoint" | "note";
+type TypeFilter = "all" | "painpoint" | "note" | "deferred";
 type StatusFilter = "all" | "open" | "untriaged" | "filed" | "in_progress" | "closed";
 
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
@@ -118,6 +118,7 @@ export default function RunObservations() {
             <option value="all">type: all</option>
             <option value="painpoint">type: painpoint</option>
             <option value="note">type: note</option>
+            <option value="deferred">type: deferred</option>
           </select>
           <select
             aria-label="Status filter"

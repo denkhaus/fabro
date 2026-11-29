@@ -160,12 +160,13 @@ pub enum OrchestrationVerdict {
 }
 
 /// What a recorded observation entry is: a friction worth acting on (a
-/// painpoint), or a note worth keeping. Both are records (ADR-0038: the
-/// genus is the OBSERVATION, a painpoint is one kind of it — user
-/// decision 2026-10-30, the umbrella that can contain painpoints, never
-/// the reverse); the category rides the record so the run-end hook and
-/// the radius queries can tell a demand from a note. Shared by the
-/// store's record and the view.
+/// painpoint), a note worth keeping, or follow-on work deliberately
+/// postponed (a deferred). All are records (ADR-0038: the genus is the
+/// OBSERVATION, a painpoint is one kind of it — user decision
+/// 2026-10-30, superseded 2026-11-29 by the third `deferred` category,
+/// denkhaus/work#1775); the category rides the record so the run-end
+/// hook and the radius queries can tell a demand from a note from a
+/// postponement. Shared by the store's record and the view.
 #[derive(
     Debug,
     Clone,
@@ -183,6 +184,11 @@ pub enum OrchestrationVerdict {
 pub enum ObservationCategory {
     Painpoint,
     Note,
+    /// Follow-on work deliberately postponed ("nachgezogene Arbeiten"):
+    /// a demand to be tracked, not run friction. Soft in the closure
+    /// radius like a painpoint, and never a fast-path trigger — the
+    /// triager owns its disposition (denkhaus/work#1775).
+    Deferred,
 }
 
 /// One observation a stage recorded through the `fabro_observation_record`

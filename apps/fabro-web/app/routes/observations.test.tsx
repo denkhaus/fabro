@@ -106,6 +106,30 @@ describe("ObservationsFeedView", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  // work#1775: the third category rides the feed's type filter and
+  // wears its own badge style — the select offers deferred beside
+  // painpoint and note, and a deferred row's badge carries the ice
+  // tone (badges.ts CATEGORY_STYLES).
+  test("the type filter offers deferred and the badge carries its style", async () => {
+    const renderer = await flushRows(renderFeed([
+      {
+        run_id: "01M6SGVZ4V1DABCDEFGH",
+        seq: 1,
+        category: "deferred",
+        triage_state: "untriaged",
+        text: "deferred: bump the toolchain image after the release",
+        recorded_at: "2026-12-11T10:38:44Z",
+        linked_work_items: [],
+      },
+    ], "/observations?page=21"));
+    const json = renderer.toJSON();
+    const text = textFromNode(json);
+    expect(text).toContain("deferred: bump the toolchain image after the release");
+    const tree = JSON.stringify(json);
+    expect(tree).toContain('"value":"deferred"');
+    expect(tree).toContain("border-ice-300/50");
+  });
+
   // denkhaus/work#1235, decision 7: the feed NEVER abbreviates run ids
   // (the old slice to 13 characters is gone).
   test("renders the full run id, never the 13-character slice", async () => {

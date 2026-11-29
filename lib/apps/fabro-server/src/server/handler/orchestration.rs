@@ -109,9 +109,10 @@ async fn list_global_observations(
         None => None,
         Some("painpoint") => Some(fabro_types::ObservationCategory::Painpoint),
         Some("note") => Some(fabro_types::ObservationCategory::Note),
+        Some("deferred") => Some(fabro_types::ObservationCategory::Deferred),
         Some(other) => {
             return Err(ApiError::bad_request(format!(
-                "unknown category '{other}' (painpoint | note)"
+                "unknown category '{other}' (painpoint | note | deferred)"
             )));
         }
     };

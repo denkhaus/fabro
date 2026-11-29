@@ -19,6 +19,16 @@
 # one (a failed or empty run) is merge: refused — the verdict means
 # content-mergeable, and nothing to merge means refused.
 #
+# DEFERRED records (work#1775, superseding the 2026-10-30 two-category
+# model): postponed follow-on work — a demand for the TRACKER, never a
+# verdict input. They stay OUT of the forcing set (no trigger, unlike a
+# painpoint or a routed note) and OUT of the packet context (the
+# triager owns their disposition — ADR-0044's one-record-triage-owner;
+# the routing predicates below key strictly on painpoint and note).
+# Their soft-radius effect arrives through the server-side closure
+# radius like a painpoint's, which is why only the radius COUNT can
+# still escalate a deferred-bearing run.
+#
 # Parked runs re-enter every pass (only enabled and refused free a run):
 # they route to the agent pass again — an open escalation is a judgment
 # the fast path cannot resolve.
@@ -84,6 +94,8 @@ def routed-notes [observations: list<any>]: nothing -> list<string> {
 
 # Pure: every note's text — the packet context the agent pass reads
 # when it runs (unclassified notes ride along, they never trigger).
+# Deferred records ride NOWHERE (work#1775: the triager owns their
+# disposition).
 def note-texts [observations: list<any>]: nothing -> list<string> {
     $observations | where {|o| $o.category == "note"} | get text
 }
@@ -141,7 +153,9 @@ def packet [
 # Pure: the DISTINCT painpoints of a run's observations — dedupe on the
 # machine head (line one): an engine retry of the reporter re-records
 # the first fact, and the consumer collapses (the grilled keyed form).
-# Notes never trigger; prose without a head counts once by its text.
+# Notes never trigger; DEFERRED records never trigger either
+# (work#1775 — postponed follow-on work is the triager's disposition,
+# never a verdict input); prose without a head counts once by its text.
 def distinct-painpoints [observations: list<any>]: nothing -> list<string> {
     let painpoints = ($observations | where {|o| $o.category == "painpoint"})
     mut seen = []

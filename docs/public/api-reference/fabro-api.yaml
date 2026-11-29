@@ -7793,10 +7793,10 @@ paths:
         - name: category
           in: query
           required: false
-          description: The record category; absent lists both.
+          description: The record category; absent lists all.
           schema:
             type: string
-            enum: [painpoint, note]
+            enum: [painpoint, note, deferred]
         - name: triage
           in: query
           required: false
@@ -16696,11 +16696,14 @@ components:
 
     RunObservationCategory:
       type: string
-      enum: [painpoint, note]
+      enum: [painpoint, note, deferred]
       description: |-
         Whether the observation demands a decision (a painpoint forces
-        the adjudicator's agent pass) or never triggers (a note). The
-        canonical Rust type is `fabro_types::ObservationCategory`
+        the adjudicator's agent pass), never triggers (a note), or names
+        follow-on work deliberately postponed (a deferred — soft in the
+        closure radius like a painpoint, never a fast-path trigger; the
+        triager owns its disposition, denkhaus/work#1775). The canonical
+        Rust type is `fabro_types::ObservationCategory`
         (ADR-0038's genus vocabulary), reused through `with_replacement`
         — no parallel DTO.
 
@@ -17126,7 +17129,7 @@ components:
 
     RunObservationCounts:
       type: object
-      required: [total, untriaged, painpoints, notes]
+      required: [total, untriaged, painpoints, notes, deferred]
       properties:
         total:
           type: integer
@@ -17141,6 +17144,8 @@ components:
         painpoints:
           $ref: "#/components/schemas/RunObservationCategoryCounts"
         notes:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+        deferred:
           $ref: "#/components/schemas/RunObservationCategoryCounts"
 
     RunObservationCategoryCounts:

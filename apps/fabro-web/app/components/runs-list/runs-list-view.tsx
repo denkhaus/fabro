@@ -202,6 +202,9 @@ export function RunsListView({
                 {show("notes") && (
                   <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged note observations (linked to a work item) and the category's total">Notes</th>
                 )}
+                {show("deferred") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged deferred observations (linked to a work item) and the category's total">Deferred</th>
+                )}
                 {show("workflow") && (
                   <SortHeader label="Workflow" sortKey="workflow" activeSort={sort} direction={direction} onClick={onSortClick} />
                 )}

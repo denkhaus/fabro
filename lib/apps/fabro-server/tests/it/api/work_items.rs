@@ -1745,6 +1745,23 @@ mod closure_radius {
         stored.seq
     }
 
+    /// Seed a DEFERRED observation record (work#1775): the postponed
+    /// follow-on work category.
+    async fn seed_deferred_observation(records: &PlatformRecordStore, run_id: &str) -> u64 {
+        let run_id: RunId = run_id.parse().expect("fixture run id");
+        let record = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Deferred,
+            text:      "deferred: bump the toolchain image after the release".to_string(),
+            execution: 1,
+            firing:    1,
+        });
+        let stored = records
+            .append(&run_id, &record, None)
+            .await
+            .expect("deferred observation record seed");
+        stored.seq
+    }
+
     /// Seed a run row with a workflow slug and a terminal status — the
     /// adjudicator-close fixture's way (the orchestration IT precedent).
     /// The slug update is raw SQL on purpose: the intent-created run
@@ -2348,6 +2365,90 @@ mod closure_radius {
                 .state,
             "open"
         );
+    }
+
+    /// Soft residuals for the third category (work#1775): links riding
+    /// DEFERRED observations — postponed follow-on work — never block
+    /// the parent's close either. A new category is BLOCKING by default
+    /// in the radius partition, so this pin forces Deferred into the
+    /// soft set explicitly: the close proceeds UNFORCED and the radius
+    /// read partitions blocking empty, residual listed.
+    #[tokio::test]
+    async fn deferred_born_links_are_soft_residuals_the_close_rides_over() {
+        let tracker = RadiusTracker::with_items(vec![item(9, "open"), item(10, "open")]);
+        let (app, _state, records) = app_with_state(Arc::clone(&tracker)).await;
+        let granted = body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/claims",
+                &json!({"itemKey": "denkhaus/work#9", "runId": CLOSING_RUN, "lane": "loop"}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(granted["outcome"], "granted");
+
+        // A DEFERRED observation: a link to an open item through it is
+        // a residual pointer, not a blocker.
+        let seq = seed_deferred_observation(&records, CLOSING_RUN).await;
+        body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/work-items/link",
+                &json!({"itemKey": "denkhaus/work#10", "runId": CLOSING_RUN, "seq": seq}),
+            )
+            .await,
+        )
+        .await;
+
+        // The radius read partitions: blocking empty, residual listed.
+        let radius = body_json(
+            json_call(
+                &app,
+                Method::GET,
+                "/projects/fabro/work-items/denkhaus%2Fwork%239/radius",
+                &json!({}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            radius["radius"].as_array().map(std::vec::Vec::len),
+            Some(0),
+            "a deferred-born link never blocks: {radius}"
+        );
+        let residual = radius["residual"]
+            .as_array()
+            .expect("the residual listing exists");
+        assert_eq!(
+            residual.len(),
+            1,
+            "exactly the deferred-linked item: {radius}"
+        );
+        assert_eq!(residual[0]["itemKey"], "denkhaus/work#10");
+
+        // The close lands UNFORCED and carries the residual-pointer
+        // note — postponed work must never hold the parent hostage.
+        let response = json_call(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/close",
+            &json!({"itemKey": "denkhaus/work#9", "reason": "landed as jkl012"}),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "a deferred-born soft radius never refuses the close (work#1775)"
+        );
+        let closed = body_json(response).await;
+        let note = closed["residualRadius"]
+            .as_array()
+            .expect("the residual-pointer note exists");
+        assert_eq!(note.len(), 1, "the note names the residual: {closed}");
+        assert_eq!(note[0]["itemKey"], "denkhaus/work#10");
     }
 
     /// The released-claim pin (work#1660): a RELEASED claim must never

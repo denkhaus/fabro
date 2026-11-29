@@ -60,6 +60,16 @@ non-blocking verdict ("non-blocking: …"). Without the record, the
 residual vanishes at merge — that erodes the closure discipline the
 sweep existed for.
 
+The boundary (work#1775): a DEFECT you approve past is a painpoint —
+it must force the filing pass. The `deferred` category is the OPPOSITE
+case: follow-on work you deliberately postpone because it is out of
+this run's scope ("nachgezogene Arbeiten", e.g. a cleanup or an
+enhancement the diff suggests), not friction the run hit. Deferred is
+NOT a painpoint — it never escalates anything; record it as
+`category deferred` and the triager files it from the feed. When the
+finding is friction or a defect, painpoint wins; deferred is only for
+genuinely postponed work.
+
 Report `context_updates.journal` observations ONLY when there is
 something to carry forward: friction in the evidence pipe, a risk you
 noticed but did not block on. An unremarkable pass writes NO journal

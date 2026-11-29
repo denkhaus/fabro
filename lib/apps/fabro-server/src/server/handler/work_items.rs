@@ -923,14 +923,14 @@ async fn close_work_item(
         );
     }
     // The residual-pointer note (work#1434): the close rode over soft
-    // painpoint-born links — name them so the landing is visible, the
-    // same evidence discipline the forced override carries.
+    // painpoint- and deferred-born links — name them so the landing is
+    // visible, the same evidence discipline the forced override carries.
     if !radius.residual.is_empty() {
         tracing::info!(
             item_key = %request.item_key,
             residual = radius.residual.len(),
-            "close passed over soft painpoint-born radius links (work#1434); the response \
-             lists the residual pointers"
+            "close passed over soft painpoint/deferred-born radius links (work#1434); the \
+             response lists the residual pointers"
         );
     }
     Ok(Json(WorkItemCloseResponse {
@@ -1100,8 +1100,9 @@ async fn closure_radius(
         .linked_items_for_observations(&project.project_id, &observations)
         .await
         .map_err(store_error)?;
-    // Partition by item: blocking wins ties (one non-painpoint or
-    // unknown-category link makes the item a blocker), self-loops drop.
+    // Partition by item: blocking wins ties (one note or
+    // unknown-category link makes the item a blocker; painpoint- and
+    // deferred-born links are soft residuals), self-loops drop.
     let mut blocking_keys: Vec<String> = Vec::new();
     let mut residual_keys: Vec<String> = Vec::new();
     for link in links {
@@ -1110,7 +1111,10 @@ async fn closure_radius(
         }
         let soft = matches!(
             categories.get(&(link.run_id, link.seq)),
-            Some(fabro_types::ObservationCategory::Painpoint)
+            Some(
+                fabro_types::ObservationCategory::Painpoint
+                    | fabro_types::ObservationCategory::Deferred
+            )
         );
         let list = if soft {
             &mut residual_keys
