@@ -26,6 +26,10 @@
 #   - the nextest Summary parser with the work#1424/#1432 verdict
 #     distinction: "0 tests matched the filter" is a legit gate FAIL,
 #     "output unparseable" is a tooling error — never a gate verdict.
+#   - the inherited-red classifier (denkhaus/work#1771): whether a
+#     just-failed verify tier also fails on the untouched base (git
+#     stash push/pop around ONE bounded re-run of the same argv), plus
+#     the failure-location extraction the verdict names.
 #
 # Regex hygiene (run 01M2GVW7GGGB, lint-nu's interpolated-regex scan):
 # every regex here is a PLAIN string; regex groups never travel inside
@@ -63,6 +67,16 @@ export def subject-mark [run_id: string]: nothing -> string {
 
 def short-of [rev: string]: nothing -> string {
     do { git rev-parse --short $rev } | complete | get stdout | str trim
+}
+
+# The ONE short-sha derivation, public for consumers outside run-base
+# (verify.nu's inherited-red verdict, work#1771): a run-local diff base
+# (origin tip, checkpoint parent), never a release tag. The file stays
+# allow-listed for the pattern by the release-sha battery (fabro-06da) —
+# consumers call this instead of regrowing `git rev-parse --short`
+# beside the module.
+export def rev-short [rev: string]: nothing -> string {
+    short-of $rev
 }
 
 # The newest commit identifiable as THIS run's engine-written journal
@@ -429,4 +443,127 @@ export def nextest-filter-verdict [exit_code: int, output: string, expected: int
     } else {
         {verdict: 'pass', ran: $s.ran, reason: ''}
     }
+}
+
+# --- Inherited-red classification (denkhaus/work#1771) ---------------------
+
+# Pure: the first diagnostic location from a tier's failure output —
+# the `--> path:line[:col]` rustc/clippy marker, the rustfmt
+# `Diff in <path> at line N:` marker, a nextest FAIL test name, or a
+# battery-runner FAILED path — else '' (no location pinned). Lines first,
+# then parse: nu's `^` anchor holds per line only after `lines`. The path
+# arm excludes colons (`[^\s:]`) so `path:line:col` keeps the line in the
+# line column instead of trailing it into the path (the greedy-`\S+`
+# mis-extraction the first draft paid).
+export def red-location [output: string]: nothing -> string {
+    let rows = ($output | lines)
+    let diag = ($rows | parse --regex '^\s*-->\s+(?P<path>[^\s:]+):(?P<line>\d+)')
+    if ($diag | is-not-empty) {
+        return $"($diag.path.0):($diag.line.0)"
+    }
+    let fmt = ($rows | parse --regex '^Diff in (?P<path>[^\s:]+) at line (?P<line>\d+):')
+    if ($fmt | is-not-empty) {
+        return $"($fmt.path.0):($fmt.line.0)"
+    }
+    let test = ($rows | parse --regex 'FAIL\s+\[[^\]]*\]\s+(?P<name>\S+)')
+    if ($test | is-not-empty) {
+        return $test.name.0
+    }
+    let battery = ($rows | parse --regex '^battery-runner: \S+ FAILED: (?P<path>\S+)')
+    if ($battery | is-not-empty) {
+        return $battery.path.0
+    }
+    ''
+}
+
+# The base probe (denkhaus/work#1771): whether a JUST-FAILED tier also
+# fails on the UNTOUCHED base, via git stash push/pop around ONE bounded
+# re-run of the same argv. Verdicts:
+#   inherited   — the tier fails with the worktree at the base content
+#                 (stash applied, diff-vs-base empty): a PRE-EXISTING
+#                 break the diff merely inherits.
+#   diff-caused — the tier passes there: the red needs this diff.
+#   committed   — the tier fails on the stashed tree, but committed work
+#                 sits between base and HEAD, so the failing tree is NOT
+#                 the base: the break lives in committed content (the
+#                 base or earlier commits) — real signal, blame unproven.
+#   fail-open   — the probe could not run or decide (nothing uncommitted
+#                 to stash, stash mechanics failed, the probe hit its
+#                 timeout cap): the caller keeps the normal red verdict.
+# Cost contract: zero added cost on a green lane; on red, ONE extra tier
+# run bounded at --timeout-secs (600, the house tool ceiling). Exit 124
+# is the cap's kill signal — inconclusive, never evidence of inheritance.
+# Safety: the stash pop runs on every path past a successful push; a pop
+# that collides with probe-regenerated untracked files (the Cargo.lock
+# class) cleans the worktree's untracked residue — everything legitimate
+# rides the stash, ignored paths (target/, node_modules/) survive `clean`
+# without -x — and retries once, loudly.
+export def inherited-red-probe [
+    base: string
+    cmd_argv: list<string>
+    --timeout-secs: int = 600
+]: nothing -> record<verdict: string, note: string, output: string> {
+    # Identity for the temporary stash commits: run sandboxes may carry
+    # no git identity; constant values keep the mechanics deterministic.
+    let ident = ['-c', 'user.name=verify-lane', '-c', 'user.email=verify@fabro.sh']
+    let dirty = (do { git ...$ident status --porcelain } | complete)
+    if $dirty.exit_code != 0 {
+        return {verdict: 'fail-open', note: 'git status failed before the stash', output: ''}
+    }
+    if ($dirty.stdout | str trim | is-empty) {
+        return {verdict: 'fail-open', note: 'nothing uncommitted to stash — a committed diff cannot be stashed away', output: ''}
+    }
+    let push = (do { git ...$ident stash push --include-untracked -m 'verify-lane inherited-red probe (work#1771)' } | complete)
+    if $push.exit_code != 0 {
+        return {verdict: 'fail-open', note: 'git stash push failed', output: ''}
+    }
+    # The stashed tree is HEAD; it is the BASE only when no committed
+    # work sits between base and HEAD.
+    let remaining = (do { git diff --name-only $base } | complete)
+    let base_clean = ($remaining.exit_code == 0) and (($remaining.stdout | str trim) == '')
+    if not $base_clean {
+        let pop = (do { git ...$ident stash pop } | complete)
+        let n = ($remaining.stdout | lines | compact | length)
+        let pop_note = (if $pop.exit_code != 0 {
+            ' STASH POP FAILED — recover the diff with `git stash list` / `git stash pop`'
+        } else {
+            ''
+        })
+        return {verdict: 'committed', note: $"committed work sits between base and HEAD \(($n) files\) — the stash exposes HEAD, not the base.($pop_note)", output: ''}
+    }
+    # The bounded re-run of the SAME argv. `timeout` when present (a hung
+    # probe must not stall the lane); absent binary -> unbounded (the
+    # work#1336 shape: a missing guard beats a broken lane).
+    let bounded = (not (which timeout | is-empty))
+    let res = (if $bounded {
+        do { ^timeout $timeout_secs ...$cmd_argv } | complete
+    } else {
+        do { run-external ...$cmd_argv } | complete
+    })
+    let verdict = (
+        if $res.exit_code == 0 { 'diff-caused' }
+        else if $res.exit_code == 124 { 'fail-open' }
+        else { 'inherited' }
+    )
+    # Restore FIRST — the verdict must never leave the diff stashed.
+    let pop = (do { git ...$ident stash pop } | complete)
+    let note = (if $pop.exit_code != 0 {
+        # The collision case (the Cargo.lock class): git applied the
+        # tracked part, then tripped on probe-regenerated untracked
+        # files. Clean the residue, reset the tracked tree — it holds
+        # exactly the content the stash re-applies — and pop again. The
+        # stash entry survives every failed pop, so the diff is never
+        # lost even if this recovery itself breaks.
+        let cleaned = (do { git clean -fd } | complete)
+        let reset = (do { git checkout -- . } | complete)
+        let retry = (do { git ...$ident stash pop } | complete)
+        if $retry.exit_code != 0 {
+            'STASH POP FAILED after the probe — recover the diff with `git stash list` / `git stash apply`'
+        } else {
+            'probe-regenerated untracked files collided with the stash pop — cleaned and retried OK'
+        }
+    } else {
+        ''
+    })
+    {verdict: $verdict, note: $note, output: ($res.stdout + $res.stderr)}
 }

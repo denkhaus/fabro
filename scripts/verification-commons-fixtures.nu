@@ -266,6 +266,26 @@ def test-verdict-split []: nothing -> nothing {
     assert-eq (verification_commons nextest-filter-verdict 0 $broken 12).verdict 'tool-error' 'exit 0 with no Summary is still a tool-error (never looks green)'
 }
 
+# --- 1f. pure pins: the inherited-red location extraction (work#1771) -------
+#
+# The verdict must NAME the break: the first diagnostic location from the
+# tier's failure output, per marker family (rustc/clippy `-->`, rustfmt
+# `Diff in`, nextest FAIL, battery-runner FAILED). The path arm excludes
+# colons so `path:line:col` keeps the line in the line column — the
+# greedy-`\S+` draft swallowed `:33` into the path.
+
+def test-red-location []: nothing -> nothing {
+    let clippy = "warning: large future\n  --> lib/apps/fabro-cli/src/commands/run/command.rs:33:5\n   |\n"
+    assert-eq (verification_commons red-location $clippy) 'lib/apps/fabro-cli/src/commands/run/command.rs:33' 'the --> marker names path:line (col kept out of the path)'
+    let fmt = "Diff in lib/apps/fabro-cli/src/main.rs at line 12:\n pub fn a() {}\n"
+    assert-eq (verification_commons red-location $fmt) 'lib/apps/fabro-cli/src/main.rs:12' 'the rustfmt Diff marker names path:line'
+    let nextest = "        FAIL [ 0.004s] fabro_cli::tests::some_test\n Summary [ 1.000s] 2 tests run: 1 passed, 1 failed\n"
+    assert-eq (verification_commons red-location $nextest) 'fabro_cli::tests::some_test' 'a nextest FAIL line names the test (the Summary `failed` count never matches)'
+    let battery = "battery-runner: smoke FAILED: .fabro/scripts/seed-id-fixtures.nu\n"
+    assert-eq (verification_commons red-location $battery) '.fabro/scripts/seed-id-fixtures.nu' 'a battery-runner FAILED line names the battery path'
+    assert-eq (verification_commons red-location 'nothing recognizable here') '' 'no marker -> empty location (the verdict stays honest)'
+}
+
 # --- 2. git-fixture pins ----------------------------------------------------
 #
 # CD-SCOPING LESSON (observed live 2026-11-18, the first battery drive):
@@ -543,6 +563,75 @@ def test-vendor-churn-split []: nothing -> nothing {
     rm -rf $dir
 }
 
+# --- 2g. git-fixture pins: the inherited-red base probe (work#1771) ---------
+#
+# End-to-end arms over a scratch repo with CANNED tier commands (`true` /
+# `false` / tiny nu scripts) — the stash mechanics, the verdict mapping,
+# the tree restoration, and both fail-safe arms, without any cargo.
+
+def probe-scratch []: nothing -> string {
+    let dir = (mktemp -d)
+    do { ^git -C $dir init -q -b main } | ignore
+    ^git -C $dir config user.email fx@fabro.sh
+    ^git -C $dir config user.name fx
+    'base' | save ($dir | path join 'tracked.txt')
+    do { ^git -C $dir add -A } | ignore
+    do { ^git -C $dir commit -qm base } | ignore
+    $dir
+}
+
+def test-inherited-red-probe []: nothing -> nothing {
+    let dir = (probe-scratch)
+    cd $dir
+    # Canned tier scripts COMMITTED before the probe: the stash must not
+    # swallow the probe's own command files.
+    'exit 124' | save probe-124.nu
+    "'probe' | save --force artifact.txt\nexit 1\n" | save gen-fail.nu
+    do { ^git add -A } | ignore
+    do { ^git commit -qm fixtures } | ignore
+    let base = (git rev-parse HEAD)
+    'broken' | save --force tracked.txt
+    'new' | save untracked.txt
+    'orig' | save artifact.txt
+    # Arm 1 — inherited: the tier (`false`) fails on the untouched base;
+    # the diff (tracked edit + untracked files) must come back intact.
+    let p = (verification_commons inherited-red-probe $base ['false'])
+    assert-eq $p.verdict 'inherited' 'a tier red on the untouched base classifies inherited'
+    assert-eq (open --raw tracked.txt) 'broken' 'the tracked diff is restored after the probe'
+    assert-eq (open --raw untracked.txt) 'new' 'the untracked file is restored after the probe'
+    assert-eq (do { git stash list } | complete | get stdout | str trim) '' 'the probe leaves no stash entry behind'
+    # Arm 2 — diff-caused: the tier (`true`) passes on the base.
+    let p2 = (verification_commons inherited-red-probe $base ['true'])
+    assert-eq $p2.verdict 'diff-caused' 'a tier green on the base classifies diff-caused'
+    # Arm 3 — the pop collision: the probe regenerates an untracked file
+    # the stash carries (the Cargo.lock class); the lane cleans the
+    # residue and retries loudly, restoring the stashed content.
+    let p3 = (verification_commons inherited-red-probe $base ['nu' 'gen-fail.nu'])
+    assert-eq $p3.verdict 'inherited' 'the collision arm still classifies the probe result'
+    assert-contains $p3.note 'collided' 'the pop-collision note names the clean-and-retry recovery'
+    assert-eq (open --raw artifact.txt) 'orig' 'the stashed untracked content survives the collision recovery'
+    assert-eq (do { git stash list } | complete | get stdout | str trim) '' 'no stash entry leaks on the collision arm'
+    # Arm 4 — the timeout cap: exit 124 is inconclusive -> fail-open,
+    # never evidence of inheritance.
+    let p4 = (verification_commons inherited-red-probe $base ['nu' 'probe-124.nu'])
+    assert-eq $p4.verdict 'fail-open' 'the timeout exit (124) fails open, never inherited'
+    # Arm 5 — nothing to stash: a committed-only diff fails the probe open.
+    do { ^git add -A } | ignore
+    do { ^git commit -qm work } | ignore
+    let p5 = (verification_commons inherited-red-probe $base ['false'])
+    assert-eq $p5.verdict 'fail-open' 'a committed-only diff fails the probe open'
+    assert-contains $p5.note 'nothing uncommitted' 'the fail-open note names the committed-only cause'
+    # Arm 6 — committed content between base and HEAD: the stash exposes
+    # HEAD, not the base — the committed verdict, diff restored.
+    'edit2' | save --force tracked.txt
+    let p6 = (verification_commons inherited-red-probe $base ['false'])
+    assert-eq $p6.verdict 'committed' 'committed work between base and HEAD classifies committed'
+    assert-contains $p6.note 'committed work' 'the committed note names the unprovable blame'
+    assert-eq (open --raw tracked.txt) 'edit2' 'the diff is restored on the committed arm'
+    cd $DIR
+    rm -rf $dir
+}
+
 # --- 3. regrowth pins: the extraction teeth ---------------------------------
 
 def test-consumers-source-the-module []: nothing -> nothing {
@@ -569,6 +658,8 @@ def test-no-mirror-regrows []: nothing -> nothing {
         'def vendor-snapshot-path?'
         'def vendor-whitespace-only?'
         'def vendor-churn-split'
+        'def red-location'
+        'def inherited-red-probe'
     ]
     for pair in [['verify.nu' $VERIFY_SRC] ['qualitygate.nu' $QUALITYGATE_SRC]] {
         for marker in $def_markers {
@@ -639,6 +730,16 @@ def test-verify-attaches-help-snapshot-scope []: nothing -> nothing {
     assert-contains $VERIFY_SRC 'help-names-for' 'verify.nu attaches the scope in both selection arms'
 }
 
+def test-verify-classifies-inherited-reds []: nothing -> nothing {
+    # work#1771: the lane must CLASSIFY tier reds through the commons
+    # probe — the probe call site, the verdict line with the named
+    # location, and the distinct exit-4 class.
+    assert-contains $VERIFY_SRC 'inherited-red-probe' 'verify.nu routes tier reds through the commons probe'
+    assert-contains $VERIFY_SRC 'red-location' 'verify.nu names the location on inherited reds'
+    assert-contains $VERIFY_SRC 'INHERITED RED' 'verify.nu prints the inherited-red verdict'
+    assert-contains $VERIFY_SRC 'exit 4' 'verify.nu exits 4 on the inherited verdict'
+}
+
 def main []: nothing -> nothing {
     test-run-id-parse
     test-subject-mark
@@ -654,11 +755,13 @@ def main []: nothing -> nothing {
     test-first-cfg-line
     test-summary-parse-combined
     test-verdict-split
+    test-red-location
     test-checkpoint-hit
     test-journal-fallback
     test-head-parent-last-resort
     test-root-edge
     test-off-run-contract
+    test-inherited-red-probe
     test-inline-cfg-hunk-mapping
     test-diff-paths-includes-untracked
     test-added-inline-test-file-is-test-touched
@@ -667,5 +770,6 @@ def main []: nothing -> nothing {
     test-run-anchor-delegates
     test-verify-feeds-combined-streams
     test-verify-attaches-help-snapshot-scope
+    test-verify-classifies-inherited-reds
     print 'verification-commons: all pins green'
 }
