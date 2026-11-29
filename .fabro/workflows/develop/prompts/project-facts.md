@@ -13,8 +13,11 @@ in the journal, never silently work around it.
 - Loop-asset paths — the dev loop's own machinery (`.fabro/`, `.mulch/`,
   `scripts/`, `justfile`) are normal work surfaces since ADR-0049:
   read and write them like any product path. The only hidden path is
-  `.agents/` (the sync-style-guide mirror; its owner is
-  `just sync-style-guide`, never hand edits).
+  `.agents/` (develop-hidden per ADR-0049's fs_hide decision; only its
+  `skills/rust-style-guide/` subtree is the `just sync-style-guide`
+  mirror — the other skills there are hand-edited local-session
+  sources, so `.agents/` criteria arrive as named deferrals the loop
+  lane lands, per ADR-0051).
 - Repo wiring — visible, but never modify without the item saying so
   explicitly: `AGENTS.md`, `CLAUDE.md`, `docs/`, `Cargo.toml`, and the
   workspace manifests.
