@@ -17086,7 +17086,7 @@ components:
 
     RunObservationCounts:
       type: object
-      required: [total, untriaged]
+      required: [total, untriaged, painpoints, notes]
       properties:
         total:
           type: integer
@@ -17098,6 +17098,25 @@ components:
           format: uint64
           minimum: 0
           description: The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
+        painpoints:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+        notes:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+
+    RunObservationCategoryCounts:
+      type: object
+      required: [total, untriaged]
+      properties:
+        total:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Every observation record of the category the run's stages recorded.
+        untriaged:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: The category's records linked to no work item (ADR-0038).
 
     RunLinks:
       type: object

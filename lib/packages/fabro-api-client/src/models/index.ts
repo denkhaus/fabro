@@ -416,6 +416,7 @@ export * from './run-model-settings';
 export * from './run-namespace';
 export * from './run-observation';
 export * from './run-observation-category';
+export * from './run-observation-category-counts';
 export * from './run-observation-counts';
 export * from './run-observation-list';
 export * from './run-orchestration-mark-request';

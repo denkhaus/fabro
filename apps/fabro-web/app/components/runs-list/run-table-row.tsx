@@ -22,6 +22,43 @@ function listLifecycleStatusLabel(
   return run.lifecycleStatusLabel;
 }
 
+/** One category column's counts (the painpoints and notes columns):
+ * the triaged share before the total, the triaged count in the coral
+ * tone while untriaged work remains (the attention the old untriaged
+ * count carried), muted otherwise. */
+function ObservationCategoryCell({
+  counts,
+  noun,
+}: {
+  counts: { total: number; untriaged: number } | undefined;
+  noun:   string;
+}) {
+  const triaged = counts ? counts.total - counts.untriaged : 0;
+  return (
+    <td
+      className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums"
+      title={
+        counts
+          ? `${triaged} of ${counts.total} ${noun}(s) triaged (linked to a work item)${counts.untriaged > 0 ? `; ${counts.untriaged} untriaged` : ""}`
+          : undefined
+      }
+    >
+      {counts ? (
+        <>
+          {counts.untriaged > 0 ? (
+            <span className="text-coral">{triaged}</span>
+          ) : (
+            <span className="text-fg-3">{triaged}</span>
+          )}
+          <span className="text-fg-muted"> / {counts.total}</span>
+        </>
+      ) : (
+        <span className="text-fg-muted">—</span>
+      )}
+    </td>
+  );
+}
+
 export function RunTableRow({
   run,
   hiddenColumns,
@@ -128,28 +165,11 @@ export function RunTableRow({
           )}
         </td>
       )}
-      {show("observations") && (
-        <td
-          className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums"
-          title={
-            run.observationCounts
-              ? `${run.observationCounts.untriaged} of ${run.observationCounts.total} observation(s) untriaged (linked to no work item)`
-              : undefined
-          }
-        >
-          {run.observationCounts ? (
-            <>
-              {run.observationCounts.untriaged > 0 ? (
-                <span className="text-coral">{run.observationCounts.untriaged}</span>
-              ) : (
-                <span className="text-fg-3">{run.observationCounts.untriaged}</span>
-              )}
-              <span className="text-fg-muted"> / {run.observationCounts.total}</span>
-            </>
-          ) : (
-            <span className="text-fg-muted">—</span>
-          )}
-        </td>
+      {show("painpoints") && (
+        <ObservationCategoryCell counts={run.observationCounts?.painpoints} noun="painpoint" />
+      )}
+      {show("notes") && (
+        <ObservationCategoryCell counts={run.observationCounts?.notes} noun="note" />
       )}
       {show("workflow") && (
         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-fg-3">{run.workflow}</td>
