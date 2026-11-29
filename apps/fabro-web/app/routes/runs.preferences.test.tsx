@@ -68,7 +68,10 @@ function run(id: string, repo = "qlty/fabro", workflow = "release"): Run {
   };
 }
 
-const allRuns = { data: [run("run-1"), run("run-2", "qlty/docs", "docs")] };
+const allRuns = {
+  data: [run("run-1"), run("run-2", "qlty/docs", "docs")],
+  meta: { has_more: false },
+};
 const pageRuns: PaginatedRunList = {
   data: [run("run-1")],
   meta: { has_more: false, total: 1 },
@@ -278,16 +281,16 @@ describe("Runs workspace preference restoration", () => {
 
     await renderRuns("/runs");
 
-    // The first frame the user sees must already reflect stored prefs.
+    // Both views now share ONE full-set fetch (work#1764), so on the
+    // first frame it must already carry the stored archived flag.
     // Before this was fixed, the route briefly rendered the columns view
     // with includeArchived=false (default state) before a post-commit URL
     // repair restored the URL, flashing the Quick Start empty state for
     // users whose only runs were archived.
     const firstAllRuns = queryCalls.find((c) => c.hook === "useAllRuns");
-    const firstRunsPage = queryCalls.find((c) => c.hook === "useRunsPage");
-    expect(firstAllRuns?.args).toEqual([{ includeArchived: true }, false]);
-    expect(firstRunsPage?.args[0]).toMatchObject({ includeArchived: true });
-    expect(firstRunsPage?.args[1]).toBe(true);
+    expect(firstAllRuns?.args).toEqual([
+      { includeArchived: true, sort: "created_at", direction: "desc" },
+    ]);
   });
 
   test("child runs applies stored list prefs on the first render and hydrates the URL", async () => {

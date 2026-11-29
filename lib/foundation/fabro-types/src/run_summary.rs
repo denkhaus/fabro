@@ -112,9 +112,22 @@ pub struct Run {
 /// The observation records of one run, counted (ADR-0038): `total` is
 /// every record the run's stages recorded; `untriaged` is the share
 /// linked to no work item — the backlog a triage pass still has to
-/// work through.
+/// work through. `painpoints`, `notes` and `deferred` count the same
+/// way per [`ObservationCategory`], one column each on the runs table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunObservationCounts {
+    pub total:      u64,
+    pub untriaged:  u64,
+    pub painpoints: RunObservationCategoryCounts,
+    pub notes:      RunObservationCategoryCounts,
+    pub deferred:   RunObservationCategoryCounts,
+}
+
+/// One category's share of a run's observation records, counted the way
+/// [`RunObservationCounts`] counts the aggregate: the records of the
+/// category and the share of them linked to no work item.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunObservationCategoryCounts {
     pub total:     u64,
     pub untriaged: u64,
 }

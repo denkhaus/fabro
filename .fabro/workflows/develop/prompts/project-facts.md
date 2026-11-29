@@ -45,8 +45,12 @@ in the journal, never silently work around it.
 - Stage journal: `.fabro/journal/<run_id>.jsonl` — one JSON record per stage
   completion; the fallback source for recovering a run's claimed item key
   (shell grep for the `#`-key shape when a run goal names none).
-- Engine credential surfaces (ADR-0019 review axis): the engine injects
-  `GITHUB_TOKEN` into every agent shell call (`resolve_workflow_env` in
-  `lib/components/fabro-workflow/src/services.rs`) and runs a git credential
-  bridge (`lib/components/fabro-workflow/src/git_bridge.rs`) — agent-reachable
-  capability that is invisible from the container environment alone.
+- Engine credential surfaces (ADR-0019 review axis): agent shells get NO
+  forge token — no `GITHUB_TOKEN` is injected and there is no git
+  credential bridge; the engine performs every forge write itself
+  (branch push, pull request, merge) and forge reads go through the
+  engine-mediated `fabro_run_*` tools. What the engine injects into
+  every shell a run spawns is `FABRO_SERVER=/run/fabro/channel.sock`,
+  the per-run capability channel (ADR-0035) — agent-reachable
+  capability with no secret material in the sandbox environment, and
+  invisible from the container environment alone.

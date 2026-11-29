@@ -30,10 +30,17 @@ export interface RunItem {
   /** The work item the run owns, as its claim declared it (ADR-0032;
    * the provider-stable key); absent until the run claims. */
   workItem?: string | null;
-  /** The run's observation records: the total and the untriaged share
-   * (linked to no work item, ADR-0038); absent when the list read no
-   * counts. */
-  observationCounts?: { total: number; untriaged: number } | null;
+  /** The run's observation records, counted (ADR-0038): the total and
+   * the untriaged share (linked to no work item), and each again per
+   * category — the painpoints, notes and deferred columns; absent when
+   * the list read no counts. */
+  observationCounts?: {
+    total: number;
+    untriaged: number;
+    painpoints: { total: number; untriaged: number };
+    notes: { total: number; untriaged: number };
+    deferred: { total: number; untriaged: number };
+  } | null;
   /** The archive is an attribute of the run, never its status: an
    * archived run keeps its outcome column and wears this flag. */
   archived?: boolean;

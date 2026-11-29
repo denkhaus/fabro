@@ -2729,7 +2729,8 @@ impl Client {
 
     /// Close a work item with a reason comment. `force` overrides an
     /// open closure radius (ADR-0038); the response carries the closed
-    /// item and, for a forced close, the overridden open items.
+    /// item and the overridden open items. Whether work was done is
+    /// never inferred from the item body's prose format (work#1776).
     pub async fn close_work_item(
         &self,
         project_id: &str,

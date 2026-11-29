@@ -108,6 +108,12 @@ const SMOKES = [
     # mark through the door, the merge_conflict packet, the malformed
     # PR-less park, parked re-entry, workflow filter — through the shim.
     '.fabro/workflows/merger/scripts/fast-path-smoke.nu'
+    # The triager sweep (ADR-0044, work#1775): the feed read PER
+    # CATEGORY (painpoint + deferred), deferred-born packets carrying
+    # their category, filed/note records excluded, fact-head dedupe,
+    # the graph-contract routing labels, the per-category pass title —
+    # through the shim.
+    '.fabro/workflows/triager/scripts/sweep-smoke.nu'
     # close-claim battery RETIRED 2026-10-26 (cutover stage 5,
     # denkhaus/work#988): close-claim-check guarded commit subjects
     # claiming a seeds close the file tracker never saw; the tracker is
@@ -248,6 +254,14 @@ const BATTERIES = [
     # over verify.nu/qualitygate.nu/run_anchor.nu (no mirror def or
     # regex literal regrows beside the module).
     'scripts/verification-commons-fixtures.nu'
+    # condensed-output battery (denkhaus/work#1772): the quality gate's
+    # --condensed mode pure core over canned cargo/nextest/rustfmt
+    # shapes — compile/progress noise classes, the warning-block fold
+    # (indented + bare line-number excerpt rows), the stream condenser
+    # (error blocks ride, FAIL/Summary survive), the rustfmt diff-file
+    # extraction — plus the plumbing pins (justfile arg passthrough,
+    # the gate's --condensed flag and full-transcript tee surface).
+    '.fabro/scripts/condensed-output-fixtures.nu'
 ]
 
 def run-list [kind: string, paths: list<string>]: nothing -> bool {

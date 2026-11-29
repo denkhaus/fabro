@@ -86,10 +86,15 @@ opening new themes — a preference, never a gate.
 A platform record of what a stage durably observed, persisted per
 project/run/stage through the `fabro_observation_record` agent tool.
 The genus is the observation (user decision 2026-10-30: an observation
-can contain painpoints, never the reverse); its two categories are
-`painpoint` (friction worth acting on) and `note` (context worth
-keeping, including the explicit "nothing durable to record" entry).
-Calling the tool at least once per agent stage under
+can contain painpoints, never the reverse); its categories are
+`painpoint` (friction worth acting on), `note` (context worth
+keeping, including the explicit "nothing durable to record" entry),
+and `deferred` (follow-on work deliberately postponed —
+"nachgezogene Arbeiten"; SUPERSEDES the 2026-10-30 two-category
+decision, denkhaus/work#1775: a deferred is a tracked demand, not run
+friction — soft in the closure radius like a painpoint, never a
+fast-path trigger, triager-disposed). Calling the tool at least once
+per agent stage under
 `x.observations="required"` is a presence contract — a stage that
 never called it is invalid (engine-validated beside the output
 schema). Work items link to observation records; the bird's-eye
@@ -134,7 +139,12 @@ The two coupling fields on the run record (ADR-0039), one writer
 each: `merge: pending|parked|enabled|refused` (the adjudicator
 writes) and `closable: pending|parked|enabled|refused` (the merger
 writes). Dataset fields are the ONLY coupling between the scheduler
-gears — no messaging conventions. `parked` is an operator escalation.
+gears — no messaging conventions. `parked` is a verdict the field's
+owning writer issues (the adjudicator parks `merge`, the merger parks
+`closable`): no door lets a non-gear principal — operator, user, or
+Ask Fabro session — write it (ADR-0054). The operator escalates by
+commenting on the run's work item or steering the writer gear; a
+declared operator park door was considered and deferred (ADR-0054).
 
 - Not a **status enum on the item**: the verdict belongs to ONE run;
   an item can carry several runs.

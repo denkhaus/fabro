@@ -13,6 +13,9 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { RunObservationCategoryCounts } from './run-observation-category-counts';
 
 export interface RunObservationCounts {
     /**
@@ -23,4 +26,7 @@ export interface RunObservationCounts {
      * The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
      */
     'untriaged': number;
+    'painpoints': RunObservationCategoryCounts;
+    'notes': RunObservationCategoryCounts;
+    'deferred': RunObservationCategoryCounts;
 }

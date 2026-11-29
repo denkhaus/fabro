@@ -124,6 +124,69 @@ def spec-names-path [spec_paths: list<string>, path: string]: nothing -> bool {
     $spec_paths | any {|tok| spec-token-names $tok $path }
 }
 
+# The planner brief's named paths (denkhaus/work#1759): the stat-map
+# classification keyed only on the tracker body's literal file names, so
+# a seed-scoped change whose path the BODY does not name surfaced as
+# anomaly churn — run 01M8J7ARNM's fabro-api.yaml hunk was the
+# spec-first half of the item's own feature (the planner brief named the
+# spec path as the OpenAPI-first demand) and still burned adjudication
+# attention on a false positive. The brief rides the run context
+# (context_updates.current_seed_brief, the planner's output); the run
+# stream records every stage completion's context updates as
+# visit.completed derived records, so the channel's events door resolves
+# the LATEST planner write. The extraction is the shared lib's
+# brief-named-paths — one extraction home with the loop lane's
+# spec-named-loop-paths, minus the loop-asset predicate (the brief is
+# the product lane's mandate; promoting its loop-prefixed paths IS the
+# item).
+#
+# ADVISORY by design (the fail-open contract, like spec-named-paths' null
+# arm): any read or parse failure prints a notice and degrades the
+# classification to the tracker body alone — the pre-work#1759 behavior,
+# never a stage failure, never a wrong promotion.
+def planner-brief [run_id: string]: nothing -> string {
+    let srv = (work_channel server 'evidence')
+    let res = (work_channel cli 'evidence' (work_channel events-argv $srv $run_id))
+    if $res.exit_code != 0 {
+        print -e $"evidence: run stream brief read failed \(advisory — the classification degrades to the tracker body\): ($res.stderr | str trim | str substring 0..160)"
+        return ""
+    }
+    brief-from-stream $res.stdout
+}
+
+# Pure: one stream record's brief, "" when the record carries none. The
+# shape is the petri visit.completed projection — item.derived.event
+# names it, item.derived.outcome.context_updates is the merged context
+# map the engine applied for the stage — and every level guards: a
+# record kind drift (or a prose line that only LOOKS relevant) reads as
+# no brief.
+def brief-of-record [rec: any]: nothing -> string {
+    if not ($rec | describe | str starts-with "record") { return "" }
+    let item = ($rec | get -o item | default {})
+    if not ($item | describe | str starts-with "record") { return "" }
+    let derived = ($item | get -o derived | default {})
+    if not ($derived | describe | str starts-with "record") { return "" }
+    if ($derived | get -o event | default "") != "visit.completed" { return "" }
+    let updates = ($derived | get -o outcome | default {} | get -o context_updates | default {})
+    if not ($updates | describe | str starts-with "record") { return "" }
+    let brief = ($updates | get -o current_seed_brief | default "")
+    if ($brief | describe) == "string" and ($brief | str trim | is-not-empty) { $brief } else { "" }
+}
+
+# Pure: the latest current_seed_brief across `fabro events --json`
+# stdout (JSON Lines, one record per line). Only visit.completed derived
+# records carry a stage's context updates; the stream is chronological,
+# so the LAST non-empty brief wins — a re-plan's brief supersedes the
+# earlier one, which is exactly the active-brief semantics the
+# classification wants. Every line parses defensively: a malformed line
+# yields no brief, never an error.
+def brief-from-stream [stdout: string]: nothing -> string {
+    let briefs = ($stdout | lines | each {|l|
+        brief-of-record (try { $l | from json } catch { null })
+    } | where {|b| $b != "" })
+    if ($briefs | is-empty) { "" } else { $briefs | last }
+}
+
 # numstat rows {add del path} for base -> working tree (staged + unstaged).
 # numstat emits "-" for binary files; `total` counts those as 0.
 def numstat-rows [base: string]: nothing -> list<record<add: string, del: string, path: string>> {
@@ -381,7 +444,15 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     # (fabro-d76c) — a spec that names a loop-path file (a develop
     # workflow prompt, say) must not see it flagged as anomaly churn.
     let wip = (claimed-item $work_item)
-    let split = (classify-rows $rows $lane (spec-named-paths $wip))
+    # The planner brief SECOND (work#1759): the brief names the paths the
+    # item's demands mandate that the tracker body does not (the
+    # OpenAPI-first spec path of run 01M8J7ARNM). Brief-named paths join
+    # the spec-named set BEFORE the churn tagging, so the stat map's
+    # split reads BOTH sources; the read is advisory (planner-brief's
+    # fail-open contract).
+    let wip_paths = (spec-named-paths $wip)
+    let brief_paths = (brief-named-paths (planner-brief (run_anchor run-id 'local')))
+    let split = (classify-rows $rows $lane ($wip_paths | append $brief_paths))
     let seed_rows = $split.seed
     let churn_rows = $split.churn
 

@@ -1745,6 +1745,23 @@ mod closure_radius {
         stored.seq
     }
 
+    /// Seed a DEFERRED observation record (work#1775): the postponed
+    /// follow-on work category.
+    async fn seed_deferred_observation(records: &PlatformRecordStore, run_id: &str) -> u64 {
+        let run_id: RunId = run_id.parse().expect("fixture run id");
+        let record = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Deferred,
+            text:      "deferred: bump the toolchain image after the release".to_string(),
+            execution: 1,
+            firing:    1,
+        });
+        let stored = records
+            .append(&run_id, &record, None)
+            .await
+            .expect("deferred observation record seed");
+        stored.seq
+    }
+
     /// Seed a run row with a workflow slug and a terminal status — the
     /// adjudicator-close fixture's way (the orchestration IT precedent).
     /// The slug update is raw SQL on purpose: the intent-created run
@@ -2350,6 +2367,90 @@ mod closure_radius {
         );
     }
 
+    /// Soft residuals for the third category (work#1775): links riding
+    /// DEFERRED observations — postponed follow-on work — never block
+    /// the parent's close either. A new category is BLOCKING by default
+    /// in the radius partition, so this pin forces Deferred into the
+    /// soft set explicitly: the close proceeds UNFORCED and the radius
+    /// read partitions blocking empty, residual listed.
+    #[tokio::test]
+    async fn deferred_born_links_are_soft_residuals_the_close_rides_over() {
+        let tracker = RadiusTracker::with_items(vec![item(9, "open"), item(10, "open")]);
+        let (app, _state, records) = app_with_state(Arc::clone(&tracker)).await;
+        let granted = body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/claims",
+                &json!({"itemKey": "denkhaus/work#9", "runId": CLOSING_RUN, "lane": "loop"}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(granted["outcome"], "granted");
+
+        // A DEFERRED observation: a link to an open item through it is
+        // a residual pointer, not a blocker.
+        let seq = seed_deferred_observation(&records, CLOSING_RUN).await;
+        body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/work-items/link",
+                &json!({"itemKey": "denkhaus/work#10", "runId": CLOSING_RUN, "seq": seq}),
+            )
+            .await,
+        )
+        .await;
+
+        // The radius read partitions: blocking empty, residual listed.
+        let radius = body_json(
+            json_call(
+                &app,
+                Method::GET,
+                "/projects/fabro/work-items/denkhaus%2Fwork%239/radius",
+                &json!({}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            radius["radius"].as_array().map(std::vec::Vec::len),
+            Some(0),
+            "a deferred-born link never blocks: {radius}"
+        );
+        let residual = radius["residual"]
+            .as_array()
+            .expect("the residual listing exists");
+        assert_eq!(
+            residual.len(),
+            1,
+            "exactly the deferred-linked item: {radius}"
+        );
+        assert_eq!(residual[0]["itemKey"], "denkhaus/work#10");
+
+        // The close lands UNFORCED and carries the residual-pointer
+        // note — postponed work must never hold the parent hostage.
+        let response = json_call(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/close",
+            &json!({"itemKey": "denkhaus/work#9", "reason": "landed as jkl012"}),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "a deferred-born soft radius never refuses the close (work#1775)"
+        );
+        let closed = body_json(response).await;
+        let note = closed["residualRadius"]
+            .as_array()
+            .expect("the residual-pointer note exists");
+        assert_eq!(note.len(), 1, "the note names the residual: {closed}");
+        assert_eq!(note[0]["itemKey"], "denkhaus/work#10");
+    }
+
     /// The released-claim pin (work#1660): a RELEASED claim must never
     /// blind the category resolution. The live specimen: the source
     /// run's claim was released by the fork.45-window disposition
@@ -2798,6 +2899,260 @@ mod closure_radius {
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+/// The close verdict (denkhaus/work#1776, rolling back work#1552): the
+/// close door closes on the operator/agent verdict, never on prose
+/// parsing — a body's heading or checkbox PRESENCE is not work
+/// evidence. A prose body closes, a body whose task list carries
+/// unchecked boxes closes the same way, and the close reason travels
+/// verbatim (no prose-format decoration); the response schema carries
+/// no task-list field.
+mod close_verdict {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use fabro_server::server::AppState;
+    use fabro_server::test_support::{TestAppStateBuilder, build_test_router};
+    use fabro_work::{TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::helpers::api;
+
+    /// The body of the closing item: a headed task list whose boxes
+    /// are mostly UNCHECKED — prose format never gates the close
+    /// (denkhaus/work#1776).
+    const BODY: &str = "## Closes when\n\n\
+                        - [x] the landed half\n\
+                        - [ ] the deferred half one\n\
+                        - [ ] the deferred half two\n";
+
+    /// An in-memory tracker: `get` serves the item body, `close`
+    /// records the reason it was called with (the close comment must
+    /// carry the caller's reason verbatim).
+    struct TaskListTracker {
+        items:  Mutex<Vec<WorkItem>>,
+        closes: Mutex<Vec<(String, String)>>,
+    }
+
+    fn item(number: u64, body: &str) -> WorkItem {
+        WorkItem {
+            item_key:   format!("denkhaus/work#{number}"),
+            title:      "Multi-part item".to_string(),
+            body:       body.to_string(),
+            state:      "open".to_string(),
+            labels:     vec!["project:fabro".to_string()],
+            priority:   2,
+            url:        format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: None,
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    #[async_trait]
+    impl TrackerProvider for TaskListTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("tracker lock")
+                .iter()
+                .filter(|item| filter.query.is_none() && item.state == "open")
+                .cloned()
+                .collect())
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("tracker lock")
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed by the task-list fixtures")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed by the task-list fixtures")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+            reason: &str,
+        ) -> anyhow::Result<()> {
+            let mut items = self.items.lock().expect("tracker lock");
+            if let Some(entry) = items.iter_mut().find(|item| item.item_key == item_key) {
+                entry.state = "closed".to_string();
+            }
+            self.closes
+                .lock()
+                .expect("tracker lock")
+                .push((item_key.to_string(), reason.to_string()));
+            Ok(())
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn app_with_tracker(tracker: Arc<TaskListTracker>) -> (axum::Router, Arc<AppState>) {
+        let (store, artifacts) = fabro_server::test_support::test_store_bundle();
+        let state = TestAppStateBuilder::new()
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .store_bundle(store, artifacts)
+            .build();
+        let app = build_test_router(Arc::clone(&state));
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("project fixture should serialize"),
+            ))
+            .expect("project fixture should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("project put should run");
+        assert_eq!(response.status(), StatusCode::OK);
+        (app, state)
+    }
+
+    async fn close_call(app: &axum::Router, body: &Value) -> axum::http::Response<Body> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(api("/projects/fabro/work-items/close"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(body).expect("close fixture should serialize"),
+            ))
+            .expect("close request should build");
+        app.clone()
+            .oneshot(request)
+            .await
+            .expect("close request should run")
+    }
+
+    async fn body_json(response: axum::http::Response<Body>) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("close response body");
+        serde_json::from_slice(&bytes).expect("close response json")
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_task_list_body_closes_without_force() {
+        // The work#1552 gate is rolled back (denkhaus/work#1776): the
+        // door never reads the body's prose format, so an item whose
+        // task list still carries unchecked boxes closes on the
+        // caller's verdict alone — no force, no refusal, no decoration.
+        let tracker = Arc::new(TaskListTracker {
+            items:  Mutex::new(vec![item(1, BODY)]),
+            closes: Mutex::new(Vec::new()),
+        });
+        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
+        let closed = close_call(
+            &app,
+            &json!({"itemKey": "denkhaus/work#1", "reason": "landed as abc123"}),
+        )
+        .await;
+        assert_eq!(
+            closed.status(),
+            StatusCode::OK,
+            "unchecked checkboxes never refuse the close (work#1776)"
+        );
+        let close = body_json(closed).await;
+        assert!(
+            close.get("uncheckedParts").is_none(),
+            "the response schema carries no task-list field: {close}"
+        );
+        let closes = tracker.closes.lock().expect("tracker lock");
+        let (closed_key, reason) = closes.last().expect("the close reached the tracker");
+        assert_eq!(closed_key, "denkhaus/work#1");
+        assert_eq!(
+            reason, "landed as abc123",
+            "the close reason travels verbatim — no prose-format decoration appended"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prose_body_closes_without_force() {
+        // The rule the gate briefly interrupted (denkhaus/work#1776):
+        // item text quality is a filing-interview norm, not a
+        // machine-checkable format — a bare prose body closes.
+        let tracker = Arc::new(TaskListTracker {
+            items:  Mutex::new(vec![item(3, "the spec, no task list")]),
+            closes: Mutex::new(Vec::new()),
+        });
+        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
+        let closed = close_call(
+            &app,
+            &json!({"itemKey": "denkhaus/work#3", "reason": "landed"}),
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
     }
 }
 

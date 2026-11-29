@@ -406,9 +406,9 @@ async fn merged_records_of(state: &Arc<AppState>, target: &RunId) -> usize {
         .len()
 }
 
-/// Seed the acceptance-chain fixture half (work#1553): the fabro work
-/// project, a live claim of the item by the target run, and the item's
-/// materialized view row carrying `body`.
+/// Seed the claimed-item fixture half (the merge-door claim pins): the
+/// fabro work project, a live claim of the item by the target run, and
+/// the item's materialized view row carrying `body`.
 async fn seed_claimed_item(state: &Arc<AppState>, target: &RunId, body: &str) {
     let store = state.work_store();
     store
@@ -456,14 +456,14 @@ async fn seed_claimed_item(state: &Arc<AppState>, target: &RunId, body: &str) {
         .expect("item view seed");
 }
 
-/// The acceptance backstop (work#1553), refusal arm: the item carries
-/// an unchecked named part no review observation accounts — the door
-/// refuses with `merge_acceptance_unaccounted` BEFORE any GitHub call,
-/// even though the reviewer approved and the adjudicator enabled. This
-/// is the work#1463 class's mechanical cure: the half-landed item
-/// cannot land through an approving chain.
+/// The acceptance backstop is ROLLED BACK (denkhaus/work#1776, rolling
+/// back work#1553's prose read): the claimed item's body carries
+/// unchecked task-list checkboxes and no review observation accounts
+/// them — the door merges anyway. Whether work was done is never
+/// inferred from the body's prose format; the reviewer's and the
+/// adjudicator's verdicts are the merge's only gates.
 #[tokio::test]
-async fn the_merge_door_refuses_an_unaccounted_named_part() {
+async fn an_unchecked_task_list_body_no_longer_refuses_the_merge() {
     let github = MockServer::start();
     let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
     let merger = RunId::new();
@@ -505,101 +505,6 @@ async fn the_merge_door_refuses_an_unaccounted_named_part() {
         "## Parts\n\n- [ ] Reviewer: per-part verdicts\n- [x] Close door: filed\n",
     )
     .await;
-
-    let merge_mock = github.mock(|when, then| {
-        when.method("PUT")
-            .path("/repos/denkhaus/fabro/pulls/501/merge");
-        then.status(200).json_body(json!({"sha": "abc1234"}));
-    });
-
-    let response = merge_call(&state, &merger, &target).await;
-    assert_eq!(
-        response.status(),
-        StatusCode::FORBIDDEN,
-        "the door refuses while a named part is unaccounted"
-    );
-    let body = body_json(response).await;
-    assert_eq!(
-        body["errors"][0]["code"], "merge_acceptance_unaccounted",
-        "the refusal code names the acceptance backstop: {body}"
-    );
-    let message = body["errors"][0]["detail"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("Reviewer: per-part verdicts"),
-        "the refusal names the unaccounted part verbatim: {message}"
-    );
-    assert_eq!(
-        merge_mock.calls(),
-        0,
-        "the refusal precedes the GitHub merge call"
-    );
-}
-
-/// The acceptance backstop, accounted arm: the run's own review
-/// recorded `part=verified:` for the unchecked part — the pull request
-/// delivers it — and the door merges. Accountability is two-sourced:
-/// the body's checked boxes and the review's verified records.
-#[tokio::test]
-async fn a_part_verified_review_observation_accounts_the_part() {
-    let github = MockServer::start();
-    let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
-    let merger = RunId::new();
-    let adjudicator = RunId::new();
-    let target = RunId::new();
-    seed_run(
-        &state,
-        &merger,
-        "merger",
-        crate::test_support::test_grants_integrator(),
-        None,
-    )
-    .await;
-    seed_run(
-        &state,
-        &adjudicator,
-        "adjudicator",
-        crate::test_support::test_grants_verdict_writer(),
-        None,
-    )
-    .await;
-    seed_run(
-        &state,
-        &target,
-        "develop",
-        fabro_types::settings::run::RunGrantsSettings::default(),
-        Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 501,
-            state:  None,
-        }),
-    )
-    .await;
-    seed_mergeable_target(&state, &target, &adjudicator).await;
-    seed_claimed_item(
-        &state,
-        &target,
-        "## Parts\n\n- [ ] Reviewer: per-part verdicts\n- [x] Close door: filed\n",
-    )
-    .await;
-    state
-        .stores
-        .run_summaries
-        .platform_records()
-        .append(
-            &target,
-            &PlatformRecord::ObservationRecorded(
-                fabro_store::platform_records::ObservationRecordedRecord {
-                    category:  fabro_types::ObservationCategory::Note,
-                    text:      "part=verified: Reviewer: per-part verdicts".to_string(),
-                    execution: 1,
-                    firing:    1,
-                },
-            ),
-            None,
-        )
-        .await
-        .expect("part observation seed");
 
     let merge_mock = github.mock(|when, then| {
         when.method("PUT")
@@ -611,7 +516,7 @@ async fn a_part_verified_review_observation_accounts_the_part() {
     assert_eq!(
         response.status(),
         StatusCode::OK,
-        "the verified part accounts the item and the merge proceeds"
+        "the body's prose format never gates the merge (work#1776)"
     );
     assert_eq!(merge_mock.calls(), 1, "exactly one GitHub merge call");
 }

@@ -48,6 +48,10 @@ pub enum FabroObservationCategory {
     /// Context worth keeping without an action demand — including the
     /// explicit "nothing durable to record" empty entry.
     Note,
+    /// Follow-on work deliberately postponed ("nachgezogene Arbeiten"):
+    /// a demand to be tracked, NOT run friction — deferred is not a
+    /// painpoint (denkhaus/work#1775).
+    Deferred,
 }
 
 impl From<FabroObservationCategory> for ObservationCategory {
@@ -55,14 +59,16 @@ impl From<FabroObservationCategory> for ObservationCategory {
         match category {
             FabroObservationCategory::Painpoint => Self::Painpoint,
             FabroObservationCategory::Note => Self::Note,
+            FabroObservationCategory::Deferred => Self::Deferred,
         }
     }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroObservationRecordParams {
-    /// Whether this entry is a painpoint (friction worth acting on) or a
-    /// note (context worth keeping).
+    /// Whether this entry is a painpoint (friction worth acting on), a
+    /// note (context worth keeping), or a deferred (a follow-on work
+    /// demand deliberately postponed — not run friction).
     pub category: FabroObservationCategory,
     /// The entry as the stage observed it: one durable thought, trimmed
     /// and non-blank. When there is nothing durable, record a note that
@@ -310,7 +316,7 @@ pub fn manage_observation_text(result: &ObservationManageResponse) -> String {
 /// `fabro observation feed`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroObservationFeedParams {
-    /// The record category; absent lists both.
+    /// The record category; absent lists all.
     pub category: Option<FabroObservationCategory>,
     /// The derived triage state; absent lists all. The triager's
     /// worklist is `untriaged`.
@@ -408,6 +414,21 @@ mod tests {
         ))
         .expect("the explicit empty entry validates");
         assert_eq!(validated.category, ObservationCategory::Note);
+    }
+
+    #[test]
+    fn a_deferred_entry_keeps_its_category() {
+        let validated = ValidatedObservation::try_from(params(
+            FabroObservationCategory::Deferred,
+            "deferred: \
+             bump the toolchain image after the release",
+        ))
+        .expect("a postponed follow-up validates");
+        assert_eq!(
+            validated.category,
+            ObservationCategory::Deferred,
+            "the third category rides the record untouched (work#1775)"
+        );
     }
 
     #[test]

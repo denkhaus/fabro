@@ -52,6 +52,29 @@ function textOf(renderer: TestRenderer.ReactTestRenderer): string {
   return walk(renderer.toJSON());
 }
 
+/**
+ * Every rendered anchor with its href and its OWN text (direct string
+ * children — anchors in the pager never nest). Lets a test tell the
+ * jump links apart from the numbered window: the first/last links are
+ * the ones whose text reads "first"/"last".
+ */
+function anchorsOf(renderer: TestRenderer.ReactTestRenderer): Array<{ href: string; text: string }> {
+  const walk = (
+    node: TestRenderer.ReactTestRendererJSON | null | Array<TestRenderer.ReactTestRendererJSON | null> | string,
+  ): Array<{ href: string; text: string }> => {
+    if (node == null) return [];
+    if (typeof node === "string") return [];
+    if (Array.isArray(node)) return node.flatMap(walk);
+    const text = (node.children ?? [])
+      .filter((child): child is string => typeof child === "string")
+      .join(" ")
+      .trim();
+    const own = node.type === "a" ? [{ href: String(node.props.href ?? ""), text }] : [];
+    return [...own, ...(node.children ?? []).flatMap(walk)];
+  };
+  return walk(renderer.toJSON());
+}
+
 describe("DataTable (denkhaus/work#1201)", () => {
   afterEach(() => {
     fetchCalls.length = 0;
@@ -118,5 +141,55 @@ describe("DataTable (denkhaus/work#1201)", () => {
       expect(text).toMatch(/25\s+item/);
       expect(text).toMatch(new RegExp(`page\\s+${step.page}\\s+/\\s+3`));
     }
+  });
+});
+
+// denkhaus/work#1767: the data-table pager carries first/last jump
+// links beside prev/next, matching the runs list pager's semantics —
+// first targets page 1, last targets the last page, and both hide on
+// their boundary exactly like prev/next do.
+describe("DataTable pager first/last (denkhaus/work#1767)", () => {
+  afterEach(() => {
+    fetchCalls.length = 0;
+    currentData = undefined;
+  });
+
+  test("renders first/last links that jump to page 1 and the last page", async () => {
+    currentData = { rows: [], total: 25 };
+    const anchors = anchorsOf(renderTable("/?page=2"));
+    const first = anchors.find((anchor) => anchor.text === "first");
+    const last = anchors.find((anchor) => anchor.text === "last");
+    expect(first?.href).toContain("page=1");
+    expect(last?.href).toContain("page=3");
+  });
+
+  test("first/last keep the other URL params intact", async () => {
+    currentData = { rows: [], total: 75 };
+    const anchors = anchorsOf(renderTable("/?page=2&limit=25&sort=-key&lane=loop"));
+    const first = anchors.find((anchor) => anchor.text === "first");
+    const last = anchors.find((anchor) => anchor.text === "last");
+    for (const anchor of [first, last]) {
+      expect(anchor?.href).toContain("limit=25");
+      expect(anchor?.href).toContain("sort=-key");
+      expect(anchor?.href).toContain("lane=loop");
+    }
+    expect(first?.href).toContain("page=1");
+    expect(last?.href).toContain("page=3");
+  });
+
+  test("first and prev are absent on page 1 while last remains", async () => {
+    currentData = { rows: [], total: 25 };
+    const anchors = anchorsOf(renderTable("/?page=1"));
+    expect(anchors.find((anchor) => anchor.text === "first")).toBeUndefined();
+    expect(anchors.find((anchor) => anchor.text === "prev")).toBeUndefined();
+    expect(anchors.find((anchor) => anchor.text === "last")?.href).toContain("page=3");
+  });
+
+  test("last and next are absent on the last page while first remains", async () => {
+    currentData = { rows: [], total: 25 };
+    const anchors = anchorsOf(renderTable("/?page=3"));
+    expect(anchors.find((anchor) => anchor.text === "last")).toBeUndefined();
+    expect(anchors.find((anchor) => anchor.text === "next")).toBeUndefined();
+    expect(anchors.find((anchor) => anchor.text === "first")?.href).toContain("page=1");
   });
 });

@@ -80,8 +80,8 @@ use fabro_slack::threads::ThreadRegistry;
 use fabro_slack::{blocks as slack_blocks, connection as slack_connection};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{
-    InterviewAnsweredRecord, NotificationSentRecord, PlatformRecord, PlatformRecordKind,
-    RunLifecycleKind, RunLifecycleRecord,
+    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals, PlatformRecord,
+    PlatformRecordKind, RunLifecycleKind, RunLifecycleRecord,
 };
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
@@ -98,9 +98,10 @@ use fabro_types::settings::server::{
 use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_projection};
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
-    ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink, QuestionType,
-    RunControlAction, RunId, RunObservationCounts, RunRunnableSource, RunStatus, RunStatusKind,
-    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    ModelRef, ModelTestMode, ObservationCategory, PendingReason, Principal, PullRequestLink,
+    QuestionType, RunControlAction, RunId, RunObservationCategoryCounts, RunObservationCounts,
+    RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem, RunStreamItemKind,
+    SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -148,8 +149,8 @@ use crate::jwt_auth::{self, AuthMode};
 use crate::petri_runs::PetriRuns;
 use crate::principal_middleware::{
     AuthContextSlot, CrossRunSupervisorRead, RequestAuth, RequestAuthContext, RequireRunBlob,
-    RequireRunContentReader, RequireRunManagementTarget, RequireRunScoped, RequireWorkerRunScoped,
-    RequireWorkerRunSegment, RequiredSupervisorActor, RequiredUser, principal_middleware,
+    RequireRunContentReader, RequireRunManagementTarget, RequireRunScoped, RequireRunSelfReader,
+    RequireWorkerRunScoped, RequireWorkerRunSegment, RequiredUser, principal_middleware,
 };
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
@@ -1817,10 +1818,11 @@ impl AppState {
             .collect()
     }
 
-    /// The observation counts of `run_ids`: each run's record total and
-    /// the share of it linked to no work item. Two reads, one per store:
-    /// the records live in the platform records, the links in the work
-    /// store (the retention gate's split, ADR-0038).
+    /// The observation counts of `run_ids`: each run's record total, the
+    /// share of it linked to no work item, and both again per category
+    /// (the runs table's painpoints and notes columns). Three reads: the
+    /// records and their categories live in the platform records, the
+    /// links in the work store (the retention gate's split, ADR-0038).
     async fn observation_counts(
         &self,
         run_ids: &[RunId],
@@ -1831,24 +1833,60 @@ impl AppState {
             .platform_records()
             .observation_totals(run_ids)
             .await?;
+        let categories = self
+            .stores
+            .run_summaries
+            .platform_records()
+            .observation_categories(run_ids)
+            .await?;
         let links = self
             .work_store()
             .linked_observations_for_runs(run_ids)
             .await?;
         let mut linked = BTreeMap::<RunId, u64>::new();
+        let mut linked_by_category = BTreeMap::<RunId, ObservationCategoryTotals>::new();
         let mut seen = HashSet::new();
         for link in &links {
             // One observation linked to several items is one linked
             // observation: the pair is counted once.
             if seen.insert((link.run_id, link.seq)) {
                 *linked.entry(link.run_id).or_default() += 1;
+                let by_category = linked_by_category.entry(link.run_id).or_default();
+                match categories.get(&(link.run_id, link.seq)) {
+                    Some(ObservationCategory::Painpoint) => by_category.painpoint += 1,
+                    Some(ObservationCategory::Note) => by_category.note += 1,
+                    Some(ObservationCategory::Deferred) => by_category.deferred += 1,
+                    // A link naming no observation record (a stale pair)
+                    // counts only in the aggregate.
+                    None => {}
+                }
             }
         }
         Ok(totals
             .into_iter()
-            .map(|(run_id, total)| {
-                let untriaged = total.saturating_sub(linked.remove(&run_id).unwrap_or(0));
-                (run_id, RunObservationCounts { total, untriaged })
+            .map(|(run_id, totals)| {
+                let linked_by_category = linked_by_category.remove(&run_id).unwrap_or_default();
+                let counts = RunObservationCounts {
+                    total:      totals.total,
+                    untriaged:  totals
+                        .total
+                        .saturating_sub(linked.remove(&run_id).unwrap_or(0)),
+                    painpoints: RunObservationCategoryCounts {
+                        total:     totals.painpoint,
+                        untriaged: totals
+                            .painpoint
+                            .saturating_sub(linked_by_category.painpoint),
+                    },
+                    notes:      RunObservationCategoryCounts {
+                        total:     totals.note,
+                        untriaged: totals.note.saturating_sub(linked_by_category.note),
+                    },
+                    deferred:   RunObservationCategoryCounts {
+                        total:     totals.deferred,
+                        untriaged: totals.deferred.saturating_sub(linked_by_category.deferred),
+                    },
+                };
+                (run_id, counts)
             })
             .collect())
     }

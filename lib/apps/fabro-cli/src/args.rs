@@ -1884,6 +1884,7 @@ impl Commands {
                 WorkCommand::Lane(_) => "work lane",
                 WorkCommand::Lock(_) => "work lock",
                 WorkCommand::Unlock(_) => "work unlock",
+                WorkCommand::Release(_) => "work release",
                 WorkCommand::Link(_) => "work link",
                 WorkCommand::Unlink(_) => "work unlink",
                 WorkCommand::Radius(_) => "work radius",
@@ -2452,7 +2453,7 @@ pub(crate) struct ObservationListArgs {
 
 #[derive(Args)]
 pub(crate) struct ObservationFeedArgs {
-    /// The record category; absent lists both
+    /// The record category; absent lists all
     #[arg(long)]
     pub(crate) category: Option<ObservationCategoryArg>,
     /// The derived triage state; absent lists all (untriaged | filed |
@@ -2523,9 +2524,10 @@ pub(crate) enum ObservationManageActionArg {
 
 #[derive(Args)]
 pub(crate) struct ObservationRecordArgs {
-    /// Whether this entry is a painpoint (friction worth acting on) or a
+    /// Whether this entry is a painpoint (friction worth acting on), a
     /// note (context worth keeping, including the explicit
-    /// "nothing durable to record" empty entry)
+    /// "nothing durable to record" empty entry), or a deferred (a
+    /// follow-on work demand deliberately postponed — not run friction)
     #[arg(long)]
     pub(crate) category: ObservationCategoryArg,
 
@@ -2562,6 +2564,10 @@ pub(crate) enum ObservationCategoryArg {
     /// Context worth keeping without an action demand — including the
     /// explicit "nothing durable to record" empty entry
     Note,
+    /// Follow-on work deliberately postponed ("nachgezogene Arbeiten"):
+    /// a demand to be tracked, NOT run friction — deferred is not a
+    /// painpoint
+    Deferred,
 }
 
 impl From<ObservationCategoryArg> for fabro_tool::FabroObservationCategory {
@@ -2569,6 +2575,7 @@ impl From<ObservationCategoryArg> for fabro_tool::FabroObservationCategory {
         match category {
             ObservationCategoryArg::Painpoint => Self::Painpoint,
             ObservationCategoryArg::Note => Self::Note,
+            ObservationCategoryArg::Deferred => Self::Deferred,
         }
     }
 }
@@ -2597,6 +2604,10 @@ pub(crate) enum WorkCommand {
     Lock(WorkLockArgs),
     /// Lift the operator lock from a work item
     Unlock(WorkLockArgs),
+    /// Release a work item's live claim back to the queue (the operator's
+    /// door for a claim a finished run still holds; the run end itself is
+    /// claim-blind — HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774)
+    Release(WorkReleaseArgs),
     /// Link a work item to an observation record (ADR-0038 backfill)
     Link(WorkLinkArgs),
     /// Remove a work-item observation link
@@ -2802,6 +2813,22 @@ pub(crate) struct WorkLockArgs {
     pub(crate) project:  String,
     /// Item key (`owner/repo#12`), bare number, or legacy id (`fabro-d5f0`)
     pub(crate) selector: String,
+}
+
+/// The release door's args (denkhaus/work#1774): the same selector pair
+/// the lock and close verbs seat, plus an optional reason — the release
+/// record and the cleared tracker label carry it.
+#[derive(Args)]
+pub(crate) struct WorkReleaseArgs {
+    /// Work project id
+    #[arg(long)]
+    pub(crate) project:  String,
+    /// Item key (`owner/repo#12`), bare number, or legacy id (`fabro-d5f0`)
+    pub(crate) selector: String,
+    /// Why the claim releases (a default names the operator door when
+    /// the verb runs without one)
+    #[arg(long)]
+    pub(crate) reason:   Option<String>,
 }
 
 #[derive(Args)]

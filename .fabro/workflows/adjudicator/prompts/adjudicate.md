@@ -8,13 +8,20 @@ list them.
 ## Input
 
 The `output.adjudication` context key carries your worklist: a list of
-packets. Each packet names a run, the work item it claimed (when it
+packets. This pass is ONE BATCH: the key also carries
+`remaining_in_queue`, the number of runs the fast path left in the
+queue for the next slot. A number above zero is normal. Each packet names a run, the work item it claimed (when it
 claimed one), its pending-or-parked verdict state, its distinct
 painpoints (already deduplicated on the fact head — trust the list, do
 not recount), its routed notes (deterministic escalation classes,
 below), its remaining notes (context only — they never triggered
 anything), the number of open work items in its closure radius, and
-whether it carries a pull request.
+whether it carries a pull request. The run's observations may also
+carry `deferred` records (work#1775 — postponed follow-on work): they
+appear in NO packet field by design — a deferred is not run friction,
+never triggered the escalation, and is the triager's disposition, not
+yours. Do not treat a deferred record as a painpoint when you read the
+run's facts.
 
 ## The routed classes
 
@@ -41,18 +48,7 @@ For ONE run per response, in order:
    - `merge=enabled` — the run's work is content-mergeable: its
      painpoints are resolved or explainable, its facts support the
      claim, and the work item's demand is plausibly delivered by the
-     run's pull request. ACCEPTANCE ACCOUNTED (work#1553, the
-     correlated-failure cure): when the item's body carries a task
-     list (`- [ ]` / `- [x]` checkboxes), enabling ALSO requires every
-     UNCHECKED named part to be accounted — read the item with
-     `fabro_work_show` and the run's facts with
-     `fabro_observation_list`: a part is accounted by the reviewer's
-     `part=verified: <part text>` record on the run (the parts this
-     pull request delivers) or by its checked box (landed). An
-     unchecked part with neither is UNACCOUNTED: refuse — the merge
-     door enforces the same rule mechanically after you, and an
-     enabled run the door refuses parks in the conflict lane for
-     nothing.
+     run's pull request.
    - `merge=refused` — the run's work is not mergeable: the run failed
      without a pull request, its painpoints name real defects, the
      patch does not carry the claimed demand, or the radius holds open
@@ -113,10 +109,19 @@ record is how the next pass and the operator see what you decided.
 - `preferred_next_label: "Next run"` — you wrote this run's verdict and
   recorded your observation; more packets remain.
 - `preferred_next_label: "Queue settled"` — the last packet is
-  adjudicated.
+  adjudicated AND `remaining_in_queue` is 0.
+- `preferred_next_label: "Batch done, queue not empty"` — the last
+  packet of this batch is adjudicated AND `remaining_in_queue` is above
+  zero. The run then ends as a normal partial lap; the next slot takes
+  the rest. Do not read the queue yourself to decide this; trust the
+  number.
 - `preferred_next_label: "Parked a fork"` — you parked this run and
   recorded the parked-fork note; continue with the next packet on the
   next response.
+
+Every response, a park included, carries `outcome: "succeeded"`. A
+parked run is finished work for this pass, not work in progress;
+`in_progress` is not a legal outcome and costs a repair turn.
 
 Also update `context_updates.journal` with one line per run you
 adjudicated: the run, the verdict, and the reason in a sentence.

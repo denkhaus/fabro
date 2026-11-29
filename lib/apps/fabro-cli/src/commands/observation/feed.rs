@@ -17,6 +17,7 @@ pub(super) async fn feed_command(args: &ObservationFeedArgs, ctx: &CommandContex
     let category = args.category.map(|category| match category {
         ObservationCategoryArg::Painpoint => "painpoint".to_string(),
         ObservationCategoryArg::Note => "note".to_string(),
+        ObservationCategoryArg::Deferred => "deferred".to_string(),
     });
     let triage = args
         .triage

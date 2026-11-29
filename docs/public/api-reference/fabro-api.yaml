@@ -7793,10 +7793,10 @@ paths:
         - name: category
           in: query
           required: false
-          description: The record category; absent lists both.
+          description: The record category; absent lists all.
           schema:
             type: string
-            enum: [painpoint, note]
+            enum: [painpoint, note, deferred]
         - name: triage
           in: query
           required: false
@@ -10729,8 +10729,6 @@ components:
             claim ever landed — the closed-with-unlanded-halves class,
             work#1463) and `closable_landed` (integrated, item not
             closed — the landed-but-open class when nothing closes it).
-            The close door consumes the same fold as its precondition
-            in the work#1552 follow-up.
 
     RunQueueList:
       description: The adjudication queue with work-item decoration.
@@ -13284,6 +13282,7 @@ components:
             - import
             - dockerfile
             - hook_file
+            - script
         original:
           type: string
         from:
@@ -16692,11 +16691,14 @@ components:
 
     RunObservationCategory:
       type: string
-      enum: [painpoint, note]
+      enum: [painpoint, note, deferred]
       description: |-
         Whether the observation demands a decision (a painpoint forces
-        the adjudicator's agent pass) or never triggers (a note). The
-        canonical Rust type is `fabro_types::ObservationCategory`
+        the adjudicator's agent pass), never triggers (a note), or names
+        follow-on work deliberately postponed (a deferred — soft in the
+        closure radius like a painpoint, never a fast-path trigger; the
+        triager owns its disposition, denkhaus/work#1775). The canonical
+        Rust type is `fabro_types::ObservationCategory`
         (ADR-0038's genus vocabulary), reused through `with_replacement`
         — no parallel DTO.
 
@@ -17122,7 +17124,7 @@ components:
 
     RunObservationCounts:
       type: object
-      required: [total, untriaged]
+      required: [total, untriaged, painpoints, notes, deferred]
       properties:
         total:
           type: integer
@@ -17134,6 +17136,27 @@ components:
           format: uint64
           minimum: 0
           description: The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
+        painpoints:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+        notes:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+        deferred:
+          $ref: "#/components/schemas/RunObservationCategoryCounts"
+
+    RunObservationCategoryCounts:
+      type: object
+      required: [total, untriaged]
+      properties:
+        total:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Every observation record of the category the run's stages recorded.
+        untriaged:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: The category's records linked to no work item (ADR-0038).
 
     RunLinks:
       type: object
@@ -22044,8 +22067,10 @@ components:
         Close a work item with a reason comment. A claimed item with an
         open closure radius (open work items linked to the observations
         discovered in its runs, ADR-0038) is refused with 409 unless
-        `force` is true; a forced close keeps the mandatory reason and
-        the response lists the overridden open items.
+        `force` is true. A forced close keeps the mandatory reason, and
+        the response lists the overridden open items. Whether work was
+        done is never inferred from the item body's prose format
+        (denkhaus/work#1776).
       type: object
       required:
         - itemKey
@@ -22059,8 +22084,7 @@ components:
           type: boolean
           description: >-
             Override an open closure radius. Omitted/false refuses with
-            409 while the radius is open; the reason stays mandatory
-            either way.
+            409 while it stands; the reason stays mandatory either way.
 
     WorkItemUpdateRequest:
       description: Edit a work item's title and/or body in place.
@@ -22136,7 +22160,6 @@ components:
             (work#1434).
           items:
             $ref: "#/components/schemas/WorkItem"
-
     WorkObservationLinkRequest:
       description: >-
         Link or unlink one work item to one observation record, named by

@@ -36,6 +36,13 @@ this repository. It is the single steering file (no `CLAUDE.md` twin).
   those three keys first, then the optional ones. After an edit block
   that reported failures, read `git status` before continuing: the
   calls that did not fail are already applied.
+- WORKTREES GO THROUGH WORKTRUNK (user directive 2026-11-29): every
+  isolated-tree operation — creating one for a subagent or parallel
+  work, merging, removing — runs through the `wt` CLI (the worktrunk
+  skill): `wt switch --create <branch> --no-cd`, `wt remove <branch>`.
+  Never the harness's worktree_create/worktree_remove tools and never
+  hand-rolled `git worktree add` — both bypass wt's paths, hooks, and
+  state. "@worktrunk" in a user prompt names exactly this tool.
 
 ## Build and test commands
 
@@ -114,8 +121,10 @@ understand a door — drive it through the verb.
   the tree, use the tree build: `./target/debug/fabro …`.
 - **Work items** (the tracker, ADR-0032 — full conventions in
   `docs/agents/issue-tracker.md`): `fabro work list|show|create|close|lane|
-  radius|comments|claims`. Bodies travel via `--body-file -`, never the
-  command line; `close` wants `--reason`, `lane` is the ownership switch.
+  radius|comments|claims|release`. Bodies travel via `--body-file -`, never the
+  command line; `close` wants `--reason`, `lane` is the ownership switch,
+  `release` frees an item's live claims (the run end is claim-blind —
+  denkhaus/work#1774).
   Seating: `--server` belongs to the `work` facade (`fabro work --server
   X show ...`), `--project fabro` belongs to each verb AFTER the verb
   (`fabro work --server X show --project fabro 1693`, `fabro work

@@ -314,7 +314,14 @@ digraph Develop {
     tester [
         label="Quality Gate",
         shape=parallelogram,
-        script="just qualitygate",
+        // work#1772: --condensed keeps the stage output inside the
+        // engine's caps (petri OUTPUT_CAP front-drop, the line caps,
+        // x.preamble_output_max_lines) — the gate folds compile noise
+        // into one summary line per tier, keeps the real error, and
+        // tees the FULL transcript to a temp file it names in the
+        // output. The default full output stays available by running
+        // the gate by hand.
+        script="just qualitygate --condensed",
         // The delivery exclusion (ADR-0051, narrowed fs_hide): the
         // gate's checkpoint commits the worktree state — without the
         // exclusion it would carry a file a prior stage quarantined

@@ -420,7 +420,11 @@ reality.
   BUILDS (operator directive 2026-11-17): isolated trees for building
   subagents are created and managed through worktrunk (`wt switch
 --create <branch> --no-cd`, `wt remove <branch>`) — never hand-rolled
-  `git worktree add`. The one-world rule is unchanged: the SESSION's own
+  `git worktree add`. Never the HARNESS's own
+  worktree_create/worktree_remove tools either — they bypass wt's
+  paths, hooks, and state (2026-11-29: a session built and removed its
+  parallel-agent worktrees through them; "@worktrunk" in a user prompt
+  names the wt CLI). The one-world rule is unchanged: the SESSION's own
   line work stays on denkhaus in the main checkout; worktrees are the
   subagent-isolation pattern only.
 - Wait budgets derive from observed service latencies, not guesses: a

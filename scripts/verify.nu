@@ -32,6 +32,12 @@
 # Exit 0 = all checks green. First red stops (qualitygate style:
 # `do { ^cmd } | complete`).
 #
+# Exit codes (work#1771): 0 green; 1 normal red (diff-caused or
+# unclassifiable); 2 usage; 3 nextest tool error; 4 INHERITED red — the
+# tier fails on the untouched base too, so the implementer files/routes
+# the break instead of diagnosing it as their own. The classification
+# rides the commons probe: on red, the SAME argv re-runs ONCE against
+# the stashed base, bounded — zero added cost on a green lane.
 # Touched-crate + base detection come from the shared verification
 # commons (denkhaus/work#1445): the run-id parse, run-base (checkpoint
 # hit + the work#1427 journal fallback), crate extraction, test-file /
@@ -39,6 +45,17 @@
 # predicate, clap-surface/help-snapshot scope (work#1429), and the
 # nextest Summary parser all live ONCE in scripts/lib/verification_
 # commons.nu — this script keeps stage dispatch + tier policy only.
+# Stale test-binary guard (denkhaus/work#1184): cargo's freshness check
+# is mtime-driven, so an edit it misses is served from the OLD test
+# binary — the tier re-fails with the previous run's exact panic text.
+# On a non-inherited red the nextest tiers record the failure signature
+# in tmp/verify-stale-test-binaries.json; when the next invocation fails
+# the SAME tier byte-identically over a CHANGED tree, the guard touches
+# the crate's touched files (one forced rebuild), re-runs the tier ONCE,
+# and reports which outcome stands: 'STALE BINARY CONFIRMED' + a PASS
+# line when the red clears, the normal red (exit 1) when it survives.
+# Bounded: one forced rebuild per identical-failure sequence; every
+# unreadable state, touch or re-run problem fails open to the red.
 # The stage comes from the engine-injected FABRO_STAGE env (fabro-6e7f /
 # fork_stage_env.rs) since v2 (fabro-a9cc); an explicit argument remains
 # as a manual override.
@@ -80,6 +97,83 @@ def output-tail [text: string, bound: int] {
     }
 }
 
+
+# The tier-red classifier (work#1771): every tier FAIL path routes here
+# after printing its captured tail — the SAME argv re-runs ONCE against
+# the untouched base (commons probe: git stash push/pop, bounded), and
+# the verdict decides the exit:
+#   inherited   -> exit 4, the verdict names tier + location: a
+#                  PRE-EXISTING break the diff inherits — file it / route
+#                  it, do NOT diagnose it as your own.
+#   committed   -> exit 1, the red survives the stash but committed work
+#                  sits between base and HEAD, so the blame is unproven.
+#   diff-caused / fail-open -> exit 1, the normal red.
+# The stale test-binary guard (denkhaus/work#1184) sits AFTER the
+# inherited verdict — an inherited red is by definition not a stale
+# binary, so exit 4 never triggers a rebuild — and only on tiers that
+# pass --rebuild-paths (the nextest tiers: test binaries are what goes
+# stale). When the guard forces its one rebuild and the re-run PASSES,
+# this def RETURNS 'stale-cleared' instead of exiting: the tier is
+# green, the caller carries on. Every other path exits.
+def red-verdict-exit [
+    base: string
+    tier: string
+    subject: string
+    cmd_argv: list<string>
+    fail_output: string
+    --rebuild-paths: list<string> = []
+] {
+    let probe = (inherited-red-probe $base $cmd_argv)
+    let short = (rev-short $base)
+    if $probe.verdict == 'inherited' {
+        let loc = (red-location $fail_output)
+        let at = (if $loc == '' { '' } else { $" at ($loc)" })
+        print $"verify: INHERITED RED — ($tier) ($subject) fails on the untouched base \(($short)\)($at) — a PRE-EXISTING break this diff inherited: file it / route it upstream, do NOT diagnose it as your own"
+        if $probe.note != '' {
+            print $"verify: probe note: ($probe.note)"
+        }
+        $env.LAST_VERIFY_FAIL = $"inherited-($tier)"
+        exit 4
+    }
+    if $probe.verdict == 'diff-caused' {
+        print $"verify: ($tier) ($subject) passes on the untouched base \(($short)\) — the break is in this diff \(normal red\)"
+    } else {
+        print $"verify: ($tier) ($subject) — the red could not be pinned on this diff \(probe: ($probe.verdict)\) — normal red"
+    }
+    if $probe.note != '' {
+        print $"verify: probe note: ($probe.note)"
+    }
+    if ($rebuild_paths | is-not-empty) {
+        # The guard sees the probe-restored tree (same content as the
+        # failed run — the stash pop gives it fresh mtimes, which is
+        # harmless: the digest is content-only).
+        let current = {
+            tier: $tier,
+            subject: $subject,
+            argv: $cmd_argv,
+            sig: (failure-signature $fail_output),
+            tree: (tree-digest $base),
+        }
+        let guard = (stale-test-guard (stale-state-file) $current $rebuild_paths {||
+            do { run-external ...$cmd_argv } | complete
+        })
+        if $guard.forced and ($guard.verdict == 'pass') {
+            return 'stale-cleared'
+        }
+        if $guard.forced and ($guard.verdict == 'fail') {
+            print (output-tail $guard.output 3000)
+        }
+    }
+    $env.LAST_VERIFY_FAIL = $tier
+    exit 1
+}
+
+# The rebuild surface of a test-touched crate (denkhaus/work#1184): the
+# crate's touched source and test files — the stale-binary guard touches
+# exactly these when a tier fails byte-identically after an edit.
+def paths-of-crate [t: record, crate: string] {
+    $t.paths | where {|p| (crate-of-path $p) == $crate } | uniq
+}
 
 # Test-file / inline-cfg(test) classification (is-test-file,
 # first-cfg-line, is-inline-test-diff) lives in the shared verification
@@ -125,7 +219,7 @@ def touched [] {
     # The loop-asset surface (work#1701): checked-in workflow assets the
     # crate lanes cannot see — see the commons predicate.
     let loop_asset = ($paths | any {|p| loop-asset-path? $p})
-    {base: $base, how: $run.how, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, vendor: $vendor}
+    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, vendor: $vendor}
 }
 
 # Test function names declared under a test attribute in a file's Rust
@@ -196,6 +290,10 @@ def help-names-for [help_scope: table, crate: string] {
 # The by-name nextest tier, shared by the added-tests slice (fabro-7f58)
 # and the work#1429 help-snapshot slices: verdict-classified (work#1424/
 # work#1432), FAIL exits 1, tool-error exits 3 — never a silent green.
+# No inherited-red probe here (work#1771): the name filter selects the
+# diff's OWN added tests — a base re-run is guaranteed zero-matched and
+# cannot distinguish inherited from diff-caused. The tier's reds are
+# in-diff by construction (or a tool error: exit 3 above).
 def nextest-names-tier [crate: string, names: list<string>, label: string] {
     print $"== nextest -p ($crate) \(($label): ($names | str join ', '))=="
     let t0 = (date now)
@@ -229,8 +327,11 @@ def nextest-names-tier [crate: string, names: list<string>, label: string] {
 # The TS lane itself (work#1304): cold-start install when node_modules is
 # absent, then typecheck and the package test script (`bun run test` =
 # `bun test --parallel`). First red exits — the Rust lanes' FAIL shape
-# (captured-output tail, tier label, exit 1), never a `return`.
-def stage-web [] {
+# (captured-output tail, tier label, exit 1), never a `return`. The red
+# paths classify through the inherited-red probe (work#1771); the
+# install arm does NOT — it reads node_modules/registry state, not the
+# diff, so a base re-run would reproduce the same environment failure.
+def stage-web [base: string] {
     if (not ($"($WEB_DIR)/node_modules" | path exists)) {
         print $"verify: no node_modules in ($WEB_DIR) — installing web deps \(bun install --frozen-lockfile, bounded at ($WEB_INSTALL_TIMEOUT_SECS)s\) ..."
         let t0 = (date now)
@@ -248,7 +349,7 @@ def stage-web [] {
     if $res.exit_code != 0 {
         print (output-tail ($res.stdout + $res.stderr) 3000)
         print "verify: FAIL typecheck fabro-web"
-        exit 1
+        red-verdict-exit $base 'typecheck' $WEB_DIR ["bun" "run" "--cwd" $WEB_DIR "typecheck"] ($res.stdout + $res.stderr)
     }
     print $"verify: PASS typecheck fabro-web"
     print $"== bun run test — ($WEB_DIR) =="
@@ -256,7 +357,7 @@ def stage-web [] {
     if $res.exit_code != 0 {
         print (output-tail ($res.stdout + $res.stderr) 3000)
         print "verify: FAIL test fabro-web"
-        exit 1
+        red-verdict-exit $base 'test' $WEB_DIR ["bun" "run" "--cwd" $WEB_DIR "test"] ($res.stdout + $res.stderr)
     }
     print $"verify: PASS test fabro-web"
 }
@@ -266,11 +367,15 @@ def stage-web [] {
 # --retries 2 (a load-bound host — a sibling build, a bench — must not
 # kill a sound tier; the qualitygate's discipline), a timed PASS line, a
 # captured-output tail on FAIL. The added-tests names tier keeps
-# nextest-names-tier (different verdict accounting).
+# nextest-names-tier (different verdict accounting). The inherited-red
+# probe (work#1771) covers this tier: a full-suite red on the stashed
+# base is a PRE-EXISTING test break.
 def nextest-crate-tier [
     crate: string
+    base: string
     label: string
     --fail-hint: string = ''
+    --rebuild-paths: list<string> = []
 ] {
     print $"== nextest -p ($crate) — ($label) =="
     let t0 = (date now)
@@ -279,8 +384,10 @@ def nextest-crate-tier [
     if $res.exit_code != 0 {
         print (output-tail ($res.stdout + $res.stderr) 3000)
         print $"verify: FAIL nextest ($crate) ($fail_hint)"
-        $env.LAST_VERIFY_FAIL = "nextest"
-        exit 1
+        let cleared = (red-verdict-exit $base 'nextest' $crate ["cargo" "nextest" "run" "-p" $crate "--no-fail-fast" "--retries" "2"] ($res.stdout + $res.stderr) --rebuild-paths $rebuild_paths)
+        if $cleared != 'stale-cleared' { exit 1 }
+        print $"verify: PASS nextest ($crate) \(after the forced rebuild\)"
+        return
     }
     print $"verify: PASS nextest ($crate) \(($secs)s\)"
 }
@@ -290,7 +397,9 @@ def stage-implementer [] {
     # Vendor whitespace fail-fast (work#1610): a whitespace-only vendor
     # diff is formatting churn the snapshots are exempt from by design.
     # BEFORE the nothing-to-verify early return — a vendor-only diff must
-    # still red here, it never verifies silently.
+    # still red here, it never verifies silently. No inherited-red probe
+    # (work#1771): a POLICY verdict — the diff itself is the violation; a
+    # base re-run has nothing to classify.
     if (($t.vendor.churn | is-not-empty) and ($t.vendor.content | is-empty)) {
         print $"verify: FAIL vendor-whitespace — ($t.vendor.churn | length) vendored file\(s\) changed whitespace-only \(formatting churn\): ($t.vendor.churn | str join ', ')"
         print 'vendored snapshots are exempt from formatting drift by design — the repo fmt/clippy tiers never touch vendor/, and neither may a run'
@@ -328,8 +437,7 @@ def stage-implementer [] {
         if $res.exit_code != 0 {
             print $res.stderr
             print $"verify: FAIL fmt ($c)"
-            $env.LAST_VERIFY_FAIL = "fmt"
-            exit 1
+            red-verdict-exit $t.base 'fmt' $c ["cargo" $"+($PINNED_TOOLCHAIN)" "fmt" "-p" $c "--check"] ($res.stdout + $res.stderr)
         }
         print $"verify: PASS fmt ($c)"
     }
@@ -347,7 +455,7 @@ def stage-implementer [] {
         if $res.exit_code != 0 {
             print (output-tail $res.stderr 2000)
             print $"verify: FAIL clippy ($c)"
-            exit 1
+            red-verdict-exit $t.base 'clippy' $c ["cargo" $"+($PINNED_TOOLCHAIN)" "clippy" "-p" $c "--all-targets" "--" "-D" "warnings"] ($res.stdout + $res.stderr)
         }
         print $"verify: PASS clippy ($c) \(($secs)s\)"
     }
@@ -358,7 +466,7 @@ def stage-implementer [] {
         if $res.exit_code != 0 {
             print (output-tail $res.stderr 2000)
             print $"verify: FAIL compile ($c)"
-            exit 1
+            red-verdict-exit $t.base 'compile' $c ["cargo" "check" "-p" $c "--quiet"] ($res.stdout + $res.stderr)
         }
         print $"verify: PASS compile ($c)"
         # work#1429: a code-only clap-surface diff used to end HERE — the
@@ -385,7 +493,7 @@ def stage-implementer [] {
                 nextest-names-tier $c $help_names 'help-snapshot tests, clap-surface diff (work#1429)'
             }
         } else {
-            nextest-crate-tier $c $"full crate suite: ($tm.reason)"
+            nextest-crate-tier $c $t.base $"full crate suite: ($tm.reason)" --rebuild-paths (paths-of-crate $t $c)
         }
     }
     # The loop-asset lane (work#1701): a diff touching checked-in
@@ -396,7 +504,7 @@ def stage-implementer [] {
     # qualitygate's loop tier drives). A .fabro/scripts/** diff keeps
     # its own battery discipline and gains nothing here.
     if $t.loop_asset {
-        nextest-crate-tier fabro-dot "loop-asset diff (work#1701): the shape pins" --fail-hint "— a workflow asset changed shape or references; run `cargo insta accept` only after verifying the real graph, and ship the .snap update in the SAME diff"
+        nextest-crate-tier fabro-dot $t.base "loop-asset diff (work#1701): the shape pins" --fail-hint "— a workflow asset changed shape or references; run `cargo insta accept` only after verifying the real graph, and ship the .snap update in the SAME diff"
         print "== loop-asset battery tier (battery-runner all) =="
         let t0 = (date now)
         let res = (do { ^nu .fabro/scripts/battery-runner.nu all } | complete)
@@ -404,15 +512,14 @@ def stage-implementer [] {
         if $res.exit_code != 0 {
             print (output-tail ($res.stdout + $res.stderr) 3000)
             print "verify: FAIL loop-asset batteries"
-            $env.LAST_VERIFY_FAIL = "loop-asset-batteries"
-            exit 1
+            red-verdict-exit $t.base 'batteries' 'loop-asset' ["nu" ".fabro/scripts/battery-runner.nu" "all"] ($res.stdout + $res.stderr)
         }
         print $"verify: PASS loop-asset batteries \(($secs)s\)"
     }
     # The web lane (work#1304) runs AFTER the Rust lanes, same first-red-
     # stops discipline — a mixed diff verifies both surfaces in one call.
     if $t.web {
-        stage-web
+        stage-web $t.base
     }
     print "verify: implementer stage green"
 }

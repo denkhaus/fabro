@@ -1212,8 +1212,7 @@ async fn mint_scoped_github_token(
 /// `git ls-remote <https-url> HEAD` authenticated through
 /// [`fabro_github::GITHUB_CREDENTIAL_HELPER`] reading `GITHUB_TOKEN` from
 /// the child process environment, so the token never appears in the URL,
-/// argv, or rendered errors — exactly what the runtime `git_bridge`
-/// configures in `fabro-workflow`.
+/// argv, or rendered errors.
 async fn probe_github_repository(
     slug: fabro_types::GitHubRepositorySlug,
     token: ResolvedToken,

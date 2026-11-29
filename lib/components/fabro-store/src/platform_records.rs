@@ -534,6 +534,17 @@ pub struct ObservationRecordedRecord {
     pub firing:    u64,
 }
 
+/// One run's observation record totals (ADR-0038): `total` is every
+/// `observation.recorded` record the run's stages recorded; `painpoint`,
+/// `note` and `deferred` are the shares of it per category.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObservationCategoryTotals {
+    pub total:     u64,
+    pub painpoint: u64,
+    pub note:      u64,
+    pub deferred:  u64,
+}
+
 /// One verdict on one orchestration field (ADR-0039): which field the
 /// verdict names, the verdict itself, and the run that wrote it (the
 /// adjudicator or merger workflow run; absent for a server-side or
@@ -1160,18 +1171,45 @@ impl PlatformRecordStore {
     }
 
     /// The observation totals of several runs in one read: per run the
-    /// number of `observation.recorded` records. The untriaged share is
-    /// derived beside it from the work store's links (the links live in
-    /// another store — the retention gate reads them the same way). A run
-    /// without a record has no entry. The list reads call this once per
-    /// page, never per row.
-    pub async fn observation_totals(&self, run_ids: &[RunId]) -> Result<BTreeMap<RunId, u64>> {
+    /// number of `observation.recorded` records and each category's
+    /// share of it. The untriaged share is derived beside it from the
+    /// work store's links (the links live in another store — the
+    /// retention gate reads them the same way). A run without a record
+    /// has no entry. The list reads call this once per page, never per
+    /// row.
+    pub async fn observation_totals(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<BTreeMap<RunId, ObservationCategoryTotals>> {
         let mut totals = BTreeMap::new();
         if run_ids.is_empty() {
             return Ok(totals);
         }
+        // The category lives in the record payload (`$.category`, the
+        // serde fragment the feed's category filter matches); a CASE per
+        // category keeps `total` the authoritative COUNT even when a
+        // row's payload named neither.
+        let painpoint = fabro_types::ObservationCategory::Painpoint.to_string();
+        let note = fabro_types::ObservationCategory::Note.to_string();
+        let deferred = fabro_types::ObservationCategory::Deferred.to_string();
         let mut query = sqlx::QueryBuilder::<Sqlite>::new(
-            "SELECT run_id, COUNT(*) AS total FROM platform_records WHERE kind = ",
+            "SELECT run_id, COUNT(*) AS total, \
+             SUM(CASE WHEN json_extract(record_json, '$.category') = ",
+        );
+        query.push_bind(painpoint.clone());
+        query.push(
+            " THEN 1 ELSE 0 END) AS painpoint, \
+                    SUM(CASE WHEN json_extract(record_json, '$.category') = ",
+        );
+        query.push_bind(note.clone());
+        query.push(
+            " THEN 1 ELSE 0 END) AS note, \
+                    SUM(CASE WHEN json_extract(record_json, '$.category') = ",
+        );
+        query.push_bind(deferred);
+        query.push(
+            " THEN 1 ELSE 0 END) AS deferred \
+             FROM platform_records WHERE kind = ",
         );
         query.push_bind(PlatformRecordKind::ObservationRecorded.to_string());
         query.push(" AND run_id IN (");
@@ -1191,11 +1229,72 @@ impl PlatformRecordStore {
                     value:  raw,
                 })?;
             let total = u64::try_from(row.try_get::<i64, _>("total")?).unwrap_or(u64::MAX);
-            totals.insert(run_id, total);
+            let painpoint = u64::try_from(row.try_get::<i64, _>("painpoint")?).unwrap_or(u64::MAX);
+            let note = u64::try_from(row.try_get::<i64, _>("note")?).unwrap_or(u64::MAX);
+            let deferred = u64::try_from(row.try_get::<i64, _>("deferred")?).unwrap_or(u64::MAX);
+            totals.insert(run_id, ObservationCategoryTotals {
+                total,
+                painpoint,
+                note,
+                deferred,
+            });
         }
         Ok(totals)
     }
 
+    /// The observation records' category per `(run, seq)` pair in one
+    /// read: the run list's decoration uses it to attribute a work-store
+    /// link (which names no category of its own) to the linked record's
+    /// category. A pair absent here is no observation record — a stale
+    /// link.
+    pub async fn observation_categories(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<BTreeMap<(RunId, u64), fabro_types::ObservationCategory>> {
+        let mut categories = BTreeMap::new();
+        if run_ids.is_empty() {
+            return Ok(categories);
+        }
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "SELECT run_id, seq, json_extract(record_json, '$.category') AS category \
+             FROM platform_records WHERE kind = ",
+        );
+        query.push_bind(PlatformRecordKind::ObservationRecorded.to_string());
+        query.push(" AND run_id IN (");
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows {
+            let raw: String = row.try_get("run_id")?;
+            let run_id = raw
+                .parse::<RunId>()
+                .map_err(|_| Error::InvalidStoredRecord {
+                    record: "platform record",
+                    field:  "run_id",
+                    value:  raw,
+                })?;
+            let seq = u64::try_from(row.try_get::<i64, _>("seq")?).unwrap_or(u64::MAX);
+            let raw_category: String =
+                row.try_get::<Option<String>, _>("category")?
+                    .ok_or_else(|| Error::InvalidStoredRecord {
+                        record: "platform record",
+                        field:  "category",
+                        value:  "NULL".to_string(),
+                    })?;
+            let category = raw_category
+                .parse::<fabro_types::ObservationCategory>()
+                .map_err(|_| Error::InvalidStoredRecord {
+                    record: "platform record",
+                    field:  "category",
+                    value:  raw_category.clone(),
+                })?;
+            categories.insert((run_id, seq), category);
+        }
+        Ok(categories)
+    }
     /// Materialize one observation record's derived triage state
     /// (work#1385): the write doors' keyed upsert after they re-derived
     /// the state. Upsert, latest write wins — a re-derivation replaces
@@ -1791,6 +1890,126 @@ mod tests {
             .await
             .expect("the run-narrowed feed reads");
         assert_eq!((entries.len(), total), (2, 2));
+    }
+
+    /// The observation totals read per category (the runs table's
+    /// painpoints, notes and deferred columns, denkhaus/work#1765 and
+    /// work#1775): the aggregate stays the authoritative COUNT, each
+    /// category's share rides the record payload, and the per-pair
+    /// category read attributes a link to the linked record's category.
+    #[tokio::test]
+    async fn observation_totals_and_categories_count_per_category() {
+        let store = store();
+        let run = fixtures::RUN_1;
+        let other = fixtures::RUN_2;
+        let painpoint = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Painpoint,
+            text:      "a friction".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        let note = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Note,
+            text:      "a note".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        let deferred = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Deferred,
+            text:      "a postponed follow-up".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        store
+            .append(&run, &painpoint, None)
+            .await
+            .expect("the first painpoint stores");
+        store
+            .append(&run, &note, None)
+            .await
+            .expect("the note stores");
+        store
+            .append(&run, &painpoint.clone(), None)
+            .await
+            .expect("the second painpoint stores");
+        store
+            .append(&run, &deferred, None)
+            .await
+            .expect("the deferred stores");
+        store
+            .append(&other, &note, None)
+            .await
+            .expect("the other run's note stores");
+        store
+            .append(&run, &sample(PlatformRecordKind::RunArchived), None)
+            .await
+            .expect("a non-observation record stores");
+
+        let totals = store
+            .observation_totals(&[run, other])
+            .await
+            .expect("the totals read");
+        assert_eq!(
+            totals.get(&run).copied(),
+            Some(ObservationCategoryTotals {
+                total:     4,
+                painpoint: 2,
+                note:      1,
+                deferred:  1,
+            }),
+            "two painpoints, a note and a deferred; the non-observation record never counts"
+        );
+        assert_eq!(
+            totals.get(&other).copied(),
+            Some(ObservationCategoryTotals {
+                total:     1,
+                painpoint: 0,
+                note:      1,
+                deferred:  0,
+            }),
+            "the other run counts its own note only"
+        );
+
+        let categories = store
+            .observation_categories(&[run])
+            .await
+            .expect("the category read");
+        assert_eq!(
+            categories.get(&(run, 1)).copied(),
+            Some(fabro_types::ObservationCategory::Painpoint),
+        );
+        assert_eq!(
+            categories.get(&(run, 2)).copied(),
+            Some(fabro_types::ObservationCategory::Note),
+        );
+        assert_eq!(
+            categories.get(&(run, 3)).copied(),
+            Some(fabro_types::ObservationCategory::Painpoint),
+        );
+        assert_eq!(
+            categories.get(&(run, 4)).copied(),
+            Some(fabro_types::ObservationCategory::Deferred),
+        );
+        assert_eq!(
+            categories.len(),
+            4,
+            "the non-observation record names no pair"
+        );
+
+        assert!(
+            store
+                .observation_totals(&[])
+                .await
+                .expect("the empty totals read")
+                .is_empty(),
+        );
+        assert!(
+            store
+                .observation_categories(&[])
+                .await
+                .expect("the empty category read")
+                .is_empty(),
+        );
     }
 
     /// The materialized triage read model (work#1385): the record append
