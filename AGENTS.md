@@ -121,8 +121,10 @@ understand a door — drive it through the verb.
   the tree, use the tree build: `./target/debug/fabro …`.
 - **Work items** (the tracker, ADR-0032 — full conventions in
   `docs/agents/issue-tracker.md`): `fabro work list|show|create|close|lane|
-  radius|comments|claims`. Bodies travel via `--body-file -`, never the
-  command line; `close` wants `--reason`, `lane` is the ownership switch.
+  radius|comments|claims|release`. Bodies travel via `--body-file -`, never the
+  command line; `close` wants `--reason`, `lane` is the ownership switch,
+  `release` frees an item's live claims (the run end is claim-blind —
+  denkhaus/work#1774).
   Seating: `--server` belongs to the `work` facade (`fabro work --server
   X show ...`), `--project fabro` belongs to each verb AFTER the verb
   (`fabro work --server X show --project fabro 1693`, `fabro work
