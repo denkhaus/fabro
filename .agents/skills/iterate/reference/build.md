@@ -173,6 +173,18 @@ directives, and verification recipes. Edit mechanics also live in
   as mid-sentence spaces. Pin full user-facing refusal strings in tests,
   not just their prefixes.
 
+## Web gates
+
+- Web work (`apps/fabro-web`): `bun run typecheck` and `bun run test`
+  are necessary and not sufficient — they prove the mapping, never what
+  the operator sees. Before the commit, open the changed view in a
+  browser on the local stack (`http://127.0.0.1:32276`, the
+  agent-browser skill) and look at it: one screenshot of the changed
+  surface, named in the cycle report. No stack up: say so in the report,
+  and the PR names the look as still owed. (Sprint 104: two table
+  complaints arrived after a web PR that was tested but never looked
+  at.)
+
 ## Loop assets
 
 - Deterministic-script-first: a prompt clause requiring judgment over
