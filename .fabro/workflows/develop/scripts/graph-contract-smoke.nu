@@ -59,6 +59,12 @@
 #      x.fs_hide=".agents/**" as the DELIVERY exclusion: the checkpoint
 #      quarantines those paths from the commit and names them as
 #      deferrals — the loop's bookkeeping is never the line's delivery.
+#   11. The condensed tester gate (denkhaus/work#1772): the tester node
+#      runs the gate with --condensed — the engine caps stage output
+#      (petri OUTPUT_CAP front-drop, the line caps,
+#      x.preamble_output_max_lines), so the visible tail must carry the
+#      gate's real error, not cargo's compile chatter. The gate tees
+#      the FULL transcript to a temp file it names in the stage output.
 
 const GRAPH = ('.fabro/workflows/develop/workflow.fabro' | path expand)
 
@@ -302,6 +308,21 @@ def main [] {
         fail 'the tester deadlock fallback must stay UNCONDITIONAL — a condition on it would leave the third red and unroutable outcomes with no edge (work#1057)'
     }
 
+    # 11. the condensed tester gate (denkhaus/work#1772): the tester
+    # script carries --condensed — the engine caps stage output (petri
+    # OUTPUT_CAP front-drop, the line caps, x.preamble_output_max_lines),
+    # so on a big compile the visible tail must carry the gate's real
+    # error, not cargo's progress chatter. The gate tees the FULL
+    # transcript to a temp file it names in the stage output.
+    let t_start = ($lines | enumerate | where {|e| ($e.item | str trim) == 'tester ['} | get -o index | first | default null)
+    if $t_start == null { fail 'tester node not found' }
+    let t_end = ($lines | enumerate | where {|e| $e.index > $t_start and ($e.item | str trim) == ']'} | get -o index | first | default null)
+    if $t_end == null { fail 'tester node block not terminated' }
+    let t_block = ($lines | skip ($t_start + 1) | take ($t_end - $t_start - 1))
+    if not ($t_block | any {|l| ($l | str trim | str trim -r -c ',') == 'script="just qualitygate --condensed"'}) {
+        fail 'tester script lost --condensed (denkhaus/work#1772): the engine caps stage output — the condensed gate keeps the real error in the visible tail and tees the full transcript'
+    }
+
     # 9. the failed-exit claim hygiene (denkhaus/work#1545): a planner
     # that claimed and then failed must not strand the claim. The
     # prompt carries the two teachings the incident demanded — the
@@ -323,5 +344,5 @@ def main [] {
         fail 'planner prompt names no release tool — the release-before-failed-exit rule is unexecutable without fabro_work_release'
     }
 
-    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051)'
+    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
 }
