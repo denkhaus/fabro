@@ -18,7 +18,7 @@
 import type { WorkItem } from './work-item';
 
 /**
- * The closed item plus the closure-radius items a forced close overrode (empty when the close needed no override) and the soft painpoint-born residuals the close passed over with a pointer note (work#1434).
+ * The closed item plus the closure-radius items a forced close overrode (empty when the close needed no override), the soft painpoint-born residuals the close passed over with a pointer note (work#1434), and the unchecked task-list parts a forced close rode over (denkhaus/work#1552).
  */
 export interface WorkItemCloseResponse {
     'item': WorkItem;
@@ -30,4 +30,8 @@ export interface WorkItemCloseResponse {
      * The open work items linked only through painpoint observations — soft residuals that never blocked the close; listed so the close leaves a residual-pointer note (work#1434).
      */
     'residualRadius': Array<WorkItem>;
+    /**
+     * The unchecked task-list parts of the item body the `force` flag overrode (denkhaus/work#1552), listed so the deferred halves stay named; the close reason records them too. Empty without `force`.
+     */
+    'uncheckedParts': Array<string>;
 }

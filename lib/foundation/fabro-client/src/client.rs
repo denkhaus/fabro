@@ -2728,8 +2728,10 @@ impl Client {
     }
 
     /// Close a work item with a reason comment. `force` overrides an
-    /// open closure radius (ADR-0038); the response carries the closed
-    /// item and, for a forced close, the overridden open items.
+    /// open closure radius (ADR-0038) or unchecked task-list parts
+    /// (denkhaus/work#1552); the response carries the closed item, the
+    /// overridden open items, and the unchecked parts a forced close
+    /// rode over.
     pub async fn close_work_item(
         &self,
         project_id: &str,
