@@ -42,7 +42,6 @@ image := "ghcr.io/fabro-sh/fabro:local"
 port := env("FABRO_PORT", "32276")
 staged := "tmp/docker-context/" + arch + "/fabro"
 cli_bin := env("HOME") + "/.fabro/bin/fabro"
-skip_cli := env("JUST_SKIP_CLI_INSTALL", "false")
 
 # List available recipes
 default:
