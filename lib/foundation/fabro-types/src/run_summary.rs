@@ -51,6 +51,17 @@ pub struct Run {
     /// declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_seed_id:     Option<String>,
+    /// The work item this run owns, as its claim's `work.claimed` record
+    /// declared it (ADR-0032; provider-stable key, e.g. `owner/repo#123`).
+    /// Cleared by `work.released`. Absent until the run claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_work_item:   Option<String>,
+    /// How many observation records the run carries, and how many of them
+    /// are untriaged (linked to no work item, ADR-0038). A read-time
+    /// decoration of the list and detail reads: absent on a summary that
+    /// was not decorated, and when the count read failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_counts:  Option<RunObservationCounts>,
     pub title:               String,
     pub goal:                String,
     pub workflow:            WorkflowRef,
@@ -96,6 +107,16 @@ pub struct Run {
     #[serde(default)]
     pub retried_from:        Option<RunId>,
     pub links:               RunLinks,
+}
+
+/// The observation records of one run, counted (ADR-0038): `total` is
+/// every record the run's stages recorded; `untriaged` is the share
+/// linked to no work item — the backlog a triage pass still has to
+/// work through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunObservationCounts {
+    pub total:     u64,
+    pub untriaged: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

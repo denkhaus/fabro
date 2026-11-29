@@ -1027,6 +1027,30 @@ ORDER BY seq
             .collect()
     }
 
+    /// The linked `(run, seq)` observation pairs of several runs in one
+    /// read: a pair is linked when any work item in any project carries
+    /// it. The run list's observation counts read this once per page to
+    /// derive each run's untriaged share (ADR-0038).
+    pub async fn linked_observations_for_runs(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<Vec<ObservationLink>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT project_id, item_key, run_id, seq, linked_at_ms FROM work_observation_links \
+             WHERE run_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") ORDER BY run_id, seq");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(link_from_row).collect()
+    }
+
     /// The links of any of `observations` in the project — the radius
     /// traversal's observation → items edge; the run-end hook's filing
     /// dedupe walks the same lookup. Ordered deterministically (item,

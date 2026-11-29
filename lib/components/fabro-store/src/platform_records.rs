@@ -1159,6 +1159,43 @@ impl PlatformRecordStore {
         rows.iter().map(decode_row).collect()
     }
 
+    /// The observation totals of several runs in one read: per run the
+    /// number of `observation.recorded` records. The untriaged share is
+    /// derived beside it from the work store's links (the links live in
+    /// another store — the retention gate reads them the same way). A run
+    /// without a record has no entry. The list reads call this once per
+    /// page, never per row.
+    pub async fn observation_totals(&self, run_ids: &[RunId]) -> Result<BTreeMap<RunId, u64>> {
+        let mut totals = BTreeMap::new();
+        if run_ids.is_empty() {
+            return Ok(totals);
+        }
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "SELECT run_id, COUNT(*) AS total FROM platform_records WHERE kind = ",
+        );
+        query.push_bind(PlatformRecordKind::ObservationRecorded.to_string());
+        query.push(" AND run_id IN (");
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") GROUP BY run_id");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows {
+            let raw: String = row.try_get("run_id")?;
+            let run_id = raw
+                .parse::<RunId>()
+                .map_err(|_| Error::InvalidStoredRecord {
+                    record: "platform record",
+                    field:  "run_id",
+                    value:  raw,
+                })?;
+            let total = u64::try_from(row.try_get::<i64, _>("total")?).unwrap_or(u64::MAX);
+            totals.insert(run_id, total);
+        }
+        Ok(totals)
+    }
+
     /// Materialize one observation record's derived triage state
     /// (work#1385): the write doors' keyed upsert after they re-derived
     /// the state. Upsert, latest write wins — a re-derivation replaces

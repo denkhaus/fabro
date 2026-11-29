@@ -54,6 +54,8 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
         children_count: 0,
         title: state.title().into_owned(),
         claimed_seed_id: state.claimed_seed_id.clone(),
+        current_work_item: state.current_work_item.clone(),
+        observation_counts: None,
         goal,
         workflow: WorkflowRef {
             slug:       state.spec.workflow_slug.clone(),

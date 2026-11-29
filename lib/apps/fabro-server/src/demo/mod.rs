@@ -1217,6 +1217,8 @@ mod runs {
             parent_id: None,
             children_count: 0,
             claimed_seed_id: None,
+            current_work_item: None,
+            observation_counts: None,
             title: fabro_types::infer_run_title(goal),
             goal: goal.into(),
             workflow: WorkflowRef {

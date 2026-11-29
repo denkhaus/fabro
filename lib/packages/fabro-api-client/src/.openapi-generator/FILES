@@ -447,6 +447,7 @@ models/run-model-settings.ts
 models/run-model.ts
 models/run-namespace.ts
 models/run-observation-category.ts
+models/run-observation-counts.ts
 models/run-observation-list.ts
 models/run-observation.ts
 models/run-orchestration-mark-request.ts

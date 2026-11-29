@@ -2613,6 +2613,110 @@ async fn the_write_doors_materialize_the_triage_state() {
     );
 }
 
+/// The runs list carries what the runs table needs to find the triage
+/// backlog (operator finding, 2026-11-29): each row's observation counts
+/// — `total` and the `untriaged` share linked to no work item (ADR-0038)
+/// — and the work item the run claims. One count read serves the page.
+#[tokio::test]
+async fn the_runs_list_carries_observation_counts_and_the_work_item() {
+    let (app, state, store) = orchestration_app();
+    let recording = RunId::new();
+    let quiet = RunId::new();
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        quiet,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    for text in ["linked painpoint", "unlinked painpoint"] {
+        store
+            .run_summary_store()
+            .platform_records()
+            .append(
+                &recording,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      text.to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    seed_work_project(&state).await;
+    link_record(&state, "denkhaus/work#9", &recording, 1).await;
+
+    // The projection carries the claimed work item; the projector writes
+    // the summary row from it (here by hand, no projector runs in a test).
+    let mut projection = (*store
+        .run_summary_store()
+        .load_petri_projection(&recording)
+        .await
+        .expect("projection read")
+        .expect("the seeded projection"))
+    .clone();
+    projection.current_work_item = Some("denkhaus/work#9".to_owned());
+    let pool = store.run_summary_store().pool();
+    let mut tx = pool.begin().await.expect("summary tx");
+    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+        &mut tx,
+        &recording,
+        &projection,
+    )
+    .await
+    .expect("summary row with the work item");
+    tx.commit().await.expect("summary commit");
+
+    let token = state.test_issue_worker_token_with_run_tools(&quiet);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/runs?limit=100"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("list request builds");
+    let response = app.oneshot(request).await.expect("list runs");
+    let body = response_json(response, StatusCode::OK, "the runs list").await;
+    let row_of = |id: &RunId| {
+        body["data"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"].as_str() == Some(id.to_string().as_str()))
+            .cloned()
+            .unwrap_or_else(|| panic!("run {id} is listed"))
+    };
+
+    let recording_row = row_of(&recording);
+    assert_eq!(
+        recording_row["observation_counts"],
+        json!({"total": 2, "untriaged": 1}),
+        "two records, one of them linked to a work item"
+    );
+    assert_eq!(
+        recording_row["current_work_item"], "denkhaus/work#9",
+        "the summary carries the claimed work item"
+    );
+    assert_eq!(
+        row_of(&quiet)["observation_counts"],
+        json!({"total": 0, "untriaged": 0}),
+        "a run without records counts zero"
+    );
+}
+
 /// The live-overlay pin (denkhaus/work#1385): a materialized-`filed`
 /// record whose tracker item has SINCE closed drops from the filed page
 /// — the returned page re-resolves live and keeps only rows whose live

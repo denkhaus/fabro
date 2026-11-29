@@ -42,6 +42,9 @@ import type { RunLinks } from './run-links';
 import type { RunModel } from './run-model';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { RunObservationCounts } from './run-observation-counts';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { RunOrigin } from './run-origin';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -86,6 +89,7 @@ export interface Run {
      * The work item this run owns, as its claim\'s `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
      */
     'current_work_item'?: string | null;
+    'observation_counts'?: RunObservationCounts | null;
     'title': string;
     'goal': string;
     'workflow': WorkflowRef;

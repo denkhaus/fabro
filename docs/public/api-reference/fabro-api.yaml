@@ -16852,6 +16852,14 @@ components:
         current_work_item:
           type: ["string", "null"]
           description: The work item this run owns, as its claim's `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
+        observation_counts:
+          oneOf:
+            - $ref: "#/components/schemas/RunObservationCounts"
+            - type: "null"
+          description: |
+            How many observation records the run carries and how many of them are
+            untriaged (linked to no work item). A read-time decoration of the list
+            and detail reads: absent when the count was not read.
         title:
           type: string
         goal:
@@ -17075,6 +17083,21 @@ components:
       type: string
       enum: [XS, S, M, L, XL]
       description: Run size bucket derived from the run's current cost.
+
+    RunObservationCounts:
+      type: object
+      required: [total, untriaged]
+      properties:
+        total:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: Every observation record the run's stages recorded.
+        untriaged:
+          type: integer
+          format: uint64
+          minimum: 0
+          description: The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
 
     RunLinks:
       type: object

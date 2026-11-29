@@ -11,8 +11,8 @@ use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, PullRequestLink,
     RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run, RunApproval,
-    RunApprovalState, RunId, RunLifecycle, RunLinks, RunOrigin, RunRunnableSource, RunSize,
-    RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
+    RunApprovalState, RunId, RunLifecycle, RunLinks, RunObservationCounts, RunOrigin,
+    RunRunnableSource, RunSize, RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
 };
 use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
 use serde_json::json;
@@ -71,6 +71,11 @@ fn run_summary_json_matches_openapi_shape() {
         parent_id:           None,
         children_count:      2,
         claimed_seed_id:     Some("fabro-9711".to_string()),
+        current_work_item:   Some("owner/repo#123".to_string()),
+        observation_counts:  Some(RunObservationCounts {
+            total:     4,
+            untriaged: 1,
+        }),
         title:               "API title".to_string(),
         goal:                String::new(),
         workflow:            WorkflowRef {
@@ -165,6 +170,8 @@ fn run_summary_json_matches_openapi_shape() {
             "id": run_id.to_string(),
             "children_count": 2,
             "claimed_seed_id": "fabro-9711",
+            "current_work_item": "owner/repo#123",
+            "observation_counts": {"total": 4, "untriaged": 1},
             "title": "API title",
             "goal": "",
             "workflow": {

@@ -27,6 +27,16 @@ export interface RunItem {
   /** The seed this run works on (the claiming planner's context lift);
    * absent until a run claims. */
   claimedSeedId?: string | null;
+  /** The work item the run owns, as its claim declared it (ADR-0032;
+   * the provider-stable key); absent until the run claims. */
+  workItem?: string | null;
+  /** The run's observation records: the total and the untriaged share
+   * (linked to no work item, ADR-0038); absent when the list read no
+   * counts. */
+  observationCounts?: { total: number; untriaged: number } | null;
+  /** The archive is an attribute of the run, never its status: an
+   * archived run keeps its outcome column and wears this flag. */
+  archived?: boolean;
   title: string;
   workflow: string;
   column?: BoardColumn;
@@ -121,6 +131,9 @@ export function mapRunListItem(item: Run): RunItem {
     id: item.id,
     repo: displayRepoName(item.repository?.name ?? "unknown"),
     claimedSeedId: item.claimed_seed_id ?? undefined,
+    workItem: item.current_work_item ?? undefined,
+    observationCounts: item.observation_counts ?? undefined,
+    archived: item.lifecycle.archived,
     title: displayRunTitle(item.title),
     workflow: item.workflow.name ?? item.workflow.graph_name ?? item.workflow.slug ?? "unknown",
     column: columnForRun(item) ?? undefined,

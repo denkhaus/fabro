@@ -889,6 +889,8 @@ fn reap_test_run(
         parent_id: None,
         children_count: 0,
         claimed_seed_id: None,
+        current_work_item: None,
+        observation_counts: None,
         title: "reap pin".to_owned(),
         goal: "reap pin".to_owned(),
         workflow: WorkflowRef {

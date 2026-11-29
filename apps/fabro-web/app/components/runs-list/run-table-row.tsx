@@ -33,10 +33,15 @@ export function RunTableRow({
   selected:          boolean;
   onToggleSelected:  (id: string) => void;
 }) {
-  const lifecycleLabel = listLifecycleStatusLabel(run);
   const statusDisplay = columnStatusDisplay[run.status];
   const creator = principalDisplay(run.createdBy);
   const show = (col: ToggleableColumn) => !hiddenColumns.has(col);
+  // With the Archived column visible, the column carries the mark; the
+  // title chip keeps it when the column is hidden.
+  const lifecycleLabel =
+    show("archived") && run.lifecycleStatusLabel === "Archived"
+      ? null
+      : listLifecycleStatusLabel(run);
 
   return (
     <tr className={`group relative border-b border-line transition-colors last:border-b-0 ${selected ? "bg-overlay/30" : "hover:bg-overlay/40"}`}>
@@ -47,6 +52,15 @@ export function RunTableRow({
           ariaLabel={selected ? `Deselect run ${run.title}` : `Select run ${run.title}`}
         />
       </td>
+      {show("archived") && (
+        <td className="whitespace-nowrap px-3 py-2.5">
+          {run.archived && (
+            <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
+              Archived
+            </span>
+          )}
+        </td>
+      )}
       <td className="whitespace-nowrap px-3 py-2.5">
         <span className="inline-flex items-center gap-2">
           <span className={`size-1.5 shrink-0 rounded-full ${statusDisplay.dot}`} aria-hidden="true" />
@@ -98,6 +112,45 @@ export function RunTableRow({
           )}
         </div>
       </td>
+      {show("work_item") && (
+        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">
+          {run.workItem ? (
+            <Link
+              // The key rides a query parameter and stays opaque (the
+              // work table's decision).
+              to={`/work/item?key=${encodeURIComponent(run.workItem)}`}
+              className="relative z-10 text-teal-500 hover:underline"
+            >
+              {run.workItem}
+            </Link>
+          ) : (
+            <span className="text-fg-muted">—</span>
+          )}
+        </td>
+      )}
+      {show("observations") && (
+        <td
+          className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums"
+          title={
+            run.observationCounts
+              ? `${run.observationCounts.untriaged} of ${run.observationCounts.total} observation(s) untriaged (linked to no work item)`
+              : undefined
+          }
+        >
+          {run.observationCounts ? (
+            <>
+              {run.observationCounts.untriaged > 0 ? (
+                <span className="text-coral">{run.observationCounts.untriaged}</span>
+              ) : (
+                <span className="text-fg-3">{run.observationCounts.untriaged}</span>
+              )}
+              <span className="text-fg-muted"> / {run.observationCounts.total}</span>
+            </>
+          ) : (
+            <span className="text-fg-muted">—</span>
+          )}
+        </td>
+      )}
       {show("workflow") && (
         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-fg-3">{run.workflow}</td>
       )}
