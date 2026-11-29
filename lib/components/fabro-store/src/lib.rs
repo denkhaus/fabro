@@ -33,10 +33,10 @@ pub use fabro_types::{
 };
 pub use keyed_mutex::{KeyedMutex, KeyedMutexGuard};
 pub use platform_records::{
-    MAX_OBSERVATION_TEXT_CHARS, ObservationRecordedRecord, PlatformRecord, PlatformRecordHook,
-    PlatformRecordKind, PlatformRecordStore, RunBranchPublishOutcome, RunBranchPublishedRecord,
-    SessionCapabilityRecord, StagePosition, StoredPlatformRecord, WorkClaimedRecord,
-    WorkReleasedRecord,
+    MAX_OBSERVATION_TEXT_CHARS, ObservationCategoryTotals, ObservationRecordedRecord,
+    PlatformRecord, PlatformRecordHook, PlatformRecordKind, PlatformRecordStore,
+    RunBranchPublishOutcome, RunBranchPublishedRecord, SessionCapabilityRecord, StagePosition,
+    StoredPlatformRecord, WorkClaimedRecord, WorkReleasedRecord,
 };
 pub use run_session_event_store::{RunSessionEventStore, SessionSummaryOrder, SessionSummaryPage};
 pub use run_session_record_store::{

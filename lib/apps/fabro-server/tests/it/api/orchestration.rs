@@ -2615,8 +2615,9 @@ async fn the_write_doors_materialize_the_triage_state() {
 
 /// The runs list carries what the runs table needs to find the triage
 /// backlog (operator finding, 2026-11-29): each row's observation counts
-/// — `total` and the `untriaged` share linked to no work item (ADR-0038)
-/// — and the work item the run claims. One count read serves the page.
+/// — `total` and the `untriaged` share linked to no work item (ADR-0038),
+/// per category too (the painpoints and notes columns) — and the work
+/// item the run claims. One count read serves the page.
 #[tokio::test]
 async fn the_runs_list_carries_observation_counts_and_the_work_item() {
     let (app, state, store) = orchestration_app();
@@ -2638,7 +2639,17 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
         true,
     )
     .await;
-    for text in ["linked painpoint", "unlinked painpoint"] {
+    for (category, text) in [
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "linked painpoint",
+        ),
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "unlinked painpoint",
+        ),
+        (fabro_types::ObservationCategory::Note, "unlinked note"),
+    ] {
         store
             .run_summary_store()
             .platform_records()
@@ -2646,10 +2657,10 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
                 &recording,
                 &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
                     fabro_store::platform_records::ObservationRecordedRecord {
-                        category:  fabro_types::ObservationCategory::Painpoint,
-                        text:      text.to_owned(),
+                        category,
+                        text: text.to_owned(),
                         execution: 1,
-                        firing:    1,
+                        firing: 1,
                     },
                 ),
                 None,
@@ -2703,8 +2714,13 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
     let recording_row = row_of(&recording);
     assert_eq!(
         recording_row["observation_counts"],
-        json!({"total": 2, "untriaged": 1}),
-        "two records, one of them linked to a work item"
+        json!({
+            "total": 3,
+            "untriaged": 2,
+            "painpoints": {"total": 2, "untriaged": 1},
+            "notes": {"total": 1, "untriaged": 1}
+        }),
+        "two painpoints and a note, one painpoint linked to a work item"
     );
     assert_eq!(
         recording_row["current_work_item"], "denkhaus/work#9",
@@ -2712,7 +2728,12 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
     );
     assert_eq!(
         row_of(&quiet)["observation_counts"],
-        json!({"total": 0, "untriaged": 0}),
+        json!({
+            "total": 0,
+            "untriaged": 0,
+            "painpoints": {"total": 0, "untriaged": 0},
+            "notes": {"total": 0, "untriaged": 0}
+        }),
         "a run without records counts zero"
     );
 }

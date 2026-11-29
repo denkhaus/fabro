@@ -34,7 +34,9 @@ function row(overrides: Partial<RunWithStatus>): RunWithStatus {
   };
 }
 
-function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string {
+/** Each cell's text, left to right — the per-cell assertions the
+ * category columns need (which cell carries painpoints, which notes). */
+function renderCells(run: RunWithStatus, hidden: ToggleableColumn[] = []): string[] {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
     renderer = TestRenderer.create(
@@ -53,6 +55,7 @@ function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string 
     );
   });
   const json = renderer.toJSON();
+  const cells: string[] = [];
   const text = (node: unknown): string => {
     if (node == null || typeof node === "boolean") return "";
     if (typeof node === "string" || typeof node === "number") return String(node);
@@ -60,9 +63,23 @@ function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string 
     const element = node as { children?: unknown; props?: { children?: unknown } };
     return text(element.children);
   };
-  const out = text(json);
+  const walk = (node: unknown): void => {
+    if (node == null || typeof node === "boolean") return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const element = node as { type?: unknown; children?: unknown };
+    if (element.type === "td") cells.push(text(element).trim().replace(/\s+/g, " "));
+    walk(element.children);
+  };
+  walk(json);
   act(() => renderer.unmount());
-  return out;
+  return cells;
+}
+
+function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string {
+  return renderCells(run, hidden).join(" ");
 }
 
 // The status column shows the OUTCOME; the archive is a column of its
@@ -139,15 +156,42 @@ describe("RunTableRow work item column", () => {
   });
 });
 
-describe("RunTableRow observations column", () => {
-  test("shows the untriaged share before the total", () => {
-    const text = renderRow(row({ observationCounts: { total: 12, untriaged: 3 } }));
-    expect(text).toMatch(/3\s*\/\s*12/);
+describe("RunTableRow painpoints and notes columns", () => {
+  const counts = {
+    total: 4,
+    untriaged: 2,
+    painpoints: { total: 3, untriaged: 1 },
+    notes: { total: 1, untriaged: 1 },
+  };
+
+  test("the painpoints cell carries the painpoint category's triaged share before its total", () => {
+    const cells = renderCells(row({ observationCounts: counts }));
+    expect(cells).toContain("2 / 3");
+    expect(cells).not.toContain("3 / 4");
+    expect(cells).not.toContain("2 / 4");
   });
 
-  test("shows a dash when the list read no counts", () => {
-    const text = renderRow(row({ observationCounts: undefined }));
-    expect(text).toContain("—");
-    expect(text).not.toMatch(/\d\s*\/\s*\d/);
+  test("the notes cell carries the note category's triaged share before its total", () => {
+    const cells = renderCells(row({ observationCounts: counts }));
+    expect(cells).toContain("0 / 1");
+  });
+
+  test("a fully triaged category shows its full count", () => {
+    const cells = renderCells(
+      row({
+        observationCounts: {
+          ...counts,
+          painpoints: { total: 3, untriaged: 0 },
+        },
+      }),
+    );
+    expect(cells).toContain("3 / 3");
+  });
+
+  test("both category cells read a dash when the list read no counts", () => {
+    const cells = renderCells(row({ observationCounts: undefined }), ["work_item"]);
+    const dashes = cells.filter((cell) => cell === "—");
+    expect(dashes.length).toBe(2);
+    expect(cells.join(" ")).not.toMatch(/\d\s*\/\s*\d/);
   });
 });

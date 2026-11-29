@@ -169,8 +169,11 @@ export function RunsListView({
                 {show("work_item") && (
                   <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Work item</th>
                 )}
-                {show("observations") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Untriaged observations (linked to no work item) and the run's total">Observations</th>
+                {show("painpoints") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged painpoint observations (linked to a work item) and the category's total">Painpoints</th>
+                )}
+                {show("notes") && (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged note observations (linked to a work item) and the category's total">Notes</th>
                 )}
                 {show("workflow") && (
                   <SortHeader label="Workflow" sortKey="workflow" activeSort={sort} direction={direction} onClick={onSortClick} />
