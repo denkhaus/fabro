@@ -2902,13 +2902,14 @@ mod closure_radius {
     }
 }
 
-/// The task-list gate (denkhaus/work#1552): an item's body names its
-/// parts as a GitHub task list, and the close door makes completion a
-/// MECHANICAL state — unchecked parts refuse the close with 409 naming
-/// them and suggesting the follow-up filing; `force` overrides, the
-/// response lists the parts the override rode over, and the close
-/// reason (the close comment) records them.
-mod task_list_gate {
+/// The close verdict (denkhaus/work#1776, rolling back work#1552): the
+/// close door closes on the operator/agent verdict, never on prose
+/// parsing — a body's heading or checkbox PRESENCE is not work
+/// evidence. A prose body closes, a body whose task list carries
+/// unchecked boxes closes the same way, and the close reason travels
+/// verbatim (no prose-format decoration); the response schema carries
+/// no task-list field.
+mod close_verdict {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
@@ -2922,16 +2923,17 @@ mod task_list_gate {
 
     use crate::helpers::api;
 
-    /// The body of the closing item: two checked parts, two unchecked
-    /// parts — the #1463 shape (a landed half beside a vanished half).
+    /// The body of the closing item: a headed task list whose boxes
+    /// are mostly UNCHECKED — prose format never gates the close
+    /// (denkhaus/work#1776).
     const BODY: &str = "## Closes when\n\n\
-                        - [x] the door refuses unchecked parts\n\
-                        - [ ] the forced close names what it rode over\n\
-                        - [ ] the skill writes grill outcomes as task lists\n";
+                        - [x] the landed half\n\
+                        - [ ] the deferred half one\n\
+                        - [ ] the deferred half two\n";
 
-    /// An in-memory tracker: `get` serves the task-list body, `close`
-    /// records the reason it was called with (the forced close must
-    /// carry the parts in the close comment).
+    /// An in-memory tracker: `get` serves the item body, `close`
+    /// records the reason it was called with (the close comment must
+    /// carry the caller's reason verbatim).
     struct TaskListTracker {
         items:  Mutex<Vec<WorkItem>>,
         closes: Mutex<Vec<(String, String)>>,
@@ -3101,114 +3103,45 @@ mod task_list_gate {
     }
 
     #[tokio::test]
-    async fn unchecked_task_list_parts_refuse_the_close_and_force_names_them() {
+    async fn an_unchecked_task_list_body_closes_without_force() {
+        // The work#1552 gate is rolled back (denkhaus/work#1776): the
+        // door never reads the body's prose format, so an item whose
+        // task list still carries unchecked boxes closes on the
+        // caller's verdict alone — no force, no refusal, no decoration.
         let tracker = Arc::new(TaskListTracker {
             items:  Mutex::new(vec![item(1, BODY)]),
             closes: Mutex::new(Vec::new()),
         });
         let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
-
-        // Without force: 409, the refusal names BOTH unchecked parts
-        // (never the checked one) and the follow-up rule.
-        let refused = close_call(
+        let closed = close_call(
             &app,
             &json!({"itemKey": "denkhaus/work#1", "reason": "landed as abc123"}),
         )
         .await;
         assert_eq!(
-            refused.status(),
-            StatusCode::CONFLICT,
-            "unchecked task-list parts refuse the close"
+            closed.status(),
+            StatusCode::OK,
+            "unchecked checkboxes never refuse the close (work#1776)"
         );
-        let refusal = body_json(refused).await;
-        let encoded = refusal.to_string();
+        let close = body_json(closed).await;
         assert!(
-            encoded.contains("close_task_parts_open"),
-            "the refusal carries the door's code: {encoded}"
-        );
-        assert!(
-            encoded.contains("the forced close names what it rode over")
-                && encoded.contains("the skill writes grill outcomes as task lists"),
-            "the refusal names every unchecked part: {encoded}"
-        );
-        assert!(
-            !encoded.contains("the door refuses unchecked parts"),
-            "a CHECKED part never blocks: {encoded}"
-        );
-        assert!(
-            encoded.contains("follow-up item"),
-            "the door suggests the filing rule: {encoded}"
-        );
-        assert!(
-            tracker.closes.lock().expect("tracker lock").is_empty(),
-            "a refused close never reaches the tracker"
-        );
-
-        // With force: the close lands, the response lists the parts the
-        // override rode over, and the close REASON records them.
-        let forced = close_call(
-            &app,
-            &json!({
-                "itemKey": "denkhaus/work#1",
-                "reason": "landed as abc123",
-                "force": true
-            }),
-        )
-        .await;
-        assert_eq!(forced.status(), StatusCode::OK);
-        let close = body_json(forced).await;
-        let parts = close["uncheckedParts"]
-            .as_array()
-            .expect("the uncheckedParts array");
-        assert_eq!(parts.len(), 2, "the forced close names both parts");
-        assert!(
-            close["uncheckedParts"]
-                .to_string()
-                .contains("the skill writes grill outcomes as task lists"),
-            "the response lists the deferred half: {}",
-            close["uncheckedParts"]
+            close.get("uncheckedParts").is_none(),
+            "the response schema carries no task-list field: {close}"
         );
         let closes = tracker.closes.lock().expect("tracker lock");
-        let (_, reason) = closes.last().expect("the forced close reached the tracker");
-        assert!(
-            reason.contains("landed as abc123") && reason.contains("unchecked task-list parts"),
-            "the reason keeps the caller's evidence and names the override: {reason}"
-        );
-        assert!(
-            reason.contains("- the forced close names what it rode over"),
-            "the close comment records each ridden-over part: {reason}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_fully_checked_task_list_closes_without_force() {
-        let checked = "## Closes when\n\n- [x] part one\n- [x] part two\n";
-        let tracker = Arc::new(TaskListTracker {
-            items:  Mutex::new(vec![item(2, checked)]),
-            closes: Mutex::new(Vec::new()),
-        });
-        let (app, _state) = app_with_tracker(Arc::clone(&tracker)).await;
-        let closed = close_call(
-            &app,
-            &json!({"itemKey": "denkhaus/work#2", "reason": "every part landed"}),
-        )
-        .await;
-        assert_eq!(closed.status(), StatusCode::OK);
-        let close = body_json(closed).await;
+        let (closed_key, reason) = closes.last().expect("the close reached the tracker");
+        assert_eq!(closed_key, "denkhaus/work#1");
         assert_eq!(
-            close["uncheckedParts"]
-                .as_array()
-                .expect("the uncheckedParts array")
-                .len(),
-            0,
-            "a mechanical done state: no parts, no override"
+            reason, "landed as abc123",
+            "the close reason travels verbatim — no prose-format decoration appended"
         );
     }
 
     #[tokio::test]
-    async fn a_body_without_a_task_list_closes_without_force() {
-        // The pre-door world (prose bodies) stays closeable: the gate
-        // only bites when the body NAMES parts as checkboxes.
+    async fn a_prose_body_closes_without_force() {
+        // The rule the gate briefly interrupted (denkhaus/work#1776):
+        // item text quality is a filing-interview norm, not a
+        // machine-checkable format — a bare prose body closes.
         let tracker = Arc::new(TaskListTracker {
             items:  Mutex::new(vec![item(3, "the spec, no task list")]),
             closes: Mutex::new(Vec::new()),

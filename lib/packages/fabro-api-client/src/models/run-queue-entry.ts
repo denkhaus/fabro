@@ -35,7 +35,7 @@ export interface RunQueueEntry {
      */
     'verdict': RunQueueEntryVerdictEnum;
     /**
-     * The acceptance fold of the entry\'s claimed work item (denkhaus/work#1555): the derived, never-stored reader for the done-state across tracker state, claim ledger, run verdicts and PR projection. Null when the run never claimed a work item. Both production failure classes are named states: `closed_unlanded` (item closed while no claim ever landed — the closed-with-unlanded-halves class, work#1463) and `closable_landed` (integrated, item not closed — the landed-but-open class when nothing closes it). The close door consumes the same fold as its precondition in the work#1552 follow-up.
+     * The acceptance fold of the entry\'s claimed work item (denkhaus/work#1555): the derived, never-stored reader for the done-state across tracker state, claim ledger, run verdicts and PR projection. Null when the run never claimed a work item. Both production failure classes are named states: `closed_unlanded` (item closed while no claim ever landed — the closed-with-unlanded-halves class, work#1463) and `closable_landed` (integrated, item not closed — the landed-but-open class when nothing closes it).
      */
     'acceptance'?: RunQueueEntryAcceptanceEnum | null;
 }

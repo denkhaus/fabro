@@ -24,20 +24,15 @@
 //!
 //! Consumers: the reconciler's worklist (its refused arm reads
 //! [`AcceptanceState::MergeRefused`] instead of re-deriving the verdict
-//! inline), the queue view's per-item `acceptance` field, and — in the
-//! follow-up carrying work#1552's task-list door — the close door's
-//! precondition: refuse or explain on
+//! inline) and the queue view's per-item `acceptance` field. The fold
+//! names the two production failure classes —
 //! [`AcceptanceState::ClosedUnlanded`] (item closed while a claim still
 //! holds: the two-phase commit's open window) and
 //! [`AcceptanceState::ClosableLanded`] (landed-but-open: the closing
-//! pass's own input), never a half-commit. This change exposes the
-//! fold; the close-door wiring rides that follow-up.
-//!
-//! The orphan grace is NOT an arm here (the hold seam's posture,
-//! verbatim): a claim whose run record is gone releases through the
-//! reconciler's grace window, which stays where it is. The ledger stays
-//! the authority (ADR-0032 decision 2) — this module is vocabulary over
-//! store rows, never a second ledger.
+//! pass's own input) — the states the pool-hygiene readers act on,
+//! never a half-commit. The fold reads claim, verdict, and PR state
+//! only: whether an item's work was done is NEVER inferred from the
+//! body's prose format (work#1776 rolled the prose-format doors back).
 
 use fabro_types::{OrchestrationVerdict, PullRequestState};
 use serde::{Deserialize, Serialize};

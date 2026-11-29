@@ -799,68 +799,19 @@ async fn close_work_item(
         // exists to make accountable.
         refuse_worker(&auth, "force a close over an open closure radius")?;
     }
-    // The task-list gate (denkhaus/work#1552): an item's body names its
-    // parts as a task list (`- [ ]` checkboxes), and completion is a
-    // MECHANICAL state, not a narrative claim — the close refuses while
-    // unchecked parts remain, naming them and suggesting the two legal
-    // endings (check the part, or file it as its own follow-up item).
-    // `force` rides over the parts like it rides the radius: the
-    // response lists them and the close REASON records them, so a
-    // deferred half is at least NAMED in the close, never silently gone.
+    // The close carries the operator/agent verdict, never a prose
+    // verdict (work#1776, rolling back work#1552): whether work was
+    // done is NOT inferred from the body's prose format — no heading
+    // or checkbox read gates this door. The item must exist (404
+    // before any tracker or store write); its body is never parsed.
     let tracker = tracker_for(&state, project).await?;
-    let item = tracker
+    tracker
         .get(project, &request.item_key)
         .await
         .map_err(tracker_failed)?
         .ok_or_else(|| not_found("work item", &request.item_key))?;
-    let unchecked_parts = unchecked_task_parts(&item.body);
-    if !unchecked_parts.is_empty() && !forced {
-        let listing = unchecked_parts.join("; ");
-        tracing::warn!(
-            item_key = %request.item_key,
-            unchecked_parts = unchecked_parts.len(),
-            "close refused: the item's task list still carries unchecked parts (work#1552)"
-        );
-        return Err(ApiError::with_code(
-            StatusCode::CONFLICT,
-            format!(
-                "item {} has {} unchecked task-list part(s) — a named part must be checked or \
-                 filed as its own follow-up item before the close: {listing}. Retry with force: \
-                 true to override with this reason (the close then names the parts it rode over)",
-                request.item_key,
-                unchecked_parts.len()
-            ),
-            "close_task_parts_open",
-        ));
-    }
-    if !unchecked_parts.is_empty() && forced {
-        // Same human surface as the radius override: a worker never
-        // force-closes over an unaccounted part.
-        refuse_worker(&auth, "force a close over unchecked task-list parts")?;
-        tracing::warn!(
-            item_key = %request.item_key,
-            unchecked_parts = unchecked_parts.len(),
-            "close forced over unchecked task-list parts (work#1552); the reason records them"
-        );
-    }
-    // The forced close REASONS over the parts it rode over: the reason
-    // is the close comment, so the deferred halves stay named where the
-    // closure lives (the response lists them for the caller too).
-    let reason = if unchecked_parts.is_empty() {
-        request.reason
-    } else {
-        let listing = unchecked_parts
-            .iter()
-            .map(|part| format!("- {part}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "{}\n\nClose rode over unchecked task-list parts (work#1552):\n{listing}",
-            request.reason
-        )
-    };
     tracker
-        .close(project, &request.item_key, &reason)
+        .close(project, &request.item_key, &request.reason)
         .await
         .map_err(tracker_failed)?;
     if let Some(claim) = worker_close_claim {
@@ -937,31 +888,8 @@ async fn close_work_item(
         item:              api_item(item),
         overridden_radius: if forced { radius.blocking } else { Vec::new() },
         residual_radius:   radius.residual,
-        unchecked_parts:   if forced { unchecked_parts } else { Vec::new() },
     })
     .into_response())
-}
-
-/// The unchecked task-list parts of a work item's body (denkhaus/work#1552).
-///
-/// GitHub task lists are the machine-readable part decomposition: a
-/// list item whose checkbox is empty (`- [ ]`, any of `-`/`*`/`+` as the
-/// marker, any indentation) is an UNCHECKED part; `[x]`/`[X]` is a
-/// checked part and every other line is prose. The part text is the
-/// checkbox's label, trimmed — what the close refusal names and the
-/// forced close's reason records.
-fn unchecked_task_parts(body: &str) -> Vec<String> {
-    body.lines()
-        .filter_map(|line| {
-            let trimmed = line.trim_start();
-            let after_marker = trimmed
-                .strip_prefix("- [ ]")
-                .or_else(|| trimmed.strip_prefix("* [ ]"))
-                .or_else(|| trimmed.strip_prefix("+ [ ]"))?;
-            let part = after_marker.trim();
-            (!part.is_empty()).then(|| part.to_string())
-        })
-        .collect()
 }
 
 /// The closure radius as its own read (ADR-0039 stage D): the SAME
@@ -4273,51 +4201,5 @@ mod view_materialization_tests {
             served["state"], "closed",
             "the closed state serves from the view while the forge is down"
         );
-    }
-}
-
-/// The task-list parser behind the close door's part gate
-/// (denkhaus/work#1552): every `- [ ]` shape is an unchecked part,
-/// every checked or non-list line is not.
-#[cfg(test)]
-mod task_parts_tests {
-    use super::unchecked_task_parts;
-
-    #[test]
-    fn empty_and_prose_bodies_have_no_parts() {
-        assert!(unchecked_task_parts("").is_empty());
-        assert!(unchecked_task_parts("## Demand\n\nProse, no list.").is_empty());
-    }
-
-    #[test]
-    fn unchecked_boxes_are_parts_with_their_labels() {
-        let body = "## Closes when\n\n- [ ] the door refuses unchecked parts\n- [x] the \
-                    landed half\n- [ ] the skill writes grill outcomes as task lists\n";
-        assert_eq!(
-            unchecked_task_parts(body),
-            vec![
-                "the door refuses unchecked parts".to_string(),
-                "the skill writes grill outcomes as task lists".to_string(),
-            ],
-            "only unchecked boxes count; checked parts and headers never do"
-        );
-    }
-
-    #[test]
-    fn all_list_markers_and_indentation_parse() {
-        let body = "- [ ] dash part\n  * [ ] indented star part\n\t+ [ ] tabbed plus part\n";
-        assert_eq!(
-            unchecked_task_parts(body).len(),
-            3,
-            "GitHub accepts -, * and + markers at any indentation"
-        );
-    }
-
-    #[test]
-    fn an_empty_unchecked_box_is_not_a_part() {
-        // `- [ ]` with nothing after it carries no named part to block
-        // on — the parser skips it rather than refusing every close on
-        // a stray empty checkbox.
-        assert!(unchecked_task_parts("- [ ]\n- [ ] x\n").len() == 1);
     }
 }
