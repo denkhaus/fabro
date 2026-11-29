@@ -261,6 +261,16 @@ export def ps-argv [srv: string, --all, --workflow: string = '']: nothing -> lis
     $argv
 }
 
+# Pure: the argv for one run-events read (the stream door, work#1759):
+# events is a TOP-LEVEL verb like ps — the run id is the positional and
+# --server rides the verb level. --json prints the stream records one
+# JSON object per line (JSON Lines — never an envelope), unbounded
+# (no --tail: the reader wants every visit.completed record, not a
+# window).
+export def events-argv [srv: string, run_id: string]: nothing -> list<string> {
+    ['events' $run_id '--server' $srv '--json']
+}
+
 # One CLI call over the channel with a COMPLETE argv (the builders
 # above carry facade, server and flags in their grammatically correct
 # positions — the run facade differs from work/observation). Returns the
