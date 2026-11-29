@@ -70,6 +70,14 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
 - **Close**: `close --project fabro <selector> --reason "<evidence>"` —
   `--reason` is required and becomes the close comment; that is where
   the evidence lives (run ids, PR, commit).
+- **Release (claims)**: `release --project fabro <selector>
+  [--reason "..."]` — frees every live claim the item holds back to the
+  queue, each one named. The run end is claim-blind by design
+  (HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774): a terminal run keeps
+  its claim until the adjudicator verdicts (the reconciler releases on
+  a refused verdict) or the close lands-or-releases — this verb is the
+  operator's manual way out of a stale hold, and the door `lock` names
+  when it refuses ("release it before locking").
 - **Dependencies**: no native edges — record `Blocked-By: <key, …>` /
   `Blocks: …` lines in the body (the canonical trailer form the import
   established).

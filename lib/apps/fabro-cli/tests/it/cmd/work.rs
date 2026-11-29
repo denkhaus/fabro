@@ -75,6 +75,7 @@ fn help() {
       lane      Assign a work item to a lane, or clear its lane (`--lane none`)
       lock      Place the operator lock on a work item (blocks claiming; the lane stays untouched)
       unlock    Lift the operator lock from a work item
+      release   Release a work item's live claim back to the queue (the operator's door for a claim a finished run still holds; the run end itself is claim-blind — HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774)
       link      Link a work item to an observation record (ADR-0038 backfill)
       unlink    Remove a work-item observation link
       radius    Show a work item's closure radius: the open items linked to the observations of its runs (ADR-0038; read door ADR-0039 stage D)
@@ -907,6 +908,296 @@ fn claims_reports_an_empty_ledger_without_failing() {
     ----- stderr -----
     No live claims in project fabro.
     ");
+
+    claims.assert();
+}
+
+/// The claim response shape the release verb reads and echoes
+/// (denkhaus/work#1774): the full ledger row the claims read door
+/// serves, with the release stamps filled on the way out.
+fn claim_json(claim_id: &str, item_key: &str, run_id: &str, state: &str) -> serde_json::Value {
+    json!({
+        "claimId": claim_id,
+        "projectId": "fabro",
+        "itemKey": item_key,
+        "runId": run_id,
+        "lane": "loop",
+        "state": state,
+        "grantedAt": "2026-11-29T13:50:00Z",
+        "updatedAt": "2026-11-29T15:40:00Z",
+        "prUrl": null
+    })
+}
+
+/// THE RELEASE DOOR (denkhaus/work#1774): the verb resolves the item's
+/// live claim through the claims read door and releases it through
+/// POST /claims/{id}/release with the operator's reason — the CLI twin
+/// of the raw HTTP call the work#1552 incident needed.
+#[test]
+fn release_releases_the_items_live_claim() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let claims = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/projects/fabro/claims");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "data": [claim_json(
+                        "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                        "denkhaus/work#1552",
+                        "01M8KS3S6FZHBY8E49ME7AXED0",
+                        "granted",
+                    )]
+                })
+                .to_string(),
+            );
+    });
+    let release = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/claims/61ef6bfb-1a72-4646-b0de-c7130e9caa0b/release")
+            .body_includes("\"reason\":\"run ended soft_stop, no PR — freeing the item\"");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "claimId": "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                    "projectId": "fabro",
+                    "itemKey": "denkhaus/work#1552",
+                    "runId": "01M8KS3S6FZHBY8E49ME7AXED0",
+                    "lane": "loop",
+                    "state": "released",
+                    "grantedAt": "2026-11-29T13:50:00Z",
+                    "updatedAt": "2026-11-29T16:05:00Z",
+                    "prUrl": null,
+                    "releasedAt": "2026-11-29T16:05:00Z",
+                    "releaseReason": "run ended soft_stop, no PR — freeing the item"
+                })
+                .to_string(),
+            );
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "release",
+        "--project",
+        "fabro",
+        "denkhaus/work#1552",
+        "--reason",
+        "run ended soft_stop, no PR — freeing the item",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+    Released denkhaus/work#1552 claim 61ef6bfb-1a72-4646-b0de-c7130e9caa0b (run [ULID]) — the item is grantable again.
+    ");
+
+    claims.assert();
+    release.assert();
+}
+
+/// Without `--reason` the release still carries a WHY: the default names
+/// the operator door, so the claim event and the cleared tracker label
+/// never read as an accident.
+#[test]
+fn release_without_a_reason_sends_the_default() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let claims = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/projects/fabro/claims");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "data": [claim_json(
+                        "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                        "denkhaus/work#1552",
+                        "01M8KS3S6FZHBY8E49ME7AXED0",
+                        "granted",
+                    )]
+                })
+                .to_string(),
+            );
+    });
+    let release = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/claims/61ef6bfb-1a72-4646-b0de-c7130e9caa0b/release")
+            .body_includes("\"reason\":\"released by operator (fabro work release)\"");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "claimId": "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                    "projectId": "fabro",
+                    "itemKey": "denkhaus/work#1552",
+                    "runId": "01M8KS3S6FZHBY8E49ME7AXED0",
+                    "lane": "loop",
+                    "state": "released",
+                    "grantedAt": "2026-11-29T13:50:00Z",
+                    "updatedAt": "2026-11-29T16:05:00Z",
+                    "prUrl": null,
+                    "releasedAt": "2026-11-29T16:05:00Z",
+                    "releaseReason": "released by operator (fabro work release)"
+                })
+                .to_string(),
+            );
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "release",
+        "--project",
+        "fabro",
+        "denkhaus/work#1552",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+    Released denkhaus/work#1552 claim 61ef6bfb-1a72-4646-b0de-c7130e9caa0b (run [ULID]) — the item is grantable again.
+    ");
+
+    claims.assert();
+    release.assert();
+}
+
+/// The double-claim defect this verb exists for (denkhaus/work#1774):
+/// an item can hold MORE than one live claim, and `work lock` refuses
+/// while any stands — so the verb releases every live claim of the
+/// item, each one named.
+#[test]
+fn release_frees_every_live_claim_of_a_double_claimed_item() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let claims = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/projects/fabro/claims");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "data": [
+                        claim_json(
+                            "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                            "denkhaus/work#1552",
+                            "01M8KS3S6FZHBY8E49ME7AXED0",
+                            "granted",
+                        ),
+                        claim_json(
+                            "2ab7cd21-5b40-4e3a-8a3f-1d6e9b0a7c44",
+                            "denkhaus/work#1552",
+                            "01M8KSB7Z4XEGY6V0J4ZJQ03",
+                            "granted",
+                        )
+                    ]
+                })
+                .to_string(),
+            );
+    });
+    let first = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/claims/61ef6bfb-1a72-4646-b0de-c7130e9caa0b/release");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "claimId": "61ef6bfb-1a72-4646-b0de-c7130e9caa0b",
+                    "projectId": "fabro",
+                    "itemKey": "denkhaus/work#1552",
+                    "runId": "01M8KS3S6FZHBY8E49ME7AXED0",
+                    "lane": "loop",
+                    "state": "released",
+                    "grantedAt": "2026-11-29T13:50:00Z",
+                    "updatedAt": "2026-11-29T16:05:00Z",
+                    "prUrl": null,
+                    "releasedAt": "2026-11-29T16:05:00Z",
+                    "releaseReason": "released by operator (fabro work release)"
+                })
+                .to_string(),
+            );
+    });
+    let second = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/claims/2ab7cd21-5b40-4e3a-8a3f-1d6e9b0a7c44/release");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "claimId": "2ab7cd21-5b40-4e3a-8a3f-1d6e9b0a7c44",
+                    "projectId": "fabro",
+                    "itemKey": "denkhaus/work#1552",
+                    "runId": "01M8KSB7Z4XEGY6V0J4ZJQ03",
+                    "lane": "loop",
+                    "state": "released",
+                    "grantedAt": "2026-11-29T14:10:00Z",
+                    "updatedAt": "2026-11-29T16:05:00Z",
+                    "prUrl": null,
+                    "releasedAt": "2026-11-29T16:05:00Z",
+                    "releaseReason": "released by operator (fabro work release)"
+                })
+                .to_string(),
+            );
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "release",
+        "--project",
+        "fabro",
+        "denkhaus/work#1552",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+    Released denkhaus/work#1552 claim 61ef6bfb-1a72-4646-b0de-c7130e9caa0b (run [ULID]) — the item is grantable again.
+    Released denkhaus/work#1552 claim 2ab7cd21-5b40-4e3a-8a3f-1d6e9b0a7c44 (run 01M8KSB7Z4XEGY6V0J4ZJQ03) — the item is grantable again.
+    ");
+
+    claims.assert();
+    first.assert();
+    second.assert();
+}
+
+/// No live claim, no crash: the refusal names the item and points at
+/// the claims ledger (the clean-error discipline of every selector
+/// verb).
+#[test]
+fn release_bails_cleanly_when_the_item_holds_no_claim() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let claims = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/projects/fabro/claims");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(json!({ "data": [] }).to_string());
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "release",
+        "--project",
+        "fabro",
+        "denkhaus/work#1552",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    ----- stderr -----
+      × item denkhaus/work#1552 holds no live claim — nothing to release (the live ledger: `fabro work claims --project fabro`)
+    "#);
 
     claims.assert();
 }

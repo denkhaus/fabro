@@ -17,6 +17,7 @@ mod list;
 mod lock;
 mod radius;
 mod refresh;
+mod release;
 mod show;
 mod unlink;
 mod update;
@@ -44,6 +45,7 @@ pub(crate) async fn dispatch(ns: WorkNamespace, base_ctx: &CommandContext) -> Re
         WorkCommand::Lane(args) => lane::lane_command(&args, &ctx).await,
         WorkCommand::Lock(args) => lock::lock_command(&args, &ctx).await,
         WorkCommand::Unlock(args) => lock::unlock_command(&args, &ctx).await,
+        WorkCommand::Release(args) => release::release_command(&args, &ctx).await,
         WorkCommand::Link(args) => link::link_command(&args, &ctx).await,
         WorkCommand::Unlink(args) => unlink::unlink_command(&args, &ctx).await,
         WorkCommand::Radius(args) => radius::radius_command(&args, &ctx).await,
