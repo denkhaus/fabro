@@ -356,3 +356,17 @@ run-anchored. The CLI performs the same flip via
   per-run transport between a sandbox and the platform. The capability
   control is a DIFFERENT concept: the per-session tool-policy switch
   between Ask Fabro's read-only default and supervisor mode.
+
+## Status split
+
+Incident vocabulary (denkhaus/work#822/#845 family, run
+01M8J7ARNM933J51MMYP6962JG): the run's conclusion record reads
+`succeeded` while the terminal fold reads `failed` — the engine finished
+green, the fold classified red. Engine terminal events and the Slack
+notification say success; the UI and the queue say failure.
+
+- Not a **reviewer rejection**: in the naming incident the reviewer
+  approved; the fold carried the label of an edge that never fired.
+- Not **human_needed**: the run is terminal-failed, not parked as a
+  decision request.
+
