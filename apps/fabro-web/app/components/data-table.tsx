@@ -3,16 +3,24 @@ import { Link, useSearchParams } from "react-router";
 import useSWR from "swr";
 
 /**
- * One column of the data table (denkhaus/work#1201). `sortKey` absent —
- * the column renders without the sort affordance; sorting is a REQUEST
- * parameter (the fetcher carries it), never a client-side re-order of
- * the current page.
+ * One column of the data table (denkhaus/work#1201). `sortKey` is the
+ * server-side sort: the sort rides as a REQUEST parameter (the fetcher
+ * carries it) and the rows render as served — never re-ordered. With
+ * neither field the column renders without the sort affordance.
+ *
+ * `clientSort` is the page-only sort (denkhaus/work#1852), for a feed
+ * whose door cannot sort by that value: the loaded page's rows are
+ * re-ordered in the browser and the control names the limit while the
+ * sort is active. It still rides the `sort` URL param, under its own
+ * key, so the order survives a reload and a share. Rows without a
+ * value sort last in both directions.
  */
 export interface DataTableColumn<Row> {
   id: string;
   header: string;
   cell: (row: Row) => React.ReactNode;
   sortKey?: string;
+  clientSort?: { key: string; value: (row: Row) => number | null };
   align?: "left" | "right";
   className?: string;
 }
@@ -107,16 +115,36 @@ export function DataTable<Row extends { id: string }>({
   const windowStart = Math.max(1, Math.min(currentPage - 2, pageCount - 4));
   const windowEnd = Math.min(pageCount, windowStart + 4);
 
+  const sortKeyOf = (column: DataTableColumn<Row>) => column.sortKey ?? column.clientSort?.key;
+  const directionOf = (key: string) => (sort === key ? 1 : sort === `-${key}` ? -1 : 0);
+
   const setSort = (column: DataTableColumn<Row>) => {
-    if (column.sortKey == null) return;
+    const key = sortKeyOf(column);
+    if (key == null) return;
     updateParams((params) => {
-      const nextSort = sort === column.sortKey ? `-${column.sortKey}` : column.sortKey;
-      params.set("sort", nextSort);
+      params.set("sort", sort === key ? `-${key}` : key);
       params.delete("page");
     });
   };
 
-  const rows = data?.rows ?? [];
+  const served = data?.rows ?? [];
+  // The active page-only sort, if any: a stable order (equal values keep
+  // the served order), undated rows last whichever way it points.
+  const pageSorted = columns.find(
+    (column) => column.clientSort != null && directionOf(column.clientSort.key) !== 0,
+  );
+  const pageDirection = pageSorted ? directionOf(pageSorted.clientSort!.key) : 0;
+  const rows = pageSorted
+    ? served
+        .map((row, index) => ({ row, index, value: pageSorted.clientSort!.value(row) }))
+        .sort((a, b) => {
+          if (a.value == null && b.value == null) return a.index - b.index;
+          if (a.value == null) return 1;
+          if (b.value == null) return -1;
+          return (a.value - b.value) * pageDirection || a.index - b.index;
+        })
+        .map((entry) => entry.row)
+    : served;
   const filtered = filters.some((filter) => filterValues[filter.key] != null);
 
   return (
@@ -177,17 +205,18 @@ export function DataTable<Row extends { id: string }>({
                     key={column.id}
                     className={`px-4 py-2.5 font-medium ${column.align === "right" ? "text-right" : ""} ${column.className ?? ""}`}
                   >
-                    {column.sortKey == null ? (
+                    {sortKeyOf(column) == null ? (
                       column.header
                     ) : (
                       <button
                         type="button"
                         onClick={() => setSort(column)}
+                        title={column.clientSort ? "Sorts the loaded page only" : undefined}
                         className="inline-flex items-center gap-1 hover:text-fg"
                       >
                         {column.header}
-                        {sort === column.sortKey && <span aria-hidden>▲</span>}
-                        {sort === `-${column.sortKey}` && <span aria-hidden>▼</span>}
+                        {sort === sortKeyOf(column) && <span aria-hidden>▲</span>}
+                        {sort === `-${sortKeyOf(column)}` && <span aria-hidden>▼</span>}
                       </button>
                     )}
                   </th>
@@ -297,6 +326,11 @@ export function DataTable<Row extends { id: string }>({
         <span>
           page {currentPage} / {pageCount}
         </span>
+        {pageSorted && (
+          <span className="ml-auto" data-testid="page-only-sort-note">
+            Ordered by {pageSorted.header.toLowerCase()} on this page only
+          </span>
+        )}
       </div>
     </div>
   );
