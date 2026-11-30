@@ -602,6 +602,24 @@ def test-human-needed-kind []: nothing -> nothing {
     assert-eq $HUMAN_NEEDED_KIND 'human_needed' 'the canonical spelling lives in the module'
 }
 
+# --- observations prompt rule (denkhaus/work#1844) -------------------------
+# Operator directive: a note never triggers an agent step anywhere. The four
+# observations prompts must carry the rule — a prompt that drops it lets an
+# agent record a follow-on demand as a note, where no sweep ever reads it.
+# Pins the three limbs per workflow, and that the retired German gloss for
+# `deferred` (written artifacts are English) stays out of every prompt.
+def test-observations-prompts-note-rule []: nothing -> nothing {
+    for wf in [triager adjudicator merger develop] {
+        let src = (repo-src $".fabro/workflows/($wf)/prompts/observations.md")
+        assert-contains $src 'never triggers an agent step' $"($wf) observations.md: the note rule"
+        assert-contains $src 'never a note' $"($wf) observations.md: a follow-on demand is a deferred"
+        assert-contains $src 'supplementary information' $"($wf) observations.md: a note is supplementary"
+    }
+    for f in (glob ($DIR | path join '..' 'workflows' '*' 'prompts' '*.md')) {
+        assert-false ((open --raw $f) | str contains 'nachgezogene') $"($f | path basename): German gloss for deferred"
+    }
+}
+
 def main []: nothing -> nothing {
     test-id-from-branch
     test-subject-mark
@@ -620,5 +638,6 @@ def main []: nothing -> nothing {
     test-gate-classification-skew
     test-consumers-use-the-predicate
     test-human-needed-kind
+    test-observations-prompts-note-rule
     print 'lane-commons: all pins green'
 }
