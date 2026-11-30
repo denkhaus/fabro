@@ -8,6 +8,7 @@ import { InlineMarkdown } from "../inline-markdown";
 import { PullRequestChip } from "../pull-request-chip";
 import { SizeChip } from "../size-chip";
 import { Tooltip } from "../ui";
+import { WorkItemLink } from "../work-item-link";
 import { RowActionsMenu } from "./row-actions-menu";
 import { SelectionCheckbox } from "./selection-checkbox";
 import type { ToggleableColumn } from "./toggleable-column";
@@ -152,14 +153,10 @@ export function RunTableRow({
       {show("work_item") && (
         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">
           {run.workItem ? (
-            <Link
-              // The key rides a query parameter and stays opaque (the
-              // work table's decision).
-              to={`/work/item?key=${encodeURIComponent(run.workItem)}`}
+            <WorkItemLink
+              itemKey={run.workItem}
               className="relative z-10 text-teal-500 hover:underline"
-            >
-              {run.workItem}
-            </Link>
+            />
           ) : (
             <span className="text-fg-muted">—</span>
           )}

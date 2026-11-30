@@ -18,7 +18,7 @@ use fabro_interview::{
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_store::platform_records::{
     CheckpointRecord, PlatformRecord, RunCreatedRecord, RunLifecycleKind, RunLifecycleRecord,
-    StoredPlatformRecord,
+    StoredPlatformRecord, WorkClaimedRecord, WorkReleasedRecord,
 };
 use fabro_types::settings::ServerAuthMethod;
 use fabro_types::settings::run::{ApprovalMode, RunMode};
@@ -10286,6 +10286,103 @@ async fn archive_unknown_run_returns_not_found() {
         .unwrap();
 
     assert_status!(response, StatusCode::NOT_FOUND).await;
+}
+
+/// work#1834: the detail read carries the run's claimed work item. A
+/// `work.claimed` record on the run's stream must reach the summary the
+/// `GET /runs/{id}` door serves, while the run is live and after it
+/// ended; a `work.released` record clears it again.
+#[tokio::test]
+async fn the_run_summary_carries_the_claimed_work_item() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = fixtures::RUN_1;
+
+    let created = PlatformRecord::RunCreated(RunCreatedRecord {
+        spec:         fabro_types::test_support::test_run_spec(),
+        title:        None,
+        parent_id:    None,
+        retried_from: None,
+        web_url:      None,
+    });
+    super::run_records::append(&state, run_id, created)
+        .await
+        .expect("the created record appends");
+    let step = |kind, status| {
+        super::run_records::lifecycle(&state, run_id, super::run_records::transition(kind, status))
+    };
+    step(RunLifecycleKind::Runnable, RunStatus::Runnable)
+        .await
+        .expect("runnable");
+    step(RunLifecycleKind::Starting, RunStatus::Starting)
+        .await
+        .expect("starting");
+    step(RunLifecycleKind::Running, RunStatus::Running)
+        .await
+        .expect("running");
+
+    let read_item = || async {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api(&format!("/runs/{run_id}")))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        response_json!(response, StatusCode::OK).await
+    };
+
+    let unclaimed = read_item().await;
+    assert_eq!(unclaimed.get("current_work_item"), None);
+
+    super::run_records::append(
+        &state,
+        run_id,
+        PlatformRecord::WorkClaimed(WorkClaimedRecord {
+            claim_id:   "claim-1".to_string(),
+            project_id: "fabro".to_string(),
+            item_key:   "owner/repo#123".to_string(),
+            lane:       "build".to_string(),
+        }),
+    )
+    .await
+    .expect("the claimed record appends");
+
+    let claimed = read_item().await;
+    assert_eq!(
+        claimed["current_work_item"], "owner/repo#123",
+        "a live run's summary names the item it claimed: {claimed}"
+    );
+
+    step(RunLifecycleKind::Succeeded, RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    })
+    .await
+    .expect("succeeded");
+    let finished = read_item().await;
+    assert_eq!(
+        finished["current_work_item"], "owner/repo#123",
+        "a finished run's summary keeps the item: {finished}"
+    );
+
+    super::run_records::append(
+        &state,
+        run_id,
+        PlatformRecord::WorkReleased(WorkReleasedRecord {
+            claim_id:   "claim-1".to_string(),
+            project_id: "fabro".to_string(),
+            item_key:   "owner/repo#123".to_string(),
+            reason:     "landed".to_string(),
+        }),
+    )
+    .await
+    .expect("the released record appends");
+    let released = read_item().await;
+    assert_eq!(released.get("current_work_item"), None, "{released}");
 }
 
 /// work#1275: the archive door refused `human_needed` runs because its

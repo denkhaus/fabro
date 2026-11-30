@@ -64,10 +64,10 @@ function makeRun(overrides: Record<string, any> = {}) {
 const EMPTY_VALUE = "Not available";
 
 describe("RunSummaryPanelView", () => {
-  test("renders all five column labels", () => {
+  test("renders all six column labels", () => {
     const tree = render();
     const rendered = JSON.stringify(tree.toJSON());
-    for (const label of ["Created by", "Changes", "Sandbox", "Cost", "Artifacts"]) {
+    for (const label of ["Created by", "Work item", "Changes", "Sandbox", "Cost", "Artifacts"]) {
       expect(rendered).toContain(label);
     }
   });
@@ -195,6 +195,34 @@ describe("RunSummaryPanelView", () => {
   test("renders artifacts count when positive", () => {
     const tree = render({ run: makeRun(), artifactsCount: 3 });
     expect(instanceText(cellAfterLabel(tree, "Artifacts"))).toBe("3");
+  });
+
+  test("renders the claimed work item as a link to the tracker item", () => {
+    let tree: TestRenderer.ReactTestRenderer | undefined;
+    act(() => {
+      tree = TestRenderer.create(
+        <MemoryRouter>
+          <RunSummaryPanelView
+            run={makeRun({ current_work_item: "owner/repo#123" })}
+            runLoading={false}
+            sandboxState={null}
+            sandboxResources={null}
+            sandboxLoading={false}
+            artifactsCount={null}
+            artifactsLoading={false}
+          />
+        </MemoryRouter>,
+      );
+    });
+    const cell = cellAfterLabel(tree!, "Work item");
+    const link = cell.find((node) => node.type === "a");
+    expect(link.props.href).toBe("/work/item?key=owner%2Frepo%23123");
+    expect(instanceText(link)).toBe("owner/repo#123");
+  });
+
+  test("shows unavailable copy when the run claimed no work item", () => {
+    const tree = render({ run: makeRun() });
+    expect(instanceText(cellAfterLabel(tree, "Work item"))).toBe(EMPTY_VALUE);
   });
 
   test("renders Retried from link when present", () => {
