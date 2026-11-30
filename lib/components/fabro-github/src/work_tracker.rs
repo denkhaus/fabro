@@ -15,6 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fabro_http::{HeaderMap, HttpClient, HttpError, Method, RequestBuilder, StatusCode, header};
+use fabro_types::SortDirection;
 use fabro_work::{
     TrackerError, TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemStateFilter,
     WorkProject,
@@ -369,16 +370,18 @@ impl GitHubTracker {
             .search_items(
                 project,
                 &WorkItemFilter {
-                    lane:     None,
-                    limit:    5,
-                    query:    None,
-                    label:    None,
-                    priority: None,
-                    page:     1,
+                    lane:      None,
+                    limit:     5,
+                    query:     None,
+                    label:     None,
+                    priority:  None,
+                    page:      1,
                     // Legacy ids resolve in ANY state (closed migrated
                     // items stay resolvable); the search arm ignores
                     // the state filter — `All` states the intent.
-                    state:    WorkItemStateFilter::All,
+                    state:     WorkItemStateFilter::All,
+                    sort:      None,
+                    direction: SortDirection::default(),
                 },
                 &format!("label:\"{label}\""),
             )
@@ -645,6 +648,7 @@ impl TrackerProvider for GitHubTracker {
             Ok(fabro_work::WorkItemPage {
                 items,
                 total: Some(total),
+                view_fetched_at: None,
             })
         } else {
             let items = self.list_open_items(project, &filter).await?;
@@ -652,6 +656,7 @@ impl TrackerProvider for GitHubTracker {
             Ok(fabro_work::WorkItemPage {
                 items,
                 total: Some(total),
+                view_fetched_at: None,
             })
         }
     }
@@ -951,6 +956,7 @@ mod tests {
     use std::time::Duration;
 
     use fabro_http::{HeaderMap, HttpClientBuilder, header};
+    use fabro_types::SortDirection;
     use fabro_work::{
         TrackerError, TrackerProvider as _, WorkItemFilter, WorkItemStateFilter, WorkProject,
     };
@@ -1307,13 +1313,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    25,
-                query:    Some("watchdog".to_string()),
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     25,
+                query:     Some("watchdog".to_string()),
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the search arm resolves");
@@ -1350,13 +1358,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let page = tracker
             .list_with_total(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    10,
-                query:    Some("watchdog".to_string()),
-                label:    None,
-                priority: None,
-                page:     2,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     10,
+                query:     Some("watchdog".to_string()),
+                label:     None,
+                priority:  None,
+                page:      2,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the counting search resolves");
@@ -1405,13 +1415,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let page = tracker
             .list_with_total(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    10,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     10,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the counting list resolves");
@@ -1427,13 +1439,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let error = tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    50,
-                query:    Some("   ".to_string()),
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     50,
+                query:     Some("   ".to_string()),
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect_err("a blank query must fail");
@@ -1459,13 +1473,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    50,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     50,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the open-list arm resolves");
@@ -1493,13 +1509,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    None,
-                label:    Some("arch".to_string()),
-                priority: None,
-                page:     3,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     100,
+                query:     None,
+                label:     Some("arch".to_string()),
+                priority:  None,
+                page:      3,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the labeled paged list resolves");
@@ -1526,13 +1544,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    50,
-                query:    None,
-                label:    None,
-                priority: Some("p1".to_string()),
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     50,
+                query:     None,
+                label:     None,
+                priority:  Some("p1".to_string()),
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the priority-filtered list resolves");
@@ -1565,13 +1585,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::All,
+                lane:      None,
+                limit:     100,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::All,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the all-state list resolves");
@@ -1606,13 +1628,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    Some("census".to_string()),
-                label:    Some("prio:p0".to_string()),
-                priority: None,
-                page:     2,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     100,
+                query:     Some("census".to_string()),
+                label:     Some("prio:p0".to_string()),
+                priority:  None,
+                page:      2,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the labeled paged search resolves");

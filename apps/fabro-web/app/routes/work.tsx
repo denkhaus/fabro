@@ -3,6 +3,7 @@ import useSWR from "swr";
 
 import { workItemsApi } from "../lib/api-client";
 import type {
+  ListWorkItemsDirectionEnum,
   ListWorkItemsSortEnum,
   ListWorkItemsStateEnum,
   WorkItem,
@@ -10,7 +11,7 @@ import type {
 import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { Markdown } from "../components/stage-renderers/primitives";
-import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
+import { formatAbsoluteDateTime, formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { labelBadgeClass, prioBadgeClass, trackerItemState, typeBadgeClass, workItemLinkClass } from "../components/badges";
 
 /**
@@ -84,8 +85,33 @@ function filedCell(row: WorkItemRow): React.ReactNode {
   );
 }
 
-/** The sort values the list door knows; anything else is a page-only sort. */
-const SERVER_SORTS = ["priority", "-priority", "updated", "-updated"];
+/**
+ * The data-table control's sort string (`<key>`, `-<key>` for
+ * descending) as the list door's parameter pair: the column, and the
+ * direction (`asc` unless the control asked for descending).
+ */
+export function splitSort(
+  sort: string | null | undefined,
+): [string | undefined, "asc" | "desc" | undefined] {
+  if (!sort) return [undefined, undefined];
+  return sort.startsWith("-") ? [sort.slice(1), "desc"] : [sort, "asc"];
+}
+
+/**
+ * The freshness line (denkhaus/work#1853): the work-item view is
+ * write-invalidation only — a foreign edit stays invisible until the
+ * refresh door runs — so the header names when the view was last
+ * refreshed, the relative time with the absolute time as its tooltip.
+ * Nothing when the server serves no view.
+ */
+export function viewFreshnessNote(viewFetchedAt: string | null | undefined): React.ReactNode {
+  if (!viewFetchedAt) return null;
+  return (
+    <span title={formatAbsoluteDateTime(viewFetchedAt)}>
+      View refreshed {formatRelativeTime(viewFetchedAt)}
+    </span>
+  );
+}
 
 function labelValue(labels: string[], prefix: string): string {
   return labels.find((label) => label.startsWith(prefix))?.slice(prefix.length) ?? "—";
@@ -156,7 +182,9 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
     // The door has no creation sort (its enum is priority and updated),
     // so the header orders the LOADED PAGE in the browser — and the
     // control says so while it is active.
-    clientSort: { key: "filed", value: (row) => row.filedAt },
+    // The server sorts `filed` over the whole project (denkhaus/work#1853);
+    // the page-only client sort of #1852 left with it.
+    sortKey: "filed",
   },
   {
     id: "key",
@@ -174,9 +202,10 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
         {row.key}
       </Link>
     ),
-    sortKey: "updated",
+    // The key is an opaque string: the column sorts by it (work#1853).
+    sortKey: "key",
   },
-  { id: "title", header: "Title", cell: (row) => row.title },
+  { id: "title", header: "Title", cell: (row) => row.title, sortKey: "title" },
   {
     id: "priority",
     header: "Prio",
@@ -186,6 +215,7 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
       ) : (
         <span className={prioBadgeClass(row.priority)}>{row.priority}</span>
       ),
+    sortKey: "priority",
   },
   {
     id: "type",
@@ -242,10 +272,12 @@ export default function WorkItemsView() {
           const row = await fetchItemRow(filters.query);
           return { rows: row ? [row] : [], total: row ? 1 : 0 };
         }
-        // The work listing pages by (page, limit); the pager's total is
-        // the tracker's exact count (GitHub search's total_count,
-        // denkhaus/work#1296) — the page-window estimate is only the
-        // fallback for a server that predates the field.
+        // The sort rides the runs list's parameter pair (denkhaus/work#1853):
+        // the control's `<key>` / `-<key>` splits into the column and the
+        // direction, and the server orders the WHOLE project before it
+        // cuts the page — no client-side re-order of the loaded page. The
+        // pager's total is the server's exact count (denkhaus/work#1296).
+        const [column, direction] = splitSort(sort);
         const response = await workItemsApi.listWorkItems(
           "fabro",
           filters.query ? undefined : filters.lane,
@@ -256,9 +288,8 @@ export default function WorkItemsView() {
           // (denkhaus/work#1665) — the same label mechanism as the lane
           // and raw label filters.
           filters.priority || undefined,
-          // A page-only sort (the Filed column's) never reaches the
-          // door: it is not a value of the door's sort enum.
-          sort && SERVER_SORTS.includes(sort) ? (sort as ListWorkItemsSortEnum) : undefined,
+          column as ListWorkItemsSortEnum | undefined,
+          direction as ListWorkItemsDirectionEnum | undefined,
           // The status filter is the state param (denkhaus/work#1665):
           // unset stays the server's open default, "all" is the census
           // read. work#1476 inserted state + cursor before page; the
@@ -271,7 +302,7 @@ export default function WorkItemsView() {
         const rows: WorkItemRow[] = items.map(toRow);
         const served = response.data?.total;
         const total = served ?? estimatePageTotal(rows.length, page, limit);
-        return { rows, total };
+        return { rows, total, note: viewFreshnessNote(response.data?.viewFetchedAt) };
       }}
     />
   );

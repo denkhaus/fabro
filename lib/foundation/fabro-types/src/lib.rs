@@ -48,6 +48,7 @@ pub mod session;
 pub mod session_event;
 pub mod session_transcript;
 pub mod settings;
+pub mod sort;
 pub mod stage_completion;
 pub mod stage_handler;
 pub mod stage_id;
@@ -184,6 +185,7 @@ pub use session_transcript::{
     SessionTranscript, SessionTranscriptBudget, SessionTranscriptMessage, SessionTranscriptRole,
     SessionTranscriptToolCalls,
 };
+pub use sort::SortDirection;
 pub use stage_completion::StageCompletion;
 pub use stage_handler::StageHandler;
 pub use stage_id::{InvalidStageVisit, ParallelBranchId, StageId};

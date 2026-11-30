@@ -26,7 +26,7 @@ pub use store::{
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,
-    WorkItemPage, WorkItemStateFilter,
+    WorkItemPage, WorkItemSort, WorkItemStateFilter,
 };
 pub use tracker_error::TrackerError;
 

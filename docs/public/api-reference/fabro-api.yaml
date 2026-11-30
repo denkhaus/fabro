@@ -8069,13 +8069,50 @@ paths:
           in: query
           required: false
           description: >-
-            Server-side sort key: `priority` or `updated`; a `-` prefix
-            inverts (e.g. `-updated` = newest first). Without it the
-            listing keeps the tracker's own order (priority, then
-            recency). Sorting applies before paging.
+            Server-side sort column (denkhaus/work#1853; the list-sort
+            convention every list door follows — the runs list's
+            `sort` + `direction` pair): `sort=<column>` ascending,
+            `sort=-<column>` descending, with `direction` as the
+            explicit form of the same thing. Without it the listing
+            keeps the tracker's own order (priority, then recency). The
+            sort applies over the WHOLE project before paging — the
+            materialized view orders every row, then cuts the page.
+            Columns: `filed` (creation date, or the Original-Created
+            trailer of an item migrated from the retired seeds
+            tracker), `updated`, `priority`, `title`, `state`, `key`.
+            A missing value sorts last in both directions; equal values
+            tie by item key. An unknown column is refused with the
+            column list.
           schema:
             type: string
-            enum: [priority, -priority, updated, -updated]
+            enum:
+              [
+                filed,
+                -filed,
+                updated,
+                -updated,
+                priority,
+                -priority,
+                title,
+                -title,
+                state,
+                -state,
+                key,
+                -key,
+              ]
+        - name: direction
+          in: query
+          required: false
+          description: >-
+            Which way `sort` runs (the runs list's `direction`
+            parameter, shared): `asc` or `desc`. Unset means `asc` on
+            this door — the pre-#1853 meaning of a bare `updated` or
+            `priority` (oldest / lowest first); a `-` prefix on `sort`
+            is the same as `direction=desc` and wins over an explicit
+            `asc`. Ignored without a `sort`.
+          schema:
+            type: string
+            enum: [asc, desc]
         - name: state
           in: query
           required: false
@@ -21917,6 +21954,7 @@ components:
       required:
         - data
         - total
+        - viewFetchedAt
       properties:
         data:
           type: array
@@ -21940,6 +21978,18 @@ components:
             `cursor` parameter for the following page. Null on the last
             page — a page that returned fewer items than `limit` is
             the last one, so a walker stops at the null cursor.
+        viewFetchedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: >-
+            The freshness line of a list served from the materialized
+            view (denkhaus/work#1853): the fetch time of the OLDEST row
+            of the project's view, as an ISO 8601 timestamp. The view is
+            write-invalidation only — a foreign edit younger than this
+            is not in the list until the refresh door runs. Null when
+            the provider serves no view.
 
     WorkItemCreateRequest:
       description: File a work item in the project's tracker.
