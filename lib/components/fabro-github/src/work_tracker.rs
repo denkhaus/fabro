@@ -106,6 +106,16 @@ impl GitHubTracker {
         format!("{}/repos/{}/{}", self.base_url, self.repo, path)
     }
 
+    /// The request's path below the API base, without its query: the
+    /// caller-naming part of a request URL for the accounting event.
+    fn request_path<'a>(url: &'a str, base_url: &str) -> &'a str {
+        url.strip_prefix(base_url)
+            .unwrap_or(url)
+            .split('?')
+            .next()
+            .unwrap_or_default()
+    }
+
     fn request(&self, method: Method, url: &str) -> RequestBuilder {
         self.client
             .request(method, url)
@@ -191,6 +201,22 @@ impl GitHubTracker {
             let status = response.status();
             let headers = response.headers().clone();
             let text = response.text().await.map_err(TrackerApiError::Transport)?;
+            // The per-request accounting line (denkhaus/work#1838,
+            // denkhaus/work#1857): one DEBUG event per forge request, the
+            // request's path naming its caller (a label list is the label
+            // GC, an issue read a projection, a search the worklist).
+            // DEBUG is off in production; turn it on for an hour and
+            // count by path to attribute the quota. No host, no query,
+            // no token rides this event.
+            tracing::debug!(
+                method = %method,
+                path = %Self::request_path(url, &self.base_url),
+                status = status.as_u16(),
+                rate_limit_remaining = headers
+                    .get("x-ratelimit-remaining")
+                    .and_then(|value| value.to_str().ok()),
+                "github tracker request"
+            );
             if status.is_success() {
                 return if text.trim().is_empty() {
                     Ok(Value::Null)

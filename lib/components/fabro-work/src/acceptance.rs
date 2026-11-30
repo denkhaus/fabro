@@ -206,6 +206,8 @@ mod tests {
             released_at: state.is_terminal().then_some(Utc::now()),
             release_reason: (state == ClaimState::Released).then(|| "released".to_string()),
             pr_url: None,
+            label_projected_at: None,
+            label_cleared_at: None,
         }
     }
 

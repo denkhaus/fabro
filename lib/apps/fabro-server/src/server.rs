@@ -1236,6 +1236,10 @@ pub struct AppState {
     /// `/system/stats` door (fork_system_stats, denkhaus/work#1326):
     /// "which filesystem is full, and what did the last reap free".
     pub(crate) last_reap_pass: fork_system_stats::LastReapPassCell,
+    /// The work reconciler's per-project label-GC bookkeeping
+    /// (denkhaus/work#1857): when each project last collected its
+    /// orphaned run-id labels, and when the next collection may run.
+    pub(crate) work_label_gc: work_reconciler::LabelGcSchedule,
     max_concurrent_runs: usize,
     pub(crate) worker_control_bus: Arc<dyn WorkerControlBus>,
     /// The auth mode the server resolved at startup (ADR-0035): the
@@ -3199,6 +3203,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         started_at: Instant::now(),
         resource_sampler: resource_sampler::ResourceSampler::new(),
         last_reap_pass: std::sync::RwLock::new(None),
+        work_label_gc: work_reconciler::LabelGcSchedule::default(),
         max_concurrent_runs,
         worker_control_bus,
         auth_mode,

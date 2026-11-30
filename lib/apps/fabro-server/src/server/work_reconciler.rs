@@ -3,24 +3,32 @@
 //!
 //! One periodic pass per project, all directions:
 //!
-//! - **Outbox drain**: due `claim.projected` / `claim.cleared` jobs are applied
-//!   against the tracker and completed, or failed with backoff.
-//! - **DB -> tracker**: live claims get their run-id label (idempotent);
-//!   terminal claims get it cleared and the label object deleted.
+//! - **Outbox drain** (the projection's ONE owner, denkhaus/work#1857): due
+//!   `claim.projected` / `claim.cleared` jobs are applied against the tracker
+//!   and completed, or failed with backoff. The completion writes the claim's
+//!   projection marker (`label_projected_at` / `label_cleared_at`) in the same
+//!   transaction.
+//! - **Marker healing (DB -> tracker)**: a live claim whose projection marker
+//!   is missing or older than the grace window gets its run-id label
+//!   re-asserted and is marked; an awaiting-merge claim without a clear marker
+//!   is cleared once and marked. A fresh marker costs no forge call — forge
+//!   writes stay proportional to claim transitions, never to time (the per-pass
+//!   sweep was the standing tracker-quota consumer, denkhaus/work#1838).
 //! - **tracker-independent orphans**: a claim whose run record is gone releases
 //!   after the grace window; a claim whose run is terminal moves to
 //!   `awaiting_merge` (PR open) or releases (no PR) — run status is the truth,
 //!   wall-clock age is not (no 6-hour timer).
-//! - **Label GC**: run-id labels with no issue are deleted.
+//! - **Label GC**: run-id labels with no issue are deleted — per project, when
+//!   a clear was recorded since the last collection, otherwise at most hourly.
 //!
 //! The DB stays the authority: every tracker write here is idempotent, and a
 //! failed pass retries on the next tick.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use chrono::{Duration, Utc};
-use fabro_work::{ClaimState, TrackerProvider};
+use chrono::{DateTime, Duration, Utc};
+use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -29,16 +37,107 @@ use crate::server::AppState;
 const PASS_INTERVAL: Duration = Duration::seconds(30);
 const ORPHAN_GRACE: Duration = Duration::minutes(30);
 const OUTBOX_BATCH: u32 = 20;
+/// Age at which a claim's projection marker counts as stale and the
+/// sweep re-asserts the label (denkhaus/work#1857).
+const LABEL_GRACE: Duration = Duration::hours(1);
+/// The periodic label collection of a project with no recorded clear.
+const LABEL_GC_INTERVAL: Duration = Duration::hours(1);
+/// How long a failed label collection waits before its retry.
+const LABEL_GC_RETRY: Duration = Duration::minutes(5);
+
+/// Per-project label-GC bookkeeping (denkhaus/work#1857). The reconciler
+/// keeps no other per-project state: a pass reads the projects fresh
+/// each tick, so the schedule lives beside the pass in the app state.
+#[derive(Debug, Default)]
+pub(crate) struct LabelGcSchedule {
+    projects: Mutex<HashMap<String, LastLabelGc>>,
+}
+
+/// One project's collection record.
+#[derive(Debug, Clone, Copy)]
+struct LastLabelGc {
+    /// When the last SUCCESSFUL collection started; `None` until the
+    /// first success in this process.
+    succeeded_at:    Option<DateTime<Utc>>,
+    /// The earliest instant another collection may start.
+    next_attempt_at: DateTime<Utc>,
+}
+
+impl LabelGcSchedule {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, LastLabelGc>> {
+        // A panic in the short critical section below poisons the lock;
+        // the map is a schedule cache, so the last intact state is the
+        // right thing to keep serving.
+        self.projects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the project's label collection may run at `now`.
+    /// `latest_clear` is the newest clear marker among the project's
+    /// claims: a clear after the last SUCCESSFUL collection is due as
+    /// soon as the retry window allows, everything else waits for the
+    /// interval.
+    fn is_due(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+        latest_clear: Option<DateTime<Utc>>,
+    ) -> bool {
+        let Some(last) = self.lock().get(project_id).copied() else {
+            // Never collected in this process: one collection, then the
+            // schedule takes over.
+            return true;
+        };
+        if now < last.next_attempt_at {
+            return false;
+        }
+        let cleared_since =
+            latest_clear.is_some_and(|cleared| last.succeeded_at.is_none_or(|at| cleared > at));
+        let interval_elapsed = last
+            .succeeded_at
+            .is_none_or(|at| now >= at + LABEL_GC_INTERVAL);
+        cleared_since || interval_elapsed
+    }
+
+    /// A successful collection that started at `at`: a clear recorded
+    /// after `at` is due at once, everything else waits for the interval
+    /// (no retry gate — the gate is a failure backoff only).
+    fn record_success(&self, project_id: &str, at: DateTime<Utc>) {
+        self.lock().insert(project_id.to_string(), LastLabelGc {
+            succeeded_at:    Some(at),
+            next_attempt_at: at,
+        });
+    }
+
+    /// A failed collection attempted at `at`: the previous success (if
+    /// any) stays the reference for "a clear since the last collection",
+    /// and the forge is asked again after the short retry window.
+    fn record_failure(&self, project_id: &str, at: DateTime<Utc>) {
+        let mut projects = self.lock();
+        let succeeded_at = projects.get(project_id).and_then(|last| last.succeeded_at);
+        projects.insert(project_id.to_string(), LastLabelGc {
+            succeeded_at,
+            next_attempt_at: at + LABEL_GC_RETRY,
+        });
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReconcileReport {
     pub projects:         usize,
+    /// Outbox jobs completed this pass (each leaves its claim marker).
     pub outbox_applied:   usize,
     pub outbox_failed:    usize,
+    /// Live claims whose MISSING or STALE marker the sweep healed
+    /// (denkhaus/work#1857) — no longer a count of every live claim.
     pub labels_set:       usize,
+    /// Awaiting-merge claims the sweep cleared because no clear marker
+    /// was recorded.
     pub labels_cleared:   usize,
     pub orphans_released: usize,
     pub terminal_moved:   usize,
+    /// Run-id labels deleted by the label collections that ran.
     pub labels_gc:        u64,
 }
 
@@ -101,17 +200,48 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                 for claim in claims {
                     match claim.state {
                         ClaimState::Granted | ClaimState::Active => {
-                            if let Err(error) = tracker
-                                .project_claim(&project, &claim.item_key, &claim.run_id.to_string())
-                                .await
+                            // The outbox owns the projection
+                            // (denkhaus/work#1857): the sweep asks the
+                            // row first and calls the forge only when the
+                            // marker is missing (never projected, or the
+                            // outbox is still backing off) or older than
+                            // the grace window.
+                            if claim
+                                .label_projected_at
+                                .is_none_or(|marked| marked < Utc::now() - LABEL_GRACE)
                             {
-                                tracing::warn!(
-                                    claim_id = %claim.claim_id,
-                                    error = %error,
-                                    "work reconciler: claim projection retry failed"
-                                );
-                            } else {
-                                report.labels_set += 1;
+                                match tracker
+                                    .project_claim(
+                                        &project,
+                                        &claim.item_key,
+                                        &claim.run_id.to_string(),
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        match state
+                                            .work_store()
+                                            .mark_label_projected(&claim.claim_id, Utc::now())
+                                            .await
+                                        {
+                                            // Counted only once the marker
+                                            // landed: an unmarked projection
+                                            // is a projection the next pass
+                                            // repeats.
+                                            Ok(()) => report.labels_set += 1,
+                                            Err(error) => tracing::warn!(
+                                                claim_id = %claim.claim_id,
+                                                error = ?error,
+                                                "work reconciler: claim projection marker write failed"
+                                            ),
+                                        }
+                                    }
+                                    Err(error) => tracing::warn!(
+                                        claim_id = %claim.claim_id,
+                                        error = %error,
+                                        "work reconciler: claim projection retry failed"
+                                    ),
+                                }
                             }
                             reconcile_run_state(
                                 state,
@@ -195,18 +325,39 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                 _ => {}
                             }
                             // The label is removed at run end; the PR carries
-                            // the pending state.
-                            if let Err(error) = tracker
-                                .clear_claim(&project, &claim.item_key, &claim.run_id.to_string())
-                                .await
-                            {
-                                tracing::warn!(
-                                    claim_id = %claim.claim_id,
-                                    error = %error,
-                                    "work reconciler: claim clear retry failed"
-                                );
-                            } else {
-                                report.labels_cleared += 1;
+                            // the pending state. Cleared ONCE: the clear
+                            // marker (the outbox's or this arm's) keeps
+                            // every later pass off the forge
+                            // (denkhaus/work#1857).
+                            if claim.label_cleared_at.is_none() {
+                                match tracker
+                                    .clear_claim(
+                                        &project,
+                                        &claim.item_key,
+                                        &claim.run_id.to_string(),
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        match state
+                                            .work_store()
+                                            .mark_label_cleared(&claim.claim_id, Utc::now())
+                                            .await
+                                        {
+                                            Ok(()) => report.labels_cleared += 1,
+                                            Err(error) => tracing::warn!(
+                                                claim_id = %claim.claim_id,
+                                                error = ?error,
+                                                "work reconciler: claim clear marker write failed"
+                                            ),
+                                        }
+                                    }
+                                    Err(error) => tracing::warn!(
+                                        claim_id = %claim.claim_id,
+                                        error = %error,
+                                        "work reconciler: claim clear retry failed"
+                                    ),
+                                }
                             }
                         }
                         ClaimState::Landed | ClaimState::Released => {}
@@ -222,16 +373,69 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
             }
         }
 
-        match tracker.gc_claim_labels(&project).await {
-            Ok(removed) => report.labels_gc += removed,
-            Err(error) => tracing::warn!(
+        collect_labels(state, &project, tracker.as_ref(), &mut report).await;
+    }
+    report
+}
+
+/// Label GC per project (denkhaus/work#1857): the collection runs when a
+/// clear was recorded since the last successful one (a label may have
+/// lost its last issue), otherwise at most once an interval. A project
+/// with no live claim and no recorded clear never reaches the forge. A
+/// failed collection retries after the short retry window.
+async fn collect_labels(
+    state: &AppState,
+    project: &fabro_work::WorkProject,
+    tracker: &dyn TrackerProvider,
+    report: &mut ReconcileReport,
+) {
+    let due = match state
+        .work_store()
+        .latest_label_cleared(&project.project_id)
+        .await
+    {
+        // A failed read degrades to "no clear recorded": the periodic
+        // collection still runs, the pass holds.
+        Ok(latest_clear) => {
+            state
+                .work_label_gc
+                .is_due(&project.project_id, Utc::now(), latest_clear)
+        }
+        Err(error) => {
+            tracing::warn!(
+                project = %project.project_id,
+                error = ?error,
+                "work reconciler: clear marker read failed; label gc falls back to its interval"
+            );
+            state
+                .work_label_gc
+                .is_due(&project.project_id, Utc::now(), None)
+        }
+    };
+    if !due {
+        return;
+    }
+    // The start, not the end: a clear recorded while the collection runs
+    // counts as "since" and triggers the next one.
+    let started = Utc::now();
+    match tracker.gc_claim_labels(project).await {
+        Ok(removed) => {
+            state
+                .work_label_gc
+                .record_success(&project.project_id, started);
+            report.labels_gc += removed;
+        }
+        Err(error) => {
+            state
+                .work_label_gc
+                .record_failure(&project.project_id, started);
+            tracing::warn!(
                 project = %project.project_id,
                 error = %error,
                 "work reconciler: label gc failed"
-            ),
+            );
         }
     }
-    report
 }
 
 /// Apply due outbox jobs; failures reschedule with linear backoff.
@@ -257,27 +461,51 @@ async fn drain_outbox(
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string();
-        let outcome = match entry.kind.as_str() {
+        // Which forge fact the job proved rides beside the outcome:
+        // the completion writes it onto the claim row.
+        let (outcome, marker) = match entry.kind.as_str() {
             "claim.projected" | "claim.cleared" if !claim_id.is_empty() => {
                 match state.work_store().claim(&claim_id).await {
+                    // The row already carries the fact this job was to
+                    // prove (a write-through door or an earlier entry
+                    // applied it, denkhaus/work#1857): complete without
+                    // asking the forge. An entry predates any marker
+                    // written for its own claim state, so the marker
+                    // outranks it.
+                    Ok(Some(claim))
+                        if matches!(claim.state, ClaimState::Granted | ClaimState::Active)
+                            && claim.label_projected_at.is_some() =>
+                    {
+                        (Ok(()), Some(ProjectionMarker::LabelProjected))
+                    }
                     Ok(Some(claim))
                         if matches!(claim.state, ClaimState::Granted | ClaimState::Active) =>
                     {
-                        tracker
-                            .project_claim(project, &claim.item_key, &claim.run_id.to_string())
-                            .await
+                        (
+                            tracker
+                                .project_claim(project, &claim.item_key, &claim.run_id.to_string())
+                                .await,
+                            Some(ProjectionMarker::LabelProjected),
+                        )
+                    }
+                    Ok(Some(claim)) if claim.label_cleared_at.is_some() => {
+                        // Already cleared by an earlier entry or door.
+                        (Ok(()), Some(ProjectionMarker::LabelCleared))
                     }
                     Ok(Some(claim)) => {
                         // awaiting_merge / landed / released: the label
                         // must not outlive the claim.
-                        tracker
-                            .clear_claim(project, &claim.item_key, &claim.run_id.to_string())
-                            .await
+                        (
+                            tracker
+                                .clear_claim(project, &claim.item_key, &claim.run_id.to_string())
+                                .await,
+                            Some(ProjectionMarker::LabelCleared),
+                        )
                     }
                     // Claim row gone: nothing to project — label GC owns
                     // the tracker side. Complete.
-                    Ok(None) => Ok(()),
-                    Err(error) => Err(anyhow::anyhow!(error)),
+                    Ok(None) => (Ok(()), None),
+                    Err(error) => (Err(anyhow::anyhow!(error)), None),
                 }
             }
             // The run-end observation filing arm is GONE (ADR-0039: the
@@ -290,12 +518,12 @@ async fn drain_outbox(
                     kind = other,
                     "work reconciler: unknown outbox kind; completing"
                 );
-                Ok(())
+                (Ok(()), None)
             }
         };
         match outcome {
             Ok(()) => {
-                if state.work_store().complete(&entry.id).await.is_ok() {
+                if state.work_store().complete(&entry.id, marker).await.is_ok() {
                     applied += 1;
                 }
             }
@@ -483,7 +711,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use chrono::{Duration, Utc};
+    use chrono::{DateTime, Duration, Utc};
     use fabro_work::{WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
     use tokio::sync::Mutex;
 
@@ -498,6 +726,8 @@ mod tests {
         closed:                  Mutex<Vec<String>>,
         /// When set, the next project_claim call fails once (retry pin).
         fail_project_claim_once: std::sync::atomic::AtomicBool,
+        /// How many label-GC passes the tracker saw.
+        gc_runs:                 std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -586,6 +816,44 @@ mod tests {
                 .push((item_key.to_string(), run_id.to_string()));
             Ok(())
         }
+
+        async fn gc_claim_labels(&self, _project: &WorkProject) -> anyhow::Result<u64> {
+            self.gc_runs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(0)
+        }
+    }
+
+    /// Grant one item and hand back the granted claim.
+    async fn granted_claim(store: &fabro_work::WorkStore, item_key: &str) -> fabro_work::WorkClaim {
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   item_key.to_string(),
+                run_id:     fabro_types::RunId::new(),
+                lane:       "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("the grant wins");
+        };
+        claim
+    }
+
+    fn gc_runs(tracker: &ScriptedTracker) -> usize {
+        tracker.gc_runs.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Write one claim row's projection marker directly (the marker's
+    /// age is the input under test, not a door's output).
+    async fn set_projection_marker(state: &AppState, claim_id: &str, at: Option<DateTime<Utc>>) {
+        sqlx::query("UPDATE work_claims SET label_projected_at_ms = ? WHERE claim_id = ?")
+            .bind(at.map(|at: DateTime<Utc>| at.timestamp_millis()))
+            .bind(claim_id)
+            .execute(&state.db_pool)
+            .await
+            .expect("set the projection marker");
     }
 
     async fn state_with(tracker: Arc<ScriptedTracker>) -> (Arc<AppState>, fabro_work::WorkStore) {
@@ -1085,6 +1353,195 @@ mod tests {
         );
     }
 
+    /// denkhaus/work#1857: the outbox owns the claim-label projection. A
+    /// claim whose marker is fresh costs ZERO forge calls on every later
+    /// pass — the sweep no longer re-projects each live claim every
+    /// 30 seconds.
+    #[tokio::test]
+    async fn a_freshly_projected_claim_costs_no_forge_call_on_later_passes() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let claim = granted_claim(&store, "denkhaus/work#1857a").await;
+
+        let first = run_pass(&state).await;
+        assert_eq!(
+            first.outbox_applied, 1,
+            "the outbox drain applies the grant's projection job"
+        );
+        assert_eq!(
+            first.labels_set, 0,
+            "the sweep finds the marker the drain wrote and stays silent"
+        );
+        assert_eq!(
+            tracker.claims.lock().await.len(),
+            1,
+            "projected exactly once"
+        );
+
+        for _ in 0..3 {
+            let report = run_pass(&state).await;
+            assert_eq!(report.labels_set, 0, "a fresh marker is never re-projected");
+        }
+        assert_eq!(
+            tracker.claims.lock().await.len(),
+            1,
+            "three further passes cost no forge call"
+        );
+        let marked = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert!(
+            marked.label_projected_at.is_some(),
+            "the drain's completion wrote the marker"
+        );
+    }
+
+    /// A claim WITHOUT a marker (the row was never projected, or the
+    /// marker was lost) is projected exactly once by the sweep and then
+    /// marked; a marker older than the grace window is re-asserted once
+    /// and refreshed.
+    #[tokio::test]
+    async fn a_claim_without_a_marker_is_projected_once_and_then_marked() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let claim = granted_claim(&store, "denkhaus/work#1857b").await;
+        run_pass(&state).await;
+        assert_eq!(tracker.claims.lock().await.len(), 1);
+
+        set_projection_marker(&state, &claim.claim_id, None).await;
+        let report = run_pass(&state).await;
+        assert_eq!(report.labels_set, 1, "the missing marker is healed once");
+        assert_eq!(tracker.claims.lock().await.len(), 2);
+        let marked = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert!(
+            marked.label_projected_at.is_some(),
+            "the sweep's projection wrote the marker"
+        );
+
+        run_pass(&state).await;
+        assert_eq!(
+            tracker.claims.lock().await.len(),
+            2,
+            "the healed marker stops the next pass"
+        );
+
+        // Age the marker beyond the grace window: the sweep re-asserts
+        // the label once and refreshes the marker.
+        let stale = Utc::now() - LABEL_GRACE - Duration::minutes(1);
+        set_projection_marker(&state, &claim.claim_id, Some(stale)).await;
+        let report = run_pass(&state).await;
+        assert_eq!(report.labels_set, 1, "a stale marker is re-asserted");
+        assert_eq!(tracker.claims.lock().await.len(), 3);
+        let refreshed = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert!(
+            refreshed.label_projected_at.is_some_and(|at| at > stale),
+            "the re-assertion refreshed the marker"
+        );
+    }
+
+    /// An awaiting-merge claim's label is cleared ONCE: the clear marker
+    /// (written by the outbox completion) keeps every later pass off the
+    /// forge.
+    #[tokio::test]
+    async fn an_awaiting_merge_claim_is_cleared_once_not_per_pass() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let claim = granted_claim(&store, "denkhaus/work#1857c").await;
+        store.activate(&claim.claim_id).await.expect("activate");
+        store
+            .await_merge(
+                &claim.claim_id,
+                "https://github.com/denkhaus/fabro/pull/1857",
+            )
+            .await
+            .expect("await merge");
+
+        let first = run_pass(&state).await;
+        assert_eq!(
+            first.labels_cleared, 0,
+            "the drain's clear wrote the marker"
+        );
+        assert_eq!(
+            tracker.cleared.lock().await.len(),
+            1,
+            "cleared exactly once"
+        );
+        let marked = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(marked.state, fabro_work::ClaimState::AwaitingMerge);
+        assert!(marked.label_cleared_at.is_some(), "the clear marker is set");
+
+        for _ in 0..3 {
+            let report = run_pass(&state).await;
+            assert_eq!(
+                report.labels_cleared, 0,
+                "a recorded clear is never repeated"
+            );
+        }
+        assert_eq!(
+            tracker.cleared.lock().await.len(),
+            1,
+            "three further passes cost no forge call"
+        );
+    }
+
+    /// Label GC runs once when the project has no record of a previous
+    /// run, then only when a clear was recorded since (or an hour
+    /// elapsed) — never per pass.
+    #[tokio::test]
+    async fn label_gc_runs_once_then_only_after_a_clear_or_an_hour() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let claim = granted_claim(&store, "denkhaus/work#1857d").await;
+
+        run_pass(&state).await;
+        assert_eq!(gc_runs(&tracker), 1, "the first pass collects once");
+
+        for _ in 0..3 {
+            run_pass(&state).await;
+        }
+        assert_eq!(
+            gc_runs(&tracker),
+            1,
+            "no clear, no hour: label GC stays off the forge"
+        );
+
+        // A clear recorded since the last GC (a write-through door's
+        // marker): the next pass collects.
+        sqlx::query("UPDATE work_claims SET label_cleared_at_ms = ? WHERE claim_id = ?")
+            .bind(Utc::now().timestamp_millis())
+            .bind(&claim.claim_id)
+            .execute(&state.db_pool)
+            .await
+            .expect("record a clear");
+        run_pass(&state).await;
+        assert_eq!(
+            gc_runs(&tracker),
+            2,
+            "a recorded clear triggers the collection"
+        );
+
+        run_pass(&state).await;
+        assert_eq!(
+            gc_runs(&tracker),
+            2,
+            "the clear was collected: silence again"
+        );
+
+        // An hour since the last collection: the periodic sweep runs.
+        let hour_ago = Utc::now() - LABEL_GC_INTERVAL - Duration::minutes(1);
+        state.work_label_gc.record_success("fabro", hour_ago);
+        run_pass(&state).await;
+        assert_eq!(gc_runs(&tracker), 3, "the hourly collection ran");
+
+        // A failed collection retries after the short retry window, not
+        // on the next pass and not after an hour.
+        state.work_label_gc.record_failure("fabro", Utc::now());
+        run_pass(&state).await;
+        assert_eq!(
+            gc_runs(&tracker),
+            3,
+            "a failed collection waits out its retry"
+        );
+    }
+
     /// Seed one terminal run projection, optionally carrying a pull
     /// request link with an observed state.
     async fn seed_projection(
@@ -1325,6 +1782,11 @@ mod tests {
             "transition payload must not need item_key: {:?}",
             due[0].payload
         );
+        // The grant's drain marked the claim; take the marker off so the
+        // transition entry has a fact to prove and must heal from the
+        // claim row (a marked row completes without a forge call,
+        // denkhaus/work#1857).
+        set_projection_marker(&state, &claim.claim_id, None).await;
 
         let applied = drain_outbox(
             &state,

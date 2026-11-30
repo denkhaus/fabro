@@ -21,8 +21,8 @@ pub use hold::{HoldReason, hold_reason};
 pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
 pub use store::{
     ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest, LinkOutcome,
-    ObservationLink, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent,
-    WorkOutboxEntry, WorkProject, WorkStore,
+    ObservationLink, ProjectionMarker, TransferOutcome, TransferRefusal, TransferRequest,
+    WorkClaim, WorkClaimEvent, WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,

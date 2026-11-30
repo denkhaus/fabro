@@ -71,6 +71,13 @@ pub const WORK_OBSERVATION_LINKS_MIGRATION_SQL: &str =
 pub const WORK_ITEM_VIEWS_MIGRATION_SQL: &str =
     include_str!("../migrations/2026112101_work_item_views.sql");
 
+/// The claim-label projection marker columns on the claim ledger
+/// (denkhaus/work#1857), exposed so fixtures that install the work-queue
+/// migration can apply it next and get the production schema. Install
+/// AFTER the work-queue migration: it alters the claim table.
+pub const WORK_CLAIM_LABEL_MARKERS_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026113001_work_claim_label_markers.sql");
+
 /// The observation triage decision migration (`observation_triage_decisions`,
 /// ADR-0044), exposed so fixtures in other crates can install the
 /// production schema without a filesystem path into this crate.
