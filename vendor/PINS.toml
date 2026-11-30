@@ -25,12 +25,12 @@
 vendor = "vendor/petri"
 fork = "denkhaus/petri"
 branch = "fabro"
-fork_sha = "d0cc6e746f269b35c530c562906e8347ce553cf7"
+fork_sha = "396f63a625407fcdd792c3ad999e5c280d0d420b"
 upstream = "lithoscomputer/petri"
 upstream_sha = "e46845bd0139dd04e9e795d3201b5b9b4b8b1026"
-tree_sha = "75c503403672fd6abadb943d52909a28399816e9"
-content_sha256 = "7e619470e02892c27d96a378687bba3a6ec07fd3569bf62c84b16e582d17fe71"
-files = 941
+tree_sha = "cebc22af50aa18c49df1ac0e0232e76573d2ed6e"
+content_sha256 = "daa2503269bf37c6c43c47d181f538b5226fbae8ca1fc432feb303f62795f409"
+files = 939
 crates = [
     "petri-attractor-steps",
     "petri-driver",
@@ -48,7 +48,7 @@ crates = [
     "petri-store",
     "petri-testkit",
 ]
-imported = "2026-11-29"
+imported = "2026-11-30"
 [pebble]
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
