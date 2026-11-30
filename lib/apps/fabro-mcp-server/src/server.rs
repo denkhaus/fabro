@@ -365,6 +365,39 @@ mod tests {
         upload.assert_calls_async(1).await;
     }
 
+    /// Regression pin (denkhaus/work#1846): the MCP surface carries
+    /// `files_from` in its schema but has no run sandbox behind it, so the
+    /// argument must answer a structured refusal, never a panic.
+    #[tokio::test]
+    async fn workflow_version_create_refuses_files_from_without_a_run_sandbox() {
+        let mock = httpmock::MockServer::start_async().await;
+        // No request is expected: the refusal happens before any backend call.
+        let url = mock.url("");
+        let server = FabroMcpServer::new(Arc::new(FabroMcpServerSettings {
+            client_factory: Arc::new(move || {
+                let url = url.clone();
+                Box::pin(async move { fabro_client::Client::new_no_proxy(&url) })
+            }),
+        }));
+        let params = serde_json::json!({
+            "entrypoint": "develop/workflow.toml",
+            "files_from": ".fabro/workflows/develop"
+        });
+        let result = server
+            .fabro_workflow_version_create(Parameters(serde_json::from_value(params).unwrap()))
+            .await
+            .unwrap();
+
+        assert_eq!(result.is_error, Some(true));
+        let text = result
+            .content
+            .first()
+            .and_then(|content| content.as_text().map(|text| text.text.clone()))
+            .expect("the refusal is a text content block");
+        assert!(text.contains("files_from"), "got: {text}");
+        assert!(text.contains("`files`"), "got: {text}");
+    }
+
     #[test]
     fn server_info_reports_fabro_version() {
         let settings = FabroMcpServerSettings {

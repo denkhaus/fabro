@@ -8,7 +8,7 @@ use fabro_workflow_version::CollectedWorkflowClosure;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{FabroToolBackend, ToolError, ToolResult};
+use crate::{FabroToolBackend, ToolError, ToolResult, common};
 
 /// Caller-supplied source content, before packaging resolves workflow
 /// dependencies.
@@ -140,11 +140,25 @@ impl TryFrom<FabroWorkflowVersionCreateParams> for ValidatedWorkflowVersionCreat
     type Error = ToolError;
 
     fn try_from(params: FabroWorkflowVersionCreateParams) -> Result<Self, Self::Error> {
+        // Validate by reference first so the split below stays total.
         params.validate_exactly_one()?;
-        let files = params
-            .files
-            .expect("validate_exactly_one rejects a missing files map");
-        Self::new(params.entrypoint, files)
+        let FabroWorkflowVersionCreateParams {
+            entrypoint,
+            files,
+            files_from,
+        } = params;
+        match (files, files_from) {
+            (Some(files), None) => Self::new(entrypoint, files),
+            // Only a surface with a run sandbox behind it collects
+            // `files_from` (the run-tool dispatch does); this conversion
+            // serves the inline form and refuses the rest by name.
+            (None, Some(_)) => Err(ToolError::from_anyhow(
+                &common::run_sandbox_files_unavailable_error(),
+            )),
+            (None, None) | (Some(_), Some(_)) => {
+                unreachable!("validate_exactly_one rejected this combination")
+            }
+        }
     }
 }
 
@@ -223,6 +237,21 @@ mod tests {
                 assert!(serde_json::from_value::<FabroWorkflowVersionCreateParams>(value).is_err());
             }
         }
+    }
+
+    /// The inline-only conversion refuses `files_from` instead of panicking:
+    /// a surface without a run sandbox (the MCP server) reaches this path
+    /// with agent-supplied input (denkhaus/work#1846).
+    #[test]
+    fn inline_conversion_refuses_files_from_with_the_remedy() {
+        let error = validate(json!({
+            "entrypoint": "develop/workflow.toml",
+            "files_from": ".fabro/workflows/develop"
+        }))
+        .unwrap_err();
+        let text = error.as_str();
+        assert!(text.contains("files_from"), "got: {text}");
+        assert!(text.contains("`files`"), "got: {text}");
     }
 
     #[test]
