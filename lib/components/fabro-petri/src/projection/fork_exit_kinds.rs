@@ -182,8 +182,28 @@ fn parse_x_kind(block: &str) -> Option<&str> {
 /// conclusion carries (work#1418).
 fn parse_quoted_attr<'a>(block: &'a str, name: &str) -> Option<&'a str> {
     let marker = name;
-    let start = block.find(marker)?;
-    let rest = block[start + marker.len()..].trim_start();
+    block
+        .match_indices(marker)
+        .find(|(start, _)| is_attr_boundary(block, *start))
+        .and_then(|(start, _)| attr_value_after(block, start + marker.len()))
+}
+
+/// Whether the name occurrence at `start` begins at an attribute
+/// boundary: the character before it is whitespace, `[`, or `,` — or it
+/// opens the block (denkhaus/work#1431). Without the anchor, a substring
+/// `label` match inside `xlabel=` / `headlabel=` would read the wrong
+/// attribute's value; the same held latently for `x.kind`.
+fn is_attr_boundary(block: &str, start: usize) -> bool {
+    start == 0
+        || block[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_whitespace() || before == '[' || before == ',')
+}
+
+/// The value text after the name occurrence at `start` (quotes excluded).
+fn attr_value_after(block: &str, after_name: usize) -> Option<&str> {
+    let rest = block[after_name..].trim_start();
     let rest = rest.strip_prefix('=')?;
     let rest = rest.trim_start();
     let rest = rest.strip_prefix('"')?;
@@ -236,6 +256,46 @@ digraph Develop {
             "plain label attributes parse beside x.kind"
         );
         assert_eq!(kinds.label_of("closeout", "exit", "success"), None);
+    }
+
+    /// denkhaus/work#1431: attribute-name matching is boundary-anchored.
+    /// A substring `label` inside `xlabel=` / `headlabel=` — real Graphviz
+    /// edge attributes — must not satisfy the `label` lookup, and a name
+    /// glued to a preceding identifier must not satisfy `x.kind`.
+    #[test]
+    fn attribute_matching_is_boundary_anchored() {
+        let source = r#"
+            node -> exit [headlabel="Head", x.kind="deadlock", label="Body", xlabel="Tail"]
+        "#;
+        let kinds = ExitKinds::parse(source);
+        assert_eq!(
+            kinds.label_of("node", "exit", "success"),
+            Some("Body"),
+            "label must read the label attribute, not x/headlabel"
+        );
+        assert_eq!(
+            parse_quoted_attr(source, "label"),
+            Some("Body"),
+            "a rejected substring match skips to the genuine boundary match"
+        );
+        assert_eq!(
+            parse_quoted_attr(source, "xlabel"),
+            Some("Tail"),
+            "suffixed attributes still resolve through their own name"
+        );
+        // A kind-looking name glued to a preceding identifier is not the
+        // `x.kind` attribute — the edge below is PLAIN.
+        let glued = r#"node -> exit [attrs.x.kind="soft", label="Glued"]"#;
+        let kinds = ExitKinds::parse(glued);
+        assert_eq!(
+            kinds.classify("success", Some("node"), "exit"),
+            None,
+            "x.kind must not match inside attrs.x.kind"
+        );
+        assert!(
+            kinds.has_plain_edge("node", "exit"),
+            "the glued edge is a plain route"
+        );
     }
 
     #[test]
