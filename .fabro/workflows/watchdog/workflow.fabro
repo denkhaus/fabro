@@ -34,9 +34,13 @@ digraph Watchdog {
     // The dead-man check (stage F, grilled 2026-11-05): for every gear,
     // the automation's schedule trigger must be ENABLED and the gear
     // must have COMPLETED a pass within 3x its tick interval. A
-    // user-disabled gear stays silent — the pause is authoritative. An
-    // enabled gear with no completed pass in its window is a stall:
-    // exit non-zero, name the gear and the age of its last pass.
+    // user-disabled gear stays silent — the pause is authoritative. A
+    // pass is one proof of life; the other is a slot the scheduler
+    // served and skipped on the gear's own declared fire condition (the
+    // automation row's skip record): an honestly idle gear is healthy.
+    // An enabled gear with neither a completed pass nor a fresh skip in
+    // its window is a stall: exit non-zero, name the gear and the age
+    // of its last pass.
     stall_check [
         label="Stall check: three gears, K=3 ticks each",
         shape=parallelogram,
