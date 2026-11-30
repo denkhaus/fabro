@@ -85,9 +85,10 @@ const SMOKES = [
     # planner, foreign lanes do not hold the line open.
     '.fabro/workflows/develop/scripts/lane-check-smoke.nu'
     # watchdog stall check (ADR-0039 stage F, denkhaus/work#1107): the
-    # dead-man watch's three arms — silent when disabled (the pause is
+    # dead-man watch's arms — silent when disabled (the pause is
     # authoritative), healthy when fresh completed passes sit inside the
-    # window, GEAR STALL alarm past it — through the channel shim's
+    # window or a fresh slot skip is on record, GEAR STALL alarm past
+    # the window or on a silent gear — through the channel shim's
     # automations/ps doors.
     '.fabro/workflows/watchdog/scripts/stall-check-smoke.nu'
     # work shim per-facade flag guard (#1130, born from the sprint-78

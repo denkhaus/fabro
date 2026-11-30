@@ -442,10 +442,21 @@ def main [
             # The dead-man watch's gear read (ADR-0039 stage F): the
             # fixture's automation rows render verbatim; the schedule
             # trigger's enabled flag is the stall semantics' input (a
-            # disabled gear stays silent — the pause is authoritative).
+            # disabled gear stays silent — the pause is authoritative). The
+            # optional skipSkippedMinutesAgo renders the real door's
+            # schedule-trigger `skip` record (the newest slot skipped by a
+            # declared fire condition) so a smoke can pin an idle gear.
             let logged = (enter (arm-spec "automations" "list") $p $s $argv $stdin_text $provided)
             let rows = ($logged | get -o automations | default [] | each {|a|
-                {workflow: $a.workflow, triggers: [{type: "schedule", id: "schedule", enabled: $a.scheduleEnabled}]}
+                let skip = (if ($a | get -o skipSkippedMinutesAgo | default null) == null {
+                    null
+                } else {
+                    let at = ((date now) - (($a.skipSkippedMinutesAgo) * 1min))
+                    {at: ($at | format date "%+"), reason: 'worklist_empty'}
+                })
+                let trigger = {type: "schedule", id: "schedule", enabled: $a.scheduleEnabled, skip: $skip}
+                let trigger = (if $skip == null { $trigger | reject skip } else { $trigger })
+                {workflow: $a.workflow, triggers: [$trigger]}
             })
             $rows | to json --raw | print
         }

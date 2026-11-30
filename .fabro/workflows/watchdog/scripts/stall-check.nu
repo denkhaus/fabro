@@ -1,11 +1,15 @@
 #!/usr/bin/env nu
 # The dead-man stall check (ADR-0039 stage F, denkhaus/work#1107; grilled
 # 2026-11-05): every ENABLED scheduler gear must have COMPLETED a pass
-# within 3x its tick interval. A gear whose automation is disabled (or
-# absent) stays SILENT — the user's pause is authoritative and never
-# overridden. An enabled gear with no completed pass in its window is a
-# STALL: this script exits non-zero, the watchdog run fails, and the
-# Slack lifecycle notification carries the alarm to the operator.
+# within 3x its tick interval — or, failing that, the scheduler must have
+# SERVED its newest slot and skipped it on the gear's own declared fire
+# condition (the automation row's skip record): an honestly idle gear is
+# healthy, a gear that went silent is not. A gear whose automation is
+# disabled (or absent) stays SILENT — the user's pause is authoritative
+# and never overridden. An enabled gear with neither a completed pass
+# nor a fresh skip in its window is a STALL: this script exits non-zero,
+# the watchdog run fails, and the Slack lifecycle notification carries
+# the alarm to the operator.
 #
 # The stall windows derive from the grilled cron shapes (epic #1107
 # stage-F design): adjudicator */15 -> 45m, merger 10,40 -> 90m,
@@ -108,6 +112,28 @@ def last-pass-age-minutes [workflow: string]: nothing -> any {
     (((date now) - $started) / 1min | into int)
 }
 
+# The workflow's newest recorded slot skip and its age (minutes), or null
+# when its schedule trigger carries no readable skip record. The scheduler
+# writes the record when a slot is skipped by the workflow's OWN declared
+# fire condition (the engine names no workflow; the reason is the
+# engine's, not this script's) and refreshes or clears it at every slot.
+# A record the script cannot read counts as no record — the doubt falls
+# to the alarm, never to silence.
+def skip-age-minutes [rows: list<any>, workflow: string]: nothing -> any {
+    let schedule = ($rows
+        | where {|r| ($r | get -o workflow | default '') == $workflow}
+        | get -o 0 | default null
+        | get -o triggers | default []
+        | where {|t| ($t | get -o type | default '') == 'schedule'}
+        | get -o 0 | default null)
+    let skip = ($schedule | get -o skip | default null)
+    if $skip == null { return null }
+    let at = ($skip | get -o at | default null)
+    if $at == null { return null }
+    let skipped = (try { $at | into datetime } catch { return null })
+    {reason: ($skip | get -o reason | default 'unknown'), age: (((date now) - $skipped) / 1min | into int)}
+}
+
 def main []: nothing -> nothing {
     let rows = (automation-rows)
     mut stalls = []
@@ -121,14 +147,25 @@ def main []: nothing -> nothing {
             continue
         }
         let age = (last-pass-age-minutes $gear.workflow)
-        if $age == null {
-            $stalls = ($stalls | append {gear: $gear.workflow, detail: 'enabled but NEVER completed a pass'})
+        if $age != null and $age <= $gear.window_minutes {
+            $healthy = ($healthy | append $"($gear.workflow)\(($age)min\)")
             continue
         }
-        if $age > $gear.window_minutes {
-            $stalls = ($stalls | append {gear: $gear.workflow, detail: $"last completed pass ($age)min ago, window ($gear.window_minutes)min"})
+        # No completed pass in the window: a pass is only one proof of
+        # life. A slot the scheduler SERVED and skipped on the workflow's
+        # declared fire condition is the other — the gear is idle, not
+        # stalled. The record must be fresh (inside the same window):
+        # the scheduler refreshes or clears it at every slot, so a stale
+        # record means the scheduler went quiet after one skip.
+        let skip = (skip-age-minutes $rows $gear.workflow)
+        if $skip != null and $skip.age <= $gear.window_minutes {
+            $healthy = ($healthy | append $"($gear.workflow)\(idle: slot skipped ($skip.age)min ago, ($skip.reason)\)")
+            continue
+        }
+        if $age == null {
+            $stalls = ($stalls | append {gear: $gear.workflow, detail: 'enabled but NEVER completed a pass, and no slot skip on record'})
         } else {
-            $healthy = ($healthy | append $"($gear.workflow)\(($age)min\)")
+            $stalls = ($stalls | append {gear: $gear.workflow, detail: $"last completed pass ($age)min ago, window ($gear.window_minutes)min, no fresh slot skip"})
         }
     }
     if ($stalls | is-empty) {

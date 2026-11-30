@@ -6,7 +6,9 @@
 # passes is healthy, an enabled gear whose last completed pass exceeds
 # 3x its tick interval ALARMS (exit non-zero, the run fails, the Slack
 # lifecycle notification pings). No live server: the shim fakes the
-# automations and ps doors.
+# automations and ps doors. An IDLE-SKIPPING gear (a fresh skip record
+# from a declared fire condition, no completed pass) is healthy, never a
+# stall; a stale skip record or no record at all still alarms.
 
 const SCRIPTS_DIR = (path self | path dirname)
 
@@ -131,6 +133,76 @@ if ($mixed.stderr | str contains 'merger') {
     fail $"an absent automation is silent, never an alarm: ($mixed.stderr | str substring 0..300)"
 }
 
+# --- Arm 3b: an IDLE-SKIPPING gear is healthy (denkhaus/work#1763): the
+# triager is enabled, its last completed pass sits 7 days back, and the
+# scheduler recorded an idle skip on its newest slot (the declared fire
+# condition found no work). The skip is gear health: the check must stay
+# green and name the idle gear. Beside it, the same gear with a STALE skip
+# record (older than its window: the scheduler stopped refreshing it) and
+# the same gear with NO skip record (enabled, silent, no fire attempted)
+# must still ALARM.
+let idle_state = (mktemp -t watchdog-idle.XXXXXX.json)
+write-shim-state $idle_state {
+    items: [], claims: [], nextKey: 9104, log: [], marks: [], observations: [], radius: {},
+    automations: [
+        {workflow: "triager", scheduleEnabled: true, skipSkippedMinutesAgo: 10}
+        {workflow: "merger", scheduleEnabled: true}
+        {workflow: "develop", scheduleEnabled: true}
+    ],
+    runs: [
+        {runId: "01TRIWEEK0000000000000000A", workflowSlug: "triager", status: "succeeded", startedMinutesAgo: 10080}
+        {runId: "01MERGIDLE0000000000000000A", workflowSlug: "merger", status: "succeeded", startedMinutesAgo: 25}
+        {runId: "01DEVIDLE0000000000000000A", workflowSlug: "develop", status: "succeeded", startedMinutesAgo: 35}
+    ],
+}
+let idle = (drive ($SCRIPTS_DIR | path join "stall-check.nu") $idle_state)
+if $idle.exit_code != 0 {
+    fail $"an idle-skipping gear is healthy, never a stall: ($idle.stderr | str substring 0..300)"
+}
+if not ($idle.stdout | str contains 'triager(idle') {
+    fail $"the healthy line must name the idle gear as idle: ($idle.stdout | str substring 0..300)"
+}
+if not ($idle.stdout | str contains 'All gears healthy') {
+    fail $"the idle pass must still route on the healthy label: ($idle.stdout | str substring 0..300)"
+}
+if ($idle.stdout | str contains 'GEAR STALL') {
+    fail $"an idle gear must never be named in an alarm: ($idle.stdout | str substring 0..300)"
+}
+# A skip record OLDER than the window: the scheduler stopped refreshing
+# it, the gear went silent after one skip — still a stall.
+let stale_skip_state = (mktemp -t watchdog-stale-skip.XXXXXX.json)
+write-shim-state $stale_skip_state {
+    items: [], claims: [], nextKey: 9105, log: [], marks: [], observations: [], radius: {},
+    automations: [{workflow: "triager", scheduleEnabled: true, skipSkippedMinutesAgo: 50}],
+    runs: [
+        {runId: "01TRIWEEK20000000000000A", workflowSlug: "triager", status: "succeeded", startedMinutesAgo: 10080}
+    ],
+}
+let stale_skip = (drive ($SCRIPTS_DIR | path join "stall-check.nu") $stale_skip_state)
+if $stale_skip.exit_code == 0 {
+    fail "a skip record older than the window is a silent gear — it must still alarm"
+}
+if not ($stale_skip.stderr | str contains 'GEAR STALL') {
+    fail $"the stale-skip alarm must say GEAR STALL: ($stale_skip.stderr | str substring 0..300)"
+}
+# NO skip record, enabled, silent: a fire was due and nothing happened —
+# still a stall (the pre-existing semantics, pinned beside the idle arm).
+let silent_state2 = (mktemp -t watchdog-silent-gear.XXXXXX.json)
+write-shim-state $silent_state2 {
+    items: [], claims: [], nextKey: 9106, log: [], marks: [], observations: [], radius: {},
+    automations: [{workflow: "triager", scheduleEnabled: true}],
+    runs: [
+        {runId: "01TRIWEEK30000000000000A", workflowSlug: "triager", status: "succeeded", startedMinutesAgo: 10080}
+    ],
+}
+let silent_gear = (drive ($SCRIPTS_DIR | path join "stall-check.nu") $silent_state2)
+if $silent_gear.exit_code == 0 {
+    fail "an enabled gear with no pass and no skip record must still alarm"
+}
+if not ($silent_gear.stderr | str contains 'GEAR STALL') {
+    fail $"the silent-gear alarm must say GEAR STALL: ($silent_gear.stderr | str substring 0..300)"
+}
+
 # --- Arm 4: the graph's RED conclusion is pinned AT the stage
 # (denkhaus/work#1168 fold, the code-review demand): arms 1-3 assert the
 # SCRIPT's exit; this arm pins the GRAPH mechanism that turns a stall
@@ -175,4 +247,4 @@ if not ($stall_edges | any {|l| $l | str contains 'preferred_label=\"All gears h
 }
 
 end-fail-gate
-print 'watchdog-stall-check-smoke: ok — silent when disabled, healthy when fresh, GEAR STALL alarm past the window, red pinned AT the stage'
+print 'watchdog-stall-check-smoke: ok — silent when disabled, healthy when fresh or idle-skipping, GEAR STALL alarm past the window or on a silent gear, red pinned AT the stage'
