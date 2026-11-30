@@ -74,6 +74,18 @@ pub enum WorkflowVersionCollectError {
     /// from [`Self::Collect`] because the path is the whole message.
     #[error("referenced file `{path}` is missing from the workflow source")]
     MissingPackageFile { path: String },
+    /// A command-position token in a `script` names a file the package does
+    /// not carry. The command must exist when the run starts, so unlike an
+    /// argument naming an absent path (a runtime path) this is refused, with
+    /// the line and the token the collector read.
+    #[error(
+        "script reference `{token}` at line {line} of `{graph}` is missing from the workflow source"
+    )]
+    MissingScriptFile {
+        graph: String,
+        line:  u32,
+        token: String,
+    },
     /// Supplied-content packaging: the collector read a file whose exact key
     /// the caller did not supply (a case-insensitive host satisfied a
     /// reference that differs from the supplied key).
@@ -384,6 +396,8 @@ mod tests {
     )]
 
     use std::fs;
+
+    use fabro_util::error::collect_chain;
 
     use super::*;
 
@@ -775,6 +789,116 @@ dockerfile = { path = "Dockerfile" }
             first.root_id(),
             second.root_id(),
             "a script-only edit must mint a new workflow version"
+        );
+    }
+
+    #[test]
+    fn a_missing_command_position_script_refuses_with_line_and_token() {
+        let temp = tempfile::tempdir().unwrap();
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.toml",
+            "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n",
+        );
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.fabro",
+            r#"digraph Root {
+                start [shape=Mdiamond]
+                gate [script="true &&
+
+                    scripts/gate.nu --work-item"]
+                exit [shape=Msquare]
+                start -> gate -> exit
+            }"#,
+        );
+
+        let error = collect_workflow_versions(Path::new("root"), temp.path()).unwrap_err();
+        let chain = collect_chain(&error).join(": ");
+
+        assert_eq!(
+            chain,
+            "script reference `scripts/gate.nu` at line 5 of \
+             `.fabro/workflows/root/workflow.fabro` is missing from the workflow source"
+        );
+    }
+
+    #[test]
+    fn runtime_paths_in_argument_position_neither_ride_nor_refuse() {
+        let temp = tempfile::tempdir().unwrap();
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.toml",
+            "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n",
+        );
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.fabro",
+            r#"digraph Root {
+                start [shape=Mdiamond]
+                make [script="mkdir -p assets/shared && printf one > assets/shared/report.txt"]
+                check [script="test -f assets/report.txt"]
+                nested [script="mkdir -p sandbox_dir/download_me/nested && printf keep > sandbox_dir/download_me/nested/child.txt"]
+                prose [script="echo 'lint the dup-run-check/prompt-lint stage'"]
+                exit [shape=Msquare]
+                start -> make -> check -> nested -> prose -> exit
+            }"#,
+        );
+
+        let closure = collect_workflow_versions(Path::new("root"), temp.path()).unwrap();
+        let (_, root) = closure.versions().last().unwrap();
+
+        for runtime_path in [
+            "assets/shared",
+            "assets/shared/report.txt",
+            "assets/report.txt",
+            "sandbox_dir/download_me/nested",
+            "dup-run-check/prompt-lint",
+        ] {
+            assert!(
+                !root.version().files().contains_key(
+                    &WorkflowPath::new(runtime_path).expect("a fixture path is valid")
+                ),
+                "runtime path {runtime_path} must not ride the bundle"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_naming_a_package_file_rides_the_bundle_either_way_it_is_quoted() {
+        let temp = tempfile::tempdir().unwrap();
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.toml",
+            "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n",
+        );
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.fabro",
+            r#"digraph Root {
+                plain [script="nu scripts/check.nu --work-item"]
+                quoted [script="cat 'scripts/notes.txt'"]
+                absent [script="cat 'scripts/absent.txt'"]
+            }"#,
+        );
+        write(temp.path(), "scripts/check.nu", "def main [] { 0 }\n");
+        write(temp.path(), "scripts/notes.txt", "notes\n");
+
+        let closure = collect_workflow_versions(Path::new("root"), temp.path()).unwrap();
+        let (_, root) = closure.versions().last().unwrap();
+
+        assert_eq!(
+            root.version()
+                .files()
+                .get(&WorkflowPath::new("scripts/notes.txt").expect("fixture path is valid"))
+                .map(String::as_str),
+            Some("notes\n")
+        );
+        assert!(
+            !root
+                .version()
+                .files()
+                .contains_key(&WorkflowPath::new("scripts/absent.txt").expect("fixture path")),
         );
     }
 
