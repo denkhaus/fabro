@@ -252,9 +252,13 @@ impl RunView {
             // author wrote for THIS exit — captured when the classification
             // fires, voiced below after every richer failure source passed.
             if let Some(overridden) = exit_kinds.classify(status, last_stage.as_deref(), "exit") {
+                // work#1735: the label rides the edge the finish actually
+                // took — sibling kind edges resolve through the same
+                // fired-edge rule the classification used, so an unfired
+                // soft sibling never voices the conclusion.
                 exit_label = last_stage
                     .as_deref()
-                    .and_then(|from| exit_kinds.label_of(from, "exit"))
+                    .and_then(|from| exit_kinds.label_of(from, "exit", status))
                     .map(str::to_string);
                 run_status = overridden;
             }

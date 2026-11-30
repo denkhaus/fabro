@@ -88,6 +88,34 @@ def cargo-env [block: closure]: nothing -> any {
     with-env {FABRO_SERVER: null} { do $block }
 }
 
+# work#1735 demand 3: warm the cargo registry BEFORE the test tiers. A
+# fresh run sandbox ships no cargo cache, and a test that shells
+# `cargo metadata --offline` internally (fabro-api's replacement-shape
+# conformance net) cannot resolve a dep the cache misses — the incident's
+# cold-cache miss (`android_system_properties v0.1.5`) burned one
+# gate-red bounce and with it the run's third reviewer cycle. Best
+# effort by design: an offline sandbox keeps the gate's prior behavior
+# (the fetch tier warns, never reds); bounded like the web tier's
+# install.
+const CARGO_FETCH_TIMEOUT_SECS = 300
+
+def check-cargo-fetch [crates: list<string>] {
+    if ($crates | is-empty) { return true }
+    print "== cargo fetch --locked (registry warm-up for the offline-metadata tests) =="
+    let res = (if (which timeout | is-empty) {
+        cargo-env { do { ^cargo $'+($PINNED_TOOLCHAIN)' fetch --locked } | complete }
+    } else {
+        cargo-env { do { ^timeout $CARGO_FETCH_TIMEOUT_SECS cargo $'+($PINNED_TOOLCHAIN)' fetch --locked } | complete }
+    })
+    if $res.exit_code != 0 {
+        print ($res.stderr | str trim -r -c "\n" | lines | last 10)
+        print "cargo fetch failed (offline sandbox?) — continuing; offline-metadata tests may redden on a cold cache"
+        return true
+    }
+    print "cargo registry warm"
+    true
+}
+
 # ── Condensed output mode (denkhaus/work#1772) ─────────────────────────
 # The pure helpers and the emit seams the tiers use behind the
 # --condensed flag. Predicates and the stream condenser are exported:
@@ -859,6 +887,9 @@ def main [
         print "GATE RED"
         exit 1
     }
+    # work#1735 demand 3: warm the cargo registry before any cargo tier —
+    # best effort, never a gate verdict (see check-cargo-fetch).
+    let _ = (check-cargo-fetch $crates)
     if ($crates | is-empty) {
         print "no crates touched"
         let green = ((check-loop-assets $condensed) and (check-fmt $condensed))
