@@ -35,7 +35,7 @@ use fabro_types::diagnostic::Severity;
 use fabro_types::notice::RunNoticeLevel;
 use fabro_types::{FailureReason, Principal, RunId, RunTarget};
 use fabro_util::error as error_util;
-use fabro_work::{GrantOutcome, GrantRequest};
+use fabro_work::{GrantOutcome, GrantRequest, TransferOutcome, TransferRequest, WorkStore};
 use fabro_workflow::Error as WorkflowError;
 use fabro_workflow::operations::{self, ForkTarget, ResolvedForkTarget, RunTimeline};
 use tracing::{error, warn};
@@ -282,12 +282,17 @@ async fn source_item_thread(state: &AppState, id: &RunId) -> Option<ItemThread> 
     })
 }
 
-/// Move the item thread to the successor: release the source's live
-/// claim, then grant the successor the same item — the atomic handoff
-/// that closes the snatch window between click and the successor's
-/// first planner act (the grill decision, 2026-11-14). Best effort: a
-/// terminal source's claim is bookkeeping, never a reason to fail the
-/// re-drive; every miss degrades to the planner's lane fallback.
+/// Move the item thread to the successor (denkhaus/work#1357): ONE
+/// atomic store operation transfers the claim — the source's release
+/// and the successor's grant commit together or not at all, so no
+/// window exists in which a concurrent develop run can snatch the item
+/// between the two writes (the grill decision, 2026-11-14). Best
+/// effort: a terminal source's claim is bookkeeping, never a reason to
+/// fail the re-drive; every refusal degrades to the planner's lane
+/// fallback — a refused transfer (the source no longer holds the claim,
+/// another run snatched the item, or the successor already works
+/// another item) falls back to a plain grant, which resolves the free
+/// case and reports the conflict as the lane-fallback signal.
 async fn transfer_item_thread(
     state: &AppState,
     source: &RunId,
@@ -295,27 +300,57 @@ async fn transfer_item_thread(
     thread: &ItemThread,
 ) {
     let store = state.work_store();
-    if let Ok(Some(active)) = store.active_claim_for_run(source).await {
-        let reason = "retry-on-latest: the successor continues this item";
-        match store.release(&active.claim_id, reason).await {
-            Ok(released) => {
-                tracing::info!(
-                    claim_id = %released.claim_id,
-                    item_key = %released.item_key,
-                    successor_run_id = %successor,
-                    "retry-on-latest released the source claim"
-                );
-            }
-            Err(err) => {
-                tracing::warn!(claim_id = %active.claim_id, error = ?err, "retry-on-latest could not release the source claim");
-            }
+    match store
+        .transfer(&TransferRequest {
+            project_id: thread.project_id.clone(),
+            item_key:   thread.item_key.clone(),
+            from_run:   *source,
+            to_run:     *successor,
+            lane:       thread.lane.clone(),
+        })
+        .await
+    {
+        Ok(TransferOutcome::Transferred(claim)) => {
+            tracing::info!(
+                claim_id = %claim.claim_id,
+                item_key = %claim.item_key,
+                successor_run_id = %successor,
+                "retry-on-latest item thread transferred atomically"
+            );
+        }
+        Ok(TransferOutcome::Refused(refusal)) => {
+            tracing::debug!(
+                item_key = %thread.item_key,
+                refusal = ?refusal,
+                successor_run_id = %successor,
+                "retry-on-latest claim transfer refused; the planner falls back to the lane"
+            );
+            grant_item_thread_fallback(store, thread, *successor).await;
+        }
+        Err(err) => {
+            tracing::warn!(
+                item_key = %thread.item_key,
+                error = ?err,
+                successor_run_id = %successor,
+                "retry-on-latest claim transfer failed; the planner falls back to the lane"
+            );
+            grant_item_thread_fallback(store, thread, *successor).await;
         }
     }
+}
+
+/// The refusal arm's graceful fallback (the grill's degradation): a
+/// plain grant of the thread's item. When the transfer refused because
+/// the source no longer holds the claim (the parked case), the grant
+/// lands; when it refused because another run holds the item, the grant
+/// conflicts and the lane fallback stands. This arm never releases a
+/// claim, so the atomic handoff's no-window guarantee is preserved.
+async fn grant_item_thread_fallback(store: &Arc<WorkStore>, thread: &ItemThread, successor: RunId) {
     match store
         .grant(&GrantRequest {
             project_id: thread.project_id.clone(),
             item_key:   thread.item_key.clone(),
-            run_id:     *successor,
+            run_id:     successor,
             lane:       thread.lane.clone(),
         })
         .await
@@ -325,7 +360,7 @@ async fn transfer_item_thread(
                 claim_id = %claim.claim_id,
                 item_key = %claim.item_key,
                 successor_run_id = %successor,
-                "retry-on-latest item thread transferred"
+                "retry-on-latest item thread granted after a refused transfer"
             );
         }
         // This run already holds the item — nothing to move.
