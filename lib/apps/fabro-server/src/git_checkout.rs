@@ -54,6 +54,14 @@ pub(crate) enum GitCheckoutError {
         #[source]
         source: GitCommandError,
     },
+    #[error(
+        "the bare repository cache is blocked by a stale Git lock file {path} that could not be removed; no prepare of this server holds it, so once no git process uses the cache directory remove the file and retry"
+    )]
+    StaleLock {
+        path:   PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("failed to resolve fetched Git target to a commit")]
     ResolveCommit {
         #[source]
@@ -362,6 +370,11 @@ async fn fetch_selector_head(
     depth: WorktreeDepth,
 ) -> Result<String, GitCheckoutError> {
     let bare_exists = fs::try_exists(bare_dir.join("HEAD")).await.unwrap_or(false);
+    if bare_exists {
+        // A dropped prepare cannot clean up after its killed Git step; the
+        // next prepare under the same per-repository lock finds its locks.
+        clear_stale_locks(bare_dir).await?;
+    }
     if !bare_exists {
         if let Some(parent) = bare_dir.parent() {
             fs::create_dir_all(parent).await.map_err(|source| {
@@ -375,14 +388,14 @@ async fn fetch_selector_head(
             WorktreeDepth::Shallow => build_bare_clone_plan(clone_url, bare_dir, auth),
             WorktreeDepth::Full => build_full_bare_clone_plan(clone_url, bare_dir, auth),
         };
-        run_git_plan(clone_plan)
+        run_cache_git_plan(bare_dir, clone_plan)
             .await
             .map_err(|source| GitCheckoutError::Clone { source })?;
     } else if depth == WorktreeDepth::Full && is_shallow(bare_dir).await {
         // A shallow cache from the materializer's default deepens once;
         // `fetch --unshallow` makes the shared cache complete for every
         // later caller.
-        run_git_plan(build_unshallow_plan(bare_dir, clone_url, auth))
+        run_cache_git_plan(bare_dir, build_unshallow_plan(bare_dir, clone_url, auth))
             .await
             .map_err(|source| GitCheckoutError::FetchBranch {
                 branch: "<unshallow>".to_string(),
@@ -390,13 +403,10 @@ async fn fetch_selector_head(
             })?;
     }
 
-    run_git_plan(build_bare_fetch_plan(
+    run_cache_git_plan(
         bare_dir,
-        clone_url,
-        &selector.selector(),
-        auth,
-        depth,
-    ))
+        build_bare_fetch_plan(bare_dir, clone_url, &selector.selector(), auth, depth),
+    )
     .await
     .map_err(|source| selector.checkout_error(source))?;
 
@@ -781,6 +791,91 @@ async fn add_worktree_with_stale_retry(
     }
 }
 
+/// A leftover lock file, and the path the failure is attributed to.
+type LeftoverLocks = Result<Vec<PathBuf>, (PathBuf, std::io::Error)>;
+
+/// Remove the top-level `*.lock` files (`shallow.lock`, `packed-refs.lock`,
+/// ...) that a Git process killed mid-write leaves in a repository: Git
+/// cannot unwind a `SIGKILL`, so its lock survives. Returns the removed
+/// files, or the path the inspection or a removal failed on.
+async fn remove_lock_files(bare_dir: &Path) -> LeftoverLocks {
+    let failed = |path: PathBuf| move |source| (path, source);
+    let mut removed = Vec::new();
+    let mut entries = fs::read_dir(bare_dir)
+        .await
+        .map_err(failed(bare_dir.to_path_buf()))?;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(failed(bare_dir.to_path_buf()))?
+    {
+        let path = entry.path();
+        if entry
+            .file_type()
+            .await
+            .map_err(failed(path.clone()))?
+            .is_file()
+            && path.extension().is_some_and(|ext| ext == "lock")
+        {
+            fs::remove_file(&path).await.map_err(failed(path.clone()))?;
+            removed.push(path);
+        }
+    }
+    Ok(removed)
+}
+
+/// Clear the lock files an interrupted Git step left in the bare cache.
+///
+/// Callers hold the cache's per-repository lock, and every Git step of the
+/// cache is bounded and serialized under that same lock, so a lock file
+/// found here is held by no prepare of this process. A lock that cannot be
+/// removed is refused by name: an unknown holder must never be overridden
+/// silently.
+async fn clear_stale_locks(bare_dir: &Path) -> Result<(), GitCheckoutError> {
+    for path in remove_lock_files(bare_dir)
+        .await
+        .map_err(|(path, source)| GitCheckoutError::StaleLock { path, source })?
+    {
+        tracing::warn!(
+            path = %path.display(),
+            "removed a stale Git lock file left by an interrupted step in the bare repository cache"
+        );
+    }
+    Ok(())
+}
+
+/// Run a Git step that writes into the bare cache, and remove the lock
+/// files it leaves behind when it fails or is interrupted: `git fetch` dies
+/// before its cleanup handlers whenever it is killed at its deadline, and a
+/// surviving `shallow.lock` would make every later fetch of the repository
+/// fail on `Unable to create ... shallow.lock`. The original error is
+/// returned; a failed removal is logged and left to [`clear_stale_locks`] on
+/// the next prepare.
+async fn run_cache_git_plan(
+    bare_dir: &Path,
+    plan: GitCommandPlan,
+) -> Result<Vec<u8>, GitCommandError> {
+    let result = run_git_plan(plan).await;
+    if result.is_err() {
+        match remove_lock_files(bare_dir).await {
+            Ok(removed) => {
+                for path in removed {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "removed a Git lock file left by a failed or interrupted step in the bare repository cache"
+                    );
+                }
+            }
+            Err((path, error)) => tracing::warn!(
+                path = %path.display(),
+                %error,
+                "failed to remove a Git lock file left by a failed or interrupted step in the bare repository cache"
+            ),
+        }
+    }
+    result
+}
+
 async fn run_git_plan(plan: GitCommandPlan) -> Result<Vec<u8>, GitCommandError> {
     let mut command = Command::new(&plan.program);
     command.args(&plan.args);
@@ -863,6 +958,8 @@ mod tests {
 
     use std::error::Error;
     use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use tempfile::TempDir;
@@ -1449,6 +1546,140 @@ mod tests {
             commit_error,
             GitCheckoutError::FetchCommit { sha, .. } if sha == unavailable_sha
         ));
+    }
+
+    fn shallow_prepare_input<'a>(
+        repo: &'a GitHubRepositorySlug,
+        target: &'a GitRunTarget,
+        worktree_dir: &'a Path,
+    ) -> WorktreePrepareInput<'a> {
+        WorktreePrepareInput {
+            repo,
+            selector: GitCheckoutSelector::from(target),
+            auth: None,
+            worktree_dir,
+            depth: WorktreeDepth::Shallow,
+        }
+    }
+
+    /// A `shallow.lock` left by an interrupted fetch must not block the next
+    /// prepare: the cache owns the per-repository lock, so nothing holds that
+    /// file, and the next prepare removes it instead of failing on git's
+    /// `Unable to create ... shallow.lock` (denkhaus/work#1829).
+    #[tokio::test]
+    async fn stale_lock_from_an_interrupted_fetch_is_removed_by_the_next_prepare() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        let expected_sha = seed_upstream(&upstream);
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let upstream_url = upstream.to_str().unwrap().to_string();
+        let target = git_target("main", None, None);
+        cache
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &temp.path().join("wt-a")),
+                &upstream_url,
+            )
+            .await
+            .expect("first prepare_worktree");
+        let bare_dir = cache.bare_dir(&repo);
+
+        fs::write(bare_dir.join("shallow.lock"), []).unwrap();
+
+        let sha = cache
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &temp.path().join("wt-b")),
+                &upstream_url,
+            )
+            .await
+            .expect("the next prepare must recover from the stale lock");
+        assert_eq!(sha, expected_sha);
+        assert!(
+            !bare_dir.join("shallow.lock").exists(),
+            "the stale lock must be gone"
+        );
+    }
+
+    /// A lock that cannot be removed is a named refusal: it names the file
+    /// and the remedy instead of surfacing git's raw fatal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unremovable_stale_lock_names_the_file_and_the_remedy() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        seed_upstream(&upstream);
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let upstream_url = upstream.to_str().unwrap().to_string();
+        let target = git_target("main", None, None);
+        cache
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &temp.path().join("wt-a")),
+                &upstream_url,
+            )
+            .await
+            .expect("first prepare_worktree");
+        let bare_dir = cache.bare_dir(&repo);
+        let lock = bare_dir.join("shallow.lock");
+        fs::write(&lock, []).unwrap();
+        let mode = fs::metadata(&bare_dir).unwrap().permissions().mode();
+        fs::set_permissions(&bare_dir, PermissionsExt::from_mode(mode & !0o222)).unwrap();
+
+        let error = cache
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &temp.path().join("wt-b")),
+                &upstream_url,
+            )
+            .await
+            .expect_err("an unremovable lock must refuse");
+
+        fs::set_permissions(&bare_dir, PermissionsExt::from_mode(mode)).unwrap();
+
+        let rendered = fabro_util::error::collect_chain(&error).join(": ");
+        assert!(
+            rendered.contains(&lock.display().to_string()),
+            "names the lock file: {rendered}"
+        );
+        assert!(
+            rendered.contains("remove the file"),
+            "names the remedy: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Unable to create"),
+            "must not surface git's raw fatal: {rendered}"
+        );
+    }
+
+    /// A Git step of the bare cache that is interrupted (here: killed at its
+    /// deadline, the path a cancelled or timed-out fetch takes) leaves no
+    /// lock file behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_cache_git_step_leaves_no_lock_file() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        seed_upstream(&upstream);
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let bare_dir = cache.bare_dir(&repo);
+        fs::create_dir_all(&bare_dir).unwrap();
+        let mut plan = shell_plan(
+            "touch shallow.lock packed-refs.lock; echo $$ > leader.pid; sleep 60",
+            &bare_dir,
+        );
+        plan.timeout = Duration::from_millis(500);
+
+        let error = run_cache_git_plan(&bare_dir, plan).await.unwrap_err();
+
+        assert!(matches!(error, GitCommandError::Timeout { .. }));
+        assert!(
+            !bare_dir.join("shallow.lock").exists(),
+            "the interrupted step must not leave its shallow lock"
+        );
+        assert!(
+            !bare_dir.join("packed-refs.lock").exists(),
+            "the interrupted step must not leave any top-level lock"
+        );
     }
 
     const DEMO_WORKFLOW_DEFINITION: &str = "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n";
