@@ -21,6 +21,7 @@ import {
 } from "../lib/run-sandbox-lifecycle";
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
 import { Tooltip } from "./ui";
+import { WorkItemLink } from "./work-item-link";
 
 const LABEL_CLASS =
   "text-[10px] font-medium uppercase tracking-[0.08em] text-fg-muted";
@@ -141,6 +142,19 @@ export function RunSummaryPanelView({
             <CreatedByValue actor={run.created_by} />
           ) : (
           <EmptyValue />
+          )}
+        </Cell>
+
+        <Cell label="Work item">
+          {runLoading ? (
+            <Skeleton widthClass="w-28" />
+          ) : run?.current_work_item ? (
+            <WorkItemLink
+              itemKey={run.current_work_item}
+              className="font-mono text-sm text-teal-500 hover:text-teal-300"
+            />
+          ) : (
+            <EmptyValue />
           )}
         </Cell>
 
