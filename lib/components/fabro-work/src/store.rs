@@ -152,6 +152,50 @@ pub enum GrantOutcome {
     Conflict(WorkClaim),
 }
 
+/// A claim transfer request (denkhaus/work#1357): move the item's claim
+/// from one run to another in ONE store operation — the release of the
+/// source's claim and the grant to the successor commit together or not
+/// at all, so no window exists in which a concurrent run can snatch the
+/// item between the two writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferRequest {
+    pub project_id: String,
+    pub item_key:   String,
+    /// The run whose live claim the transfer moves. When it no longer
+    /// holds the item's claim, the transfer refuses.
+    pub from_run:   RunId,
+    /// The run that receives the claim.
+    pub to_run:     RunId,
+    /// The lane the successor's claim carries (the source's lane).
+    pub lane:       String,
+}
+
+/// The result of a transfer attempt. A refusal is clean: nothing moved,
+/// no claim was released, and the caller keeps its lane-fallback
+/// degradation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferOutcome {
+    /// The claim moved in one transaction. The returned claim is the
+    /// successor's new live claim; the source's claim is released.
+    Transferred(WorkClaim),
+    /// Nothing moved. See [`TransferRefusal`] for why.
+    Refused(TransferRefusal),
+}
+
+/// Why a transfer refused — the caller's degradation input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferRefusal {
+    /// No live claim for the item exists: the source no longer holds it
+    /// (released, landed, or never granted). Nothing was moved.
+    SourceDoesNotHold,
+    /// The item's live claim belongs to a run other than the source —
+    /// a concurrent run snatched it. The returned claim is the live one.
+    HeldByOther(WorkClaim),
+    /// The successor already holds a live claim on another item (a run
+    /// holds at most one). The returned claim is that live claim.
+    SuccessorHoldsAnother(WorkClaim),
+}
+
 /// A pending tracker projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkOutboxEntry {
@@ -422,6 +466,179 @@ INSERT INTO work_claims (
             }
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Atomically transfer one item's claim between runs
+    /// (denkhaus/work#1357): the source's live claim is released and the
+    /// successor's claim is granted in ONE transaction — the pair commits
+    /// together or not at all, closing the snatch window the retry-on-
+    /// latest handoff previously carried (release commits, a concurrent
+    /// develop run takes the item, the grant conflicts).
+    ///
+    /// Refusal is clean and total: when the source no longer holds the
+    /// item's live claim ([`TransferRefusal::SourceDoesNotHold`]), when
+    /// another run holds it (`HeldByOther`), or when the successor
+    /// already works another item (`SuccessorHoldsAnother`), NOTHING
+    /// moved — the source's claim, if any, stays live, and the caller
+    /// keeps its lane-fallback degradation for exactly that case.
+    ///
+    /// Every precondition is read INSIDE the `BEGIN IMMEDIATE`
+    /// transaction, so the write lock serializes this against every
+    /// concurrent grant on the same connection pool: the read cannot
+    /// observe a state a racing commit changes afterwards. The item-lock
+    /// door (`work#1420`) cannot apply here — a locked item never
+    /// carries a live claim, and a transfer requires one.
+    pub async fn transfer(&self, request: &TransferRequest) -> Result<TransferOutcome> {
+        if self.project(&request.project_id).await?.is_none() {
+            return Err(Error::WorkProjectNotFound(request.project_id.clone()));
+        }
+
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let claim_id = uuid::Uuid::new_v4().to_string();
+        let reason = format!("claim transferred to successor run {}", request.to_run);
+        let mut tx = self.begin_write().await?;
+
+        // The item's live claim, read under the write lock: whatever
+        // holds it must be the source, or nothing moves.
+        let live = sqlx::query(
+            r"
+SELECT claim_id, project_id, item_key, run_id, lane, state,
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+FROM work_claims
+WHERE project_id = ? AND item_key = ?
+  AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(&request.project_id)
+        .bind(&request.item_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(live_row) = live else {
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(TransferRefusal::SourceDoesNotHold));
+        };
+        let live = claim_from_row(&live_row)?;
+        if live.run_id != request.from_run {
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(TransferRefusal::HeldByOther(live)));
+        }
+
+        // A run holds at most one item: a busy successor refuses the
+        // transfer, exactly as the grant door would refuse the grant.
+        let successor_live = sqlx::query(
+            r"
+SELECT claim_id, project_id, item_key, run_id, lane, state,
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+FROM work_claims
+WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(request.to_run.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(successor_row) = successor_live {
+            let successor = claim_from_row(&successor_row)?;
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(
+                TransferRefusal::SuccessorHoldsAnother(successor),
+            ));
+        }
+
+        // Release the source's claim inside the same transaction: this
+        // write and the successor's insert below commit together.
+        let from_state = live.state;
+        sqlx::query(
+            r"
+UPDATE work_claims
+SET state = 'released',
+    updated_at_ms = ?,
+    released_at_ms = ?,
+    release_reason = ?
+WHERE claim_id = ?
+",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(&reason)
+        .bind(&live.claim_id)
+        .execute(&mut *tx)
+        .await?;
+        self.append_event_in_tx(
+            &mut tx,
+            &live.claim_id,
+            &request.from_run,
+            Some(from_state),
+            ClaimState::Released,
+            Some(&reason),
+            now,
+        )
+        .await?;
+        self.enqueue_in_tx(
+            &mut tx,
+            "claim.projected",
+            serde_json::json!({
+                "claim_id": live.claim_id,
+                "run_id": request.from_run.to_string(),
+                "state": ClaimState::Released.as_str(),
+            }),
+            format!("claim-projected:{}:released", live.claim_id),
+            now,
+        )
+        .await?;
+
+        // Grant the successor the same item, same transaction.
+        sqlx::query(
+            r"
+INSERT INTO work_claims (
+    claim_id, project_id, item_key, run_id, lane, state,
+    granted_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, 'granted', ?, ?)
+",
+        )
+        .bind(&claim_id)
+        .bind(&request.project_id)
+        .bind(&request.item_key)
+        .bind(request.to_run.to_string())
+        .bind(&request.lane)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?;
+        self.append_event_in_tx(
+            &mut tx,
+            &claim_id,
+            &request.to_run,
+            None,
+            ClaimState::Granted,
+            None,
+            now,
+        )
+        .await?;
+        self.enqueue_in_tx(
+            &mut tx,
+            "claim.projected",
+            serde_json::json!({
+                "claim_id": claim_id,
+                "project_id": request.project_id,
+                "item_key": request.item_key,
+                "run_id": request.to_run.to_string(),
+            }),
+            format!("claim-projected:{claim_id}:granted"),
+            now,
+        )
+        .await?;
+
+        // A unique-violation here would mean a live claim appeared for
+        // the item or the successor between the reads above and these
+        // writes — impossible under the held write lock; surface it as
+        // an error rather than silently degrading.
+        tx.commit().await?;
+        let claim = self
+            .claim(&claim_id)
+            .await?
+            .ok_or_else(|| Error::WorkClaimNotFound(claim_id.clone()))?;
+        Ok(TransferOutcome::Transferred(claim))
     }
 
     /// Move a claim to `to_state`.
@@ -1460,7 +1677,10 @@ mod tests {
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
     use tokio::task::JoinSet;
 
-    use super::{ClaimState, GrantOutcome, GrantRequest, WorkProject, WorkStore};
+    use super::{
+        ClaimState, GrantOutcome, GrantRequest, TransferOutcome, TransferRefusal, TransferRequest,
+        WorkClaim, WorkProject, WorkStore,
+    };
     use crate::Error;
 
     fn project() -> WorkProject {
@@ -1497,6 +1717,249 @@ mod tests {
             item_key: item.to_string(),
             run_id,
             lane: "loop".to_string(),
+        }
+    }
+
+    fn transfer_request(
+        item: &str,
+        from_run: fabro_types::RunId,
+        to_run: fabro_types::RunId,
+    ) -> TransferRequest {
+        TransferRequest {
+            project_id: "fabro".to_string(),
+            item_key: item.to_string(),
+            from_run,
+            to_run,
+            lane: "loop".to_string(),
+        }
+    }
+
+    /// The granted live claim of one item, panicking when absent.
+    async fn live_claim(store: &WorkStore, item: &str, run_id: fabro_types::RunId) -> WorkClaim {
+        match store.grant(&request(item, run_id)).await.unwrap() {
+            GrantOutcome::Granted(claim) => claim,
+            other => panic!("expected a grant for {item}, got {other:?}"),
+        }
+    }
+
+    /// The atomic handoff's happy path (denkhaus/work#1357): the source's
+    /// claim and the successor's grant land in one store operation — the
+    /// successor holds the item, the source's claim is terminal, and the
+    /// event ledger records both halves.
+    #[tokio::test]
+    async fn transfer_moves_the_claim_in_one_step() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+
+        let moved = match store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap()
+        {
+            TransferOutcome::Transferred(claim) => claim,
+            refusal @ TransferOutcome::Refused(_) => panic!("expected a transfer, got {refusal:?}"),
+        };
+
+        assert_eq!(moved.run_id, successor);
+        assert_eq!(moved.state, ClaimState::Granted);
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(moved.clone()),
+            "the successor holds the item's live claim"
+        );
+        assert!(
+            store.active_claim_for_run(&source).await.unwrap().is_none(),
+            "the source no longer holds the item"
+        );
+        let released = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(released.state, ClaimState::Released);
+        assert_eq!(
+            released.release_reason.as_deref(),
+            Some(format!("claim transferred to successor run {successor}").as_str()),
+            "the release reason names the successor"
+        );
+        let events = store.events(&claim.claim_id).await.unwrap();
+        assert_eq!(events.last().unwrap().to_state, ClaimState::Released);
+        let successor_events = store.events(&moved.claim_id).await.unwrap();
+        assert_eq!(successor_events.len(), 1);
+        assert_eq!(successor_events[0].to_state, ClaimState::Granted);
+        assert_eq!(successor_events[0].run_id, successor);
+    }
+
+    /// The refusal arm the item body names first: a source that no
+    /// longer holds the claim (parked, failed, landed) refuses the
+    /// transfer — nothing moves, no new claim row appears, the caller's
+    /// fallback owns the free item.
+    #[tokio::test]
+    async fn transfer_refuses_when_the_source_no_longer_holds_the_claim() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+        store.release(&claim.claim_id, "parked").await.unwrap();
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::SourceDoesNotHold)
+        );
+        assert_eq!(
+            store
+                .claims_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the refused transfer wrote no claim rows"
+        );
+        assert!(
+            store
+                .active_claim_for_run(&successor)
+                .await
+                .unwrap()
+                .is_none(),
+            "the successor holds nothing after a refusal"
+        );
+    }
+
+    /// The snatch arm: the item's live claim belongs to another run —
+    /// the transfer refuses and that run's claim stays untouched.
+    #[tokio::test]
+    async fn transfer_refuses_when_another_run_holds_the_item() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let snatcher = fabro_types::RunId::new();
+        let snatched = live_claim(&store, "denkhaus/work#1", snatcher).await;
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::HeldByOther(snatched.clone()))
+        );
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(snatched),
+            "the snatcher's claim is untouched"
+        );
+    }
+
+    /// A run holds at most one item: a successor already working another
+    /// item refuses the transfer, mirroring the grant door.
+    #[tokio::test]
+    async fn transfer_refuses_when_the_successor_works_another_item() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let source_claim = live_claim(&store, "denkhaus/work#1", source).await;
+        let other = live_claim(&store, "denkhaus/work#2", successor).await;
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::SuccessorHoldsAnother(other))
+        );
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(source_claim),
+            "the source's claim survives the refusal — nothing was released"
+        );
+    }
+
+    /// The closes-when pin (denkhaus/work#1357): with the source's claim
+    /// live and concurrent grant attempts in flight, the transfer either
+    /// completes (the successor holds the item, the source does not) or
+    /// refuses — the release-without-grant state never appears: whenever
+    /// the source's claim is terminal, some run holds the item's live
+    /// claim.
+    #[tokio::test]
+    async fn transfer_never_leaves_the_item_released_without_a_grant() {
+        let (_directory, store) = store().await;
+        let store = Arc::new(store);
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+
+        let mut tasks = JoinSet::new();
+        for _ in 0..16 {
+            let store = Arc::clone(&store);
+            let run_id = fabro_types::RunId::new();
+            // Every task reports whether IT completed the handoff's
+            // grant half; only the transfer task can.
+            tasks.spawn(async move {
+                store
+                    .grant(&request("denkhaus/work#1", run_id))
+                    .await
+                    .unwrap();
+                false
+            });
+        }
+        {
+            let store = Arc::clone(&store);
+            let request = transfer_request("denkhaus/work#1", source, successor);
+            tasks.spawn(async move {
+                matches!(
+                    store.transfer(&request).await.unwrap(),
+                    TransferOutcome::Transferred(_)
+                )
+            });
+        }
+
+        let mut transferred = false;
+        while let Some(result) = tasks.join_next().await {
+            if result.unwrap() {
+                transferred = true;
+            }
+        }
+
+        // The state the item body forbids: the source's claim released
+        // and no run holding the item. A completed transfer releases the
+        // source and grants the successor in the same commit; a refused
+        // one releases nothing.
+        let source_claim = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        let holder = store
+            .active_claim_for_item("fabro", "denkhaus/work#1")
+            .await
+            .unwrap();
+        if source_claim.state.is_terminal() {
+            assert!(
+                holder.is_some(),
+                "the source's claim is terminal but no run holds the item — the \
+                 release-without-grant window"
+            );
+            assert_ne!(
+                holder.unwrap().run_id,
+                source,
+                "a terminal source claim means the transfer completed for the successor"
+            );
+        } else if transferred {
+            // A transfer that completed cannot leave the source live.
+            panic!("the transfer reported completion but the source claim is live");
+        } else {
+            assert!(
+                holder.is_some(),
+                "a refused transfer must leave the item claimed"
+            );
         }
     }
 
