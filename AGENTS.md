@@ -248,6 +248,7 @@ live under `lib/components/`, the foundational ones under
 - **Graphviz graph workflows** — Stages and transitions defined as Graphviz graph attributes
 - **OpenAPI-first** — `fabro-api.yaml` drives Rust type + client generation (progenitor) and TypeScript client generation (openapi-generator)
 - **Checkpoint/resume** — Workflows can be paused, checkpointed, and resumed
+- **Exact tool descriptions** — A run tool's description (`tool_definition` in `fabro-tool`) is the contract every workflow reads, so it states every hard limit the server enforces for that tool in testable terms (what is limited, the bound, what the server does beyond it). A bound that is a named constant is formatted from the constant, never typed into the prose a second time. No instruction in a description may read as inviting a violation, and a prompt may refer to a rule but is never the only place it lives (denkhaus/work#1837)
 
 ### Engine knows no project workflow (ADR-0052)
 
