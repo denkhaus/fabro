@@ -613,6 +613,36 @@ mod tests {
         (state, store)
     }
 
+    /// A deleted project gets no pass (denkhaus/work#1832): the pass
+    /// iterates the project registry and nothing else, so once the delete
+    /// door removed the record the next pass neither counts the project
+    /// nor touches the tracker on its behalf.
+    #[tokio::test]
+    async fn a_deleted_project_gets_no_pass() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        assert_eq!(
+            run_pass(&state).await.projects,
+            1,
+            "the project is registered"
+        );
+
+        store
+            .delete_project("fabro")
+            .await
+            .expect("no live claim: the deletion succeeds")
+            .expect("the project exists");
+        tracker.claims.lock().await.clear();
+        tracker.cleared.lock().await.clear();
+
+        let report = run_pass(&state).await;
+        assert_eq!(report.projects, 0, "the deleted project is not enumerated");
+        assert!(
+            tracker.claims.lock().await.is_empty() && tracker.cleared.lock().await.is_empty(),
+            "no tracker write names the deleted project"
+        );
+    }
+
     /// The verdict-driven release (ADR-0039 stage E): a terminal run
     /// WITHOUT a pull request no longer releases its claim at
     /// run-terminal — the claim holds until the adjudicator's verdict.

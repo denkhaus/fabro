@@ -8882,6 +8882,8 @@ async fn worker_token_is_rejected_on_user_only_routes() {
         (Method::GET, format!("/runs/{run_id}/sandbox/services")),
         (Method::GET, format!("/runs/{run_id}/sandbox/file")),
         (Method::PUT, format!("/runs/{run_id}/sandbox/file")),
+        // The project delete door is operator-only (denkhaus/work#1832).
+        (Method::DELETE, "/projects/leftover".to_string()),
     ];
 
     for (method, path) in user_only_routes {

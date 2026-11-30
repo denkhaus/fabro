@@ -1891,6 +1891,9 @@ impl Commands {
                 WorkCommand::Comments(_) => "work comments",
                 WorkCommand::Claims(_) => "work claims",
                 WorkCommand::Refresh(_) => "work refresh",
+                WorkCommand::Project(ns) => match &ns.command {
+                    WorkProjectCommand::Delete(_) => "work project delete",
+                },
             },
             Self::Observation(ns) => match &ns.command {
                 ObservationCommand::Record(_) => "observation record",
@@ -2624,6 +2627,32 @@ pub(crate) enum WorkCommand {
     /// (ADR-0050): one item with `--item`, the project's whole universe
     /// without — the door for foreign edits made directly at the forge
     Refresh(WorkRefreshArgs),
+    /// The project registry's operator verbs
+    Project(WorkProjectNamespace),
+}
+
+/// The `work project` facade: the project registry's operator verbs,
+/// none of which name an item.
+#[derive(Args)]
+pub(crate) struct WorkProjectNamespace {
+    #[command(subcommand)]
+    pub(crate) command: WorkProjectCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkProjectCommand {
+    /// Delete a work project: its record, its materialized view and its
+    /// claim ledger (refused while the project holds live claims; the
+    /// tracker repository on the forge is not touched)
+    Delete(WorkProjectDeleteArgs),
+}
+
+/// The project delete door's args (denkhaus/work#1832): the project id
+/// as the positional — the verb names a project, never an item.
+#[derive(Args)]
+pub(crate) struct WorkProjectDeleteArgs {
+    /// Work project id
+    pub(crate) project: String,
 }
 
 #[derive(Args)]

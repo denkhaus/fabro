@@ -7572,6 +7572,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteWorkProject
+      tags: [Work Items]
+      summary: Delete a work project
+      description: |
+        Operator-only door (a user principal; a worker principal is
+        refused). Removes the project record and everything scoped to it
+        in fabro's own database: the materialized work-item view, the
+        operator item locks, the observation links, and the project's
+        claim ledger rows (terminal history included, with their events
+        and pending outbox entries). The runs' own claim platform records
+        stay as run history; observation triage decisions are keyed on the
+        observation alone and stay as well.
+
+        Fail-closed on live claims: while the project holds a claim in
+        `granted`, `active` or `awaiting_merge`, the door refuses with
+        `409`, names the live count, and nothing moves — release the
+        claims first (`fabro work release`).
+
+        The tracker repository on the forge is NOT touched: its issues and
+        labels stay, and archiving the repository remains an operator
+        decision.
+      responses:
+        "204":
+          description: Work project deleted
+        "404":
+          description: Work project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project holds live claims; the deletion was refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Work store operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/projects/{projectId}/claims:
     parameters:

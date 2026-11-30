@@ -245,6 +245,15 @@ pub enum LinkOutcome {
     AlreadyLinked,
 }
 
+/// What [`WorkStore::delete_project`] removed: the claim rows (terminal
+/// history) and the observation links, each named by the record's
+/// `(run, seq)` identity so the caller can re-derive its triage state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDeletion {
+    pub claims: usize,
+    pub links:  Vec<(RunId, u64)>,
+}
+
 /// SQLite-backed project registry, claim ledger and projection outbox.
 pub struct WorkStore {
     pool: SqlitePool,
@@ -316,6 +325,132 @@ ON CONFLICT(project_id) DO UPDATE SET
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Delete a work project and everything scoped to it
+    /// (denkhaus/work#1832): the project record, the materialized read
+    /// view (`work_item_views`, `work_item_universe`), the operator
+    /// locks, the observation links, and the claim ledger's rows for the
+    /// project — terminal history included — with their events and
+    /// pending outbox entries. `None` when no such project exists.
+    ///
+    /// Fail-closed on live claims: while any claim of the project still
+    /// holds an item (`granted`, `active`, `awaiting_merge`) the door
+    /// refuses with the live count and NOTHING moves. The check runs
+    /// INSIDE the `BEGIN IMMEDIATE` transaction, so a grant racing the
+    /// deletion serializes on the write lock — the deletion can never
+    /// commit over a claim it did not see.
+    ///
+    /// Why the terminal rows go too: a claim row has no meaning without
+    /// its project (the key is `(project, item)`), and a project-less
+    /// ledger would keep answering reads that scope by run — a run's
+    /// closure radius, its released-item skip set — with items no door
+    /// can resolve any more. The runs' own `work.claimed`/`work.released`
+    /// platform records stay: they are the run history's audit, not the
+    /// ledger. Observation triage decisions are keyed on the observation
+    /// alone (no project scope) and stay as well.
+    ///
+    /// The returned links name the observations whose materialized triage
+    /// state depended on a deleted link — the caller re-derives them.
+    pub async fn delete_project(&self, project_id: &str) -> Result<Option<ProjectDeletion>> {
+        let mut tx = self.begin_write().await?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_projects WHERE project_id = ?)")
+                .bind(project_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !exists {
+            tx.rollback().await.ok();
+            return Ok(None);
+        }
+        let live: i64 = sqlx::query_scalar(
+            r"
+SELECT COUNT(*)
+FROM work_claims
+WHERE project_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if live > 0 {
+            tx.rollback().await.ok();
+            return Err(Error::WorkProjectHasLiveClaims {
+                project_id: project_id.to_string(),
+                count:      usize::try_from(live).unwrap_or(usize::MAX),
+            });
+        }
+        let link_rows = sqlx::query(
+            r"
+SELECT run_id, seq
+FROM work_observation_links
+WHERE project_id = ?
+ORDER BY run_id, seq
+",
+        )
+        .bind(project_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let links = link_rows
+            .iter()
+            .map(|row| {
+                let run_id = parse_run_id(&row.try_get::<String, _>("run_id")?)?;
+                let seq = u64::try_from(row.try_get::<i64, _>("seq")?)
+                    .map_err(|err| Error::InvalidStoredObservationSeq(err.to_string()))?;
+                Ok((run_id, seq))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // Children before parents: the work tables declare foreign keys.
+        sqlx::query("DELETE FROM work_item_views WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_item_universe WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r"
+DELETE FROM work_outbox
+WHERE completed_at_ms IS NULL
+  AND json_extract(payload_json, '$.claim_id') IN (
+      SELECT claim_id FROM work_claims WHERE project_id = ?
+  )
+",
+        )
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM work_claim_events WHERE claim_id IN (SELECT claim_id FROM work_claims \
+             WHERE project_id = ?)",
+        )
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        let claims = sqlx::query("DELETE FROM work_claims WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        sqlx::query("DELETE FROM work_item_locks WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_observation_links WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_projects WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(ProjectDeletion {
+            claims: usize::try_from(claims).unwrap_or(usize::MAX),
+            links,
+        }))
     }
 
     /// Read one project.
@@ -1669,6 +1804,15 @@ fn timestamp_from_row(
 }
 
 #[cfg(test)]
+impl WorkStore {
+    /// Test-only: the store's pool, so a fixture can seat the view
+    /// store over the same database.
+    fn clone_pool_for_test(&self) -> sqlx::SqlitePool {
+        self.pool.clone()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1678,8 +1822,8 @@ mod tests {
     use tokio::task::JoinSet;
 
     use super::{
-        ClaimState, GrantOutcome, GrantRequest, TransferOutcome, TransferRefusal, TransferRequest,
-        WorkClaim, WorkProject, WorkStore,
+        ClaimState, GrantOutcome, GrantRequest, ProjectDeletion, TransferOutcome, TransferRefusal,
+        TransferRequest, WorkClaim, WorkProject, WorkStore,
     };
     use crate::Error;
 
@@ -3014,5 +3158,196 @@ mod tests {
             .execute(&mut probe)
             .await
             .expect("foreign write after commit");
+    }
+
+    /// A second project in the fixture store, so a deletion can prove it
+    /// leaves its neighbours alone.
+    async fn seed_neighbour(store: &WorkStore) {
+        let mut neighbour = project();
+        neighbour.project_id = "neighbour".to_string();
+        store.upsert_project(&neighbour).await.unwrap();
+    }
+
+    /// A claim that reached a terminal state (granted, then released)
+    /// on `item`, with the released row left in the ledger as history.
+    async fn released_claim(store: &WorkStore, item: &str, run_id: fabro_types::RunId) {
+        let claim = live_claim(store, item, run_id).await;
+        store
+            .release(&claim.claim_id, "test history")
+            .await
+            .unwrap();
+    }
+
+    /// The one forge item the view fixture materializes.
+    fn view_item() -> crate::WorkItem {
+        crate::WorkItem {
+            item_key:   "denkhaus/work#1".to_string(),
+            title:      "Item".to_string(),
+            body:       String::new(),
+            state:      "open".to_string(),
+            labels:     vec![],
+            priority:   2,
+            url:        "https://github.com/denkhaus/work/issues/1".to_string(),
+            updated_at: None,
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    /// The delete door refuses, fail-closed, while any claim still holds
+    /// an item: granted and awaiting_merge alike. Nothing moves when it
+    /// refuses — the record and the claim stay as they were.
+    #[tokio::test]
+    async fn delete_project_refuses_while_a_claim_is_live() {
+        let (_directory, store) = store().await;
+        let live = fabro_types::RunId::new();
+        let live = live_claim(&store, "denkhaus/work#1", live).await;
+        released_claim(&store, "denkhaus/work#2", fabro_types::RunId::new()).await;
+
+        let error = store
+            .delete_project("fabro")
+            .await
+            .expect_err("a live claim refuses the deletion");
+        assert!(
+            matches!(
+                &error,
+                Error::WorkProjectHasLiveClaims {
+                    project_id,
+                    count: 1
+                } if project_id == "fabro"
+            ),
+            "the refusal names the project and the live count — the released row is history,              not a hold: {error:?}"
+        );
+        assert!(store.project("fabro").await.unwrap().is_some());
+        assert_eq!(
+            store.active_claims("fabro").await.unwrap(),
+            vec![live.clone()],
+            "the live claim is untouched"
+        );
+
+        // The other holding state: a claim waiting on a pull request
+        // still holds its item, so it refuses the deletion too.
+        store.release(&live.claim_id, "test").await.unwrap();
+        let merged = live_claim(&store, "denkhaus/work#1", fabro_types::RunId::new()).await;
+        store.activate(&merged.claim_id).await.unwrap();
+        store
+            .await_merge(&merged.claim_id, "https://github.com/denkhaus/fabro/pull/1")
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                store.delete_project("fabro").await,
+                Err(Error::WorkProjectHasLiveClaims { count: 1, .. })
+            ),
+            "awaiting_merge holds the item like granted does"
+        );
+    }
+
+    /// The delete door removes the project record, every project-scoped
+    /// table, and the terminal claim history — and nothing of a
+    /// neighbouring project. A second call finds nothing to delete.
+    #[tokio::test]
+    async fn delete_project_removes_the_record_its_view_and_its_history() {
+        let (_directory, store) = store().await;
+        let views = crate::WorkItemViewStore::new(store.clone_pool_for_test());
+        seed_neighbour(&store).await;
+        let history_run = fabro_types::RunId::new();
+        released_claim(&store, "denkhaus/work#1", history_run).await;
+        let history = store
+            .claims_for_item("fabro", "denkhaus/work#1")
+            .await
+            .unwrap()
+            .remove(0);
+        store.lock_item("fabro", "denkhaus/work#3").await.unwrap();
+        store
+            .link_observation("fabro", "denkhaus/work#1", &history_run, 4)
+            .await
+            .unwrap();
+        views.put("fabro", &view_item()).await.unwrap();
+        views
+            .record_universe("fabro", &["denkhaus/work#1".to_string()])
+            .await
+            .unwrap();
+        store
+            .grant(&GrantRequest {
+                project_id: "neighbour".to_string(),
+                item_key:   "denkhaus/work#9".to_string(),
+                run_id:     fabro_types::RunId::new(),
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .due(Utc::now(), 100)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.payload["claim_id"] == history.claim_id),
+            "the fixture leaves a pending outbox entry behind for the history claim"
+        );
+
+        let deletion = store
+            .delete_project("fabro")
+            .await
+            .expect("no live claim: the deletion succeeds")
+            .expect("the project exists");
+
+        assert_eq!(
+            deletion,
+            ProjectDeletion {
+                claims: 1,
+                links:  vec![(history_run, 4)],
+            },
+            "the deletion reports what it removed"
+        );
+        assert!(store.project("fabro").await.unwrap().is_none());
+        assert!(store.project("neighbour").await.unwrap().is_some());
+        assert!(
+            store.claim(&history.claim_id).await.unwrap().is_none(),
+            "the terminal claim history goes with the project"
+        );
+        assert!(store.events(&history.claim_id).await.unwrap().is_empty());
+        assert!(
+            store
+                .item_lock("fabro", "denkhaus/work#3")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .linked_items_for_run(&history_run)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            views
+                .get("fabro", "denkhaus/work#1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(views.universe("fabro").await.unwrap().is_empty());
+        assert!(
+            store
+                .due(Utc::now(), 100)
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.payload["claim_id"] != history.claim_id),
+            "the deleted claims' pending outbox entries go too"
+        );
+        assert_eq!(
+            store.active_claims("neighbour").await.unwrap().len(),
+            1,
+            "the neighbouring project's ledger stands"
+        );
+        assert_eq!(
+            store.delete_project("fabro").await.unwrap(),
+            None,
+            "a second deletion finds nothing"
+        );
     }
 }
