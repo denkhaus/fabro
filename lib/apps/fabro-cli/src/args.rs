@@ -431,7 +431,9 @@ pub(crate) struct RunsRemoveArgs {
     #[arg(required = true)]
     pub(crate) runs: Vec<String>,
 
-    /// Force removal of active runs
+    /// Accept a raw run ID without resolving it first. The server's delete
+    /// door checks every deletion blocker regardless (ADR-0057): a blocked
+    /// run is refused whatever this says.
     #[arg(short, long)]
     pub(crate) force: bool,
 }

@@ -446,7 +446,11 @@ async fn delete_run(
         Err(response) => return response,
     };
 
-    match delete_run_internal(state.as_ref(), id, query.force).await {
+    // The operator surface has no bypass (ADR-0057): the door checks
+    // every blocker whatever the request asked for. `force` stays on the
+    // wire for older clients; here it means nothing.
+    let _ = query.force;
+    match delete_run_internal(state.as_ref(), id, false).await {
         Ok(DeleteRunOutcome::Deleted | DeleteRunOutcome::AlreadyAbsent) => {
             StatusCode::NO_CONTENT.into_response()
         }

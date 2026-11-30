@@ -43,7 +43,7 @@ export interface PruneRunsRequest {
      */
     'older_than'?: string;
     /**
-     * Include only archived runs. The scheduled retention pass sets this to true — the operator\'s archive gesture is the drain; manual CLI requests default to false and keep full power.
+     * Include only archived runs. Archive and deletion are separate (ADR-0057): the flag narrows the plan, it never gates the delete. Defaults to false.
      */
     'archived_only'?: boolean;
 }
