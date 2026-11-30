@@ -61,6 +61,27 @@ reality: the direct TypeSafe API is waitlist-only; OpenRouter's
     session logs never scatter and the same evaluation tooling reads
     both streams.
 
+## Amendment 2026-11-30 — one judgment client (denkhaus/work#1858)
+
+Point 11 named `.fabro/scripts/judgment.nu` as the session vehicle with a
+version-pinned model. The client had since existed three times with two
+endpoints and two model spellings (architecture review, sprint 105). It
+is now ONE:
+
+- `fabro judgment` is the vehicle: a CLI verb over
+  `fabro_llm::judgment` — the request on stdin or a file, `--log-file`,
+  the provenance flags, the fail-open degraded record on every path.
+- The log schema lives once, in Rust (`fabro_llm::judgment::log_line`),
+  in the shape the two streams already hold; the golden lines of the old
+  session tool pin the verb against it.
+- `judgment.nu` is a thin wrapper with today's argument shape; the
+  develop hook (`judgment-shadow.nu`) forwards to the verb too and keeps
+  its own HTTP path only until the pinned CLI knows the verb.
+- Both align to the engine's constants (`/api/v1/systemone`, the
+  `jev-latest` alias); the verb's `--model` flag is the escape hatch for
+  a pinned id. This supersedes the "version-pinned model" clause of
+  point 11 for the session instrument (operator decision 2026-11-30).
+
 ## Consequences
 
 A cheap semantic tier opens between deterministic preflights and

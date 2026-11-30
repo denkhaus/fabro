@@ -81,6 +81,7 @@ fabro [OPTIONS] [COMMAND]
 | `fabro graph` | Render a workflow graph as SVG |
 | `fabro inspect` | Show detailed information about a workflow run |
 | `fabro install` | Set up the Fabro environment (LLMs, certs, GitHub) |
+| `fabro judgment` | Ask the judgment model over a request (advisory, fail-open) |
 | `fabro logs` | View the raw worker tracing log of a workflow run |
 | `fabro mcp` | Model Context Protocol server |
 | `fabro model` | List and test LLM models |
@@ -570,6 +571,30 @@ fabro install github [OPTIONS]
 | --- | --- |
 | `--owner <owner>` | GitHub App owner: `personal` or `org:<slug>` (app only, requires --non-interactive) |
 | `--strategy <strategy>` | GitHub authentication strategy (requires --non-interactive)<br />Values: `token`, `app` |
+
+### `fabro judgment`
+
+Ask the judgment model over a request (advisory, fail-open)
+
+```bash
+fabro judgment [OPTIONS]
+```
+
+#### Options
+
+| Option | Description |
+| --- | --- |
+| `--endpoint <url>` | Judgment endpoint (ops seam: proxies, scripted twins); defaults to the engine's endpoint<br />Default: `https://openrouter.ai/api/v1/systemone` |
+| `--log-file <path>` | Where the log line is appended; omit for the canonical session log, "-" to log nowhere |
+| `--max-time <seconds>` | Outbound call budget in seconds<br />Default: `30` |
+| `--model <model>` | Wire model id; defaults to the engine's judgment model<br />Default: `jev-latest` |
+| `--node <node>` | Provenance: the node that just completed (needs --run-id) |
+| `--phase <phase>` | Provenance: the phase inside the skill |
+| `--request <path>` | JSON file with {state, questions}; omit to read stdin |
+| `--run-id <run_id>` | Provenance: the run whose hook asks (switches to the run log shape) |
+| `--skill <skill>` | Provenance: the calling skill (integrate, iterate, ...) |
+| `--subject <subject>` | Provenance: the judged object (commit sha, file, seed id) |
+| `--visit <visit>` | Provenance: the visit number of that node in the run (needs --run-id) |
 
 ### `fabro logs`
 
