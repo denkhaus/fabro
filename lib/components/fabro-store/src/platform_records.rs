@@ -1083,6 +1083,16 @@ impl PlatformRecordStore {
                 // past-TTL rows (they derive untriaged again). The
                 // queried `filing_blocked` state itself stays an exact
                 // match — the park page shows young parks only.
+                //
+                // The archive freeze (work#1372) rides the SQL the same
+                // way: a linkless record of an ARCHIVED run derives
+                // `reviewed` at read time, so the untriaged and park
+                // memberships EXCLUDE archived runs' rows (the sweep
+                // and the convergence metric never see them), and the
+                // `reviewed` membership WIDENS to the archived runs'
+                // linkless rows (untriaged/parked materialized — they
+                // derive reviewed) so the reviewed page keeps counting
+                // them.
                 let matches: &[ObservationTriageState] = match &triage {
                     ObservationTriageState::Untriaged => &[
                         ObservationTriageState::Untriaged,
@@ -1091,7 +1101,7 @@ impl PlatformRecordStore {
                     other => std::slice::from_ref(other),
                 };
                 query.push(
-                    " AND EXISTS (SELECT 1 FROM observation_triage_state t \
+                    " AND (EXISTS (SELECT 1 FROM observation_triage_state t \
                        WHERE t.run_id = platform_records.run_id \
                        AND t.seq = platform_records.seq AND t.triage_state IN (",
                 );
@@ -1102,6 +1112,48 @@ impl PlatformRecordStore {
                     query.push_bind(state.to_string());
                 }
                 query.push("))");
+                match &triage {
+                    // The reviewed membership's archived arm (work#1372):
+                    // a linkless materialized state of an archived run
+                    // (untriaged or parked) derives `reviewed` at read
+                    // time, so it counts as reviewed here.
+                    ObservationTriageState::Reviewed => {
+                        query.push(
+                            " OR (EXISTS (SELECT 1 FROM observation_triage_state t \
+                               WHERE t.run_id = platform_records.run_id \
+                               AND t.seq = platform_records.seq AND t.triage_state IN (",
+                        );
+                        let archived_states = [
+                            ObservationTriageState::Untriaged,
+                            ObservationTriageState::FilingBlocked,
+                        ];
+                        for (index, state) in archived_states.iter().enumerate() {
+                            if index > 0 {
+                                query.push(", ");
+                            }
+                            query.push_bind(state.to_string());
+                        }
+                        query.push(
+                            ")) AND EXISTS (SELECT 1 FROM runs ar WHERE ar.id = \
+                               platform_records.run_id AND ar.archived_at_ms IS NOT NULL)))",
+                        );
+                    }
+                    // The sweep memberships never offer archived runs'
+                    // records: an archived run's linkless rows read
+                    // `reviewed` (the freeze), so they stay out of the
+                    // untriaged and park pages alike.
+                    ObservationTriageState::Untriaged | ObservationTriageState::FilingBlocked => {
+                        query.push(
+                            " AND NOT EXISTS (SELECT 1 FROM runs ar WHERE ar.id = \
+                               platform_records.run_id AND ar.archived_at_ms IS NOT NULL))",
+                        );
+                    }
+                    // Exact membership, no archive arm: plain close of the
+                    // wrapping parenthesis.
+                    _ => {
+                        query.push(")");
+                    }
+                }
             }
         }
 
@@ -1472,6 +1524,9 @@ mod tests {
             // The triage read model's write doors run against the record
             // append (work#1385); the side table and the tables its
             // migration's backfill joins install beside the records.
+            // The runs table carries the archive stamps the feed's
+            // triage memberships join (work#1372's archive freeze).
+            fabro_db::RUNS_MIGRATION_SQL,
             fabro_db::WORK_QUEUE_MIGRATION_SQL,
             fabro_db::WORK_PROJECT_TARGET_MIGRATION_SQL,
             fabro_db::WORK_OBSERVATION_LINKS_MIGRATION_SQL,
@@ -1890,6 +1945,93 @@ mod tests {
             .await
             .expect("the run-narrowed feed reads");
         assert_eq!((entries.len(), total), (2, 2));
+    }
+
+    /// The archive freeze's SQL memberships (work#1372): a linkless
+    /// record of an ARCHIVED run derives `reviewed` at read time, so
+    /// the untriaged membership (the sweep's, and the widened park
+    /// membership it rides) EXCLUDES archived runs' rows and the
+    /// reviewed membership WIDENS to them. A run without a runs row
+    /// reads not-archived — absence is not an archive decision.
+    #[tokio::test]
+    async fn read_kind_global_archive_freeze_moves_archived_rows_out_of_the_sweep() {
+        use ObservationTriageState::{Reviewed, Untriaged};
+
+        let store = store();
+        let archived = fixtures::RUN_1;
+        let live = fixtures::RUN_2;
+        let painpoint = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Painpoint,
+            text:      "a settled painpoint".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        for run in [archived, live] {
+            store
+                .append(&run, &painpoint, None)
+                .await
+                .expect("the observation stores");
+        }
+        // The runs rows the archive predicate joins: RUN_1 archived,
+        // RUN_2 live.
+        for (run, archived_at_ms) in [(archived, Some(1_000i64)), (live, None)] {
+            sqlx::query(
+                "INSERT INTO runs (id, source_last_seq, created_at_ms, last_event_at_ms, \
+                 status, title, summary_json, archived_at_ms) \
+                 VALUES (?, 1, 0, 0, 'succeeded', 'seed', '{}', ?)",
+            )
+            .bind(run.to_string())
+            .bind(archived_at_ms)
+            .execute(&store.pool)
+            .await
+            .expect("the runs row seeds");
+        }
+
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(Untriaged),
+            )
+            .await
+            .expect("the untriaged membership reads");
+        assert_eq!(
+            (entries.len(), total),
+            (1, 1),
+            "only the live run's record stays in the untriaged membership"
+        );
+        assert_eq!(
+            entries[0].0, live,
+            "the archived run's untriaged record left the sweep membership"
+        );
+
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(Reviewed),
+            )
+            .await
+            .expect("the reviewed membership reads");
+        assert_eq!(
+            (entries.len(), total),
+            (1, 1),
+            "the archived run's linkless row counts as reviewed"
+        );
+        assert_eq!(
+            entries[0].0, archived,
+            "the reviewed membership widened to the archived run's settled record"
+        );
     }
 
     /// The observation totals read per category (the runs table's

@@ -1934,6 +1934,116 @@ async fn the_untriaged_read_resolves_no_tracker_state() {
     );
 }
 
+/// The archive freeze (work#1372, Option B): an ARCHIVED run's linkless
+/// records derive `reviewed` at read time — the operator archive IS a
+/// review decision. The untriaged page (the triager sweep's source and
+/// the convergence metric) never offers them, the reviewed page counts
+/// them, and the unfiltered page shows them terminal. A live run's
+/// untriaged records keep serving — the freeze only settles archived
+/// runs.
+#[tokio::test]
+async fn the_archive_freeze_settles_archived_runs_untriaged_records() {
+    let (app, state, store, _get_calls) = orchestration_app_counting();
+    let archived_run = RunId::new();
+    let live_run = RunId::new();
+    for run in [archived_run, live_run] {
+        seed_run(
+            &store,
+            run,
+            "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
+            true,
+        )
+        .await;
+    }
+    let records = store.run_summary_store().platform_records();
+    for run in [archived_run, live_run] {
+        records
+            .append(
+                &run,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      format!("painpoint of {run}"),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    // The operator lever: archive the one run.
+    sqlx::query("UPDATE runs SET archived_at_ms = ? WHERE id = ?")
+        .bind(chrono::Utc::now().timestamp_millis())
+        .bind(archived_run.to_string())
+        .execute(&store.run_summary_store().pool())
+        .await
+        .expect("run archived");
+
+    let token = state.test_issue_worker_token_with_run_tools(&live_run);
+    async fn feed(app: axum::Router, token: String, triage: &str) -> Value {
+        let uri = if triage.is_empty() {
+            "/observations?sort=recorded".to_string()
+        } else {
+            format!("/observations?triage={triage}&sort=recorded")
+        };
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&uri))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("feed request builds");
+        let response = app.oneshot(request).await.expect("request runs");
+        response_json(response, StatusCode::OK, "observations feed").await
+    }
+
+    let body = feed(app.clone(), token.clone(), "untriaged").await;
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(1),
+        "the archived run's untriaged record never enters the sweep: {body}"
+    );
+    assert!(
+        !body["observations"]
+            .as_array()
+            .expect("feed array")
+            .iter()
+            .any(|item| item["text"].as_str() == Some(&format!("painpoint of {archived_run}"))),
+        "the archived run's record is absent from the untriaged page: {body}"
+    );
+
+    let body = feed(app.clone(), token.clone(), "reviewed").await;
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(1),
+        "the reviewed membership counts the archived run's settled record: {body}"
+    );
+    assert_eq!(
+        body["observations"][0]["triage_state"].as_str(),
+        Some("reviewed"),
+        "the archived run's record reads reviewed — the archive IS the review decision: {body}"
+    );
+
+    let body = feed(app.clone(), token.clone(), "").await;
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(2),
+        "the unfiltered page keeps both records — evidence stays readable: {body}"
+    );
+    let states: Vec<&str> = body["observations"]
+        .as_array()
+        .expect("feed array")
+        .iter()
+        .filter_map(|item| item["triage_state"].as_str())
+        .collect();
+    assert!(
+        states.contains(&"reviewed") && states.contains(&"untriaged"),
+        "the archived record reads terminal, the live one keeps serving: {body}"
+    );
+}
+
 /// The third category's feed door (work#1775): a deferred record is
 /// filterable through `category=deferred`, and an unknown category
 /// still 400s — with the enumeration naming all three categories.

@@ -193,9 +193,17 @@ async fn run_retention_supervisor(state: Arc<AppState>) {
 /// like painpoints — a note becomes triaged only through a link (the
 /// agent pass may promote one through the category-agnostic link door).
 ///
+/// The archive freeze (work#1372): an ARCHIVED run's linkless records
+/// derive `reviewed` at read time — the operator archive IS a review
+/// decision — so an archived run never reads as carrying untriaged
+/// work and the gate stops sparing it.
+///
 /// Fail-closed: when the records or links query fails, the run BLOCKS —
 /// information is never lost to a read error.
 async fn run_has_untriaged_observations(state: &AppState, run_id: &RunId) -> bool {
+    if super::handler::observation_triage::run_is_archived(state, run_id).await {
+        return false;
+    }
     let records = match state
         .stores
         .run_summaries

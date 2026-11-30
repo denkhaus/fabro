@@ -110,9 +110,27 @@ The scheduled deletion of ARCHIVED runs older than the configured age
 (ADR-0048): archiving is the operator-controlled drain — a reviewed
 run is deletable, a non-archived terminal run keeps its metadata
 forever. The triage clock (work#1299) spares any run carrying an
-untriaged observation indefinitely. Distinct from the **sandbox reap**,
+untriaged observation indefinitely — but not an ARCHIVED one (the
+work#1372 freeze settles those records as reviewed, so the clock stops
+sparing them). Distinct from the **sandbox reap**,
 which removes a terminal run's sandbox/storage after a much shorter
 age (hours) while the run's metadata survives.
+
+What exactly dies when retention reaps a run (work#1372's rider,
+specified 2026-11-30): the run's **feed rows** — its platform records
+(observations and every other record kind) plus the runs row itself —
+die with the run, deleted by the prune flow; the
+**`work_observation_links`** rows (keyed run:seq, work-store-owned)
+SURVIVE — the delete flow never touches the work store, so the links
+outlive their records as the durable value of a triage decision
+(ADR-0048); and the **basis references** items carry in their bodies
+(e.g. a `01M7BAS8MN:19` pointer) survive on the tracker side, now
+naming records whose feed rows are gone — a follow-up that names the
+run:seq may need the links to reconstruct what the record was. The
+materialized `observation_triage_state` side table's rows for the run
+are currently NOT deleted by the prune flow either — they are inert
+(every reader joins them through the record rows that died), a known
+loose end rather than a contract.
 
 ## Triage state
 
@@ -121,9 +139,14 @@ links and triage decisions: `untriaged` (no linked item, no decision),
 `filed` (at least one linked item open, none with a live claim),
 `in_progress` (a linked item open with a live claim), `closed` (EVERY
 linked item closed), `reviewed` (a no-filing decision exists and no
-link — the triager judged no item needed; a later filing overrides).
-Never stored — every reader re-derives it from the links, the
-decisions, and the linked items' live states.
+link — the triager judged no item needed; a later filing overrides;
+and, since work#1372, EVERY linkless record of an ARCHIVED run — the
+operator archive IS a review decision, so archiving a run freezes its
+observations' triage at read time: untriaged records of archived runs
+never enter the sweep, while filings written before the archive stay
+visible with their live item states). Never stored — every reader
+re-derives it from the links, the decisions, the run's archive stamp,
+and the linked items' live states.
 
 - Not a **decision recorded on the observation**: the states project
   the linked items' tracker states and the decision row; `closed`

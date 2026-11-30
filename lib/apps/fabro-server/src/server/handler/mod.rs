@@ -21,7 +21,7 @@ pub(crate) mod lineage;
 mod llm_sse;
 mod mcp_servers;
 mod models;
-mod observation_triage;
+pub(in crate::server) mod observation_triage;
 pub(crate) mod orchestration;
 mod pair;
 mod petri;

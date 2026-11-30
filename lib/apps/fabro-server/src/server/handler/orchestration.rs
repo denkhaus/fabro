@@ -165,11 +165,20 @@ async fn list_global_observations(
     let mut resolver = LinkedItemResolver::new(&state);
     let mut links_by_run: HashMap<RunId, Vec<fabro_work::ObservationLink>> = HashMap::new();
     let mut decisions_by_run: HashMap<RunId, HashMap<u64, (String, i64)>> = HashMap::new();
+    // The archive freeze (work#1372): the run's archive stamp, read once
+    // per run for the whole page — a linkless record of an archived run
+    // derives `reviewed` at read time.
+    let mut archived_by_run: HashMap<RunId, bool> = HashMap::new();
     let mut observations = Vec::with_capacity(entries.len());
     for (entry_run, stored) in &entries {
         let PlatformRecord::ObservationRecorded(record) = &stored.record else {
             continue;
         };
+        if !archived_by_run.contains_key(entry_run) {
+            let archived = observation_triage::run_is_archived(&state, entry_run).await;
+            archived_by_run.insert(*entry_run, archived);
+        }
+        let run_archived = archived_by_run[entry_run];
         let (links, states) = triage_links_of_seq(
             &state,
             &mut resolver,
@@ -185,6 +194,7 @@ async fn list_global_observations(
             &states,
             decision,
             chrono::Utc::now().timestamp_millis(),
+            run_archived,
         );
         // The live overlay: a materialized-matching row whose LIVE
         // derivation has drifted (an item closed in the tracker since

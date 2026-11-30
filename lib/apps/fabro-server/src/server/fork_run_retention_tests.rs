@@ -417,6 +417,41 @@ async fn retention_pass_spares_a_run_with_an_untriaged_observation() {
     assert_eq!(after.len(), 1, "the gated run row survives");
 }
 
+/// The archive freeze (work#1372): an ARCHIVED run's linkless records
+/// derive `reviewed` at read time — the operator archive IS a review
+/// decision — so the #1299 gate stops sparing it: an archived run with
+/// untriaged observations is reapable like any other archived run.
+#[tokio::test]
+async fn retention_pass_reaps_an_archived_run_with_untriaged_observations() {
+    let state = test_app_state_with_isolated_storage();
+    set_retention(&state, 14);
+    let run_id = seed_old_terminal_run_with(&state, 15, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    seed_observation(&state, &run_id).await;
+
+    let stats = fork_run_retention::run_retention_pass(&state)
+        .await
+        .expect("pass must not fail")
+        .expect("enabled configuration must report stats");
+
+    assert_eq!(
+        stats.deleted_count, 1,
+        "the archive freeze settles the triage gate — the run is reapable (work#1372)"
+    );
+    let after = state
+        .stores
+        .run_summaries
+        .list_all(Utc::now())
+        .await
+        .expect("list after");
+    assert!(
+        after.iter().all(|run| run.id != run_id),
+        "the archived run's row dies despite the untriaged record"
+    );
+}
+
 #[tokio::test]
 async fn retention_pass_reaps_a_run_whose_every_observation_is_linked() {
     let state = test_app_state_with_isolated_storage();

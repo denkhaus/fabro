@@ -60,12 +60,28 @@ pub(super) const FILING_BLOCKED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 /// unresolved item (the tracker answered not-found, or the read failed)
 /// counts as not-closed: the record keeps `filed` rather than guessing
 /// a terminal state.
+///
+/// The archive freeze (work#1372, Option B): an ARCHIVED run's linkless
+/// records derive `reviewed` — the operator archive IS a review
+/// decision, so an archived run's untriaged records are terminal and
+/// never re-enter the sweep. Records WITH links keep their normal
+/// derivation (filings written before the archive stay visible with
+/// their live item states); the freeze settles only the records the
+/// sweep would otherwise keep serving.
 pub(super) fn derive_triage(
     linked_items: &[Option<LinkedItemState>],
     decision: Option<(&str, i64)>,
     now_ms: i64,
+    run_archived: bool,
 ) -> ObservationTriageState {
     if linked_items.is_empty() {
+        // The archive freeze (work#1372): a linkless record of an
+        // archived run reads `reviewed` whatever its decision row says
+        // — `no_filing` already reads reviewed, a young or expired park
+        // and a missing decision alike settle terminal here.
+        if run_archived {
+            return ObservationTriageState::Reviewed;
+        }
         let Some((decision, decided_at_ms)) = decision else {
             return ObservationTriageState::Untriaged;
         };
@@ -271,6 +287,24 @@ impl<'a> LinkedItemResolver<'a> {
     }
 }
 
+/// Whether the run's lifecycle carries an archive stamp — the read the
+/// archive freeze (work#1372) keys on. The `runs.archived_at_ms` COLUMN
+/// is the authoritative stamp (the same one every queue membership's
+/// SQL keys on), read directly: the decoded summary's copy rides the
+/// projection JSON and is not the door the operator's archive writes
+/// first. A missing runs row (a run the summaries store never saw)
+/// reads not-archived: absence is not an archive decision.
+pub(in crate::server) async fn run_is_archived(state: &AppState, run_id: &RunId) -> bool {
+    let archived: Option<bool> =
+        sqlx::query_scalar("SELECT archived_at_ms IS NOT NULL FROM runs WHERE id = ?")
+            .bind(run_id.to_string())
+            .fetch_optional(&state.stores.run_summaries.pool())
+            .await
+            .ok()
+            .flatten();
+    archived.unwrap_or(false)
+}
+
 /// The write doors' re-derive hook (work#1385): read the record's links
 /// and decision from the work store, resolve the linked items' live
 /// states (memoized per distinct item), derive the triage state, and
@@ -320,11 +354,16 @@ async fn try_rederive_and_materialize(
     let decision = decision
         .as_ref()
         .map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms));
+    // The archive freeze (work#1372) rides the write doors too: a write
+    // touching a record of an ARCHIVED run materializes the terminal
+    // state, keeping the side table aligned with the read-time
+    // derivation.
+    let run_archived = run_is_archived(state, run_id).await;
     let derived = if links.is_empty() {
         // Linkless records derive from the decision row alone — no
         // tracker I/O (the presence short-circuit, work#1379, holds at
         // write time too).
-        derive_triage(&[], decision, now_ms)
+        derive_triage(&[], decision, now_ms, run_archived)
     } else {
         // The distinct linked items resolve once each, in bounded
         // concurrent joins; the resolver memoizes across the record.
@@ -348,7 +387,7 @@ async fn try_rederive_and_materialize(
             .iter()
             .map(LinkedItemResolution::state)
             .collect();
-        derive_triage(&states, decision, now_ms)
+        derive_triage(&states, decision, now_ms, run_archived)
     };
     state
         .stores
@@ -595,12 +634,12 @@ mod link_resolution_tests {
         use super::derive_triage;
 
         assert_eq!(
-            derive_triage(&[], None, 0),
+            derive_triage(&[], None, 0, false),
             fabro_store::platform_records::ObservationTriageState::Untriaged,
             "a linkless record without a decision reads untriaged"
         );
         assert_eq!(
-            derive_triage(&[], Some((super::NO_FILING_DECISION, 0)), 0),
+            derive_triage(&[], Some((super::NO_FILING_DECISION, 0)), 0, false),
             fabro_store::platform_records::ObservationTriageState::Reviewed,
             "a linkless no_filing decision reads reviewed"
         );
@@ -608,7 +647,8 @@ mod link_resolution_tests {
             derive_triage(
                 &[Some(LinkedItemState::Open)],
                 Some((super::NO_FILING_DECISION, 0)),
-                0
+                0,
+                false
             ),
             fabro_store::platform_records::ObservationTriageState::Filed,
             "link rows beat the decision row — a filing overrides (ADR-0044)"
@@ -620,30 +660,32 @@ mod link_resolution_tests {
                     Some(LinkedItemState::InProgress)
                 ],
                 None,
-                0
+                0,
+                false
             ),
             fabro_store::platform_records::ObservationTriageState::InProgress,
             "a live claim outranks the plain open state"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Open)], None, 0),
+            derive_triage(&[Some(LinkedItemState::Open)], None, 0, false),
             fabro_store::platform_records::ObservationTriageState::Filed
         );
         assert_eq!(
             derive_triage(
                 &[Some(LinkedItemState::Closed), Some(LinkedItemState::Merged)],
                 None,
-                0
+                0,
+                false
             ),
             fabro_store::platform_records::ObservationTriageState::Filed,
             "a merged item is not a plain close — the record keeps filed"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Closed)], None, 0),
+            derive_triage(&[Some(LinkedItemState::Closed)], None, 0, false),
             fabro_store::platform_records::ObservationTriageState::Closed
         );
         assert_eq!(
-            derive_triage(&[None], None, 0),
+            derive_triage(&[None], None, 0, false),
             fabro_store::platform_records::ObservationTriageState::Filed,
             "an unresolved item counts as not-closed, never a guessed terminal state"
         );
@@ -670,39 +712,105 @@ mod link_resolution_tests {
         let park = Some((FILING_BLOCKED_DECISION, decided_at));
 
         assert_eq!(
-            derive_triage(&[], park, young),
+            derive_triage(&[], park, young, false),
             State::FilingBlocked,
             "a linkless young park reads filing_blocked"
         );
         assert_eq!(
-            derive_triage(&[], park, boundary),
+            derive_triage(&[], park, boundary, false),
             State::Untriaged,
             "the TTL boundary is exclusive — an age of exactly the TTL releases the park"
         );
         assert_eq!(
-            derive_triage(&[], park, past),
+            derive_triage(&[], park, past, false),
             State::Untriaged,
             "a past-TTL park re-derives untriaged — the record re-serves"
         );
         assert_eq!(
-            derive_triage(&[], Some((FILING_BLOCKED_DECISION, young)), decided_at),
+            derive_triage(
+                &[],
+                Some((FILING_BLOCKED_DECISION, young)),
+                decided_at,
+                false
+            ),
             State::FilingBlocked,
             "a negative age (clock skew after the park) still parks"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Open)], park, young),
+            derive_triage(&[Some(LinkedItemState::Open)], park, young, false),
             State::Filed,
             "link presence beats the park decision — a filing overrides (ADR-0044)"
         );
         assert_eq!(
-            derive_triage(&[], Some((super::NO_FILING_DECISION, decided_at)), young),
+            derive_triage(
+                &[],
+                Some((super::NO_FILING_DECISION, decided_at)),
+                young,
+                false
+            ),
             State::Reviewed,
             "no_filing is unchanged by the park arm"
         );
         assert_eq!(
-            derive_triage(&[], Some(("something_else", decided_at)), young),
+            derive_triage(&[], Some(("something_else", decided_at)), young, false),
             State::Untriaged,
             "any other decision keeps the record untriaged"
+        );
+    }
+
+    /// The archive freeze's truth table (work#1372, Option B): an
+    /// ARCHIVED run's LINKLESS records read `reviewed` whatever the
+    /// decision row says — the operator archive IS a review decision,
+    /// so untriaged records of archived runs never re-enter the sweep.
+    /// Records WITH links keep their normal derivation: filings written
+    /// before the archive stay visible with their live states.
+    #[test]
+    fn the_archive_freeze_settles_linkless_records_of_archived_runs() {
+        use fabro_store::platform_records::ObservationTriageState as State;
+
+        use super::{FILING_BLOCKED_DECISION, NO_FILING_DECISION, derive_triage};
+
+        let decided_at = 1_000_000_000_000i64;
+
+        assert_eq!(
+            derive_triage(&[], None, decided_at, true),
+            State::Reviewed,
+            "an archived run's linkless record without a decision reads reviewed"
+        );
+        assert_eq!(
+            derive_triage(
+                &[],
+                Some((NO_FILING_DECISION, decided_at)),
+                decided_at,
+                true
+            ),
+            State::Reviewed,
+            "an archived run's no_filing decision still reads reviewed"
+        );
+        assert_eq!(
+            derive_triage(
+                &[],
+                Some((FILING_BLOCKED_DECISION, decided_at)),
+                decided_at,
+                true
+            ),
+            State::Reviewed,
+            "the archive settles a parked record too — no re-serve after the freeze"
+        );
+        assert_eq!(
+            derive_triage(&[Some(LinkedItemState::Open)], None, decided_at, true),
+            State::Filed,
+            "a filing written before the archive keeps its derivation — links stay visible"
+        );
+        assert_eq!(
+            derive_triage(&[Some(LinkedItemState::Closed)], None, decided_at, true),
+            State::Closed,
+            "an archived run's closed chain stays closed"
+        );
+        assert_eq!(
+            derive_triage(&[], Some(("something_else", decided_at)), decided_at, false),
+            State::Untriaged,
+            "a live run's records are untouched by the freeze"
         );
     }
 }
