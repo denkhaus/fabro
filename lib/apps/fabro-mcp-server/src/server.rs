@@ -88,7 +88,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_workflow_version_create",
-        description = "Register supplied workflow file contents and all local dependencies as a reusable immutable workflow version ID. Obtain files with shell/read tools first; this does not create or start a run."
+        description = "Register supplied workflow file contents and all local dependencies as a reusable immutable workflow version ID. Obtain files with shell/read tools first; this does not create or start a run. Pass exactly one of `files` (inline contents) or `files_from` (a workspace-relative directory of this run's sandbox); neither or both is refused. At most 512 files, each at most 512 KiB, 2 MiB in total — more is refused. The entrypoint must be one of the files."
     )]
     async fn fabro_workflow_version_create(
         &self,
@@ -110,7 +110,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_create",
-        description = "Create runs from registered workflow_version_id values and canonical RunIntent settings. Register contents with fabro_workflow_version_create first. Standalone calls require an explicit target; native workers may inherit the parent target. Starts runs by default."
+        description = "Create runs from registered workflow_version_id values and canonical RunIntent settings, 1 to 50 runs per call (fewer or more is refused). Register contents with fabro_workflow_version_create first. Standalone calls require an explicit target (`kind: none` for an empty workspace); native workers may inherit the parent target. An optional `title` is a single line of at most 100 characters (blank, multi-line or longer is refused). A parent never gains a second non-terminal child of the same workflow version: such a call is refused. Starts runs by default."
     )]
     async fn fabro_run_create(
         &self,
@@ -132,7 +132,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_search",
-        description = "Search Fabro workflow runs by id, parent, workflow, labels, status, archival state, and creation time."
+        description = "Search Fabro workflow runs by id, parent, workflow, labels, status, archival state, and creation time. `first` returns at most 100 runs (more is refused); `run_ids` takes 1 to 100 selectors (fewer or more is refused); `created_after` and `created_before` are RFC3339 timestamps or YYYY-MM-DD dates."
     )]
     async fn fabro_run_search(
         &self,
@@ -154,7 +154,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_get",
-        description = "Read-only inspection of a Fabro run: returns its summary, projection, and pending questions without mutating state."
+        description = "Read-only inspection of a Fabro run: returns its summary, projection, and pending questions without mutating state. `run_id` is required (a run id or selector)."
     )]
     async fn fabro_run_get(
         &self,
@@ -176,7 +176,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_interact",
-        description = "Control a Fabro run: start, approve, deny, message, interrupt, cancel, archive, unarchive, link or unlink a parent, inspect or answer questions. Use fabro_run_get for read-only inspection."
+        description = "Control a Fabro run: start, message, interrupt, cancel, archive, unarchive, link or unlink a parent, inspect or answer questions. Use fabro_run_get for read-only inspection. `run_id` is required. `message` is required for action message, `parent_id` is required for action link_parent, and `question_id` plus `answer` is required for action answer; `reason` is accepted for action deny only (elsewhere it is refused). Actions approve and deny are refused to a workflow agent: run approval is a human act through the API, CLI, web UI, or human MCP server."
     )]
     async fn fabro_run_interact(
         &self,
@@ -198,7 +198,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_gather",
-        description = "Wait for Fabro runs to reach terminal states, returning current state on timeout."
+        description = "Wait for Fabro runs to reach terminal states, returning current state on timeout. `run_ids` takes 1 to 50 selectors (fewer or more is refused). `timeout_seconds` is at most 600 (default 300); `poll_interval_seconds` is at least 5 (default 15) — beyond the bound is refused."
     )]
     async fn fabro_run_gather(
         &self,
@@ -220,7 +220,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_pair",
-        description = "Inspect, start, message, end, or read transcript for a live Fabro run pairing session."
+        description = "Inspect, start, message, end, or read transcript for a live Fabro run pairing session. `run_id` is required. `stage_id` is required for action start; `pair_id` is required for action get, message, end, and transcript. `text` is required for action message, at most 8192 bytes (longer is refused)."
     )]
     async fn fabro_run_pair(
         &self,
@@ -242,7 +242,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_events",
-        description = "List, inspect, or search stored events for a Fabro workflow run."
+        description = "List, inspect, or search stored events for a Fabro workflow run. `run_id` is required. A page returns `first` events (default 50, at most 200 — more is refused); `direction` is `asc` or `desc` (anything else is refused); `created_after` and `created_before` are RFC3339 timestamps or YYYY-MM-DD dates. `event_ids` is required for action details; `query` is required for action search."
     )]
     async fn fabro_run_events(
         &self,
@@ -404,6 +404,32 @@ mod tests {
         assert!(!schema_text.contains("\"model\""));
         assert!(!schema_text.contains("\"node_id\""));
         assert!(!schema_text.contains("\"visit\""));
+    }
+
+    /// Every tool this surface serves under a catalog name carries the
+    /// catalog's description verbatim: the description is the contract and
+    /// states the server's bounds, so a second copy would drift from them.
+    #[test]
+    fn every_tool_description_equals_the_catalog_description() {
+        let server = FabroMcpServer::new(Arc::new(FabroMcpServerSettings {
+            client_factory: Arc::new(|| {
+                Box::pin(async { panic!("client should not be constructed while listing tools") })
+            }),
+        }));
+        let tools = server.tool_router.list_all();
+        assert!(!tools.is_empty());
+        for tool in &tools {
+            let catalog = fabro_tool::tool_definitions()
+                .iter()
+                .find(|definition| definition.name == tool.name.as_ref())
+                .unwrap_or_else(|| panic!("`{}` is not a catalog tool", tool.name));
+            assert_eq!(
+                tool.description.as_deref(),
+                Some(catalog.description),
+                "{}",
+                tool.name
+            );
+        }
     }
 
     #[test]

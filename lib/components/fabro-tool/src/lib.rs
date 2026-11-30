@@ -8,6 +8,8 @@ mod ask;
 mod blob;
 mod common;
 mod create;
+#[cfg(test)]
+mod description_pins;
 mod events;
 pub mod fabro_client;
 mod fork_duplicate_child_guard;

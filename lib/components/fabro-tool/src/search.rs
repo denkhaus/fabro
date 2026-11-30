@@ -9,6 +9,9 @@ use super::common;
 use super::common::{FabroToolBackend, RunSummaryResult, ToolError, ToolResult};
 
 const SEARCH_GOAL_PREVIEW_CHARS: usize = 240;
+/// The page ceiling and the most selectors one call may name.
+pub(crate) const MAX_SEARCH_FIRST: usize = 100;
+pub(crate) const MAX_SEARCH_RUN_IDS: usize = 100;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroRunSearchParams {
@@ -34,11 +37,11 @@ impl TryFrom<FabroRunSearchParams> for ValidatedSearchRuns {
     type Error = ToolError;
 
     fn try_from(mut params: FabroRunSearchParams) -> Result<Self, Self::Error> {
-        if params.first.is_some_and(|first| first > 100) {
-            return Err(ToolError::message("first must be <= 100"));
+        if params.first.is_some_and(|first| first > MAX_SEARCH_FIRST) {
+            return Err(ToolError::message("first must be <= {MAX_SEARCH_FIRST}"));
         }
         if let Some(run_ids) = params.run_ids.as_ref() {
-            common::validate_len("run_ids", run_ids.len(), 1, 100)?;
+            common::validate_len("run_ids", run_ids.len(), 1, MAX_SEARCH_RUN_IDS)?;
         }
         let status = params
             .status

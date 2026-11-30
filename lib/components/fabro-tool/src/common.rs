@@ -620,143 +620,372 @@ pub const FABRO_SESSION_READ_TOOL_NAME: &str = "fabro_session_read";
 pub const FABRO_RUN_FILES_TOOL_NAME: &str = "fabro_run_files";
 pub const FABRO_RUN_FILE_TOOL_NAME: &str = "fabro_run_file";
 
+/// Build a catalog description that names a numeric bound: the bound is
+/// formatted from the constant the validation compares against, so the
+/// prose and the refusal cannot drift apart. The catalog is built once,
+/// so the leaked string is one per tool.
+macro_rules! description {
+    ($($arg:tt)*) => { String::leak(format!($($arg)*)) };
+}
+
 static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
+    use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
+    use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
+    use fabro_types::{
+        MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
+        MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
+    };
+
+    use crate::ask::MAX_QUESTION_CHARS;
+    use crate::blob::{DEFAULT_PAGE_LINES, MAX_PAGE_LINES, PAGE_MAX_BYTES};
+    use crate::create::MAX_CREATE_RUNS;
+    use crate::events::{DEFAULT_EVENTS_FIRST, MAX_EVENTS_FIRST};
+    use crate::gather::{
+        DEFAULT_GATHER_POLL_INTERVAL_SECONDS, DEFAULT_GATHER_TIMEOUT_SECONDS, MAX_GATHER_RUNS,
+        MAX_GATHER_TIMEOUT_SECONDS, MIN_GATHER_POLL_INTERVAL_SECONDS,
+    };
+    use crate::observation::{DEFAULT_FEED_LIMIT, MAX_FEED_LIMIT};
+    use crate::run_files::RUN_FILES_MAX_DEPTH;
+    use crate::search::{MAX_SEARCH_FIRST, MAX_SEARCH_RUN_IDS};
+    use crate::session_read::MIN_MAX_TOKENS;
+    use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
+    use crate::wait::MAX_WAIT_TIMEOUT_MS;
+    use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT};
+
     vec![
         tool_definition::<crate::FabroWorkflowVersionCreateParams>(
             FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
-            "Register supplied workflow file contents and all local dependencies as a reusable immutable workflow version ID. Obtain files with shell/read tools first; this does not create or start a run.",
+            description!(
+                "Register supplied workflow file contents and all local dependencies as a \
+                 reusable immutable workflow version ID. Obtain files with shell/read tools \
+                 first; this does not create or start a run. Pass exactly one of `files` \
+                 (inline contents) or `files_from` (a workspace-relative directory of this \
+                 run's sandbox); neither or both is refused. At most {MAX_WORKFLOW_VERSION_FILES} \
+                 files, each at most {} KiB, {} MiB in total — more is refused. The entrypoint \
+                 must be one of the files.",
+                MAX_WORKFLOW_VERSION_FILE_BYTES / 1024,
+                MAX_WORKFLOW_VERSION_BYTES / (1024 * 1024),
+            ),
         ),
         tool_definition::<crate::FabroRunCreateParams>(
             FABRO_RUN_CREATE_TOOL_NAME,
-            "Create runs from registered workflow_version_id values and canonical RunIntent settings. Register contents with fabro_workflow_version_create first. Standalone calls require an explicit target; native workers may inherit the parent target. Starts runs by default.",
+            description!(
+                "Create runs from registered workflow_version_id values and canonical RunIntent \
+                 settings, 1 to {MAX_CREATE_RUNS} runs per call (fewer or more is refused). \
+                 Register contents with fabro_workflow_version_create first. Standalone calls \
+                 require an explicit target (`kind: none` for an empty workspace); native \
+                 workers may inherit the parent target. An optional `title` is a single line of \
+                 at most {MAX_RUN_TITLE_CHARS} characters (blank, multi-line or longer is \
+                 refused). A parent never gains a second non-terminal child of the same \
+                 workflow version: such a call is refused. Starts runs by default.",
+            ),
         ),
         tool_definition::<crate::FabroRunSearchParams>(
             FABRO_RUN_SEARCH_TOOL_NAME,
-            "Search Fabro workflow runs by id, parent, workflow, labels, status, archival state, and creation time.",
+            description!(
+                "Search Fabro workflow runs by id, parent, workflow, labels, status, archival \
+                 state, and creation time. `first` returns at most {MAX_SEARCH_FIRST} runs (more \
+                 is refused); `run_ids` takes 1 to {MAX_SEARCH_RUN_IDS} selectors (fewer or more \
+                 is refused); `created_after` and `created_before` are RFC3339 timestamps or \
+                 YYYY-MM-DD dates.",
+            ),
         ),
         tool_definition::<crate::FabroRunGetParams>(
             FABRO_RUN_GET_TOOL_NAME,
-            "Read-only inspection of a Fabro run: returns its summary, projection, and pending questions without mutating state.",
+            "Read-only inspection of a Fabro run: returns its summary, projection, and pending \
+             questions without mutating state. `run_id` is required (a run id or selector).",
         ),
         tool_definition::<crate::FabroRunInteractParams>(
             FABRO_RUN_INTERACT_TOOL_NAME,
-            "Control a Fabro run: start, approve, deny, message, interrupt, cancel, archive, unarchive, link or unlink a parent, inspect or answer questions. Use fabro_run_get for read-only inspection.",
+            description!(
+                "Control a Fabro run: start, message, interrupt, cancel, archive, unarchive, \
+                 link or unlink a parent, inspect or answer questions. Use fabro_run_get for \
+                 read-only inspection. `run_id` is required. `message` is required for action \
+                 message, `parent_id` is required for action link_parent, and `question_id` plus \
+                 `answer` is required for action answer; `reason` is accepted for action deny \
+                 only (elsewhere it is refused). Actions approve and deny are refused to a \
+                 workflow agent: run approval is a human act through the API, CLI, web UI, or \
+                 human MCP server.",
+            ),
         ),
         tool_definition::<crate::FabroRunGatherParams>(
             FABRO_RUN_GATHER_TOOL_NAME,
-            "Wait for Fabro runs to reach terminal states, returning current state on timeout.",
+            description!(
+                "Wait for Fabro runs to reach terminal states, returning current state on \
+                 timeout. `run_ids` takes 1 to {MAX_GATHER_RUNS} selectors (fewer or more is \
+                 refused). `timeout_seconds` is at most {MAX_GATHER_TIMEOUT_SECONDS} (default \
+                 {DEFAULT_GATHER_TIMEOUT_SECONDS}); `poll_interval_seconds` is at least \
+                 {MIN_GATHER_POLL_INTERVAL_SECONDS} (default {DEFAULT_GATHER_POLL_INTERVAL_SECONDS}) \
+                 — beyond the bound is refused.",
+            ),
         ),
         tool_definition::<crate::FabroRunPairParams>(
             FABRO_RUN_PAIR_TOOL_NAME,
-            "Inspect, start, message, end, or read transcript for a live Fabro run pairing session.",
+            description!(
+                "Inspect, start, message, end, or read transcript for a live Fabro run pairing \
+                 session. `run_id` is required. `stage_id` is required for action start; \
+                 `pair_id` is required for action get, message, end, and transcript. `text` is \
+                 required for action message, at most {MAX_PAIR_MESSAGE_BYTES} bytes (longer is \
+                 refused).",
+            ),
         ),
         tool_definition::<crate::FabroRunEventsParams>(
             FABRO_RUN_EVENTS_TOOL_NAME,
-            "List, inspect, or search stored events for a Fabro workflow run.",
+            description!(
+                "List, inspect, or search stored events for a Fabro workflow run. `run_id` is \
+                 required. A page returns `first` events (default {DEFAULT_EVENTS_FIRST}, at most \
+                 {MAX_EVENTS_FIRST} — more is refused); `direction` is `asc` or `desc` (anything \
+                 else is refused); `created_after` and `created_before` are RFC3339 timestamps \
+                 or YYYY-MM-DD dates. `event_ids` is required for action details; `query` is \
+                 required for action search.",
+            ),
         ),
         tool_definition::<crate::FabroRunSetTitleParams>(
             FABRO_RUN_SET_TITLE_TOOL_NAME,
-            "Set this run's title to what the run actually works on: after claiming a seed, refine the title to a few sentences specific to that seed (what it demands), never a generic workflow label. Default run: this run. Titles over 100 characters are rejected.",
+            description!(
+                "Set this run's title to what the run actually works on: after claiming a seed, \
+                 name the seed's demand (what it demands), never a generic workflow label. \
+                 Default run: this run. A blank title is refused; the title is a single line of \
+                 at most {MAX_RUN_TITLE_CHARS} characters — one with a line break or longer is \
+                 refused.",
+            ),
         ),
         tool_definition::<crate::FabroRunMarkParams>(
             FABRO_RUN_MARK_TOOL_NAME,
-            "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or `closable`, verdict `enabled`, `refused`, or `parked` (an operator escalation the next pass resumes). The server refuses a field this run's workflow did not declare under `[run.grants]`, and a run marking itself.",
+            "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
+             `closable`, verdict `enabled`, `refused`, or `parked` (an operator escalation the \
+             next pass resumes). `run` is the target's full run id; blank is refused. The server \
+             refuses a field this run's workflow did not declare under `[run.grants]`, and a run \
+             marking itself.",
         ),
         tool_definition::<crate::FabroRunQueueParams>(
             FABRO_RUN_QUEUE_TOOL_NAME,
-            "Read the adjudication queue (ADR-0039 stage D): terminal runs whose latest verdict on the field is NOT settled — `pending` (never adjudicated) or `parked` (an open operator escalation) — each with the work item of its latest claim. `field` is `merge` or `closable`; `workflow` narrows to one workflow slug. Re-read it to verify a packet summary before you verdict.",
+            "Read the adjudication queue (ADR-0039 stage D): terminal runs whose latest verdict \
+             on the field is NOT settled — `pending` (never adjudicated) or `parked` (an open \
+             operator escalation) — each with the work item of its latest claim. `field` is \
+             `merge` or `closable`; `workflow` narrows to one workflow slug (a blank value is \
+             refused). `verdict` is `enabled` or `refused` and lists exactly the runs settled on \
+             it. `requires` is a `field=verdict` pair (for example `merge=enabled`) naming the \
+             OTHER field; it cannot combine with `verdict`, and a pair naming the queue's own \
+             field is refused. Re-read it to verify a packet summary before you verdict.",
         ),
         tool_definition::<crate::FabroRunMergeParams>(
             FABRO_RUN_MERGE_TOOL_NAME,
-            "Merge the target run's pull request server-side (ADR-0039 stage E): the technical integration act behind the merge door. The run must carry a pull request whose latest `merge` verdict is `enabled` — this tool never judges content and never writes a verdict; mark `closable` through fabro_run_mark after the merge (and your smoke) settles. A conflict answers with the merge_conflict refusal — park the run for the agent pass on exactly that signal.",
+            "Merge the target run's pull request server-side (ADR-0039 stage E): the technical \
+             integration act behind the merge door. `run` is the target's full run id; blank is \
+             refused. The run must carry a pull request whose latest `merge` verdict is `enabled` \
+             — this tool never judges content and writes no verdict; mark `closable` through \
+             fabro_run_mark after the merge (and your smoke) settles. A conflict answers with the \
+             merge_conflict refusal — park the run for the agent pass on exactly that signal.",
         ),
         tool_definition::<crate::FabroRunPushResolutionParams>(
             FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME,
-            "Push a conflict-resolution commit onto the target run's own branch (ADR-0047): the resolve pass lands its work after the merge door declined with merge_conflict. Pass the run id and the resolution commit's sha as committed on that run branch in THIS checkout — the server transfers the objects itself and pushes with its own credentials; the door refuses any branch but the run's own, refuses non-fast-forward pushes, and records the push in the run stream. After the push, retry fabro_run_merge.",
+            "Push a conflict-resolution commit onto the target run's own branch (ADR-0047): the \
+             resolve pass lands its work after the merge door declined with merge_conflict. `run` \
+             is the target's full run id and `commit` the resolution commit's sha as committed on \
+             that run branch in THIS checkout — a blank commit is refused. The server transfers \
+             the objects itself and pushes with its own credentials; the door refuses any branch \
+             but the run's own, refuses non-fast-forward pushes, and records the push in the run \
+             stream. After the push, retry fabro_run_merge.",
         ),
         tool_definition::<crate::FabroObservationListParams>(
             FABRO_OBSERVATION_LIST_TOOL_NAME,
-            "Read one run's observation records in seq order (ADR-0038): the painpoints and notes its stages recorded — the facts a packet summarizes. Pass the full run id; a foreign run's facts are readable by design.",
+            "Read one run's observation records in seq order (ADR-0038): the painpoints and \
+             notes its stages recorded — the facts a packet summarizes. Pass the full run id; a \
+             foreign run's facts are readable by design.",
         ),
         tool_definition::<crate::FabroWorkRadiusParams>(
             FABRO_WORK_RADIUS_TOOL_NAME,
-            "Read a work item's closure radius (ADR-0038): the item beside the OPEN work items linked to the observations of its runs. An empty radius blocks nothing; open items are what a merge verdict hinges on.",
+            "Read a work item's closure radius (ADR-0038): the item beside the OPEN work items \
+             linked to the observations of its runs. Pass its provider-stable `itemKey` (a blank \
+             value is refused); omit `project` to use this run's project. An empty radius blocks \
+             nothing; open items are what a merge verdict hinges on.",
         ),
         tool_definition::<crate::FabroWorkCommentsParams>(
             FABRO_WORK_COMMENTS_TOOL_NAME,
-            "Read a work item's comments, oldest first (ADR-0039 stage D part 2): the ANSWER CHANNEL for parked runs. A parked run whose work item carries a fresh operator comment is your signal to re-adjudicate it. Writing comments stays the human's surface.",
+            "Read a work item's comments, oldest first (ADR-0039 stage D part 2): the ANSWER \
+             CHANNEL for parked runs. A parked run whose work item carries a fresh operator \
+             comment is your signal to re-adjudicate it. Pass its provider-stable `itemKey` (a \
+             blank value is refused); omit `project` to use this run's project. Writing comments \
+             stays the human's surface.",
         ),
         tool_definition::<crate::FabroObservationRecordParams>(
             FABRO_OBSERVATION_RECORD_TOOL_NAME,
-            "Record one durable observation from THIS stage: a painpoint (friction worth acting on — what slowed this stage or will slow the next one) or a note (context worth keeping, including the explicit \"nothing durable to record\" entry). One call per entry; nodes declaring x.observations=\"required\" MUST call this at least once before finishing.",
+            description!(
+                "Record one durable observation from THIS stage: a painpoint (friction worth \
+                 acting on — what slowed this stage or will slow the next one), a note (context \
+                 worth keeping, including the explicit \"nothing durable to record\" entry), or \
+                 `deferred` (follow-on work deliberately postponed — a demand to be tracked, not \
+                 run friction). The text is at most {MAX_OBSERVATION_TEXT_CHARS} characters; \
+                 blank or longer is refused. One call per entry; nodes declaring \
+                 x.observations=\"required\" MUST call this at least once before finishing. Only a \
+                 workflow stage session can record — a session without a stage is refused.",
+            ),
         ),
         tool_definition::<crate::FabroObservationManageParams>(
             FABRO_OBSERVATION_MANAGE_TOOL_NAME,
-            "Record one triage decision on one observation record (ADR-0044), keyed to its (runId, seq) identity: action `no_filing` with a durable reason means no work item is warranted — the record then reads `reviewed` in the feed, never `untriaged`. Action `link_existing` writes the covering item's link (needs project + itemKey). Action `filing_blocked` parks the record when your filing write FAILED (rate limited, 4xx): it re-derives `untriaged` after the park TTL and returns to the feed (work#1585). A later filing overrides a decision. This door serves runs whose workflow declares the `observation_triage` grant; a decision always wants its reason.",
+            "Record one triage decision on one observation record (ADR-0044), keyed to its \
+             (runId, seq) identity: `runId` is the full run id. Action `no_filing` with a durable \
+             reason means no work item is warranted — the record then reads `reviewed` in the \
+             feed, never `untriaged`. Action `link_existing` writes the covering item's link and \
+             needs `project` and `itemKey`. Action `filing_blocked` parks the record when your \
+             filing write FAILED (rate limited, 4xx): it re-derives `untriaged` after the park \
+             TTL and returns to the feed. A blank reason is refused. A later filing overrides a \
+             decision. This door serves runs whose workflow declares the `observation_triage` \
+             grant; a decision always wants its reason.",
         ),
         tool_definition::<crate::FabroObservationFeedParams>(
             FABRO_OBSERVATION_FEED_TOOL_NAME,
-            "Read the global observations feed (ADR-0044): every run's observation records in one server-paged listing, newest first, with the DERIVED triage state (untriaged, filed, in_progress, closed, reviewed, filing_blocked) and linked work items. Filters compose: category (painpoint|note), triage, one exact run, text query `q`. A triaging workflow's worklist is triage=untriaged; `filing_blocked` rows are parked (a failed filing write) and return to untriaged after the park TTL.",
+            description!(
+                "Read the global observations feed (ADR-0044): every run's observation records in \
+                 one server-paged listing, newest first, with the DERIVED triage state \
+                 (untriaged, filed, in_progress, closed, reviewed, filing_blocked) and linked \
+                 work items. `limit` is the page size (default {DEFAULT_FEED_LIMIT}, at most \
+                 {MAX_FEED_LIMIT}; larger values are clamped) and `page` is 1-based. Filters \
+                 compose: category (`painpoint`, `note`, or `deferred`), triage, one exact run \
+                 id, text query `q`, and `sort` (`recorded` for oldest first). A triaging \
+                 workflow's worklist is triage=untriaged; `filing_blocked` rows are parked (a \
+                 failed filing write) and return to untriaged after the park TTL.",
+            ),
         ),
         tool_definition::<crate::FabroRunWaitParams>(
             FABRO_RUN_WAIT_TOOL_NAME,
-            "Block until one run reaches a terminal state or its pull request merges, on one server-side long-poll (up to 3600000 ms). On reached=timeout, call again with the same run id to continue waiting; never sleep-poll.",
+            description!(
+                "Block until one run reaches a terminal state or its pull request merges, on one \
+                 server-side long-poll. `run_id` is required; `until` is `terminal` or `merged`; \
+                 `timeout_ms` is at least 1 and at most {MAX_WAIT_TIMEOUT_MS} (beyond the bounds \
+                 is refused). On reached=timeout, call again with the same run id to continue \
+                 waiting; never sleep-poll.",
+            ),
         ),
         tool_definition::<crate::FabroBlobParams>(
             FABRO_BLOB_TOOL_NAME,
-            "Read a demoted blob back with deterministic paging: pass the blob reference you met in the context to learn its byte size and line count, then page it by lines with offset/limit. The reference stays authoritative. Omit run_id to read from this run's blob store; on a runless session pass the run id that owns the blob.",
+            description!(
+                "Read a demoted blob back with deterministic paging: pass the blob reference you \
+                 met in the context to learn its byte size and line count, then page it by lines \
+                 with `offset` (0-based, default 0) and `limit` (default {DEFAULT_PAGE_LINES} \
+                 lines, at most {MAX_PAGE_LINES}; larger values are clamped). One page carries at \
+                 most {} KiB. The reference stays authoritative. Omit run_id to read from this \
+                 run's blob store; on a runless session pass the run id that owns the blob.",
+                PAGE_MAX_BYTES / 1024,
+            ),
         ),
         tool_definition::<crate::FabroRunDiffsParams>(
             FABRO_RUN_DIFFS_TOOL_NAME,
-            "Read a run's diff inventory (ADR-0051): one entry per stage checkpoint's diff — node, Petri position, files/additions/deletions, and the patch's blob reference — plus the run-level diff entry with its base and head commits. Omit run_id to read this run's inventory; on a runless session pass the run id explicitly. Page a patch's content with fabro_blob using the entry's blob reference.",
+            "Read a run's diff inventory (ADR-0051): one entry per stage checkpoint's diff — \
+             node, Petri position, files/additions/deletions, and the patch's blob reference — \
+             plus the run-level diff entry with its base and head commits. Omit run_id to read \
+             this run's inventory; on a runless session pass the run id explicitly. Page a \
+             patch's content with fabro_blob using the entry's blob reference.",
         ),
         tool_definition::<crate::FabroWorkNextParams>(
             FABRO_WORK_NEXT_TOOL_NAME,
-            "Atomically claim a work item for this run: pass itemKey to claim exactly that item (the goal-named fast path; a taken or missing item answers empty), or omit it and the server picks the highest-priority unclaimed item of the lane. One live claim per item and per run — two runs never get the same item. Returns outcome granted (claim + item), already_held (this run's live claim), or empty. Release a misrouted or stale-basis claim with fabro_work_release and call again. Omit project to use this run's project.",
+            "Atomically claim a work item for this run: pass itemKey to claim exactly that item \
+             (the goal-named fast path; a taken or missing item answers empty), or omit it and \
+             the server picks the highest-priority unclaimed item of the lane. `lane` is required \
+             (a blank lane is refused). One live claim per item and per run — two runs never get \
+             the same item. Returns outcome granted (claim + item), already_held (this run's live \
+             claim), or empty. Release a misrouted or stale-basis claim with fabro_work_release \
+             and call again. Omit project to use this run's project.",
         ),
         tool_definition::<crate::FabroWorkShowParams>(
             FABRO_WORK_SHOW_TOOL_NAME,
-            "Read one work item of the project by its provider-stable item key (e.g. owner/repo#123): title, body, labels, state.",
+            "Read one work item of the project by its provider-stable item key (e.g. \
+             owner/repo#123): title, body, labels, state. A blank itemKey is refused; omit \
+             `project` to use this run's project.",
         ),
         tool_definition::<crate::FabroWorkListParams>(
             FABRO_WORK_LIST_TOOL_NAME,
-            "List the project's work items read-only: OPEN items (optional lane filter, priority then recency, default 50, cap 100) or — with query — a plain-keyword title+body search INCLUDING closed items, ranked by relevance. Use the search for duplicate checks before filing (one keyword per call); use fabro_work_show for one item's full body.",
+            description!(
+                "List the project's work items read-only: OPEN items (optional lane filter, \
+                 priority then recency; `limit` defaults to {DEFAULT_WORK_LIST_LIMIT}, at most \
+                 {MAX_WORK_LIST_LIMIT} — larger values are clamped) or — with `query` — a \
+                 plain-keyword title+body search INCLUDING closed items, ranked by relevance. A \
+                 blank filter value is refused: omit it instead. Use the search for duplicate \
+                 checks before filing (one keyword per call); use fabro_work_show for one item's \
+                 full body.",
+            ),
         ),
         tool_definition::<crate::FabroWorkCreateParams>(
             FABRO_WORK_CREATE_TOOL_NAME,
-            "File a new work item in the project's tracker (title, body, optional labels). Files immediately; claims nothing.",
+            "File a new work item in the project's tracker: `title` and `body` (both required; \
+             title and body must not be blank), optional labels, and the observation records it \
+             files from (`observations`: each a full run id in `runId` plus its `seq`; a malformed \
+             runId is refused). Files immediately; claims nothing. Omit `project` to use this \
+             run's project.",
         ),
         tool_definition::<crate::FabroWorkCloseParams>(
             FABRO_WORK_CLOSE_TOOL_NAME,
-            "Close a work item with a reason (lands as a tracker comment); a live claim on it is released.",
+            "Close a work item with a reason (lands as a tracker comment); a blank reason is \
+             refused. A live claim on it is released. Omit `project` to use this run's project.",
         ),
         tool_definition::<crate::FabroWorkUpdateParams>(
             FABRO_WORK_UPDATE_TOOL_NAME,
-            "Edit a work item's title and/or body in place (spec corrections must reach every later reader, not just this run's brief).",
+            "Edit a work item's title and/or body in place (spec corrections must reach every \
+             later reader, not just this run's brief). Pass a title or a body (at least one; \
+             neither is refused), each non-blank (blank is refused). `body` replaces the whole \
+             body: re-emit the FULL corrected body.",
         ),
         tool_definition::<crate::FabroWorkReleaseParams>(
             FABRO_WORK_RELEASE_TOOL_NAME,
-            "Release a claim back to the queue (claim id from fabro_work_next) with the reason: misroute, stale basis, planner skip.",
+            "Release a claim back to the queue with the reason (misroute, stale basis, planner \
+             skip): `claim` is the claim id fabro_work_next returned; a blank claim or a blank \
+             reason is refused.",
         ),
         tool_definition::<crate::FabroAskParams>(
             FABRO_ASK_TOOL_NAME,
-            "Ask one question to the Ask-Fabro analyst of another run and wait for its final answer. The analyst reads the target run's events, state, and workspace; the answer comes back as this tool's result.",
+            description!(
+                "Ask one question to the Ask-Fabro analyst of another run and wait for its final \
+                 answer. `run_id` (the target run's id or a unique prefix) is required; \
+                 `question` is required and at most {MAX_QUESTION_CHARS} characters (longer is \
+                 refused). The analyst reads the target run's events, state, and workspace; the \
+                 answer comes back as this tool's result.",
+            ),
         ),
         tool_definition::<crate::FabroSessionSearchParams>(
             FABRO_SESSION_SEARCH_TOOL_NAME,
-            "Search across every Ask Fabro conversation (ADR-0046 phase 2): sessions whose run anchor, title, or recorded message text matches a keyword, last activity first. Find \"the conversation someone had about run X\" — pass the run id (or a fragment) as the query — then read the match with fabro_session_read.",
+            description!(
+                "Search across every Ask Fabro conversation (ADR-0046 phase 2): sessions whose \
+                 run anchor, title, or recorded message text matches a keyword, last activity \
+                 first. `query` must not be blank (a blank query is refused). `limit` is the page \
+                 size (default {DEFAULT_SESSION_SEARCH_LIMIT}, at most \
+                 {MAX_SESSION_SEARCH_LIMIT}; larger values are clamped) and `offset` the 0-based \
+                 page start. Find \"the conversation someone had about run X\" — pass the run id \
+                 (or a fragment) as the query — then read the match with fabro_session_read.",
+            ),
         ),
         tool_definition::<crate::FabroSessionReadParams>(
             FABRO_SESSION_READ_TOOL_NAME,
-            "Read ONE Ask Fabro session's transcript, compacted: the conversation folded server-side into user and assistant messages, tool calls summarized as counts, capped by a token budget (default 4000). Use it after fabro_session_search to see what an earlier conversation settled; the summary tells you when the budget truncated the transcript.",
+            description!(
+                "Read ONE Ask Fabro session's transcript, compacted: the conversation folded \
+                 server-side into user and assistant messages, tool calls summarized as counts, \
+                 capped by a token budget — `max_tokens`, {MIN_MAX_TOKENS} to {MAX_MAX_TOKENS}, \
+                 default {DEFAULT_MAX_TOKENS} (out-of-range values are clamped). Use it after \
+                 fabro_session_search to see what an earlier conversation settled; the summary \
+                 tells you when the budget truncated the transcript.",
+            ),
         ),
         tool_definition::<crate::FabroRunFilesParams>(
             FABRO_RUN_FILES_TOOL_NAME,
-            "List a NAMED run's sandbox files (work#1680): directory entries with kinds and sizes, workspace-relative path and a walk depth of 1-4 (default 1). The run selector is required — pass the run id you got from fabro_run_search or the queue. Sensitive-path entries are hidden by the server. Read one file's text with fabro_run_file.",
+            description!(
+                "List a NAMED run's sandbox files: directory entries with kinds and sizes, a \
+                 workspace-relative `path` (default: the run's working directory root) and a walk \
+                 `depth` of 1 to {RUN_FILES_MAX_DEPTH} (default 1; larger values are clamped). The \
+                 run selector is required — pass the run id you got from fabro_run_search or the \
+                 queue. Sensitive-path entries are hidden by the server. Read one file's text with \
+                 fabro_run_file.",
+            ),
         ),
         tool_definition::<crate::FabroRunFileParams>(
             FABRO_RUN_FILE_TOOL_NAME,
-            "Read ONE text file from a NAMED run's sandbox (work#1680), bounded: the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (.env, keys, .ssh) are refused outright. Pass the run id and the workspace-relative or absolute path; use fabro_run_files first to find the path.",
+            description!(
+                "Read ONE text file from a NAMED run's sandbox, bounded: `run_id` and `path` are \
+                 required (a blank path is refused). The read refuses instead of truncating when \
+                 the file exceeds {} KiB or is not UTF-8 text, and sensitive paths (.env, keys, \
+                 .ssh) are refused outright. Pass the run id and the workspace-relative or \
+                 absolute path; use fabro_run_files first to find the path.",
+                RUN_FILE_READ_MAX_BYTES / 1024,
+            ),
         ),
     ]
 });
@@ -998,9 +1227,13 @@ mod tests {
         let schema = &definition.parameters;
         let schema_text = schema.to_string();
 
-        assert_eq!(
-            definition.description,
-            "Inspect, start, message, end, or read transcript for a live Fabro run pairing session."
+        assert!(
+            definition.description.starts_with(
+                "Inspect, start, message, end, or read transcript for a live Fabro run pairing \
+                 session."
+            ),
+            "the pair tool keeps its opening: {}",
+            definition.description
         );
         for field in [
             "action",

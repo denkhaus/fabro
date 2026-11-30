@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use super::common::{FabroToolBackend, ToolError, ToolResult};
 
+/// The page size's default and ceiling; a larger request is clamped.
+pub(crate) const DEFAULT_SESSION_SEARCH_LIMIT: u32 = 20;
+pub(crate) const MAX_SESSION_SEARCH_LIMIT: u32 = 100;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroSessionSearchParams {
     /// The keyword: a case-insensitive substring matched against the
@@ -37,7 +41,10 @@ impl FabroSessionSearchParams {
         }
         Ok(ValidatedSessionSearch {
             query,
-            limit: self.limit.unwrap_or(20).clamp(1, 100),
+            limit: self
+                .limit
+                .unwrap_or(DEFAULT_SESSION_SEARCH_LIMIT)
+                .clamp(1, MAX_SESSION_SEARCH_LIMIT),
             offset: self.offset.unwrap_or(0),
         })
     }

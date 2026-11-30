@@ -153,8 +153,8 @@ pub use run_projection::{
     StageModelUsage, StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
 };
 pub use run_sandbox::{
-    RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind, RunSandboxPlan,
-    RunSandboxRuntime,
+    RUN_FILE_READ_MAX_BYTES, RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind,
+    RunSandboxPlan, RunSandboxRuntime,
 };
 pub use run_stream::{RunStreamItem, RunStreamItemKind, petri_event_name};
 pub use run_summary::{

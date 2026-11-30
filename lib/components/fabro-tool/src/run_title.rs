@@ -3,9 +3,11 @@
 //! Run titles default to the workflow's generic goal title, and the
 //! engine LLM-refines one at creation. The agent that defines the work —
 //! the planner that claims the seed — knows what the run is actually
-//! about, so it refines the title through this tool: a few sentences
-//! specific to the claimed seed, never a generic workflow label (user
-//! decision 2026-10-18). The write reuses the server's title-update
+//! about, so it refines the title through this tool: one line that names
+//! the claimed seed's demand, never a generic workflow label (user
+//! decision 2026-10-18). The tool's description states the server's
+//! bound itself; it never relies on a prompt to straighten the model
+//! out. The write reuses the server's title-update
 //! path, so every surface (board tile, runs list, run detail header,
 //! Slack terminal notification) shows it without a new field.
 
@@ -22,10 +24,10 @@ pub struct FabroRunSetTitleParams {
     /// Optional; defaults to THIS run — a scoped session cannot retitle a
     /// foreign run anyway.
     pub run:   Option<String>,
-    /// The new title: a few sentences describing what THIS run works on —
-    /// for a claimed seed, what that seed demands (not a generic workflow
-    /// label). The server trims, rejects blank, and rejects titles
-    /// over 100 characters.
+    /// The new title: a single line of at most 100 characters naming what
+    /// THIS run works on — for a claimed seed, what that seed demands (not
+    /// a generic workflow label). The server trims it, and refuses a blank
+    /// title, a line break, or a longer title.
     pub title: String,
 }
 
