@@ -80,7 +80,15 @@ export def is-human-needed-kind [kind: string]: nothing -> bool {
 #            and must resolve parked runs for the claim arm),
 #   claims = the project claims view rows (camelCase runId).
 # Returns {active: [ps rows still working], blocking: [claims that hold
-# the line]}.
+# the line], skew: null | {count: int, errors: [distinct decode errors]}}.
+#
+# Skew arm (denkhaus/work#1833): the CLI that reads the listing can be
+# NEWER than the server it lists (a deploy window installs the tip CLI
+# first). Every row it cannot decode arrives as
+# {run_id, undecodable: true, error, raw} — the 760-phantom-runs
+# incident read those as unknown-kind active runs. An undecodable row is
+# its OWN verdict: never active, never open, and a claim on one is skew
+# territory, not live line work. The gate script names the skew.
 #
 # Run arm: a run is active unless its kind is terminal (unknown kinds
 # are active — fail closed).
@@ -99,12 +107,22 @@ export def is-human-needed-kind [kind: string]: nothing -> bool {
 #   - a claim whose run id resolves to NO row of the full listing
 #     (deleted / archived run) stays reconciler territory.
 export def gate-classification [runs: list<any>, claims: list<any>]: nothing -> record {
-    let active = ($runs | where {|r|
+    let undecodable = ($runs | where {|r| ($r | get -o undecodable | default false) == true })
+    let decodable = ($runs | where {|r| ($r | get -o undecodable | default false) != true })
+    let skew = (if ($undecodable | is-empty) {
+        null
+    } else {
+        {count: ($undecodable | length), errors: ($undecodable | get -o error | default [] | uniq)}
+    })
+    let active = ($decodable | where {|r|
         (is-terminal-kind ($r | get -o status | get -o kind | default 'unknown')) == false
     })
     # The 26-char prefix table (run ids are ULIDs; both doors prefix-
     # compare — the retired consumer behavior, pinned in the fixtures).
-    let kinds = ($runs | each {|r|
+    # Undecodable rows carry no kind: they stay out of the table, so a
+    # claim on one resolves to no row (reconciler territory) and never
+    # blocks as live line work — the skew verdict owns it.
+    let kinds = ($decodable | each {|r|
         {
             id: ($r | get -o run_id | default '' | str substring 0..26),
             kind: ($r | get -o status | get -o kind | default 'unknown'),
@@ -120,5 +138,5 @@ export def gate-classification [runs: list<any>, claims: list<any>]: nothing -> 
         if ($row.kind == 'human_needed') { return true }
         (is-terminal-kind $row.kind) == false
     })
-    {active: $active, blocking: $blocking}
+    {active: $active, blocking: $blocking, skew: $skew}
 }

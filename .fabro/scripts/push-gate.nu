@@ -18,6 +18,11 @@
 #       cannot silently flip the verdict (the 2026-09-17 violation
 #       class: a string compare against 'running' silently passed).
 #       NOTE: fabro ps --json carries status as {"kind": "..."}.
+#       A row the LOCAL CLI cannot decode arrives as {run_id, undecodable:
+#       true, error, raw} (CLI newer than the server — a deploy window
+#       installs the tip CLI first). Such rows are the SKEW verdict, never
+#       active runs: the gate refuses and names both build identities and
+#       the remedy (denkhaus/work#1833, the 760-phantom-runs refusal).
 #   (b) NO live work claim of an ACTIVE run on the line's project (ADR-0032
 #       phase 3, e829 grill fork 4, settled 2026-10-21; terminal-aware
 #       2026-11-13; kind-aware per work#1446): the claim arm is the sole
@@ -41,6 +46,19 @@
 #        [--server https://mirtuell.net]
 
 use lib/terminal_status.nu [gate-classification]
+
+# The build identity of the local CLI and the server it lists, for the
+# skew refusal (denkhaus/work#1833). Reads `fabro version --server` once
+# and keeps ONLY version and git_sha — the report also carries the server
+# address, which the gate never echoes.
+def gate-build-identity [server: string]: nothing -> record {
+    let report = (do { ^fabro version --server $server --json } | complete)
+    let parsed = (if $report.exit_code == 0 { $report.stdout | from json } else { {} })
+    let client = ($parsed | get -o client | default {})
+    let remote = ($parsed | get -o server | default {})
+    let spell = {|v| $"($v | get -o version | default 'unknown') \(git ($v | get -o git_sha | default '?'))" }
+    {client: (do $spell $client), server: (do $spell $remote)}
+}
 
 def main [
     --branch: string = 'denkhaus'
@@ -87,6 +105,20 @@ def main [
     let verdict = (gate-classification $runs $claims)
     let active = ($verdict | get active)
     let blocking = ($verdict | get blocking)
+    # CLI/server skew (denkhaus/work#1833): undecodable rows are their
+    # own refusal — never listed as active runs. One version read for the
+    # message; only build identity fields are printed (version, git_sha),
+    # never the server address or anything the auth store holds.
+    let skew = ($verdict | get skew)
+    if ($skew != null) {
+        let versions = (gate-build-identity $server)
+        print $"GATE REFUSED: CLI/server skew — ($skew.count) of ($runs | length) run rows were undecodable \(nothing is listed as active)"
+        print $"  decode errors: ($skew.errors | each {|e| $e | str trim } | str join ' | ')"
+        print $"  cli version:    ($versions.client)"
+        print $"  server version: ($versions.server)"
+        print '  remedy: run the gate with a CLI that matches the server build, or deploy so the versions match'
+        exit 1
+    }
     if ($active | length) > 0 {
         print $"GATE REFUSED: ($active | length) active runs: ($active | each {|r| $r.run_id } | str join ', ')"
         if ($blocking | length) > 0 { print $"also ($blocking | length) live claims" }
