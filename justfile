@@ -42,7 +42,6 @@ image := "ghcr.io/fabro-sh/fabro:local"
 port := env("FABRO_PORT", "32276")
 staged := "tmp/docker-context/" + arch + "/fabro"
 cli_bin := env("HOME") + "/.fabro/bin/fabro"
-skip_cli := env("JUST_SKIP_CLI_INSTALL", "false")
 
 # List available recipes
 default:
@@ -228,8 +227,11 @@ clean mode="stale":
 # Touched-crates quality gate (fabro-5453): derives changed crates from the
 # run diff and gates exactly those (fmt full, clippy+nextest per touched
 # crate). Runs inside the run sandbox; logic lives in scripts/qualitygate.nu.
-qualitygate:
-    nu scripts/qualitygate.nu
+# `--condensed` (denkhaus/work#1772) folds compile noise into one summary
+# line per tier, keeps the real error, and tees the full transcript — the
+# develop tester's stage output must fit the engine's output caps.
+qualitygate *args:
+    nu scripts/qualitygate.nu {{ args }}
 
 # Deterministic verification dispatcher (fabro-6e7f): stage-scoped checks
 # derived from the diff — `just verify implementer` is the one mechanical

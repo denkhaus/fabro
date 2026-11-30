@@ -535,13 +535,14 @@ pub struct ObservationRecordedRecord {
 }
 
 /// One run's observation record totals (ADR-0038): `total` is every
-/// `observation.recorded` record the run's stages recorded; `painpoint`
-/// and `note` are the shares of it per category.
+/// `observation.recorded` record the run's stages recorded; `painpoint`,
+/// `note` and `deferred` are the shares of it per category.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ObservationCategoryTotals {
     pub total:     u64,
     pub painpoint: u64,
     pub note:      u64,
+    pub deferred:  u64,
 }
 
 /// One verdict on one orchestration field (ADR-0039): which field the
@@ -1190,6 +1191,7 @@ impl PlatformRecordStore {
         // row's payload named neither.
         let painpoint = fabro_types::ObservationCategory::Painpoint.to_string();
         let note = fabro_types::ObservationCategory::Note.to_string();
+        let deferred = fabro_types::ObservationCategory::Deferred.to_string();
         let mut query = sqlx::QueryBuilder::<Sqlite>::new(
             "SELECT run_id, COUNT(*) AS total, \
              SUM(CASE WHEN json_extract(record_json, '$.category') = ",
@@ -1199,9 +1201,14 @@ impl PlatformRecordStore {
             " THEN 1 ELSE 0 END) AS painpoint, \
                     SUM(CASE WHEN json_extract(record_json, '$.category') = ",
         );
-        query.push_bind(note);
+        query.push_bind(note.clone());
         query.push(
-            " THEN 1 ELSE 0 END) AS note \
+            " THEN 1 ELSE 0 END) AS note, \
+                    SUM(CASE WHEN json_extract(record_json, '$.category') = ",
+        );
+        query.push_bind(deferred);
+        query.push(
+            " THEN 1 ELSE 0 END) AS deferred \
              FROM platform_records WHERE kind = ",
         );
         query.push_bind(PlatformRecordKind::ObservationRecorded.to_string());
@@ -1224,10 +1231,12 @@ impl PlatformRecordStore {
             let total = u64::try_from(row.try_get::<i64, _>("total")?).unwrap_or(u64::MAX);
             let painpoint = u64::try_from(row.try_get::<i64, _>("painpoint")?).unwrap_or(u64::MAX);
             let note = u64::try_from(row.try_get::<i64, _>("note")?).unwrap_or(u64::MAX);
+            let deferred = u64::try_from(row.try_get::<i64, _>("deferred")?).unwrap_or(u64::MAX);
             totals.insert(run_id, ObservationCategoryTotals {
                 total,
                 painpoint,
                 note,
+                deferred,
             });
         }
         Ok(totals)
@@ -1884,10 +1893,10 @@ mod tests {
     }
 
     /// The observation totals read per category (the runs table's
-    /// painpoints and notes columns, denkhaus/work#1765): the aggregate
-    /// stays the authoritative COUNT, each category's share rides the
-    /// record payload, and the per-pair category read attributes a link
-    /// to the linked record's category.
+    /// painpoints, notes and deferred columns, denkhaus/work#1765 and
+    /// work#1775): the aggregate stays the authoritative COUNT, each
+    /// category's share rides the record payload, and the per-pair
+    /// category read attributes a link to the linked record's category.
     #[tokio::test]
     async fn observation_totals_and_categories_count_per_category() {
         let store = store();
@@ -1905,6 +1914,12 @@ mod tests {
             execution: 0,
             firing:    1,
         });
+        let deferred = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Deferred,
+            text:      "a postponed follow-up".to_string(),
+            execution: 0,
+            firing:    1,
+        });
         store
             .append(&run, &painpoint, None)
             .await
@@ -1917,6 +1932,10 @@ mod tests {
             .append(&run, &painpoint.clone(), None)
             .await
             .expect("the second painpoint stores");
+        store
+            .append(&run, &deferred, None)
+            .await
+            .expect("the deferred stores");
         store
             .append(&other, &note, None)
             .await
@@ -1933,11 +1952,12 @@ mod tests {
         assert_eq!(
             totals.get(&run).copied(),
             Some(ObservationCategoryTotals {
-                total:     3,
+                total:     4,
                 painpoint: 2,
                 note:      1,
+                deferred:  1,
             }),
-            "two painpoints and a note; the non-observation record never counts"
+            "two painpoints, a note and a deferred; the non-observation record never counts"
         );
         assert_eq!(
             totals.get(&other).copied(),
@@ -1945,6 +1965,7 @@ mod tests {
                 total:     1,
                 painpoint: 0,
                 note:      1,
+                deferred:  0,
             }),
             "the other run counts its own note only"
         );
@@ -1966,8 +1987,12 @@ mod tests {
             Some(fabro_types::ObservationCategory::Painpoint),
         );
         assert_eq!(
+            categories.get(&(run, 4)).copied(),
+            Some(fabro_types::ObservationCategory::Deferred),
+        );
+        assert_eq!(
             categories.len(),
-            3,
+            4,
             "the non-observation record names no pair"
         );
 

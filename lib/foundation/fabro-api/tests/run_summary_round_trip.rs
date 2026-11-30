@@ -84,6 +84,10 @@ fn run_summary_json_matches_openapi_shape() {
                 total:     1,
                 untriaged: 0,
             },
+            deferred:   RunObservationCategoryCounts {
+                total:     1,
+                untriaged: 1,
+            },
         }),
         title:               "API title".to_string(),
         goal:                String::new(),
@@ -180,7 +184,8 @@ fn run_summary_json_matches_openapi_shape() {
                 "total": 4,
                 "untriaged": 1,
                 "painpoints": {"total": 3, "untriaged": 1},
-                "notes": {"total": 1, "untriaged": 0}
+                "notes": {"total": 1, "untriaged": 0},
+                "deferred": {"total": 1, "untriaged": 1}
             },
             "title": "API title",
             "goal": "",

@@ -799,7 +799,17 @@ async fn close_work_item(
         // exists to make accountable.
         refuse_worker(&auth, "force a close over an open closure radius")?;
     }
+    // The close carries the operator/agent verdict, never a prose
+    // verdict (work#1776, rolling back work#1552): whether work was
+    // done is NOT inferred from the body's prose format — no heading
+    // or checkbox read gates this door. The item must exist (404
+    // before any tracker or store write); its body is never parsed.
     let tracker = tracker_for(&state, project).await?;
+    tracker
+        .get(project, &request.item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| not_found("work item", &request.item_key))?;
     tracker
         .close(project, &request.item_key, &request.reason)
         .await
@@ -864,14 +874,14 @@ async fn close_work_item(
         );
     }
     // The residual-pointer note (work#1434): the close rode over soft
-    // painpoint-born links — name them so the landing is visible, the
-    // same evidence discipline the forced override carries.
+    // painpoint- and deferred-born links — name them so the landing is
+    // visible, the same evidence discipline the forced override carries.
     if !radius.residual.is_empty() {
         tracing::info!(
             item_key = %request.item_key,
             residual = radius.residual.len(),
-            "close passed over soft painpoint-born radius links (work#1434); the response \
-             lists the residual pointers"
+            "close passed over soft painpoint/deferred-born radius links (work#1434); the \
+             response lists the residual pointers"
         );
     }
     Ok(Json(WorkItemCloseResponse {
@@ -1018,8 +1028,9 @@ async fn closure_radius(
         .linked_items_for_observations(&project.project_id, &observations)
         .await
         .map_err(store_error)?;
-    // Partition by item: blocking wins ties (one non-painpoint or
-    // unknown-category link makes the item a blocker), self-loops drop.
+    // Partition by item: blocking wins ties (one note or
+    // unknown-category link makes the item a blocker; painpoint- and
+    // deferred-born links are soft residuals), self-loops drop.
     let mut blocking_keys: Vec<String> = Vec::new();
     let mut residual_keys: Vec<String> = Vec::new();
     for link in links {
@@ -1028,7 +1039,10 @@ async fn closure_radius(
         }
         let soft = matches!(
             categories.get(&(link.run_id, link.seq)),
-            Some(fabro_types::ObservationCategory::Painpoint)
+            Some(
+                fabro_types::ObservationCategory::Painpoint
+                    | fabro_types::ObservationCategory::Deferred
+            )
         );
         let list = if soft {
             &mut residual_keys

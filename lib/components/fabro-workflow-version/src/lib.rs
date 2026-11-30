@@ -369,6 +369,13 @@ fn validate_graph_closure(
                         template_roots.push(&target, content);
                     }
                 }
+                GraphReferenceKind::Script { reference } => {
+                    // Script tokens are package-root-relative: the command
+                    // runs in the run checkout, not beside its graph, so the
+                    // script bytes must ride the version it belongs to.
+                    let target = resolve_script_reference(&path, reference)?;
+                    require_file(version, &path, ReferenceKind::ScriptFile, target)?;
+                }
             }
         }
     }
@@ -427,6 +434,31 @@ fn resolve_reference(
             reference: reference.to_owned(),
             source,
         })
+}
+
+/// Resolve a package-root-relative script token against the version's file
+/// keys, reporting failures against the graph that wrote the script.
+///
+/// `WorkflowPath` has no root spelling, so a single-segment anchor stands in:
+/// its parent directory is the package root, and `resolve_reference` from it
+/// resolves a package-root-relative reference verbatim.
+fn resolve_script_reference(
+    path: &WorkflowPath,
+    reference: &str,
+) -> Result<WorkflowPath, WorkflowVersionError> {
+    package_root_anchor()
+        .resolve_reference(reference)
+        .map_err(|source| WorkflowVersionError::InvalidReference {
+            path: path.clone(),
+            kind: ReferenceKind::ScriptFile,
+            reference: reference.to_owned(),
+            source,
+        })
+}
+
+/// The package-root stand-in used by [`resolve_script_reference`].
+fn package_root_anchor() -> WorkflowPath {
+    WorkflowPath::new("workflow.toml").expect("a single-segment path is always valid")
 }
 
 fn require_file<'version>(
@@ -518,6 +550,54 @@ mod tests {
     ) -> Result<ValidatedWorkflowVersion, WorkflowVersionError> {
         let goal = serde_json::to_string(goal).unwrap();
         version_with_config(format!("_version = 1\n[run]\ngoal = {goal}\n"), extra_files)
+    }
+
+    #[test]
+    fn validates_script_references_from_the_package_root() {
+        let version_with_graph = |graph: &str, extra: &[(&'static str, &'static str)]| {
+            let files = std::iter::once((path("graphs/root.fabro"), graph.to_owned()))
+                .chain(
+                    extra
+                        .iter()
+                        .map(|(path_value, content)| (path(path_value), (*content).to_owned())),
+                )
+                .collect::<BTreeMap<_, _>>();
+            ValidatedWorkflowVersion::new(
+                WorkflowVersion::new(path("graphs/root.fabro"), files, BTreeMap::default())
+                    .expect("test fixtures must be structurally valid"),
+            )
+        };
+
+        let version = version_with_graph(
+            r#"digraph W { step [script="nu scripts/check.nu --flag"] }"#,
+            &[("scripts/check.nu", "def main [] { 0 }\n")],
+        )
+        .unwrap();
+
+        // The script token anchors at the package root, not at the graph's
+        // `graphs/` directory: `graphs/scripts/check.nu` would be the
+        // graph-relative reading and it does not exist.
+        assert!(
+            version
+                .version()
+                .files()
+                .contains_key(&path("scripts/check.nu"))
+        );
+
+        let missing =
+            version_with_graph(r#"digraph W { step [script="nu scripts/missing.nu"] }"#, &[
+            ])
+            .unwrap_err();
+        assert!(matches!(
+            &missing,
+            WorkflowVersionError::MissingFile {
+                path: source_path,
+                kind,
+                target,
+            } if *source_path == path("graphs/root.fabro")
+                && *kind == ReferenceKind::ScriptFile
+                && *target == path("scripts/missing.nu")
+        ));
     }
 
     #[test]

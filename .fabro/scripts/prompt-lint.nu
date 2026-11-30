@@ -3,8 +3,8 @@
 # rot (C3 guard — generalizes fabro-41de's original revisor-only check,
 # retired with the revisor workflow, to every loop asset).
 #
-# Checks (.fabro/workflows/{conductor,develop,loop}/ prompts + graph +
-# toml, plus .fabro/scripts/*.nu):
+# Checks (.fabro/workflows/develop/ prompts + graph + toml, plus
+# .fabro/scripts/*.nu):
 #   1. every seed-id literal — short `fabro-<4>` and family
 #      `fabro-<prefix>-<hex>` shapes, via the shared `lib/seed_id.nu`
 #      predicate — resolves in the tracker (the migrated `seeds:<id>`

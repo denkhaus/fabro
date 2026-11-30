@@ -109,9 +109,10 @@ async fn list_global_observations(
         None => None,
         Some("painpoint") => Some(fabro_types::ObservationCategory::Painpoint),
         Some("note") => Some(fabro_types::ObservationCategory::Note),
+        Some("deferred") => Some(fabro_types::ObservationCategory::Deferred),
         Some(other) => {
             return Err(ApiError::bad_request(format!(
-                "unknown category '{other}' (painpoint | note)"
+                "unknown category '{other}' (painpoint | note | deferred)"
             )));
         }
     };
@@ -980,12 +981,14 @@ pub(in crate::server) async fn grants_for_writer(
 /// pull request server-side — the technical integration act, the
 /// supervisor's merge machinery moved into a door. The authorization
 /// chain mirrors the verdict door: the worker token names the WRITER,
-/// the writer's workflow must be the merger (the hardcoded allowlist),
-/// and the TARGET must carry a pull request whose latest `merge`
-/// verdict is `enabled` — the adjudicator's content verdict; the merger
-/// never judges content. This door writes NO verdict (one door, one
-/// write): the merger marks `closable` through the verdict door after
-/// the merge (and its smoke) settles.
+/// and the writer's workflow must declare `merge = true` under
+/// `[run.grants]` (ADR-0052) — the engine knows no workflow by name,
+/// so the declaration is the allowlist, never a slug table. The TARGET
+/// must carry a pull request whose latest `merge` verdict is `enabled`
+/// — the adjudicator's content verdict; the merger never judges
+/// content. This door writes NO verdict (one door, one write): the
+/// merger marks `closable` through the verdict door after the merge
+/// (and its smoke) settles.
 async fn merge_run(
     RequiredRunManagementActor(principal): RequiredRunManagementActor,
     State(state): State<Arc<AppState>>,
@@ -1048,47 +1051,6 @@ async fn merge_run(
             "merge_not_enabled",
         ));
     }
-    // The acceptance backstop (denkhaus/work#1553): the claimed item's
-    // named parts must be ACCOUNTED before the PR lands — every
-    // unchecked task-list checkbox covered by a `part=verified:`
-    // review observation or checked in the body. The correlated-failure
-    // cure's mechanical half: a deliberately half-landed item cannot
-    // pass the chain even when the reviewer approved and the
-    // adjudicator enabled — the door refuses BEFORE landing, not after.
-    let refusal_parts = super::super::acceptance::merge_refusal_parts(&state, &target)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = ?err, target_run_id = %target, "merge acceptance read failed");
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Reading the claimed item's acceptance state failed.",
-            )
-        })?;
-    if let Some(parts) = refusal_parts {
-        let listed = parts
-            .iter()
-            .take(3)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("; ");
-        let more = parts.len().saturating_sub(3);
-        return Err(ApiError::with_code(
-            StatusCode::FORBIDDEN,
-            format!(
-                "The claimed item carries {} unaccounted named part(s): {listed}{}. The item's \
-                 task list says work remains — the reviewer's per-part verified record accounts \
-                 the parts this pull request delivers, the body's checked boxes the landed ones.",
-                parts.len(),
-                if more > 0 {
-                    format!(" (+{more} more)")
-                } else {
-                    String::new()
-                },
-            ),
-            "merge_acceptance_unaccounted",
-        ));
-    }
-
     // The merge itself: server-side GitHub credentials (the supervisor's
     // machinery — squash, the line's merge shape).
     let creds = super::pull_requests::load_server_github_credentials(&state).await?;

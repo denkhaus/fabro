@@ -64,6 +64,14 @@ pub(crate) struct RequireWorkerRunScoped(pub(crate) RunId);
 /// blob and timeline reads): the run's own worker, or a worker token
 /// carrying the supervisor capability (ADR-0046) reaching any run.
 pub(crate) struct RequireRunContentReader(pub(crate) RunId);
+/// The run-diff read doors' actor (work#1760): the logged-in user, the
+/// run's own worker (the run-self read scope — a reviewer stage reads
+/// its own run's diff inventory through the checkpoint timeline door
+/// and the per-file `fabro_run_files` / `fabro_run_file` doors), or a
+/// worker token carrying the supervisor capability (ADR-0046) reaching
+/// any run. A cross-run worker without the capability is refused with
+/// the reason, so the refusal tells policy apart from run state.
+pub(crate) struct RequireRunSelfReader(pub(crate) RunId);
 /// Marks a request whose actor is a worker token carrying the supervisor
 /// capability reading a run OTHER than its own (ADR-0046). The handler
 /// then applies the supervisor's bounds: the record kinds and blobs the
@@ -335,6 +343,23 @@ impl FromRequestParts<Arc<AppState>> for RequireRunContentReader {
             .map_err(IntoResponse::into_response)?;
         let run_id = parse_run_id_path(&id)?;
         require_worker_or_supervisor_for_run(&auth_slot_from_parts(parts), &run_id)
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(run_id))
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for RequireRunSelfReader {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let Path(id): Path<String> = Path::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let run_id = parse_run_id_path(&id)?;
+        require_run_self_reader(&auth_slot_from_parts(parts), &run_id)
             .map_err(IntoResponse::into_response)?;
         Ok(Self(run_id))
     }
@@ -628,6 +653,31 @@ fn require_worker_or_supervisor_for_run(
             "worker_run_scope_mismatch",
         )),
         Some(Principal::User(_)) => Err(ApiError::forbidden()),
+        None | Some(_) => Err(auth_rejection(context.auth_status, context.auth_error_code)),
+    }
+}
+
+/// The run-diff read doors' actor check (work#1760): a user passes, the
+/// run's own worker passes (the run-self read scope — a run may read
+/// its own diff inventory), and a worker token carrying the supervisor
+/// capability passes for any run (ADR-0046). A cross-run worker without
+/// the capability is refused with the reason.
+fn require_run_self_reader(slot: &AuthContextSlot, route_run_id: &RunId) -> Result<(), ApiError> {
+    let context = slot.0.lock().expect("auth context lock poisoned");
+    match &context.principal {
+        Some(Principal::User(_)) => Ok(()),
+        Some(Principal::Worker { run_id })
+            if run_id == route_run_id || context.worker_scopes.has_supervisor() =>
+        {
+            Ok(())
+        }
+        Some(Principal::Worker { run_id }) => Err(ApiError::forbidden_with_code(
+            format!(
+                "Access denied: this worker token is bound to run {run_id} and lacks the \
+                 supervisor capability, so it cannot read run {route_run_id}'s diff inventory."
+            ),
+            "worker_run_scope_mismatch",
+        )),
         None | Some(_) => Err(auth_rejection(context.auth_status, context.auth_error_code)),
     }
 }

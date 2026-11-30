@@ -91,10 +91,11 @@ fn observation_with_category(category: ObservationCategory) -> RunObservation {
 }
 
 #[test]
-fn run_observation_category_round_trips_both_categories() {
+fn run_observation_category_round_trips_all_categories() {
     for (value, wire) in [
         (ObservationCategory::Painpoint, json!("painpoint")),
         (ObservationCategory::Note, json!("note")),
+        (ObservationCategory::Deferred, json!("deferred")),
     ] {
         let canonical = serde_json::to_value(value).expect("canonical serializes");
         assert_eq!(canonical, wire);

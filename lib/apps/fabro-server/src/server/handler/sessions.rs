@@ -77,26 +77,33 @@ pub(super) const ASK_FABRO_RUN_TOOL_NAMES: &[&str] = &[
     fabro_tool::FABRO_RUN_GET_TOOL_NAME,
 ];
 
-/// The widened run-tool registry of a full-access Ask Fabro session
-/// (ADR-0046 scope 1): run control, the work tracker, observations, and
-/// the cross-run inspection set — granted on top of the read-only set.
+/// The audited run-tool registry of a full-access Ask Fabro session
+/// (ADR-0046, audited by ADR-0054 / denkhaus/work#1755): every name
+/// here passes its door from BOTH session shapes that hold it — the
+/// runless supervisor (throwaway run id, supervisor scope, explicit
+/// selectors) and the docked full-access session (the run's own token
+/// with the supervisor scope). Write doors whose authorization rides
+/// the WRITER run's `[run.grants]` declarations — `fabro_run_mark`,
+/// `fabro_run_merge`, `fabro_work_close` — are DEAD LETTERS for any
+/// Ask Fabro session and are absent (ADR-0054's matrix); so are the
+/// stage-bound `fabro_observation_record` and the claim-bound
+/// `fabro_work_next` / `fabro_work_update` / `fabro_work_release`,
+/// which can never pass from the runless shape.
 pub(super) const ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES: &[&str] = &[
-    // Run control.
-    fabro_tool::FABRO_RUN_MARK_TOOL_NAME,
-    fabro_tool::FABRO_RUN_MERGE_TOOL_NAME,
+    // Run control: run creation only — verdicts and merges stay with
+    // the declared-grant runs and the human (ADR-0054).
     fabro_tool::FABRO_RUN_CREATE_TOOL_NAME,
-    // The work tracker.
+    // The work tracker: reads plus the filing write; claim-bound verbs
+    // (next/update/release) and the close door are worker-run doors an
+    // Ask Fabro session cannot satisfy (ADR-0054).
     fabro_tool::FABRO_WORK_LIST_TOOL_NAME,
     fabro_tool::FABRO_WORK_SHOW_TOOL_NAME,
     fabro_tool::FABRO_WORK_CREATE_TOOL_NAME,
-    fabro_tool::FABRO_WORK_CLOSE_TOOL_NAME,
-    fabro_tool::FABRO_WORK_UPDATE_TOOL_NAME,
     fabro_tool::FABRO_WORK_COMMENTS_TOOL_NAME,
-    fabro_tool::FABRO_WORK_NEXT_TOOL_NAME,
     fabro_tool::FABRO_WORK_RADIUS_TOOL_NAME,
-    fabro_tool::FABRO_WORK_RELEASE_TOOL_NAME,
-    // Observations.
-    fabro_tool::FABRO_OBSERVATION_RECORD_TOOL_NAME,
+    // Observations: reads only — recording belongs to a workflow stage
+    // (ADR-0038), and triage decisions ride the `observation_triage`
+    // grant the supervisor's throwaway run never has.
     fabro_tool::FABRO_OBSERVATION_FEED_TOOL_NAME,
     fabro_tool::FABRO_OBSERVATION_LIST_TOOL_NAME,
     // Cross-run inspection and steering.
@@ -1746,7 +1753,9 @@ pub(super) fn ask_fabro_allows_tool(tool_name: &str, capability: AskFabroCapabil
 
 /// The Ask Fabro system prompt, capability-stateful (ADR-0046): read-only
 /// keeps the analyst contract; full access replaces it with the supervisor
-/// prompt, which mandates the in-turn soft confirm before `run_merge`. A
+/// prompt, which mandates an explicit confirmation before irreversible
+/// actions (`fabro_run_create` is the one that remains granted —
+/// `fabro_run_merge` left the registry with the ADR-0054 audit). A
 /// runless supervisor (work#1677) gets the global variant: no "this run is
 /// your default anchor" clause — the conversation determines the context.
 struct AskFabroPrompt {

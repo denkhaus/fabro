@@ -52,14 +52,14 @@ validation + TestCountFlagRejects`. The reviewer judges from context
 first — this report is what lets it approve without hunting. A FAIL you
 cannot resolve is a deviation: say so explicitly instead of hiding it.
 
-NAMED PARTS (the acceptance chain, work#1553): when the item body
-carries a task list (`- [ ]` / `- [x]` checkboxes), the report's
-criterion lines map ONE-TO-ONE onto the UNCHECKED parts — one line per
-part, quoting the part text verbatim as the criterion, PASS or FAIL
-each. A checked part is landed, never re-reported. The reviewer's
-per-part verdicts, the merge door's accounting, and the close door all
-read those exact texts; a report line that paraphrases a part leaves it
-unaccounted and the merge refuses.
+ACCEPTANCE CRITERIA (the prose-format doors are rolled back, work#1776):
+when the item body carries a task list or Closes-when criteria, the
+report's criterion lines map ONE-TO-ONE onto the body's own criteria —
+one line per criterion, quoting the body's wording verbatim, PASS or
+FAIL each. No door reads the body's prose format; the reviewer judges
+the pulled diffs against the item's demand, so a report line that
+narrows or paraphrases a criterion hides exactly the gap the report
+exists to surface.
 
 Run every per-criterion check through the transcript wrapper —
 `nu .fabro/workflows/develop/scripts/check-transcript.nu -- '<the check command>'` —
@@ -172,6 +172,12 @@ the observation records now):
   observed failure mode this channel exists for). No deferred actions
   -> record no such fact (the presence contract's "none" note still
   applies); never record a bare `none` payload as a deferred action.
+  The `deferred-action:` channel is deliberately a PAINPOINT — it must
+  force the filing pass — and is NOT the `deferred` category
+  (work#1775): a deferred record is follow-on work you postpone as out
+  of scope, never run friction, and it escalates nothing. A human
+  follow-up the run owes is friction-class (painpoint); a nice-to-have
+  the run skips on purpose is deferred.
 The engine records it durably per stage (no restating, no rewriting);
 nobody re-reads your prose, only the JSON survives.
 
@@ -203,7 +209,7 @@ Verification-only claims never reach this node: the planner routes them planner 
 
 - NEVER chain a script write (or edit) with its execution in one shell call — a chained write+exec raced the heredoc write and produced a nondeterministic verdict; the execution MUST be a separate shell call after the write completes. This covers ANY script you write or edit and then run, not only the dup-run-check preflight.
 - NEVER commit build outputs, compiled binaries, or other generated artifacts. The project's quality gate rejects tracked generated files deterministically.
-- GENERATED API CLIENT — hard boundary (user decision 2026-09-18): `lib/packages/fabro-api-client/src/**` is machine-generated output. NEVER edit, hand-mirror, or extend it in-run — not even to "mirror a small spec change" (the sandbox has no java/openapi-generator, and hand-mirrors are unverifiable drift; a disclosed in-run hand-mirror is the negative example on record). When your change touches `docs/public/api-reference/fabro-api.yaml`: edit the spec, the Rust side (`fabro-api` regenerates via build.rs), and tests — then route the diff with the TS client UNTOUCHED and note "client regen pending (local step)" in the journal. The local integrate session regenerates the client with the pinned generator (`openapitools.json`).
+- GENERATED API CLIENT — regenerated in-run (operator decision 2026-11-29, superseding 2026-09-18): `lib/packages/fabro-api-client/src/**` is machine-generated output. NEVER edit or hand-mirror it. When your change touches `docs/public/api-reference/fabro-api.yaml`, regenerate it yourself: `cd lib/packages/fabro-api-client && bun install && bun run generate` (the toolchain image carries java and the pinned generator jar; `bunx` loads the pinned generator), then `bun run typecheck`. Commit the result with your spec change. If generate fails, record the exact command and its output as a painpoint, route the diff with the client UNTOUCHED, and note "client regen failed" with that output — never write the client by hand as a substitute.
 - Keep binaries out of the worktree: build into a temporary directory outside it, or remove the binary before finishing.
 - Add build outputs the project generates to its ignore file.
 - Only source, config, and documentation belong in commits.

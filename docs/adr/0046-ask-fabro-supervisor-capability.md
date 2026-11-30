@@ -44,12 +44,21 @@ CLI-reachable partner for the controlling session, which drives the
 same fabro CLI today.
 
 The capability tension is real and recorded (ADR-0019): agent surfaces
-get least privilege; a supervisor holding `run_mark`, `run_merge` and
-`work_close` can break the line. The operator's counter — accepted
-into the record — is that the controlling session already holds exactly
-that power, the line's one-executor principle is factually plural
-(concurrent laps exist), and the deliberate quota posture is a 1M-token
-window model with conversation reset as the lever, not a cost guard.
+get least privilege. The tension as ORIGINALLY recorded — that a
+supervisor holding `run_mark`, `run_merge` and `work_close` "can break
+the line" — was never the deployed reality: the ADR-0052 doors
+authorize those writes through the WRITER run's declared
+`[run.grants]`, which no Ask Fabro session shape satisfies, so those
+three grants were dead letters from the day they were listed (ADR-0054,
+denkhaus/work#1755). The audited posture is narrower and honest: the
+supervisor reads everything, files work items, creates runs, and
+steers them; verdicts, merges, claims and closures stay with the
+declared-grant runs and the human. The operator's counter — accepted
+into the record — stays: the controlling session already holds that
+power through the user principal, the line's one-executor principle is
+factually plural (concurrent laps exist), and the deliberate quota
+posture is a 1M-token window model with conversation reset as the
+lever, not a cost guard.
 
 ## Decision
 
@@ -57,11 +66,16 @@ ONE surface — Ask Fabro itself — with a capability control. Two modes:
 
 - **Read-only (default).** Today's posture, unchanged: run-local read
   tools + sandbox file access. Every NEW session starts here.
-- **Full access (operator flip).** The full run-tool registry:
-  `run_mark`, `run_merge`, `run_create`, `work_*` (create/close/update/
-  comments/next/radius/release), observation record, queue, search,
-  wait, blob, interact — the same data sources the controlling session
-  uses.
+- **Full access (operator flip).** The audited run-tool registry
+  (ADR-0054): `run_create`, the work reads and filing
+  (`work_list`/`work_show`/`work_create`/`work_comments`/`work_radius`),
+  observation reads (`observation_feed`/`observation_list`), queue,
+  search, wait, gather, blob, interact, session archaeology, run
+  content access — the same data sources the controlling session uses,
+  minus every write door the ADR-0052 grants chain owns
+  (`run_mark`, `run_merge`, `work_close`, `work_next`,
+  `work_update`, `work_release`, `observation_record`, removed as dead
+  letters by the ADR-0054 audit).
 
 Mechanics:
 
@@ -79,12 +93,13 @@ Mechanics:
 2. **The CLI is a first-class door**: `fabro ask --capability full`
    performs the same server-enforced, audited flip. Anything the web
    UI can do, the fabro CLI can do.
-3. **Merge carries a soft confirm**: full access includes `run_merge`,
-   and the supervisor's system prompt MANDATES an explicit in-turn
-   confirmation before calling it — the agent shows the PR, state and
-   consequence and waits for the yes. The transcript is the audit.
-   (run_merge is the one irreversible tool; a wrong park is
-   reconciler-healable, a wrong merge is not.)
+3. **Irreversible actions carry a soft confirm** (amended, ADR-0054):
+   the merge soft confirm RETIRED with `run_merge` itself — the tool
+   left the registry as a dead letter, so the mandate has nothing to
+   mandate. The surviving discipline is the general one: say what you
+   are about to do (`fabro_run_create` is the granted irreversible
+   act), then do it on the user's explicit yes. The transcript is the
+   audit.
 4. **No cost guard, deliberately.** The 1M-token window plus the
    conversation-reset door (a UI affordance starting a fresh session —
    the old one remains as the transcript) is the quota posture.
@@ -114,19 +129,29 @@ with an audit event. Graded capability tiers, should fabro ever become
 genuinely multi-user, ride the existing token scope machinery — no role
 model is built now (today's production reality is a single operator).
 
+**Amended 2026-11-29 (denkhaus/work#1755, ADR-0054):** the supervisor
+registry was door-audited. Every write whose authorization rides the
+writer run's `[run.grants]` declarations — `run_mark`, `run_merge`,
+`work_close` — plus the stage-bound `observation_record` and the
+claim-bound `work_next`/`work_update`/`work_release` were DEAD LETTERS:
+no Ask Fabro session shape satisfies their doors. They are removed from
+the registry; ADR-0054 carries the full audit matrix and the posture.
+
 ## Consequences
 
-- The supervisor under full access can mark runs, close work items and
-  create runs — including while the line runs. Verdict collision with
-  an in-flight adjudicator lap is an accepted residual (marks are
-  reconciler-visible; work#1419's pin makes parks hold properly);
-  `run_merge` is the one irreversible act and sits behind the soft
-  confirm.
+- The supervisor under full access can create runs — including while
+  the line runs — and file work items. It can no longer mark verdicts,
+  merge pull requests, claim, edit or close work items: those doors
+  authorize the writer run's declared `[run.grants]` (ADR-0052) and
+  were removed from the registry as dead letters (ADR-0054);
+  `run_create` is the one irreversible act left and sits behind the
+  soft confirm.
 - Quota is spent deliberately unguarded; the reset door is the lever.
   Revisit the no-guard decision when the supervisor sees daily use.
 - Migration footprint: capability-stateful tool policy (server),
   worker-token scope widening at full access, supervisor system prompt
-  (merge soft-confirm mandate), the `run.session.capability_changed`
+  (irreversible-action confirm; the merge soft-confirm mandate retired
+  with `run_merge`, ADR-0054), the `run.session.capability_changed`
   event in the session log (RunSessionEventStore; a platform-record
   mirror on the run stream only when the session is run-anchored),
   global session index door + resume picker + reset door,

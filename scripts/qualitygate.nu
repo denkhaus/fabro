@@ -14,6 +14,19 @@
 # sandbox clone without origin refs. The checkpoint-miss arm carries the
 # work#1427 journal fallback (base = the last journal commit's parent),
 # healing this gate's former HEAD-on-miss drift by construction.
+#
+# ── --condensed (denkhaus/work#1772) ───────────────────────────────────
+# The develop tester runs this gate as a workflow stage, and the engine
+# caps stage output (petri command.rs OUTPUT_CAP front-drops at 8 MiB,
+# the executor caps lines, x.preamble_output_max_lines truncates
+# downstream) — on a big compile the REAL error no longer fits the
+# visible tail. `--condensed` collapses compile/progress noise per tier
+# into one summary line, folds warning blocks, keeps the actionable
+# error blocks (error lines with their context, FAIL/Summary test
+# lines), reduces a fmt failure to the affected-file list, and tees the
+# FULL transcript to a temp file whose path the gate prints. Default
+# (no flag) stays byte-identical: every condensed branch sits behind
+# the flag.
 
 # Shared creation-intent window (fabro-48f3): anchor_check.nu is the ONE
 # seam — claim-check and planner-preflight source the same file, so both
@@ -103,6 +116,107 @@ def check-cargo-fetch [crates: list<string>] {
     true
 }
 
+# ── Condensed output mode (denkhaus/work#1772) ─────────────────────────
+# The pure helpers and the emit seams the tiers use behind the
+# --condensed flag. Predicates and the stream condenser are exported:
+# the condensed-output fixtures battery pins them (the bench surface
+# this mode ships with).
+
+# Pure: one line's compile/progress noise class — cargo status lines,
+# nextest run-header/per-test progress, bun command echoes and timings.
+# FAIL and Summary lines are deliberately NOT noise (actionable). The
+# condensed view folds these into one summary line per stream.
+export def compile-noise? [line: string]: nothing -> bool {
+    (
+        ($line =~ '^\s*(Compiling|Checking|Downloaded|Downloading|Updating|Locking|Unpacking|Packaging|Packaged|Vendoring|Finished|Dropping)\b')
+            or ($line | str starts-with 'Starting ')
+            or ($line =~ '^\s*(PASS|SKIP)\s+\[')
+            or ($line | str starts-with '$ ')
+            or ($line | str starts-with 'Done in ')
+    )
+}
+
+# Pure: a rustc/clippy warning-block header — the condensed view folds a
+# whole warning block (header plus its indented/blank body) into the
+# suppressed count. With -D warnings every actionable clippy finding is
+# an error line already; warnings left in a red tier's stream are
+# pre-existing noise, never the failure.
+export def warning-header? [line: string]: nothing -> bool {
+    $line =~ '^\s*warning(:|\[)'
+}
+
+# Pure: the condensed view of one process stream. Compile/progress lines
+# fold into one leading summary line together with every warning block;
+# error blocks and anything unrecognized survive untouched — fail-open:
+# an unknown shape keeps its lines rather than hiding the real error.
+export def condense-stream [stream: list<string>]: nothing -> list<string> {
+    mut suppressed = 0
+    mut kept = []
+    mut in_warning = false
+    for line in $stream {
+        if (warning-header? $line) {
+            $suppressed += 1
+            $in_warning = true
+            continue
+        }
+        if $in_warning {
+            # the block body: indented excerpt/note lines, rustc's bare
+            # line-number excerpt rows (`3 | code` sits at column 0), and
+            # the blank separators inside one diagnostic
+            if (($line | str starts-with ' ') or ($line | str trim | is-empty) or ($line =~ '^\d+\s*\|')) {
+                $suppressed += 1
+                continue
+            }
+            $in_warning = false
+        }
+        if (compile-noise? $line) {
+            $suppressed += 1
+            continue
+        }
+        $kept = ($kept | append $line)
+    }
+    if $suppressed == 0 { return $kept }
+    [$"[condensed: ($suppressed) compile/progress or warning line\(s\) suppressed]"] ++ $kept
+}
+
+# Pure: the distinct files a rustfmt --check diff names ('Diff in
+# <path>:L:'). The condensed fmt verdict reports this list instead of
+# the whole diff.
+export def fmt-diff-files [diff: string]: nothing -> list<string> {
+    $diff
+    | lines
+    | parse --regex '^Diff in (?<f>.+?):\d+:\s*$'
+    | get -o f
+    | default []
+    | uniq
+}
+
+# Append one raw stream to the condensed mode's full transcript (the
+# work#1772 bonus): main points GATE_CONDENSED_TEE at a mktemp file and
+# every tier's raw output lands there, so the condensed stage output
+# stays inside the engine's caps while the operator can still pull the
+# whole thing (run Files / fabro cp). No-op outside condensed mode.
+def tee-full [text: string, label: string]: nothing -> nothing {
+    let f = ($env.GATE_CONDENSED_TEE? | default '')
+    if ($f | is-empty) { return }
+    $"=== ($label) ===\n($text)\n" | save --append $f
+}
+
+# Print the condensed view of one stream without tee-ing (the caller
+# already put the raw text on the transcript).
+def condensed-view [text: string]: nothing -> nothing {
+    let trimmed = ($text | str trim -r -c "\n")
+    if ($trimmed | is-empty) { return }
+    print (condense-stream ($trimmed | lines) | str join "\n")
+}
+
+# The common red-path print in condensed mode: raw stream onto the tee
+# transcript, noise-collapsed view onto the stage output.
+def emit-condensed [text: string, label: string]: nothing -> nothing {
+    tee-full $text $label
+    condensed-view $text
+}
+
 # work#1610: `--all` scopes fmt to the workspace members; vendor/ stays
 # out ONLY while root Cargo.toml keeps the vendored dirs in [workspace]
 # exclude. The exclusion is asserted explicitly — a members/exclude edit
@@ -120,13 +234,24 @@ def vendor-fmt-exclusion-guard []: nothing -> bool {
     true
 }
 
-def check-fmt [] {
+def check-fmt [condensed: bool] {
     if not (vendor-fmt-exclusion-guard) { return false }
     print "== cargo fmt --check --all =="
     let res = (cargo-env { do { ^cargo $'+($PINNED_TOOLCHAIN)' fmt --check --all } | complete })
     if $res.exit_code != 0 {
-        print ($res.stdout | str trim -r -c "\n")
-        print ($res.stderr | str trim -r -c "\n")
+        if $condensed {
+            # work#1772: the whole diff is the noise here — the affected
+            # files ARE the actionable content; the full diff rides the
+            # tee transcript.
+            let files = (fmt-diff-files $res.stdout)
+            print $"fmt RED condensed: ($files | length) file\(s\) with formatting drift — full diff in the tee transcript"
+            for f in $files { print $"  ($f)" }
+            tee-full $res.stdout 'cargo fmt stdout (full diff)'
+            tee-full $res.stderr 'cargo fmt stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n")
+            print ($res.stderr | str trim -r -c "\n")
+        }
         return false
     }
     print "format clean"
@@ -141,7 +266,7 @@ def check-fmt [] {
 # regression over evidence.nu's pure helpers. Runs in BOTH main paths —
 # crates touched or not — so a loop-asset-only diff is no longer a 4s
 # no-op gate (run 01M23TE61D4Y).
-def check-loop-assets [] {
+def check-loop-assets [condensed: bool] {
     print '== checking loop-asset scripts =='
     # One battery-runner surface (fabro-eae5): the smokes/batteries
     # registry lives in .fabro/scripts/battery-runner.nu and only
@@ -152,6 +277,20 @@ def check-loop-assets [] {
     # BOTH main paths — crates touched or not — so a loop-asset-only
     # diff is no longer a 4s no-op gate (run 01M23TE61D4Y).
     let res = (do { ^nu .fabro/scripts/battery-runner.nu all } | complete)
+    if $condensed {
+        # work#1772: the battery's per-tier chatter rides the tee
+        # transcript; the verdict line below is the stage output. On red
+        # the condensed view keeps the runner's failure detail.
+        tee-full $res.stdout 'battery-runner stdout'
+        tee-full $res.stderr 'battery-runner stderr'
+        if ($res.exit_code != 0) {
+            condensed-view $res.stdout
+            condensed-view $res.stderr
+            return false
+        }
+        print "loop-asset scripts green"
+        return true
+    }
     print $res.stdout
     if ($res.exit_code != 0) {
         print $res.stderr
@@ -161,7 +300,7 @@ def check-loop-assets [] {
     true
 }
 
-def check-clippy [crates: list<string>] {
+def check-clippy [crates: list<string>, condensed: bool] {
     if ($crates | is-empty) { return true }
     # '-p' and the crate name MUST be separate argv elements: a single
     # "-p crate" string gets word-split by nu's external spread, handing
@@ -170,22 +309,37 @@ def check-clippy [crates: list<string>] {
     print $"== cargo clippy ($crates | str join ', ') -D warnings =="
     let res = (cargo-env { do { ^cargo $'+($PINNED_TOOLCHAIN)' clippy ...$pkgs --all-targets -- -D warnings } | complete })
     if $res.exit_code != 0 {
-        print ($res.stdout | str trim -r -c "\n" | lines | last 30)
-        print ($res.stderr | str trim -r -c "\n")
+        if $condensed {
+            # work#1772: with -D warnings the findings are error lines,
+            # so the condensed view keeps exactly them; cargo's progress
+            # chatter folds into the summary line.
+            emit-condensed $res.stdout 'clippy stdout'
+            emit-condensed $res.stderr 'clippy stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+            print ($res.stderr | str trim -r -c "\n")
+        }
         return false
     }
     print "clippy clean"
     true
 }
 
-def check-tests [crates: list<string>] {
+def check-tests [crates: list<string>, condensed: bool] {
     if ($crates | is-empty) { return true }
     let pkgs = ($crates | each {|c| ['-p' $c] } | flatten)
     print $"== cargo nextest ($crates | str join ', ') — retries ($NEXTEST_RETRIES) =="
     let res = (cargo-env { do { ^cargo nextest run ...$pkgs --no-fail-fast --retries $NEXTEST_RETRIES } | complete })
     if $res.exit_code != 0 {
         print ($res.stdout | str trim -r -c "\n" | lines | where {|l| ($l | str contains 'FAIL') or ($l | str contains 'Summary')} | last 20)
-        print ($res.stderr | str trim -r -c "\n")
+        if $condensed {
+            # work#1772: the stdout side is already the actionable
+            # FAIL/Summary set; the condensed view folds the raw
+            # stderr's compile noise.
+            emit-condensed $res.stderr 'nextest stderr'
+        } else {
+            print ($res.stderr | str trim -r -c "\n")
+        }
         return false
     }
     print "tests green"
@@ -198,12 +352,16 @@ def check-tests [crates: list<string>] {
 # fabro-febd). Explicit dependency: build the renderer bin before the test
 # step whenever fabro-server is in the gated set. Stays out of the fmt/clippy
 # paths.
-def build-renderer-if-needed [crates: list<string>] {
+def build-renderer-if-needed [crates: list<string>, condensed: bool] {
     if not ('fabro-server' in $crates) { return true }
     print '== building fabro CLI renderer binary (fabro-server graph-render tests invoke it) =='
     let res = (cargo-env { do { ^cargo build -p fabro-cli --bin fabro } | complete })
     if $res.exit_code != 0 {
-        print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        if $condensed {
+            emit-condensed $res.stderr 'cargo build stderr'
+        } else {
+            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        }
         return false
     }
     print 'renderer binary ready'
@@ -212,11 +370,18 @@ def build-renderer-if-needed [crates: list<string>] {
 
 # Workspace-wide fallback when root manifests changed: a compile check only
 # (clippy+tests on all 52 crates would blow the tester timeout).
-def check-workspace-compiles [] {
+def check-workspace-compiles [condensed: bool] {
     print '== cargo check --workspace — root manifest changed =='
     let res = (cargo-env { do { ^cargo check --workspace } | complete })
     if $res.exit_code != 0 {
-        print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        if $condensed {
+            # work#1772: default caps at the last 30 stderr lines, which
+            # on a noisy tree can be all warnings — the condensed view
+            # keeps the error blocks from the whole stream instead.
+            emit-condensed $res.stderr 'cargo check stderr'
+        } else {
+            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        }
         return false
     }
     print "workspace compiles"
@@ -236,7 +401,7 @@ def check-workspace-compiles [] {
 #     implementer's. Exemptions: .fabro/journal/** (the stage-journal
 #     hook's own writes, hook-owned per fabro-b6c5). The .seeds tracker
 #     paths left these lists with the fs-envelope sweep (denkhaus/work#990).
-#   loop lane (loop tester calls `check-run-scope loop`): the diff may
+#   loop lane (manual `check-run-scope loop` probe): the diff may
 #     touch ONLY the loop assets the loop implementer's fs_write pins
 #     (.fabro/**, scripts/**, justfile) — a loop
 #     run editing lib/ or docs/ is out of lane and REDs.
@@ -328,7 +493,7 @@ def web-diff? [base: record]: nothing -> bool {
     run-diff-paths $base | any {|p| web-surface-path? $p}
 }
 
-def check-web [base: record]: nothing -> bool {
+def check-web [base: record, condensed: bool]: nothing -> bool {
     if (not (web-diff? $base)) {
         print '== web tier skipped — no fabro-web/lib-packages files in the diff =='
         return true
@@ -342,23 +507,38 @@ def check-web [base: record]: nothing -> bool {
             do { ^timeout $WEB_INSTALL_TIMEOUT_SECS bun install --frozen-lockfile } | complete
         })
         if $res.exit_code != 0 {
-            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
-            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+            if $condensed {
+                emit-condensed $res.stdout 'bun install stdout'
+                emit-condensed $res.stderr 'bun install stderr'
+            } else {
+                print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+                print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+            }
             return false
         }
         print 'web deps installed'
     }
     let res = (do { ^bun run --cwd $WEB_DIR typecheck } | complete)
     if $res.exit_code != 0 {
-        print ($res.stdout | str trim -r -c "\n" | lines | last 30)
-        print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        if $condensed {
+            emit-condensed $res.stdout 'typecheck stdout'
+            emit-condensed $res.stderr 'typecheck stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        }
         return false
     }
     print 'typecheck clean'
     let res = (do { ^bun run --cwd $WEB_DIR test } | complete)
     if $res.exit_code != 0 {
-        print ($res.stdout | str trim -r -c "\n" | lines | last 30)
-        print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        if $condensed {
+            emit-condensed $res.stdout 'web tests stdout'
+            emit-condensed $res.stderr 'web tests stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        }
         return false
     }
     print 'web tests green'
@@ -410,7 +590,7 @@ def check-vendor-whitespace [base: record]: nothing -> bool {
     false
 }
 
-def check-vendor-pins [base: record]: nothing -> bool {
+def check-vendor-pins [base: record, condensed: bool]: nothing -> bool {
     if (not (vendor-diff? $base)) {
         print '== vendor tier skipped — no vendor/ files in the diff =='
         return true
@@ -418,12 +598,23 @@ def check-vendor-pins [base: record]: nothing -> bool {
     print '== just vendor-pins — diff touches vendor/ (denkhaus/work#1444) =='
     let res = (do { ^just vendor-pins } | complete)
     if $res.exit_code != 0 {
-        print ($res.stdout | str trim -r -c "\n" | lines | last 30)
-        print ($res.stderr | str trim -r -c "\n" | lines | last 10)
+        if $condensed {
+            emit-condensed $res.stdout 'vendor-pins stdout'
+            emit-condensed $res.stderr 'vendor-pins stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+            print ($res.stderr | str trim -r -c "\n" | lines | last 10)
+        }
         print 'vendor pins RED: the vendored trees no longer match vendor/PINS.toml — reconcile first (just vendor status / just vendor import); a vendor diff never ships past a red provenance check'
         return false
     }
-    print ($res.stdout | str trim -r -c "\n")
+    if $condensed {
+        # work#1772: the pins transcript rides the tee file; the verdict
+        # line below is the stage output.
+        tee-full $res.stdout 'vendor-pins stdout'
+    } else {
+        print ($res.stdout | str trim -r -c "\n")
+    }
     print 'vendor pins green'
     true
 }
@@ -595,8 +786,9 @@ def check-mode-preservation []: nothing -> nothing {
 }
 
 # Subcommand surface: `nu scripts/qualitygate.nu check-run-scope <lane>`
-# is the loop tester's touched-scope check (and the product lane's manual
-# probe). Bare invocation stays the full product gate.
+# (lane product|loop) — the touched-scope probe; the loop lane's own
+# tester gate retired with the loop workflow, the arm stays as the
+# manual probe. Bare invocation stays the full product gate.
 def "main check-run-scope" [lane: string = "product"]: nothing -> nothing {
     check-run-scope $lane
 }
@@ -627,7 +819,9 @@ def "main check-vendor-pins" []: nothing -> nothing {
     if not $base.grounded {
         print "vendor-pins base ungrounded: interactive or pre-checkpoint, diffing working tree"
     }
-    if not (check-vendor-pins $base) { exit 1 }
+    # The probe is a human-facing transcript — full output, never the
+    # condensed view (work#1772 keeps the flag on the tester stage only).
+    if not (check-vendor-pins $base false) { exit 1 }
 }
 
 # Subcommand surface: `nu scripts/qualitygate.nu check-vendor-whitespace`
@@ -641,7 +835,13 @@ def "main check-vendor-whitespace" []: nothing -> nothing {
     if not (check-vendor-whitespace $base) { exit 1 }
 }
 
-def main [] {
+def main [
+    --condensed  # summarize compile noise and keep the real error; tee the full transcript (denkhaus/work#1772)
+] {
+    if $condensed {
+        $env.GATE_CONDENSED_TEE = (mktemp --tmpdir gate-qualitygate-full.XXXXXX)
+        print $"condensed mode: full gate transcript tee to ($env.GATE_CONDENSED_TEE)"
+    }
     let crates = (touched-crates)
     let base = (run-base)
     if not $base.grounded {
@@ -675,7 +875,7 @@ def main [] {
     # Web tier (work#1304): before the crates branches — a fabro-web diff
     # must run the TS checks even when no lib/ crate is touched. First red
     # stops (qualitygate style).
-    if not (check-web $base) {
+    if not (check-web $base $condensed) {
         print "GATE RED"
         exit 1
     }
@@ -683,7 +883,7 @@ def main [] {
     # vendor/ diff must show the PINS provenance verification green in
     # this transcript even when no lib/ crate is touched. First red
     # stops (qualitygate style).
-    if not (check-vendor-pins $base) {
+    if not (check-vendor-pins $base $condensed) {
         print "GATE RED"
         exit 1
     }
@@ -692,19 +892,19 @@ def main [] {
     let _ = (check-cargo-fetch $crates)
     if ($crates | is-empty) {
         print "no crates touched"
-        let green = ((check-loop-assets) and (check-fmt))
+        let green = ((check-loop-assets $condensed) and (check-fmt $condensed))
         if $green { print "GATE GREEN"; exit 0 }
         print "GATE RED"
         exit 1
     }
     if ($crates | any {|c| $c == '__workspace__' }) {
-        let green = ((check-loop-assets) and (check-fmt) and (check-workspace-compiles))
+        let green = ((check-loop-assets $condensed) and (check-fmt $condensed) and (check-workspace-compiles $condensed))
         if $green { print "GATE GREEN"; exit 0 }
         print "GATE RED"
         exit 1
     }
     print $"touched crates: ($crates | str join ', ')"
-    let green = ((check-loop-assets) and (check-fmt) and (check-clippy $crates) and (build-renderer-if-needed $crates) and (check-tests $crates))
+    let green = ((check-loop-assets $condensed) and (check-fmt $condensed) and (check-clippy $crates $condensed) and (build-renderer-if-needed $crates $condensed) and (check-tests $crates $condensed))
     if $green {
         print "GATE GREEN"
         exit 0

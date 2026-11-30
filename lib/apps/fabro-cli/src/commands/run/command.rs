@@ -31,7 +31,10 @@ pub(crate) async fn execute(mut args: RunArgs, base_ctx: &CommandContext) -> Res
     // Ctrl-C stays owned here through start; `attach` installs its own listener.
     let interruption = Interruption::for_run_args(&args);
     let (created_run, client) = interruption
-        .guard(async {
+        // Box::pin keeps the guarded future off the clippy large-futures
+        // budget (create/start carry big futures; the box shrinks this
+        // one below the limit).
+        .guard(Box::pin(async {
             let created_run = Box::pin(super::create::create_run(
                 &ctx,
                 &args,
@@ -52,7 +55,7 @@ pub(crate) async fn execute(mut args: RunArgs, base_ctx: &CommandContext) -> Res
             let client = ctx.server().await?;
             super::start::start_run_with_client(&client, &created_run.run_id, false).await?;
             Ok((created_run, client))
-        })
+        }))
         .await?;
 
     #[cfg(feature = "sleep_inhibitor")]

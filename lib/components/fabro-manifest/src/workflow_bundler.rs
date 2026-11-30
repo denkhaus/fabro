@@ -306,6 +306,21 @@ impl<'a> WorkflowBundler<'a> {
                     )?;
                     imports.push(imported);
                 }
+                GraphReferenceKind::Script { reference } => {
+                    // Script commands run in the run checkout, so their file
+                    // tokens anchor at the package root, not at the graph's
+                    // directory — the version carries the script bytes the
+                    // command names (ADR-0008, denkhaus/work#1356).
+                    let package_root = self.package_root;
+                    self.collect_bundled_file(
+                        files,
+                        package_root,
+                        reference,
+                        types::ManifestFileRefType::Script,
+                        ReferenceKind::ScriptFile,
+                        Some(workflow.dot_path.clone()),
+                    )?;
+                }
                 GraphReferenceKind::ChildWorkflow { reference } => children.push(reference),
             }
         }
@@ -827,6 +842,35 @@ mod tests {
         let workflows = bundle_graph(temp.path(), &graph).expect("workflow should bundle");
 
         assert_eq!(workflows["workflow.fabro"].files.len(), 1);
+    }
+
+    #[test]
+    fn script_tokens_ride_the_bundle_from_the_package_root() {
+        let temp = tempfile::tempdir().expect("temp directory should be created");
+        let graph = temp.path().join("graphs/workflow.fabro");
+        write_file(
+            &graph,
+            r#"digraph Root {
+                start [shape=Mdiamond]
+                guarded [script="sh .fabro/scripts/guard.sh develop"]
+                absolute [script="cat /tmp/flag.txt"]
+                plain [script="just qualitygate --condensed"]
+                exit [shape=Msquare]
+                start -> guarded -> absolute -> plain -> exit
+            }"#,
+        );
+        write_file(
+            &temp.path().join(".fabro/scripts/guard.sh"),
+            "echo guarded\n",
+        );
+
+        let workflows = bundle_graph(temp.path(), &graph).expect("workflow should bundle");
+        let files = &workflows["graphs/workflow.fabro"].files;
+
+        // The script token anchors at the package root, not at the graph's
+        // directory; command, flag, and absolute-path tokens stay out.
+        assert_eq!(files[".fabro/scripts/guard.sh"].content, "echo guarded\n");
+        assert_eq!(files.len(), 1);
     }
 
     #[test]

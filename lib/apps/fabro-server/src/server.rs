@@ -149,8 +149,8 @@ use crate::jwt_auth::{self, AuthMode};
 use crate::petri_runs::PetriRuns;
 use crate::principal_middleware::{
     AuthContextSlot, CrossRunSupervisorRead, RequestAuth, RequestAuthContext, RequireRunBlob,
-    RequireRunContentReader, RequireRunManagementTarget, RequireRunScoped, RequireWorkerRunScoped,
-    RequireWorkerRunSegment, RequiredSupervisorActor, RequiredUser, principal_middleware,
+    RequireRunContentReader, RequireRunManagementTarget, RequireRunScoped, RequireRunSelfReader,
+    RequireWorkerRunScoped, RequireWorkerRunSegment, RequiredUser, principal_middleware,
 };
 use crate::request_id::{self, RequestId};
 use crate::run_files::{FilesInFlight, new_files_in_flight};
@@ -1855,6 +1855,7 @@ impl AppState {
                 match categories.get(&(link.run_id, link.seq)) {
                     Some(ObservationCategory::Painpoint) => by_category.painpoint += 1,
                     Some(ObservationCategory::Note) => by_category.note += 1,
+                    Some(ObservationCategory::Deferred) => by_category.deferred += 1,
                     // A link naming no observation record (a stale pair)
                     // counts only in the aggregate.
                     None => {}
@@ -1879,6 +1880,10 @@ impl AppState {
                     notes:      RunObservationCategoryCounts {
                         total:     totals.note,
                         untriaged: totals.note.saturating_sub(linked_by_category.note),
+                    },
+                    deferred:   RunObservationCategoryCounts {
+                        total:     totals.deferred,
+                        untriaged: totals.deferred.saturating_sub(linked_by_category.deferred),
                     },
                 };
                 (run_id, counts)

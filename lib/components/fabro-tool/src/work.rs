@@ -520,8 +520,9 @@ pub fn work_show_text(result: &WorkItem) -> String {
 pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
     if result.radius.is_empty() {
         // Soft residuals still show (work#1434): an empty BLOCKING
-        // radius is the gate's truth, the painpoint-born pointers stay
-        // visible so the follow-ups are not lost in the silence.
+        // radius is the gate's truth, the painpoint- and deferred-born
+        // pointers stay visible so the follow-ups are not lost in the
+        // silence.
         let mut listed = format!(
             "{} radius: empty — nothing blocks its closure",
             result.item.item_key
@@ -529,7 +530,7 @@ pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
         for residual in &result.residual {
             let _ = write!(
                 listed,
-                "\n{} — {} [{}] prio {} (painpoint-born residual, does not block)",
+                "\n{} — {} [{}] prio {} (painpoint/deferred-born residual, does not block)",
                 residual.item_key, residual.title, residual.state, residual.priority
             );
         }
@@ -905,7 +906,7 @@ mod tests {
         );
         assert!(
             soft.contains(
-                "denkhaus/work#9 — Watchdog tuning [open] prio 2 (painpoint-born \
+                "denkhaus/work#9 — Watchdog tuning [open] prio 2 (painpoint/deferred-born \
                            residual, does not block)"
             ),
             "the residual pointer stays visible: {soft}"

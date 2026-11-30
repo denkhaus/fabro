@@ -16,6 +16,8 @@
 mod attrs;
 mod compaction;
 pub mod fallbacks;
+// Fabro fork (denkhaus/work#1327): a `script` off a command stage refuses.
+mod fork_script_shape;
 mod imports;
 mod lints;
 mod loops;

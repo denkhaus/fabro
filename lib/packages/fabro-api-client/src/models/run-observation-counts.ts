@@ -28,4 +28,5 @@ export interface RunObservationCounts {
     'untriaged': number;
     'painpoints': RunObservationCategoryCounts;
     'notes': RunObservationCategoryCounts;
+    'deferred': RunObservationCategoryCounts;
 }

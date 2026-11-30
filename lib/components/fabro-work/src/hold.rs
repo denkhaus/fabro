@@ -203,6 +203,35 @@ mod tests {
         );
     }
 
+    /// THE SOFT-STOP PIN (denkhaus/work#1774): the incident's exact
+    /// ending — a run that ends `failed / soft_stop` with no reporter
+    /// stage and no pull request — HOLDS its claim. The run end is
+    /// claim-blind (HOLD-UNTIL-ADJUDICATION): the adjudicator's refused
+    /// verdict releases, never the terminal record itself; until then the
+    /// operator door (`fabro work release`) is the manual way out.
+    #[test]
+    fn a_terminal_soft_stop_run_does_not_release_its_claim() {
+        let soft_stop = RunStatus::Failed {
+            reason: fabro_types::FailureReason::SoftStop,
+        };
+        let granted = claim(ClaimState::Granted);
+        assert_eq!(
+            hold_reason(&granted, soft_stop, None),
+            Some(HoldReason::AdjudicationPending),
+            "the soft-stop ending holds the granted claim until the adjudicator verdicts"
+        );
+        assert_eq!(
+            hold_reason(&claim(ClaimState::Active), soft_stop, None),
+            Some(HoldReason::AdjudicationPending),
+            "the soft-stop ending holds the activated claim the same way"
+        );
+        assert_eq!(
+            hold_reason(&granted, soft_stop, Some(OrchestrationVerdict::Refused)),
+            None,
+            "the refused verdict stays the only run-end release"
+        );
+    }
+
     /// A live run's claim holds by the ledger's uniqueness — the ordinary
     /// case the grant window's "while non-terminal" used to name.
     #[test]

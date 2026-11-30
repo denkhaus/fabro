@@ -22,10 +22,10 @@ function listLifecycleStatusLabel(
   return run.lifecycleStatusLabel;
 }
 
-/** One category column's counts (the painpoints and notes columns):
- * the triaged share before the total, the triaged count in the coral
- * tone while untriaged work remains (the attention the old untriaged
- * count carried), muted otherwise. */
+/** One category column's counts (the painpoints, notes and deferred
+ * columns): the triaged share before the total, the triaged count in
+ * the coral tone while untriaged work remains (the attention the old
+ * untriaged count carried), muted otherwise. */
 function ObservationCategoryCell({
   counts,
   noun,
@@ -170,6 +170,9 @@ export function RunTableRow({
       )}
       {show("notes") && (
         <ObservationCategoryCell counts={run.observationCounts?.notes} noun="note" />
+      )}
+      {show("deferred") && (
+        <ObservationCategoryCell counts={run.observationCounts?.deferred} noun="deferred" />
       )}
       {show("workflow") && (
         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-fg-3">{run.workflow}</td>

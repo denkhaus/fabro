@@ -734,6 +734,51 @@ dockerfile = { path = "Dockerfile" }
     }
 
     #[test]
+    fn a_script_only_edit_mints_a_new_workflow_version() {
+        let temp = tempfile::tempdir().unwrap();
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.toml",
+            "_version = 1\n[workflow]\ngraph = \"workflow.fabro\"\n",
+        );
+        write(
+            temp.path(),
+            ".fabro/workflows/root/workflow.fabro",
+            r#"digraph Root {
+                start [shape=Mdiamond]
+                check [script="nu scripts/check.nu --work-item"]
+                exit [shape=Msquare]
+                start -> check -> exit
+            }"#,
+        );
+        write(temp.path(), "scripts/check.nu", "def main [] { 0 }\n");
+
+        let first = collect_workflow_versions(Path::new("root"), temp.path()).unwrap();
+        let (_, root) = first.versions().last().unwrap();
+
+        // The read-door instrument (work#1347): the script rides the stored
+        // version's files.
+        assert_eq!(
+            root.version()
+                .files()
+                .get(&WorkflowPath::new("scripts/check.nu").unwrap())
+                .map(String::as_str),
+            Some("def main [] { 0 }\n")
+        );
+
+        // A script-only edit moves the version id: the closure is the whole
+        // unit (ADR-0008's letter, denkhaus/work#1356).
+        write(temp.path(), "scripts/check.nu", "def main [] { 1 }\n");
+        let second = collect_workflow_versions(Path::new("root"), temp.path()).unwrap();
+
+        assert_ne!(
+            first.root_id(),
+            second.root_id(),
+            "a script-only edit must mint a new workflow version"
+        );
+    }
+
+    #[test]
     fn rejects_dependency_cycles() {
         let temp = tempfile::tempdir().unwrap();
         write(

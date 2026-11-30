@@ -67,6 +67,10 @@ const ENFORCED_X: &[&str] = &[
     // `fabro_observation_record` at least once. The value is linted here
     // so a typo dies at create, not mid-run.
     "x.observations",
+    // The lap batch (denkhaus/work#1778): a positive integer a looping
+    // stage's producer reads to bound one lap's work. The engine
+    // validates the value; the workflow's own script applies it.
+    "x.batch_size",
 ];
 
 /// The legacy per-node family still waiting for its enforcement
@@ -127,6 +131,14 @@ pub struct NodeEnvelope {
     /// at stage completion that the session called
     /// `fabro_observation_record` at least once.
     pub observations: Option<String>,
+    /// `x.batch_size` on the node, when set: the positive integer a
+    /// producer stage reads to bound one lap of a looping stage. The
+    /// engine validates the value; the workflow's script applies it.
+    pub batch_size: Option<u64>,
+    /// `x.batch_size` is present but not a non-negative integer. Kept
+    /// beside the number so the lint refuses a malformed value instead
+    /// of reading it as absent.
+    pub batch_size_malformed: bool,
 }
 
 /// The graph block's envelope numbers, as written.
@@ -266,6 +278,9 @@ impl StageEnvelopes {
                     ),
                     observations: fork_dot_edges::attribute(block, "x.observations")
                         .map(str::to_string),
+                    batch_size: fork_dot_edges::number(block, "x.batch_size"),
+                    batch_size_malformed: fork_dot_edges::attribute(block, "x.batch_size")
+                        .is_some_and(|raw| raw.trim().parse::<u64>().is_err()),
                 };
                 let declares = !envelope.fs_hide.is_empty()
                     || envelope.fs_write.is_some()
@@ -279,7 +294,9 @@ impl StageEnvelopes {
                     || !envelope.context_consume_keys.is_empty()
                     || envelope.preamble_budget_kb.is_some()
                     || envelope.preamble_output_max_lines.is_some()
-                    || envelope.observations.is_some();
+                    || envelope.observations.is_some()
+                    || envelope.batch_size.is_some()
+                    || envelope.batch_size_malformed;
                 if declares {
                     nodes.insert(name.to_string(), envelope);
                 }
@@ -393,6 +410,28 @@ impl StageEnvelopes {
                         node:     Some(node.clone()),
                     });
                 }
+            }
+            if envelope.batch_size_malformed {
+                findings.push(StageEnvelopeLint {
+                    severity: LintSeverity::Error,
+                    code:     "fork.batch_size_number",
+                    message:  format!(
+                        "node '{node}' declares an x.batch_size that is not a non-negative \
+                         integer; write the number of work items one lap takes"
+                    ),
+                    node:     Some(node.clone()),
+                });
+            }
+            if envelope.batch_size == Some(0) {
+                findings.push(StageEnvelopeLint {
+                    severity: LintSeverity::Error,
+                    code:     "fork.batch_size_positive",
+                    message:  format!(
+                        "node '{node}' declares x.batch_size=0; the batch size is the number of \
+                         work items one lap takes and must be at least 1"
+                    ),
+                    node:     Some(node.clone()),
+                });
             }
             let budget = self
                 .graph
@@ -624,6 +663,63 @@ mod tests {
             "x.observations is a known, enforced attribute: {:?}",
             envelopes.lint()
         );
+    }
+
+    /// The lap batch (denkhaus/work#1778): the number parses into the
+    /// envelope and the vocabulary lint accepts the name.
+    #[test]
+    fn batch_size_parses_into_the_envelope() {
+        let envelopes =
+            StageEnvelopes::parse(r"digraph W { a [x.batch_size=25] start -> a -> exit }");
+        let envelope = envelopes
+            .envelope("a")
+            .expect("node a declares an envelope");
+        assert_eq!(
+            envelope.batch_size,
+            Some(25),
+            "the batch size rides the envelope"
+        );
+        assert!(!envelope.batch_size_malformed);
+        assert!(
+            envelopes
+                .lint()
+                .iter()
+                .all(|finding| finding.code != "fork.x_attribute_known"),
+            "x.batch_size is a known attribute: {:?}",
+            envelopes.lint()
+        );
+    }
+
+    /// A batch of zero takes no work: it refuses at create.
+    #[test]
+    fn a_zero_batch_size_is_refused_at_lint() {
+        let envelopes =
+            StageEnvelopes::parse(r"digraph W { a [x.batch_size=0] start -> a -> exit }");
+        let refusal = envelopes
+            .lint()
+            .into_iter()
+            .find(|finding| finding.code == "fork.batch_size_positive")
+            .expect("a zero batch refuses at create");
+        assert_eq!(refusal.node.as_deref(), Some("a"));
+    }
+
+    /// A value that is not a number refuses at create; it must never
+    /// read as an absent attribute.
+    #[test]
+    fn a_malformed_batch_size_is_refused_at_lint() {
+        let envelopes =
+            StageEnvelopes::parse(r#"digraph W { a [x.batch_size="many"] start -> a -> exit }"#);
+        let envelope = envelopes
+            .envelope("a")
+            .expect("node a declares an envelope");
+        assert_eq!(envelope.batch_size, None);
+        assert!(envelope.batch_size_malformed);
+        let refusal = envelopes
+            .lint()
+            .into_iter()
+            .find(|finding| finding.code == "fork.batch_size_number")
+            .expect("a malformed batch size refuses at create");
+        assert_eq!(refusal.node.as_deref(), Some("a"));
     }
 
     /// Every mode but "required" refuses at create: the engine knows one

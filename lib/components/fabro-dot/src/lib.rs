@@ -3,9 +3,10 @@
 //! Petri admits and runs every workflow. Fabro's platform reads the DOT only
 //! to learn a workflow's shape (its name, goal, node and edge counts) and the
 //! files it names through a fixed attribute vocabulary: `import`,
-//! `stack.child_workflow`, and `@`-prefixed `prompt`, `output_schema` and
-//! `goal` values. The bundler also scans the inline templates for includes: a
-//! non-`@` goal or prompt, and the entrypoint's `model_stylesheet`.
+//! `stack.child_workflow`, `@`-prefixed `prompt`, `output_schema` and `goal`
+//! values, and the file tokens a command node's `script` names. The bundler
+//! also scans the inline templates for includes: a non-`@` goal or prompt,
+//! and the entrypoint's `model_stylesheet`.
 //!
 //! File references are static. They may not contain template syntax, because
 //! they resolve before any template renders. [`WorkflowGraph::references`] is
@@ -98,6 +99,14 @@ pub enum GraphReferenceKind<'graph> {
     },
     /// A non-`@` node prompt: inline template content.
     InlinePrompt { content: &'graph str },
+    /// A file token in a command node's `script` attribute: a
+    /// whitespace-separated token that names a path (it contains `/`, is
+    /// relative, and carries no shell syntax). Unlike every other file
+    /// reference, script tokens anchor at the workflow package root, not at
+    /// the graph's directory: the command runs in the run checkout, so its
+    /// file arguments are package-root-relative (ADR-0008's unit — the script
+    /// rides the version it belongs to, denkhaus/work#1356).
+    Script { reference: &'graph str },
 }
 
 impl<'graph> GraphReferenceKind<'graph> {
@@ -110,6 +119,7 @@ impl<'graph> GraphReferenceKind<'graph> {
             Self::Import { reference } => Some((reference, ReferenceKind::Import)),
             Self::ChildWorkflow { reference } => Some((reference, ReferenceKind::ChildWorkflow)),
             Self::FileInline { reference, .. } => Some((reference, ReferenceKind::FileInline)),
+            Self::Script { reference } => Some((reference, ReferenceKind::ScriptFile)),
             Self::GoalInline { .. }
             | Self::ModelStylesheetInline { .. }
             | Self::InlinePrompt { .. } => None,
@@ -246,9 +256,14 @@ fn node_references<'graph>(
     found: &mut Vec<GraphReference<'graph>>,
 ) -> Result<(), StaticReferenceError> {
     for (key, attr) in node.attrs.iter() {
+        let key: &str = key;
         let AttrValue::Str(value) = &attr.value else {
             continue;
         };
+        if key == "script" {
+            collect_script_references(node, value, attr.span.line, attr.span.column, found);
+            continue;
+        }
         let kind = match key {
             "import" => GraphReferenceKind::Import { reference: value },
             "stack.child_workflow" => GraphReferenceKind::ChildWorkflow { reference: value },
@@ -284,6 +299,52 @@ fn node_references<'graph>(
         }
     }
     Ok(())
+}
+
+/// Characters that mark a `script` token as shell syntax rather than a
+/// package-root file reference: separators, redirection, quoting, globbing,
+/// expansion, comments, assignments, URL schemes, and drive letters.
+const SCRIPT_TOKEN_DENYLIST: &[char] = &[
+    ';', '&', '|', '>', '<', '(', ')', '{', '}', '[', ']', '*', '?', '$', '`', '\'', '"', '\\',
+    '#', '=', ':', '~', '%',
+];
+
+/// Extract the file references a command node's `script` attribute names.
+///
+/// A script is a shell command, not a path, so the walk is a token scan: every
+/// whitespace-separated token that names a package file (it contains `/`, is
+/// relative, and carries none of the shell characters in
+/// [`SCRIPT_TOKEN_DENYLIST`]) is a file reference; every other token is a
+/// command, a flag, or an argument. The slash requirement keeps commands
+/// (`sh`, `just`, `true`) and arguments (`develop`, `--work-item`) out of the
+/// vocabulary; Fabro's script file references are always paths under the
+/// package. Tokens with template syntax are skipped, not refused: Petri
+/// renders script text through the workflow template, so a script may carry
+/// dynamic content the static-reference rule rightly rejects.
+fn collect_script_references<'graph>(
+    node: &'graph NodeDecl,
+    script: &'graph str,
+    line: u32,
+    column: u32,
+    found: &mut Vec<GraphReference<'graph>>,
+) {
+    for token in script.split_whitespace() {
+        let is_file_token = token.contains('/')
+            && !token.starts_with(['/', '-', '~'])
+            && !token
+                .chars()
+                .any(|character| SCRIPT_TOKEN_DENYLIST.contains(&character))
+            && validate_static_reference(token, ReferenceKind::ScriptFile).is_ok();
+        if !is_file_token {
+            continue;
+        }
+        found.push(GraphReference {
+            kind: GraphReferenceKind::Script { reference: token },
+            node: Some(&node.id),
+            line,
+            column,
+        });
+    }
 }
 
 #[cfg(test)]
