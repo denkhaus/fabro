@@ -10,6 +10,7 @@ import type {
 import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { Markdown } from "../components/stage-renderers/primitives";
+import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { labelBadgeClass, prioBadgeClass, trackerItemState, typeBadgeClass, workItemLinkClass } from "../components/badges";
 
 /**
@@ -18,6 +19,8 @@ import { labelBadgeClass, prioBadgeClass, trackerItemState, typeBadgeClass, work
  * and filtered through the shared data table control (#1201), with the
  * lane/priority/type filters the tracker's labels carry and the status
  * (open/closed/all) door the state param serves (denkhaus/work#1665).
+ * The first column is Filed — when the item was created — ordering
+ * the loaded page (denkhaus/work#1852).
  * The key link colors by the item's own live state (#1298 — the same
  * palette the observation surfaces share).
  */
@@ -48,7 +51,41 @@ interface WorkItemRow {
   state: string | null;
   url: string;
   updatedAt: string;
+  /** The filed instant as epoch milliseconds; null when no date is known. */
+  filedAt: number | null;
 }
+
+/**
+ * The creation date an item carries from the retired seeds tracker
+ * (ADR-0032): migrated items carry the IMPORT time as their tracker
+ * creation date, and the date they were really filed as this body
+ * trailer — the same read the friction score does. The list answer
+ * already carries every body, so reading it costs one regex per row
+ * and no extra request.
+ */
+const ORIGINAL_CREATED = /Original-Created: (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/;
+
+/** When an item was filed: the Original-Created trailer, else the tracker's creation date. */
+export function filedDate(item: Pick<WorkItem, "body" | "createdAt">): string | null {
+  const original = item.body?.match(ORIGINAL_CREATED)?.[1];
+  if (original) return original;
+  return item.createdAt ?? null;
+}
+
+function filedCell(row: WorkItemRow): React.ReactNode {
+  if (row.filedAt == null) {
+    return <span className="text-fg-muted">Not available</span>;
+  }
+  const iso = new Date(row.filedAt).toISOString();
+  return (
+    <span className="whitespace-nowrap font-mono text-xs text-fg-muted" title={formatAbsoluteTs(iso)}>
+      {formatRelativeTime(iso)}
+    </span>
+  );
+}
+
+/** The sort values the list door knows; anything else is a page-only sort. */
+const SERVER_SORTS = ["priority", "-priority", "updated", "-updated"];
 
 function labelValue(labels: string[], prefix: string): string {
   return labels.find((label) => label.startsWith(prefix))?.slice(prefix.length) ?? "—";
@@ -101,10 +138,26 @@ function toRow(item: WorkItem): WorkItemRow {
     state: trackerItemState(item.state ?? null),
     url: item.url ?? "",
     updatedAt: item.updatedAt ?? "",
+    filedAt: epochMillis(filedDate(item)),
   };
 }
 
+function epochMillis(iso: string | null): number | null {
+  if (iso == null) return null;
+  const millis = Date.parse(iso);
+  return Number.isNaN(millis) ? null : millis;
+}
+
 const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
+  {
+    id: "filed",
+    header: "Filed",
+    cell: filedCell,
+    // The door has no creation sort (its enum is priority and updated),
+    // so the header orders the LOADED PAGE in the browser — and the
+    // control says so while it is active.
+    clientSort: { key: "filed", value: (row) => row.filedAt },
+  },
   {
     id: "key",
     header: "Key",
@@ -203,7 +256,9 @@ export default function WorkItemsView() {
           // (denkhaus/work#1665) — the same label mechanism as the lane
           // and raw label filters.
           filters.priority || undefined,
-          (sort ?? undefined) as ListWorkItemsSortEnum | undefined,
+          // A page-only sort (the Filed column's) never reaches the
+          // door: it is not a value of the door's sort enum.
+          sort && SERVER_SORTS.includes(sort) ? (sort as ListWorkItemsSortEnum) : undefined,
           // The status filter is the state param (denkhaus/work#1665):
           // unset stays the server's open default, "all" is the census
           // read. work#1476 inserted state + cursor before page; the

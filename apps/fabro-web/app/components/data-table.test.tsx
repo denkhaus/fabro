@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer from "react-test-renderer";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 
 const fetchCalls: Array<{ page: number; limit: number; sort: string | null; filters: Record<string, string> }> = [];
 
@@ -191,5 +191,103 @@ describe("DataTable pager first/last (denkhaus/work#1767)", () => {
     expect(anchors.find((anchor) => anchor.text === "last")).toBeUndefined();
     expect(anchors.find((anchor) => anchor.text === "next")).toBeUndefined();
     expect(anchors.find((anchor) => anchor.text === "first")?.href).toContain("page=1");
+  });
+});
+
+// denkhaus/work#1852: a column with a clientSort orders the LOADED page
+// in the browser — ascending first, then descending, undated rows last
+// in both directions — and the control names the one-page limit while
+// that sort is active.
+describe("DataTable page-only sort (denkhaus/work#1852)", () => {
+  afterEach(() => {
+    fetchCalls.length = 0;
+    currentData = undefined;
+  });
+
+  type Row = { id: string; key: string; title: string; filed: number | null };
+
+  function renderFiledTable(initialEntry: string) {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <DataTable<Row>
+            swrKey="filed-test"
+            columns={[
+              { id: "filed", header: "Filed", cell: (row) => String(row.filed), clientSort: { key: "filed", value: (row) => row.filed } },
+              { id: "title", header: "Title", cell: (row) => row.title },
+            ]}
+            filters={[]}
+            fetcher={async (args) => {
+              fetchCalls.push(args);
+              return { rows: [], total: 0 };
+            }}
+            emptyLabel="Nothing here."
+          />
+        </MemoryRouter>,
+      );
+    });
+    return renderer!;
+  }
+
+  const row = (n: number, filed: number | null): Row => ({ id: String(n), key: `k${n}`, title: `title ${n}`, filed });
+
+  test("renders the served order until the sort is active, and names the limit once it is", () => {
+    currentData = { rows: [row(1, 30), row(2, 10), row(3, null), row(4, 20)], total: 4 };
+    expect(textOf(renderFiledTable("/"))).not.toContain("on this page only");
+    const ascending = renderFiledTable("/?sort=filed");
+    // Cell text precedes the title cell of the same row.
+    expect(textOf(ascending)).toMatch(/10\s+title 2\s+20\s+title 4\s+30\s+title 1\s+null\s+title 3/);
+    expect(textOf(ascending)).toMatch(/Ordered by\s+filed\s+on this page only/);
+    expect(textOf(ascending)).toContain("▲");
+  });
+
+  test("descending keeps undated rows last", () => {
+    currentData = { rows: [row(1, 30), row(2, 10), row(3, null), row(4, 20)], total: 4 };
+    const renderer = renderFiledTable("/?sort=-filed");
+    expect(textOf(renderer)).toMatch(/30\s+title 1\s+20\s+title 4\s+10\s+title 2\s+null\s+title 3/);
+    expect(textOf(renderer)).toContain("▼");
+  });
+
+  test("the sort button walks ascending, then descending, then back", () => {
+    currentData = { rows: [row(1, 30), row(2, 10)], total: 2 };
+    const searches: string[] = [];
+    function LocationProbe() {
+      const location = useLocation();
+      searches.push(location.search);
+      return null;
+    }
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter initialEntries={["/"]}>
+          <LocationProbe />
+          <DataTable<Row>
+            swrKey="filed-click-test"
+            columns={[
+              { id: "filed", header: "Filed", cell: (row) => String(row.filed), clientSort: { key: "filed", value: (row) => row.filed } },
+              { id: "title", header: "Title", cell: (row) => row.title },
+            ]}
+            filters={[]}
+            fetcher={async (args) => {
+              fetchCalls.push(args);
+              return { rows: [], total: 0 };
+            }}
+            emptyLabel="Nothing here."
+          />
+        </MemoryRouter>,
+      );
+    });
+    const filedButton = () => renderer!.root.findAll((node) => node.type === "button")[0]!;
+    expect(filedButton().props.title).toBe("Sorts the loaded page only");
+    expect(filedButton().props.onClick).toBeFunction();
+    TestRenderer.act(() => filedButton().props.onClick());
+    TestRenderer.act(() => filedButton().props.onClick());
+    TestRenderer.act(() => filedButton().props.onClick());
+    // None -> ascending -> descending -> ascending: the toggle stays on
+    // the column, it never clears the sort.
+    expect(searches.slice(1)).toEqual(["?sort=filed", "?sort=-filed", "?sort=filed"]);
   });
 });
