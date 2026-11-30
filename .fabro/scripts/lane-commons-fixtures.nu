@@ -500,6 +500,43 @@ def test-gate-classification-healed []: nothing -> nothing {
     assert-eq ($long.blocking | length) 1 'ids sharing the 27-char substring prefix resolve as the same run'
 }
 
+def undecodable-row [run_id: string, error: string]: nothing -> record {
+    {run_id: $run_id, undecodable: true, error: $error, raw: {run_id: $run_id, status: {kind: 'succeeded'}}}
+}
+
+def test-gate-classification-skew []: nothing -> nothing {
+    # denkhaus/work#1833: under CLI/server skew every ps row comes back
+    # undecodable (the tip CLI cannot decode the older server's rows).
+    # That is ITS OWN verdict — never counted as active runs, never
+    # their claims as live line work, and never open (fail closed).
+    const FIELD: string = 'missing field `painpoints`'
+    const OTHER: string = 'unknown variant `queued`, expected one of ...'
+    let done = '01DONERUN0000000000000000AA'
+    let parked = '01PARKED0000000000000000AA'
+    let live = '01LIVERUN000000000000000AA'
+    # (a) undecodable rows: a skew verdict, no active runs, no blocking claims.
+    let skew = (gate-classification
+        [(undecodable-row $done $FIELD) (undecodable-row $parked $FIELD) (undecodable-row $live $OTHER)]
+        [(claim-row $parked 'granted') (claim-row $done 'active')])
+    assert-eq ($skew.active | length) 0 'an undecodable row is NOT an active run'
+    assert-eq ($skew.blocking | length) 0 'a claim on an undecodable row is NOT live line work'
+    assert-true ($skew.skew != null) 'undecodable rows yield a skew verdict (never open)'
+    assert-eq $skew.skew.count 3 'the skew verdict counts the undecodable rows'
+    assert-eq ($skew.skew.errors | length) 2 'the skew verdict names the distinct decode errors'
+    assert-true ($FIELD in $skew.skew.errors) 'the skew verdict names the missing-field error'
+    assert-true ($OTHER in $skew.skew.errors) 'the skew verdict names the unknown-variant error'
+    # (b) a decodable active run beside an undecodable one stays active.
+    let mixed = (gate-classification [(ps-row $live 'running') (undecodable-row $done $FIELD)] [(claim-row $live 'active')])
+    assert-eq ($mixed.active | length) 1 'a decodable active run is still active'
+    assert-eq ($mixed.blocking | length) 1 'a claim on a decodable active run still blocks'
+    assert-eq $mixed.skew.count 1 'the undecodable row is still reported as skew'
+    # (c) no undecodable row: no skew verdict — today's behaviour verbatim.
+    let clean = (gate-classification [(ps-row $parked 'human_needed')] [(claim-row $parked 'granted')])
+    assert-eq ($clean.active | length) 0 'decodable all-terminal rows: no active run'
+    assert-eq ($clean.blocking | length) 1 'a held claim on a decodable parked run still blocks'
+    assert-eq $clean.skew null 'no undecodable rows: no skew verdict'
+}
+
 def test-consumers-use-the-predicate []: nothing -> nothing {
     # The kind-spelling scan: NO quoted kind literal may regrow inside a
     # list literal in any of the six consumers (non-comment lines) — the
@@ -580,6 +617,7 @@ def main []: nothing -> nothing {
     test-gate-classification-parked
     test-gate-classification-live
     test-gate-classification-healed
+    test-gate-classification-skew
     test-consumers-use-the-predicate
     test-human-needed-kind
     print 'lane-commons: all pins green'
