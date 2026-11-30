@@ -24,7 +24,8 @@ export const ManifestFileRefTypeEnum = {
     FILE_INLINE: 'file_inline',
     IMPORT: 'import',
     DOCKERFILE: 'dockerfile',
-    HOOK_FILE: 'hook_file'
+    HOOK_FILE: 'hook_file',
+    SCRIPT: 'script'
 } as const;
 
 export type ManifestFileRefTypeEnum = typeof ManifestFileRefTypeEnum[keyof typeof ManifestFileRefTypeEnum];
