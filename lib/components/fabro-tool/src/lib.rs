@@ -91,7 +91,7 @@ pub use pair::{
 };
 pub use pr_push_resolution::{
     FabroPrPushResolutionParams, PrPushResolutionResult, ValidatedPrPushResolution,
-    pr_push_resolution, pr_push_resolution_text,
+    push_resolution, push_resolution_text,
 };
 pub use run_diffs::{
     FabroRunDiffsParams, RunDiffEntry, RunDiffEntryKind, RunDiffsResult, run_diff_entries,

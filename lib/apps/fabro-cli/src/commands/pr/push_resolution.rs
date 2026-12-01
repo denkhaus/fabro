@@ -14,8 +14,8 @@ use anyhow::Result;
 use fabro_tool::FabroToolBackend;
 use fabro_tool::fabro_client::ClientBackend;
 // Types by name (AGENTS.md import style); the FUNCTIONS stay
-// module-qualified: pr_push_resolution::pr_push_resolution,
-// pr_push_resolution::pr_push_resolution_text.
+// module-qualified: pr_push_resolution::push_resolution,
+// pr_push_resolution::push_resolution_text.
 use fabro_tool::pr_push_resolution;
 
 use crate::args::PrPushResolutionArgs;
@@ -37,7 +37,7 @@ pub(super) async fn push_resolution_command(
     let ctx = base_ctx.with_target(&args.server)?;
     let client = ctx.server().await?;
     let backend: Arc<dyn FabroToolBackend> = Arc::new(ClientBackend::new(client));
-    let result = pr_push_resolution::pr_push_resolution(backend, validated).await?;
+    let result = pr_push_resolution::push_resolution(backend, validated).await?;
 
     if ctx.json_output() {
         print_json_pretty(&result)?;
@@ -45,7 +45,7 @@ pub(super) async fn push_resolution_command(
         fabro_util::printout!(
             ctx.printer(),
             "{}",
-            pr_push_resolution::pr_push_resolution_text(&result)
+            pr_push_resolution::push_resolution_text(&result)
         );
     }
     Ok(())

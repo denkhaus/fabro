@@ -76,6 +76,13 @@ pub enum ForgePullRequestError {
     Failed(String),
 }
 
+/// The label door's admission label (ADR-0040's session half): open
+/// pull requests carrying it are the session integration's worklist.
+pub const LABEL_DOOR_LABEL: &str = "merge:enabled";
+
+/// The run door's branch namespace: reserved for `fabro/run/<id>`.
+pub const RUN_BRANCH_PREFIX: &str = "fabro/run/";
+
 /// The pull-request half of a forge: list by state and label, merge by
 /// id. Repositories are provider-stable `owner/name` spellings.
 #[async_trait]

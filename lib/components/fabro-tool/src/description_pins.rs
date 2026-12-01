@@ -16,6 +16,7 @@ use fabro_types::{
     MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
     MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
 };
+use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
 use crate::ask::MAX_QUESTION_CHARS;
 use crate::blob::{DEFAULT_PAGE_LINES, MAX_PAGE_LINES, PAGE_MAX_BYTES};
@@ -163,9 +164,9 @@ fn pins() -> Pins {
         (FABRO_PR_PUSH_RESOLUTION_TOOL_NAME, vec![
             ("target", "the packet's".to_string()),
             ("blank", "a blank value of".to_string()),
-            ("label", "merge:enabled".to_string()),
+            ("label", LABEL_DOOR_LABEL.to_string()),
             ("closed", "closed or merged pull request".to_string()),
-            ("branch", "starting with fabro/run/".to_string()),
+            ("branch", format!("starting with {RUN_BRANCH_PREFIX}")),
             ("fast-forward", "non-fast-forward".to_string()),
         ]),
         (FABRO_OBSERVATION_LIST_TOOL_NAME, vec![(

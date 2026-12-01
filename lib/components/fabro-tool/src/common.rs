@@ -653,6 +653,7 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
         MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
     };
+    use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
     use crate::ask::MAX_QUESTION_CHARS;
     use crate::blob::{DEFAULT_PAGE_LINES, MAX_PAGE_LINES, PAGE_MAX_BYTES};
@@ -808,19 +809,22 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         ),
         tool_definition::<crate::FabroPrPushResolutionParams>(
             FABRO_PR_PUSH_RESOLUTION_TOOL_NAME,
-            "Push a conflict-resolution commit onto a SESSION pull request's head branch \
-             (denkhaus/work#1869; the operator decision of 2026-12-01 admits it): the resolve \
-             pass lands its work after the label merge door declined the pull request with \
-             merge_conflict. `pull_request` is the pull request's id (the packet's), `repo` the \
-             repository it lives in (owner/name), and `commit` the resolution commit's sha as \
-             committed on that pull request's head branch in THIS checkout — a blank value of \
-             any of the three is refused. The pull request must be open and carry the \
-             `merge:enabled` label; the door refuses a closed or merged pull request, one \
-             without that label, and a head branch equal to the base (line) branch or starting \
-             with `fabro/run/` (the run door's namespace). The server transfers the objects \
-             itself and pushes with its own credentials, refuses non-fast-forward pushes, and \
-             records the push in the calling run's stream. After the push, retry the label \
-             merge door (`fabro pr merge-by-id`).",
+            description!(
+                "Push a conflict-resolution commit onto a SESSION pull request's head branch \
+                 (denkhaus/work#1869; the operator decision of 2026-12-01 admits it): the \
+                 resolve pass lands its work after the label merge door declined the pull \
+                 request with merge_conflict. `pull_request` is the pull request's id (the \
+                 packet's), `repo` the repository it lives in (owner/name), and `commit` the \
+                 resolution commit's sha as committed on that pull request's head branch in \
+                 THIS checkout — a blank value of any of the three is refused. The pull \
+                 request must be open and carry the `{LABEL_DOOR_LABEL}` label; the door \
+                 refuses a closed or merged pull request, one without that label, and a head \
+                 branch equal to the base (line) branch or starting with `{RUN_BRANCH_PREFIX}` \
+                 (the run door's namespace). The server transfers the objects itself and \
+                 pushes with its own credentials, refuses non-fast-forward pushes, and records \
+                 the push in the calling run's stream. After the push, retry the label merge \
+                 door (`fabro pr merge-by-id`)."
+            ),
         ),
         tool_definition::<crate::FabroObservationListParams>(
             FABRO_OBSERVATION_LIST_TOOL_NAME,

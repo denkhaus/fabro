@@ -103,7 +103,7 @@ pub struct PrPushResolutionResult {
 
 /// Push the resolution through the backend (the tool twin of
 /// `POST /pull-requests/{id}/resolution`).
-pub async fn pr_push_resolution(
+pub async fn push_resolution(
     backend: Arc<dyn FabroToolBackend>,
     params: ValidatedPrPushResolution,
 ) -> ToolResult<PrPushResolutionResult> {
@@ -115,7 +115,7 @@ pub async fn pr_push_resolution(
 }
 
 /// The one-line rendering: what landed, where.
-pub fn pr_push_resolution_text(result: &PrPushResolutionResult) -> String {
+pub fn push_resolution_text(result: &PrPushResolutionResult) -> String {
     format!(
         "pull request {} resolution {} on {} — pushed",
         result.pull_request, result.head_sha, result.branch
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn the_text_renderer_names_pull_request_sha_and_branch() {
-        let text = pr_push_resolution_text(&PrPushResolutionResult {
+        let text = push_resolution_text(&PrPushResolutionResult {
             pull_request: "777".to_string(),
             pushed:       true,
             branch:       "fix/session-branch".to_string(),
