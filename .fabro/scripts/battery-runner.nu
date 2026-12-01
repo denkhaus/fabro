@@ -231,6 +231,12 @@ const BATTERIES = [
     # vendor/PINS.toml (content hash, tree sha), and every patched crate
     # must resolve from the tree instead of a git source again.
     'scripts/vendor-pins-fixtures.nu'
+    # vendor recipe argv battery (denkhaus/work#1866): `just vendor export
+    # <name> --dry-run` bound --dry-run into the message slot and pushed a
+    # real fork commit. Runs the recipe against a recording shim and pins
+    # the argv: flags as flags, the message verbatim (work#1522), the
+    # positional and -m forms. No fork is touched.
+    'scripts/vendor-recipe-fixtures.nu'
     # planner-output schema parity battery (fabro-899b, arch-gate sprint 42
     # The schema-parity battery (fabro-899b) retired with the loop
     # workflow (ADR-0039 stage G): it existed to pin the develop/loop
