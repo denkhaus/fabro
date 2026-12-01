@@ -3739,6 +3739,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            The pull request cannot merge — a real conflict or a
+            forge-side mergeability refusal, answered with the
+            `merge_conflict` code (the same typed signal the run merge
+            door carries): the merger's label arm routes the pull
+            request to the resolve pass as a conflict packet on exactly
+            this code (denkhaus/work#1869).
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Not authenticated
           headers:
@@ -3777,6 +3792,123 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: GitHub integration unavailable
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/pull-requests/{id}/resolution:
+    post:
+      operationId: pushPullRequestResolution
+      tags: [Runs]
+      summary: Push a Resolution Commit to a Session Pull Request's Branch
+      description: |
+        The session pull request half of the resolve push door
+        (denkhaus/work#1869; the run half is ADR-0047's
+        `POST /runs/{id}/resolution`): land a conflict-resolution commit
+        on the head branch of a SESSION pull request server-side. The
+        operator decision of 2026-12-01 cleared the ADR-0019 gate: the
+        resolve agent may resolve conflicts on session pull request
+        branches and merge them. Authorization mirrors the run door: the
+        caller's worker token names the WRITER run and the writer's
+        workflow must declare the `resolve_push` grant
+        (`[run.grants]`, ADR-0052). The pull request must be OPEN,
+        carry the `merge:enabled` label (the ADR-0040 session admission —
+        exactly what the label arm integrates), and its head branch
+        must be neither the base (line) branch nor a `fabro/run/` branch
+        (those belong to the run door). The commit's objects travel from
+        the calling merger run's own sandbox checkout as a git bundle;
+        the server pushes with its own credentials and refuses a
+        non-fast-forward push. One `run.branch_pushed` audit record
+        lands in the WRITER run's stream per push, naming the branch.
+        The door is idempotent: a re-drive of an already-pushed commit
+        answers 200.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: >-
+            The pull request's opaque provider-stable id (GitHub and
+            Forgejo spell it the pull-request number).
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullRequestPushResolutionRequest"
+      responses:
+        "200":
+          description: The branch head on the forge is the resolution commit (pushed now or already)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequestPushResolutionResponse"
+        "400":
+          description: Malformed request body or a blank commit
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Not authenticated
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            Not a run with the resolve_push grant, the pull request
+            carries no merge:enabled label, or its head branch is the
+            base branch or a fabro/run/ branch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pull request not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            The pull request is closed or merged, the commit does not
+            resolve in the checkout, or the push is not a fast-forward
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The forge push failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub integration or sandbox unavailable
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -17774,6 +17906,14 @@ components:
           items:
             type: string
           example: ["merge:enabled"]
+        head_branch:
+          type: string
+          description: >-
+            The head branch name (the session branch the pull request
+            integrates from), when the listing could name it. The
+            merger's conflict packet hands it to the resolve pass
+            (denkhaus/work#1869).
+          example: fix/1869-merger-session-conflict-packets
 
     MergeRepositoryPullRequestRequest:
       description: >-
@@ -17820,6 +17960,56 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RepositoryPullRequest"
+
+    PullRequestPushResolutionRequest:
+      description: >-
+        One resolve push through the session pull request door
+        (denkhaus/work#1869): the commit to land on the pull request's
+        head branch. The branch is the forge's — read from the pull
+        request itself; there is no branch parameter to pass.
+      type: object
+      required:
+        - repo
+        - commit
+      properties:
+        repo:
+          type: string
+          description: The repository the pull request lives in (`owner/name`).
+          example: denkhaus/fabro
+        commit:
+          type: string
+          description: >-
+            The resolution commit's sha (short or full), as committed on
+            the pull request's head branch in the calling merger run's
+            checkout. The server resolves and verifies it.
+
+    PullRequestPushResolutionResponse:
+      description: |
+        The session pull request resolve door's result
+        (denkhaus/work#1869): the branch head on the forge is the
+        resolution commit — pushed by this call or by an earlier one
+        (the door is idempotent).
+      type: object
+      required:
+        - pull_request
+        - pushed
+        - branch
+        - head_sha
+      properties:
+        pull_request:
+          type: string
+          description: The opaque pull request id the path named.
+          example: "777"
+        pushed:
+          type: boolean
+          description: True when this call (or a previous one) landed
+            the commit as the branch head on the forge.
+        branch:
+          type: string
+          description: The head branch the door pushed.
+        head_sha:
+          type: string
+          description: The resolution commit the branch now names.
 
     PullRequestRef:
       description: Git reference summary for a pull request.

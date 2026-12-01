@@ -2577,6 +2577,35 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// The session pull request resolve door (denkhaus/work#1869): land
+    /// a resolution commit on a label-admitted pull request's head
+    /// branch server-side. The server enforces the resolve_push grant,
+    /// the open + merge:enabled admission, the branch scope (never the
+    /// base branch, never fabro/run/), and the fast-forward rule; a
+    /// refused push surfaces as an error carrying the door's refusal
+    /// code.
+    pub async fn push_pull_request_resolution(
+        &self,
+        pull_request: &str,
+        repo: &str,
+        commit: &str,
+    ) -> Result<types::PullRequestPushResolutionResponse> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .push_pull_request_resolution()
+                    .id(pull_request.to_string())
+                    .body(types::PullRequestPushResolutionRequest {
+                        repo:   repo.to_string(),
+                        commit: commit.to_string(),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// A run's observation records in seq order (ADR-0039 stage D read
     /// door): the facts its stages recorded, with the category that
     /// routes adjudication.

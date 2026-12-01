@@ -70,6 +70,10 @@ import type { PullRequestLink } from '../models';
 // @ts-ignore
 import type { PullRequestListResponse } from '../models';
 // @ts-ignore
+import type { PullRequestPushResolutionRequest } from '../models';
+// @ts-ignore
+import type { PullRequestPushResolutionResponse } from '../models';
+// @ts-ignore
 import type { PullRequestResponse } from '../models';
 // @ts-ignore
 import type { RenderWorkflowGraphRequest } from '../models';
@@ -1513,6 +1517,51 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        pushPullRequestResolution: async (id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('pushPullRequestResolution', 'id', id)
+            // verify required parameter 'pullRequestPushResolutionRequest' is not null or undefined
+            assertParamExists('pushPullRequestResolution', 'pullRequestPushResolutionRequest', pullRequestPushResolutionRequest)
+            const localVarPath = `/api/v1/pull-requests/{id}/resolution`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(pullRequestPushResolutionRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The merger\'s resolve push door (ADR-0047, denkhaus/work#1471): land a conflict-resolution commit on the target run\'s OWN branch (`fabro/run/<id>`) server-side. Authorization mirrors the merge door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052), and the TARGET must carry a pull request whose latest `merge` verdict is `enabled`. The branch scope is fixed server-side — the door pushes only `fabro/run/<id>` for the run named in the path; main, any other ref, and force pushes are refused. The commit\'s objects travel from the calling merger run\'s own sandbox checkout to the server as a git bundle (the engine-mediated transfer — the sandbox never holds forge credentials), and the server pushes with the same credentials `run_publish` uses, refusing a non-fast-forward push. One `run.branch_pushed` audit record lands in the target run\'s stream per push. The door is idempotent: a re-drive of an already-pushed commit answers 200.
          * @summary Push a Resolution Commit to the Run\'s Branch
          * @param {string} id Unique run identifier (ULID).
@@ -2727,6 +2776,20 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PullRequestPushResolutionResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.pushPullRequestResolution(id, pullRequestPushResolutionRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.pushPullRequestResolution']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The merger\'s resolve push door (ADR-0047, denkhaus/work#1471): land a conflict-resolution commit on the target run\'s OWN branch (`fabro/run/<id>`) server-side. Authorization mirrors the merge door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052), and the TARGET must carry a pull request whose latest `merge` verdict is `enabled`. The branch scope is fixed server-side — the door pushes only `fabro/run/<id>` for the run named in the path; main, any other ref, and force pushes are refused. The commit\'s objects travel from the calling merger run\'s own sandbox checkout to the server as a git bundle (the engine-mediated transfer — the sandbox never holds forge credentials), and the server pushes with the same credentials `run_publish` uses, refusing a non-fast-forward push. One `run.branch_pushed` audit record lands in the target run\'s stream per push. The door is idempotent: a re-drive of an already-pushed commit answers 200.
          * @summary Push a Resolution Commit to the Run\'s Branch
          * @param {string} id Unique run identifier (ULID).
@@ -3318,6 +3381,17 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.pauseRun(id, options).then((request) => request(axios, basePath));
         },
         /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig): AxiosPromise<PullRequestPushResolutionResponse> {
+            return localVarFp.pushPullRequestResolution(id, pullRequestPushResolutionRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The merger\'s resolve push door (ADR-0047, denkhaus/work#1471): land a conflict-resolution commit on the target run\'s OWN branch (`fabro/run/<id>`) server-side. Authorization mirrors the merge door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052), and the TARGET must carry a pull request whose latest `merge` verdict is `enabled`. The branch scope is fixed server-side — the door pushes only `fabro/run/<id>` for the run named in the path; main, any other ref, and force pushes are refused. The commit\'s objects travel from the calling merger run\'s own sandbox checkout to the server as a git bundle (the engine-mediated transfer — the sandbox never holds forge credentials), and the server pushes with the same credentials `run_publish` uses, refusing a non-fast-forward push. One `run.branch_pushed` audit record lands in the target run\'s stream per push. The door is idempotent: a re-drive of an already-pushed commit answers 200.
          * @summary Push a Resolution Commit to the Run\'s Branch
          * @param {string} id Unique run identifier (ULID).
@@ -3881,6 +3955,18 @@ export class RunsApi extends BaseAPI {
      */
     public pauseRun(id: string, options?: RawAxiosRequestConfig) {
         return RunsApiFp(this.configuration).pauseRun(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+     * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+     * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+     * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).pushPullRequestResolution(id, pullRequestPushResolutionRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

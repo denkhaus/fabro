@@ -337,6 +337,8 @@ export * from './pull-request-details-unavailable-reason';
 export * from './pull-request-link';
 export * from './pull-request-list-response';
 export * from './pull-request-meta';
+export * from './pull-request-push-resolution-request';
+export * from './pull-request-push-resolution-response';
 export * from './pull-request-ref';
 export * from './pull-request-response';
 export * from './pull-request-settings';

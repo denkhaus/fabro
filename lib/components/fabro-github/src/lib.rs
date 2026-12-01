@@ -1041,17 +1041,25 @@ pub async fn find_open_pull_request(
 /// One repository pull request as the label door (ADR-0040) lists it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ListedPullRequest {
-    pub number:   u64,
-    pub title:    String,
-    pub state:    String,
-    pub html_url: String,
-    pub labels:   Vec<String>,
+    pub number:      u64,
+    pub title:       String,
+    pub state:       String,
+    pub html_url:    String,
+    pub labels:      Vec<String>,
+    /// The head branch name. The issues endpoint does not carry it, so
+    /// the listing joins the pulls endpoint by number; an entry the
+    /// pulls page does not name lists `None` (denkhaus/work#1869: the
+    /// merger's conflict packet names the branch the resolve pass
+    /// materializes).
+    pub head_branch: Option<String>,
 }
 
 /// The repo-level listing behind the label door: pull requests by state,
 /// optionally narrowed to one label. Labels live on the issues endpoint
 /// (the pulls endpoint does not carry them), so a label filter queries
-/// issues and keeps the entries that are pull requests.
+/// issues and keeps the entries that are pull requests. The head branch
+/// comes from one pulls-endpoint page joined by number (best effort: a
+/// failed pulls read lists the entry without a branch).
 pub async fn list_pull_requests(
     ctx: &GitHubContext<'_>,
     owner: &str,
@@ -1124,20 +1132,84 @@ pub async fn list_pull_requests_with_client(
     let items: Vec<IssueListItem> = resp
         .json()
         .context("Decoding the label door listing failed")?;
-    Ok(items
+    let listed: Vec<ListedPullRequest> = items
         .into_iter()
         .filter_map(|item| {
             // Only entries that are pull requests — plain issues never
             // reach the label door.
             item.pull_request.as_ref()?;
             Some(ListedPullRequest {
-                number:   item.number,
-                title:    item.title,
-                state:    item.state,
-                html_url: item.html_url,
-                labels:   item.labels.into_iter().map(|label| label.name).collect(),
+                number:      item.number,
+                title:       item.title,
+                state:       item.state,
+                html_url:    item.html_url,
+                labels:      item.labels.into_iter().map(|label| label.name).collect(),
+                head_branch: None,
             })
         })
+        .collect();
+    if listed.is_empty() {
+        return Ok(listed);
+    }
+    // The head branch join: one pulls page over the same state. A
+    // failed read is not a failed listing — the entries list without
+    // their branch, and the merge door's conflict still names the PR.
+    let heads = pull_request_head_refs(client, &auth, ctx.base_url, owner, repo, state)
+        .await
+        .unwrap_or_default();
+    Ok(listed
+        .into_iter()
+        .map(|mut item| {
+            item.head_branch = heads.get(&item.number).cloned();
+            item
+        })
+        .collect())
+}
+
+/// The head branch of every pull request on the first pulls page of the
+/// given state, keyed by number.
+async fn pull_request_head_refs(
+    client: &impl HttpClient,
+    auth: &str,
+    base_url: &str,
+    owner: &str,
+    repo: &str,
+    state: &str,
+) -> anyhow::Result<std::collections::HashMap<u64, String>> {
+    #[derive(Deserialize)]
+    struct PullRef {
+        r#ref: String,
+    }
+    #[derive(Deserialize)]
+    struct PullListItem {
+        number: u64,
+        head:   PullRef,
+    }
+    let mut url = DisplaySafeUrl::parse(&format!("{base_url}/repos/{owner}/{repo}/pulls"))
+        .context("Failed to build the pulls listing URL")?;
+    url.query_pairs_mut()
+        .append_pair("state", state)
+        .append_pair("per_page", "100");
+    let resp = client
+        .request(
+            HttpMethod::Get,
+            &url.raw_string(),
+            &github_headers(auth),
+            None,
+        )
+        .await
+        .context("The pulls listing request failed")?;
+    if resp.status != 200 {
+        anyhow::bail!(
+            "The pulls listing failed: HTTP {}: {}",
+            resp.status,
+            &resp.text()[..resp.text().len().min(512)]
+        );
+    }
+    let items: Vec<PullListItem> = resp.json().context("Decoding the pulls listing failed")?;
+    Ok(items
+        .into_iter()
+        .map(|item| (item.number, item.head.r#ref))
         .collect())
 }
 
