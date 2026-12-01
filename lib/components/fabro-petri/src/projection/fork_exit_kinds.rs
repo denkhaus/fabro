@@ -488,9 +488,11 @@ digraph Develop {
     /// as `HumanNeeded`. It also pins the finding that forced the park
     /// node: a kind edge on a PLANNER exit can never fire, because
     /// `sole_exit_route` (fabro-843d) refuses to classify when plain exit
-    /// siblings exist — the planner keeps "Tracker empty", "Stale basis"
-    /// and "Planner failed", so its former "Blocked" kind edge was inert
-    /// until work#1586 routed that label through `blocked_park`.
+    /// siblings exist — the planner keeps "Tracker empty" and "Stale
+    /// basis" (and kept "Planner failed" until work#1865 routed that
+    /// label through `planner_failed_exit`), so its former "Blocked"
+    /// kind edge was inert until work#1586 routed that label through
+    /// `blocked_park`.
     #[expect(
         clippy::disallowed_methods,
         reason = "the regression test reads the checked-in develop graph synchronously"
@@ -573,6 +575,64 @@ digraph Develop {
             kinds.classify("success", Some("blocked_park"), "exit"),
             Some(RunStatus::HumanNeeded),
             "a planner-Blocked finish parks human_needed, never plain-succeeded (work#1586)"
+        );
+    }
+
+    /// The regression pin for denkhaus/work#1865: a planner-FAILED
+    /// finish must end the run `failed`, never plain-succeeded. The
+    /// incident route — `planner -> exit [label="Planner failed",
+    /// condition="outcome=failed"]`, a PLAIN edge beside the planner's
+    /// plain exit siblings — consumed the failure as control flow: the
+    /// exit stage succeeded, the terminal fold took the exit stage's
+    /// outcome, and a run whose gate was red and whose last four stage
+    /// attempts were failures concluded SUCCEEDED (PR #769 was then
+    /// requested from that green verdict). The fix routes "Planner
+    /// failed" through the `planner_failed_exit` pass-through node —
+    /// the `blocked_park` contract (work#1586) with the SOFT kind (a
+    /// planner failure is the reviewer/reporter soft-exit class: work
+    /// preserved, the next run re-enters) — whose sole exit edge makes
+    /// `sole_exit_route` (fabro-843d) fire `Failed { SoftStop }`. This
+    /// pin is red against the old graph shape.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the regression test reads the checked-in develop graph synchronously"
+    )]
+    #[test]
+    fn the_planner_failed_route_ends_failed() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.fabro/workflows/develop/workflow.fabro");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let kinds = ExitKinds::parse(&source);
+        // The planner routes its outcome=failed exit into the hop, not
+        // straight to exit.
+        assert!(
+            kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "planner_failed_exit".to_string())),
+            "the planner's outcome=failed exit must route through the planner_failed_exit hop (work#1865)"
+        );
+        // The hop node's exit edge: the sole route, soft-kind.
+        assert_eq!(
+            kinds.kind_of("planner_failed_exit", "exit"),
+            Some("soft"),
+            "the hop must carry the soft kind (work#1865): a planner failure ends failed, the next run re-enters"
+        );
+        assert!(
+            !kinds.has_plain_edge("planner_failed_exit", "exit"),
+            "the hop must keep its exit edge the SOLE route (fabro-843d)"
+        );
+        assert_eq!(
+            kinds.classify("success", Some("planner_failed_exit"), "exit"),
+            Some(RunStatus::Failed {
+                reason: FailureReason::SoftStop,
+            }),
+            "a planner-failed finish ends failed(soft_stop), never plain-succeeded (work#1865)"
+        );
+        assert_eq!(
+            kinds.label_of("planner_failed_exit", "exit", "success"),
+            Some("Planner failed (next run re-enters)"),
+            "the fold's reason names the failed stage (work#1418, work#1865)"
         );
     }
 
