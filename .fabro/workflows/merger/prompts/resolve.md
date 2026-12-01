@@ -53,7 +53,12 @@ run procedure that follows it.
    (`git branch --show-current` must name that branch) before anything
    else runs — the same rule the run procedure states. Then merge the
    line branch into it (`git merge origin/denkhaus`), resolve the
-   conflicts file by file, commit on the head branch, and push through
+   conflicts file by file (read both sides; the resolution keeps both
+   intents when they are compatible, and prefers the line's newer state
+   when the session branch's side is stale; an append-only store such
+   as a `.mulch/**/*.jsonl` expertise file is a UNION — a rebase
+   re-applies both sides' appends, so keep every line of both sides
+   rather than hand-merging), commit on the head branch, and push through
    the session resolve door: `fabro_pr_push_resolution` with the pull
    request's id, the repository (`owner/name` — `git remote get-url
    origin` names it), and the resolution commit's sha. The door is
