@@ -102,6 +102,76 @@ struct ListStoreRunsOptions {
     parent_id: Option<RunId>,
 }
 
+/// Rows per `GET /api/v1/runs` page — the server's page ceiling
+/// (`clamp_page_limit`), so every request asks for the most a page
+/// carries.
+const RUN_LISTING_PAGE_SIZE: usize = 100;
+
+/// One page of the lenient run listing with the server's continuation
+/// flag (work#1413): callers that cap their table stop once they hold
+/// enough rows instead of walking the whole store.
+#[derive(Debug)]
+pub struct RunListingPage {
+    pub listing:  RunListing,
+    /// Whether the server holds more rows after this page.
+    pub has_more: bool,
+}
+
+/// Walks `GET /api/v1/runs` newest first, one page at a time
+/// (work#1413). The order is pinned on the wire (`sort=created_at`,
+/// `direction=desc`) rather than inherited from the server default, so
+/// a caller that stops early keeps the NEWEST rows by contract.
+pub struct RunListingPager<'a> {
+    client:    &'a Client,
+    parent_id: Option<String>,
+    offset:    usize,
+    exhausted: bool,
+}
+
+impl Client {
+    /// A newest-first pager over the run listing; `parent_id` scopes it
+    /// to one parent's children, server-side.
+    #[must_use]
+    pub fn run_listing_pager(&self, parent_id: Option<RunId>) -> RunListingPager<'_> {
+        RunListingPager {
+            client:    self,
+            parent_id: parent_id.map(|run_id| run_id.to_string()),
+            offset:    0,
+            exhausted: false,
+        }
+    }
+}
+
+impl RunListingPager<'_> {
+    /// Fetch the next page, asking the server for at most `rows_wanted`
+    /// rows (and never more than one page carries). `None` once the
+    /// server has no more rows.
+    pub async fn next_page(&mut self, rows_wanted: usize) -> Result<Option<RunListingPage>> {
+        if self.exhausted {
+            return Ok(None);
+        }
+        let limit = rows_wanted.clamp(1, RUN_LISTING_PAGE_SIZE);
+        let page = self
+            .client
+            .fetch_raw_run_page(limit, self.offset, self.parent_id.as_deref())
+            .await?;
+        // Pagination advances by EVERY row the server sent: skipping
+        // an undecodable row from the count would re-fetch the same
+        // page forever.
+        let decoded = decode_run_rows(page.data);
+        let rows_in_page = decoded.runs.len() + decoded.undecodable.len();
+        self.offset += rows_in_page;
+        let has_more = page.meta.is_some_and(|meta| meta.has_more) && rows_in_page > 0;
+        if !has_more {
+            self.exhausted = true;
+        }
+        Ok(Some(RunListingPage {
+            listing: decoded,
+            has_more,
+        }))
+    }
+}
+
 /// One page of `GET /api/v1/runs` as raw JSON: the lenient listing's
 /// envelope (work#1437). Only the pagination contract is typed — the
 /// rows stay `Value` so each can decode (or refuse) on its own. The
@@ -1997,27 +2067,11 @@ impl Client {
         options: ListStoreRunsOptions,
     ) -> Result<RunListing> {
         let mut listing = RunListing::default();
-        let mut offset = 0_usize;
-        let limit = 100_usize;
-        let parent_id = options.parent_id.map(|run_id| run_id.to_string());
+        let mut pager = self.run_listing_pager(options.parent_id);
 
-        loop {
-            let page = self
-                .fetch_raw_run_page(limit, offset, parent_id.as_deref())
-                .await?;
-            let decoded = decode_run_rows(page.data);
-            // Pagination advances by EVERY row the server sent: skipping
-            // an undecodable row from the count would re-fetch the same
-            // page forever.
-            let rows_in_page = decoded.runs.len() + decoded.undecodable.len();
-            listing.runs.extend(decoded.runs);
-            listing.undecodable.extend(decoded.undecodable);
-
-            let has_more = page.meta.is_some_and(|meta| meta.has_more);
-            if !has_more || rows_in_page == 0 {
-                break;
-            }
-            offset += rows_in_page;
+        while let Some(page) = pager.next_page(usize::MAX).await? {
+            listing.runs.extend(page.listing.runs);
+            listing.undecodable.extend(page.listing.undecodable);
         }
 
         Ok(listing)
@@ -2048,6 +2102,11 @@ impl Client {
             pairs.append_pair("page[limit]", &limit.to_string());
             pairs.append_pair("page[offset]", &offset.to_string());
             pairs.append_pair("include_archived", "true");
+            // The order is pinned, not inherited from the server default:
+            // a caller capping its table stops paging on the strength of
+            // it (work#1413).
+            pairs.append_pair("sort", "created_at");
+            pairs.append_pair("direction", "desc");
             if let Some(parent_id) = parent_id {
                 pairs.append_pair("parent_id", parent_id);
             }
@@ -4054,6 +4113,123 @@ mod tests {
             workflow_dependencies,
         )
         .unwrap()
+    }
+
+    /// A minimal run row for a listing page: the lenient listing keeps
+    /// it either way, so the wire test counts rows, not decodes.
+    fn listing_row(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "title": "row",
+            "goal": "row goal",
+            "workflow": {"name": "wf"},
+            "lifecycle": {"status": {"kind": "succeeded", "reason": "completed"}},
+            "timestamps": {"created_at": "2026-04-20T12:00:00Z"},
+            "labels": {}
+        })
+    }
+
+    /// Two listing pages behind a raw listener: every request line
+    /// lands in `requests`; the first request answers `data` with
+    /// `has_more`, the second `next_data` without. Returns the base URL.
+    async fn spawn_run_listing_server(
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        data: Vec<serde_json::Value>,
+        next_data: Vec<serde_json::Value>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for rows in [data, next_data] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0_u8; 4096];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]).to_string();
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let has_more = line.contains("page%5Boffset%5D=0&");
+                requests.lock().unwrap().push(line);
+                let body = serde_json::json!({
+                    "data": rows,
+                    "meta": {"has_more": has_more}
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        format!("http://localhost:{port}")
+    }
+
+    /// The wire contract of the run listing (work#1413): every page
+    /// asks for `created_at` descending explicitly, and a caller that
+    /// wants N rows gets a `page[limit]` of N — not the whole store.
+    #[tokio::test]
+    async fn run_listing_pager_pins_order_and_limit_on_the_wire() {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base_url = spawn_run_listing_server(
+            Arc::clone(&requests),
+            vec![listing_row("01KRBZW4DW0000000000000001")],
+            vec![],
+        )
+        .await;
+        let client = Client::new_no_proxy(&base_url).unwrap();
+
+        let page = client
+            .run_listing_pager(None)
+            .next_page(3)
+            .await
+            .unwrap()
+            .expect("first page");
+
+        // One row came back (decoded or leniently kept) with more to follow.
+        assert_eq!(page.listing.runs.len() + page.listing.undecodable.len(), 1);
+        assert!(page.has_more);
+        let lines = requests.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("page%5Blimit%5D=3&"),
+            "limit must ride the wire: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("sort=created_at&direction=desc"),
+            "order must be pinned: {}",
+            lines[0]
+        );
+
+        // The caller holds enough rows and stops here: one request, the
+        // pager never walks to the second page on its own.
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    /// The full lenient listing still walks every page, newest page
+    /// first, at the page ceiling.
+    #[tokio::test]
+    async fn list_store_runs_lenient_walks_pages_at_the_ceiling() {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base_url = spawn_run_listing_server(
+            Arc::clone(&requests),
+            vec![listing_row("01KRBZW4DW0000000000000001")],
+            vec![listing_row("01KRBZW4DW0000000000000002")],
+        )
+        .await;
+        let client = Client::new_no_proxy(&base_url).unwrap();
+
+        let listing = client.list_store_runs_lenient().await.unwrap();
+
+        assert_eq!(listing.runs.len() + listing.undecodable.len(), 2);
+        let lines = requests.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("page%5Blimit%5D=100&page%5Boffset%5D=0&"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].contains("page%5Boffset%5D=1&"), "{}", lines[1]);
     }
 
     /// Mocks `POST /api/v1/workflow-versions` for exactly this version body.

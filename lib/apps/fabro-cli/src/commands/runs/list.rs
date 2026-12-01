@@ -4,7 +4,8 @@ use anyhow::Result;
 use chrono::Utc;
 use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Color, Style, Table};
-use fabro_types::RunStatus;
+use fabro_client::Client;
+use fabro_types::{RunId, RunStatus};
 use fabro_util::terminal::Styles;
 use fabro_util::text::strip_goal_decoration;
 
@@ -13,7 +14,7 @@ use crate::args::RunsListArgs;
 use crate::command_context::CommandContext;
 use crate::commands::resolve_run_id;
 use crate::server_client::UndecodableRunRow;
-use crate::server_runs::{RunListScope, ServerRunLookup, filter_server_runs};
+use crate::server_runs::{RunListScope, ServerRunInfo, ServerRunLookup, filter_server_runs};
 use crate::shared::{color_if, format_duration_ms, run_status_kind, tilde_path};
 
 pub(crate) async fn list_command(
@@ -29,10 +30,6 @@ pub(crate) async fn list_command(
         None => None,
     };
     let filtered_by_parent = parent_id.is_some();
-    let lookup = match parent_id {
-        Some(parent_id) => ServerRunLookup::from_client_by_parent(client, parent_id).await?,
-        None => ServerRunLookup::from_client(client).await?,
-    };
     let label_filters = parse_label_filters(&args.filter.label);
     // Tri-state scope: default shows active runs, -a shows everything
     // (archived included), --archived narrows to archived runs only.
@@ -43,24 +40,35 @@ pub(crate) async fn list_command(
     } else {
         RunListScope::Active
     };
-    let filtered = filter_server_runs(
-        lookup.runs(),
-        args.filter.before.as_deref(),
-        args.filter.workflow.as_deref(),
-        &label_filters,
-        scope,
-    );
+    // The rows arrive newest first (the wire order, work#1413). With
+    // --limit the walk stops once `limit` rows passed the filters;
+    // without it the whole store is read, as before.
+    let (filtered, undecodable) = collect_rows(
+        client.as_ref(),
+        parent_id,
+        args.limit.map(|limit| limit as usize),
+        |runs| {
+            filter_server_runs(
+                runs,
+                args.filter.before.as_deref(),
+                args.filter.workflow.as_deref(),
+                &label_filters,
+                scope,
+            )
+        },
+    )
+    .await?;
 
     // work#1437: rows the server sent that this CLI cannot decode
     // render as placeholders instead of killing the whole listing.
     // Warn loudly, once, before any rendering — and point at the
     // self-update door, since the matching CLI ships with the server's
     // own release.
-    if !lookup.undecodable_runs().is_empty() {
+    if !undecodable.is_empty() {
         fabro_util::printerr!(
             printer,
             "WARNING: {}",
-            undecodable_skew_warning(lookup.undecodable_runs())
+            undecodable_skew_warning(&undecodable)
         );
         fabro_util::printerr!(printer, "{SELF_UPDATE_HINT}");
     }
@@ -88,7 +96,7 @@ pub(crate) async fn list_command(
                 })
             })
             .collect();
-        json_rows.extend(lookup.undecodable_runs().iter().map(|row| {
+        json_rows.extend(undecodable.iter().map(|row| {
             serde_json::json!({
                 "run_id": row.run_id(),
                 "undecodable": true,
@@ -104,7 +112,7 @@ pub(crate) async fn list_command(
         for run in &filtered {
             fabro_util::printout!(printer, "{}", run.run_id());
         }
-        for row in lookup.undecodable_runs() {
+        for row in &undecodable {
             if let Some(run_id) = row.run_id() {
                 fabro_util::printout!(printer, "{run_id}");
             }
@@ -112,7 +120,7 @@ pub(crate) async fn list_command(
         return Ok(());
     }
 
-    if filtered.is_empty() && lookup.undecodable_runs().is_empty() {
+    if filtered.is_empty() && undecodable.is_empty() {
         if args.archived {
             fabro_util::printerr!(printer, "No archived runs found.");
         } else if args.all {
@@ -126,8 +134,12 @@ pub(crate) async fn list_command(
         return Ok(());
     }
 
+    // Newest first, the order --json and --quiet always had; --oldest
+    // restores the former ascending table (work#1413).
     let mut display_runs = filtered;
-    display_runs.reverse();
+    if args.oldest {
+        display_runs.reverse();
+    }
     let show_parent_column =
         !filtered_by_parent && display_runs.iter().any(|run| run.parent_id().is_some());
 
@@ -192,8 +204,7 @@ pub(crate) async fn list_command(
             row
         })
         .chain(
-            lookup
-                .undecodable_runs()
+            undecodable
                 .iter()
                 .map(|row| undecodable_row_cells(row, show_parent_column, use_color)),
         )
@@ -215,9 +226,50 @@ pub(crate) async fn list_command(
     fabro_util::printerr!(
         printer,
         "\n{} run(s) listed.",
-        display_runs.len() + lookup.undecodable_runs().len()
+        display_runs.len() + undecodable.len()
     );
     Ok(())
+}
+
+/// The listing's rows, newest first: every decoded run that passes
+/// `filter`, plus the undecodable placeholders, capped at `limit` rows
+/// when given. The pages come off the server already ordered newest
+/// first (the wire contract `Client::run_listing_pager` pins), so a cap
+/// stops the walk early and never reads past what it shows.
+async fn collect_rows<F>(
+    client: &Client,
+    parent_id: Option<RunId>,
+    limit: Option<usize>,
+    filter: F,
+) -> Result<(Vec<ServerRunInfo>, Vec<UndecodableRunRow>)>
+where
+    F: Fn(&[ServerRunInfo]) -> Vec<ServerRunInfo>,
+{
+    let mut rows = Vec::new();
+    let mut undecodable = Vec::new();
+    let mut budget = limit.unwrap_or(usize::MAX);
+    let mut pager = client.run_listing_pager(parent_id);
+
+    while budget > 0 {
+        let Some(page) = pager.next_page(budget).await? else {
+            break;
+        };
+        let lookup = ServerRunLookup::from_listing(page.listing);
+        let matched = filter(lookup.runs());
+        let take = matched.len().min(budget);
+        rows.extend(matched.into_iter().take(take));
+        budget -= take;
+        let placeholders = lookup
+            .undecodable_runs()
+            .iter()
+            .take(budget)
+            .cloned()
+            .collect::<Vec<_>>();
+        budget -= placeholders.len();
+        undecodable.extend(placeholders);
+    }
+
+    Ok((rows, undecodable))
 }
 
 /// The STATUS cell: the status bucket, with the archived overlay

@@ -56,6 +56,8 @@ fn help() {
           --archived             Show only archived runs (terminal runs carrying the archived overlay flag). Mutually exclusive with -a: -a includes archived runs among everything else, --archived filters down to them
       -q, --quiet                Only display run IDs
           --parent <RUN>         Only display runs linked to this orchestration parent
+          --limit <N>            Show at most N runs (newest first). The table stops paging the server once it holds N matching rows; --json and --quiet cap the same way
+          --oldest               Print the table oldest first (the order before work#1413). The rows are still the newest N; --json and --quiet stay newest first
       -h, --help                 Print help
     ----- stderr -----
     ");
@@ -437,6 +439,228 @@ fn ps_parent_resolves_parent_and_filters_on_server() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["run_id"], child_id);
     assert_eq!(runs[0]["parent_id"], parent_id);
+}
+
+/// A terminal run row for a mocked listing page, with the goal as the
+/// title (the table's TITLE column carries it verbatim).
+fn ps_listing_row(goal: &str, minute: u32) -> Value {
+    remote_run_summary_json(
+        &unique_run_id(),
+        "Row Workflow",
+        "row-workflow",
+        goal,
+        &serde_json::json!({
+            "kind": "succeeded",
+            "reason": "completed"
+        }),
+        &format!("2026-04-20T12:{minute:02}:00Z"),
+    )
+}
+
+fn ps_mock_listing<'a>(
+    server: &'a MockServer,
+    data: &[Value],
+    has_more: bool,
+) -> httpmock::Mock<'a> {
+    server.mock(|when, then| {
+        when.method("GET").path("/api/v1/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": data,
+                    "meta": {"has_more": has_more}
+                })
+                .to_string(),
+            );
+    })
+}
+
+/// The table is newest first by default (work#1413): the row the server
+/// sent first — the newest — prints on top, whatever the former
+/// ascending order did.
+#[test]
+fn ps_table_lists_newest_first_by_default_and_oldest_on_opt_out() {
+    let context = test_context!();
+    let server = MockServer::start();
+    ps_mock_listing(
+        &server,
+        &[
+            ps_listing_row("newest goal", 30),
+            ps_listing_row("older goal", 20),
+            ps_listing_row("oldest goal", 10),
+        ],
+        false,
+    );
+
+    let newest_first = context
+        .ps()
+        .args(["-a", "--server", &format!("{}/api/v1", server.base_url())])
+        .output()
+        .expect("ps should execute");
+    let oldest_first = context
+        .ps()
+        .args([
+            "-a",
+            "--oldest",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(newest_first.status.success(), "default should succeed");
+    assert!(oldest_first.status.success(), "--oldest should succeed");
+    let newest_first = String::from_utf8_lossy(&newest_first.stdout);
+    let oldest_first = String::from_utf8_lossy(&oldest_first.stdout);
+    assert!(
+        newest_first
+            .find("newest goal")
+            .is_some_and(|newest| newest < newest_first.find("older goal").unwrap())
+            && newest_first.find("older goal").unwrap() < newest_first.find("oldest goal").unwrap(),
+        "default table should be newest first:\n{newest_first}"
+    );
+    assert!(
+        oldest_first
+            .find("oldest goal")
+            .is_some_and(|oldest| oldest < oldest_first.find("older goal").unwrap()),
+        "--oldest table should be oldest first:\n{oldest_first}"
+    );
+}
+
+/// --limit caps the table and rides the wire as the page limit: three
+/// rows on the server, two shown, one request asking for two.
+#[test]
+fn ps_limit_caps_the_table_and_is_the_wire_page_limit() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let limit_mock = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs")
+            .query_param("page[limit]", "2")
+            .query_param("sort", "created_at")
+            .query_param("direction", "desc");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [
+                        ps_listing_row("newest goal", 30),
+                        ps_listing_row("older goal", 20),
+                        ps_listing_row("oldest goal", 10),
+                    ],
+                    "meta": {"has_more": false}
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args([
+            "-a",
+            "--limit",
+            "2",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("newest goal"), "{stdout}");
+    assert!(stdout.contains("older goal"), "{stdout}");
+    assert!(
+        !stdout.contains("oldest goal"),
+        "the cap must drop the third row:\n{stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("2 run(s) listed."),
+        "the footer must count the capped rows"
+    );
+    limit_mock.assert();
+}
+
+/// The cap counts MATCHING rows: a default (active-only) listing skips
+/// the terminal rows of page one and keeps paging until `limit` active
+/// rows are in hand — then stops, without a third request.
+#[test]
+fn ps_limit_counts_matching_rows_and_stops_paging_early() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let running = |goal: &str, minute: u32| {
+        let mut row = ps_listing_row(goal, minute);
+        row["lifecycle"]["status"] = serde_json::json!({"kind": "running"});
+        row
+    };
+    let first_page = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs")
+            .query_param("page[offset]", "0");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [ps_listing_row("terminal goal", 30)],
+                    "meta": {"has_more": true}
+                })
+                .to_string(),
+            );
+    });
+    let second_page = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs")
+            .query_param("page[offset]", "1");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [running("active goal", 20), running("spare goal", 10)],
+                    "meta": {"has_more": true}
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args([
+            "--limit",
+            "1",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("active goal"), "{stdout}");
+    assert!(!stdout.contains("spare goal"), "{stdout}");
+    assert!(!stdout.contains("terminal goal"), "{stdout}");
+    first_page.assert();
+    // Exactly two requests: the walk stopped once the one active row
+    // the cap allows was in hand, although page two advertised more.
+    second_page.assert();
+    first_page.assert_calls(1);
+    second_page.assert_calls(1);
+}
+
+#[test]
+fn ps_limit_rejects_values_outside_the_range() {
+    let context = test_context!();
+    for value in ["0", "501"] {
+        let output = context
+            .ps()
+            .args(["--limit", value])
+            .output()
+            .expect("ps should execute");
+        assert!(
+            !output.status.success(),
+            "--limit {value} should be refused"
+        );
+    }
 }
 
 #[test]
