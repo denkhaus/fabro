@@ -9,7 +9,7 @@ expression: report
   file:prompt:prompts/adjudicate.md@adjudicate
   script-argument:.fabro/workflows/adjudicator/scripts/closing-pass.nu@closing_pass
   script-argument:.fabro/workflows/adjudicator/scripts/reconcile.nu@reconcile
-.fabro/workflows/develop/workflow.fabro: Develop nodes=12 edges=28
+.fabro/workflows/develop/workflow.fabro: Develop nodes=13 edges=29
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/develop/scripts/planner-preflight.nu@preflight
