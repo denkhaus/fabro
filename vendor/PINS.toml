@@ -25,11 +25,11 @@
 vendor = "vendor/petri"
 fork = "denkhaus/petri"
 branch = "fabro"
-fork_sha = "76dbb5e36e7d5cba168dfeb64e4c5f18af97400b"
+fork_sha = "45a4cf13b4b1776c65eb2e94ff3aa56d6ee7d628"
 upstream = "lithoscomputer/petri"
 upstream_sha = "e46845bd0139dd04e9e795d3201b5b9b4b8b1026"
-tree_sha = "01ca7ba70f4fd15c8bad3dfa73d0e2fc4774201b"
-content_sha256 = "97e6a68aca45d5b35122fb97c03c96c7ce6ee2d29b4aa73b8511f6fd480e40d4"
+tree_sha = "eeba646ae2358a6edff4f0829a9e6a9183e97027"
+content_sha256 = "385a4960516258c320a06e1e1ae1edac8b423abe402b879cc6b4fd62cc55aaa8"
 files = 941
 crates = [
     "petri-attractor-steps",
