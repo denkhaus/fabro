@@ -1118,6 +1118,10 @@ mod tests {
     /// refspec too: should the bundle fetch succeed against a moved
     /// branch, git refuses the non-fast-forward with the door's
     /// not-fast-forward code.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
     #[tokio::test]
     async fn the_landing_refuses_a_branch_that_moved_on_the_forge() {
         let dir = tempfile::tempdir().expect("tempdir");
