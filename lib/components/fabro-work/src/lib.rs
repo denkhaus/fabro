@@ -16,7 +16,10 @@ mod tracker;
 mod tracker_error;
 
 pub use acceptance::{AcceptanceState, ClaimFold, acceptance_fold};
-pub use forge_pr::{ForgeMergeMethod, ForgePullRequest, ForgePullRequestError, PullRequestForge};
+pub use forge_pr::{
+    ForgeMergeMethod, ForgePullRequest, ForgePullRequestDetail, ForgePullRequestError,
+    PullRequestForge,
+};
 pub use hold::{HoldReason, hold_reason};
 pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
 pub use store::{

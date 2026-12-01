@@ -211,6 +211,8 @@ mod fork_work_registry_tests;
 #[cfg(test)]
 mod fork_worker_exit_park_tests;
 #[cfg(test)]
+mod label_door_tests;
+#[cfg(test)]
 mod merge_door_tests;
 #[cfg(test)]
 mod pr_state_door_tests;

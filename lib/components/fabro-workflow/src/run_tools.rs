@@ -336,6 +336,21 @@ pub(crate) async fn execute_fabro_run_tool(
             let summary = fabro_tool::run_push_resolution_text(&result);
             render_fabro_tool_result(&summary, &result)
         }
+        fabro_tool::FABRO_PR_PUSH_RESOLUTION_TOOL_NAME => {
+            let params =
+                parse_fabro_tool_args::<fabro_tool::FabroPrPushResolutionParams>(name, args)?;
+            // The session pull request resolve door (denkhaus/work#1869):
+            // the agent pass lands a conflict resolution on a label-admitted
+            // pull request's head branch — the server moves the objects and
+            // holds the credentials.
+            let result = fabro_tool::pr_push_resolution(
+                Arc::clone(&services.backend),
+                fabro_tool::ValidatedPrPushResolution::try_from(params)?,
+            )
+            .await?;
+            let summary = fabro_tool::pr_push_resolution_text(&result);
+            render_fabro_tool_result(&summary, &result)
+        }
         fabro_tool::FABRO_OBSERVATION_LIST_TOOL_NAME => {
             let params =
                 parse_fabro_tool_args::<fabro_tool::FabroObservationListParams>(name, args)?;

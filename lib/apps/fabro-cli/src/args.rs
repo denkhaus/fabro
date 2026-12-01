@@ -1200,6 +1200,27 @@ pub(crate) struct PrMergeByIdArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct PrPushResolutionArgs {
+    #[command(flatten)]
+    pub(crate) server: ServerTargetArgs,
+
+    /// The SESSION pull request whose head branch receives the
+    /// resolution: it must be open and carry the merge:enabled label,
+    /// and the commit must sit on its head branch in the calling run's
+    /// checkout (the door pushes only that branch, read off the pull
+    /// request itself)
+    pub(crate) id: String,
+
+    /// The resolution commit's sha (short or full), as committed on the
+    /// pull request's head branch in the calling run's checkout
+    pub(crate) commit: String,
+
+    /// The repository the pull request lives in (`owner/name`)
+    #[arg(long)]
+    pub(crate) repo: String,
+}
+
+#[derive(Args)]
 pub(crate) struct PrLinkArgs {
     #[command(flatten)]
     pub(crate) server: ServerTargetArgs,
@@ -1924,6 +1945,7 @@ impl Commands {
                 PrCommand::Close(_) => "pr close",
                 PrCommand::List(_) => "pr list",
                 PrCommand::MergeById(_) => "pr merge-by-id",
+                PrCommand::PushResolution(_) => "pr push-resolution",
             },
             Self::Parent(ns) => match &ns.command {
                 ParentCommand::Link(_) => "parent link",
@@ -2056,6 +2078,9 @@ pub(crate) enum PrCommand {
     List(PrListArgs),
     /// Merge a repository pull request by its provider-stable id
     MergeById(PrMergeByIdArgs),
+    /// Push a conflict resolution onto a session pull request's head branch
+    /// (denkhaus/work#1869 — the merger's session resolve push door)
+    PushResolution(PrPushResolutionArgs),
 }
 
 #[derive(Args)]

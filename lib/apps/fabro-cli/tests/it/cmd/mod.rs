@@ -46,6 +46,7 @@ mod pr_close;
 mod pr_create;
 mod pr_link;
 mod pr_merge;
+mod pr_push_resolution;
 mod pr_unlink;
 mod pr_view;
 mod preflight;

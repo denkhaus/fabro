@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::pr_push_resolution::PrPushResolutionResult;
 use crate::run_mark::RunMarkOutcome;
 use crate::run_merge::RunMergeResult;
 use crate::run_push_resolution::RunPushResolutionResult;
@@ -136,6 +137,22 @@ pub trait FabroToolBackend: Send + Sync {
     ) -> anyhow::Result<RunPushResolutionResult> {
         Err(write_tool_unavailable_error(
             FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME,
+        ))
+    }
+    /// `fabro_pr_push_resolution` (denkhaus/work#1869): the session pull
+    /// request resolve door — land a resolution commit on a label-admitted
+    /// pull request's head branch server-side. The door refuses closed or
+    /// merged pull requests, pull requests without the `merge:enabled`
+    /// label, and a head branch equal to the base or under `fabro/run/`;
+    /// the audit record lands in the calling run's stream per push.
+    async fn push_pull_request_resolution(
+        &self,
+        _pull_request: &str,
+        _repo: &str,
+        _commit: &str,
+    ) -> anyhow::Result<PrPushResolutionResult> {
+        Err(write_tool_unavailable_error(
+            FABRO_PR_PUSH_RESOLUTION_TOOL_NAME,
         ))
     }
     /// `fabro_observation_list` (ADR-0039 stage D part 2): a run's
@@ -609,6 +626,7 @@ pub const FABRO_WORK_RELEASE_TOOL_NAME: &str = "fabro_work_release";
 pub const FABRO_RUN_QUEUE_TOOL_NAME: &str = "fabro_run_queue";
 pub const FABRO_RUN_MERGE_TOOL_NAME: &str = "fabro_run_merge";
 pub const FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME: &str = "fabro_run_push_resolution";
+pub const FABRO_PR_PUSH_RESOLUTION_TOOL_NAME: &str = "fabro_pr_push_resolution";
 pub const FABRO_RUN_DIFFS_TOOL_NAME: &str = "fabro_run_diffs";
 pub const FABRO_OBSERVATION_LIST_TOOL_NAME: &str = "fabro_observation_list";
 pub const FABRO_WORK_RADIUS_TOOL_NAME: &str = "fabro_work_radius";
@@ -787,6 +805,22 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              the objects itself and pushes with its own credentials; the door refuses any branch \
              but the run's own, refuses non-fast-forward pushes, and records the push in the run \
              stream. After the push, retry fabro_run_merge.",
+        ),
+        tool_definition::<crate::FabroPrPushResolutionParams>(
+            FABRO_PR_PUSH_RESOLUTION_TOOL_NAME,
+            "Push a conflict-resolution commit onto a SESSION pull request's head branch \
+             (denkhaus/work#1869; the operator decision of 2026-12-01 admits it): the resolve \
+             pass lands its work after the label merge door declined the pull request with \
+             merge_conflict. `pull_request` is the pull request's id (the packet's), `repo` the \
+             repository it lives in (owner/name), and `commit` the resolution commit's sha as \
+             committed on that pull request's head branch in THIS checkout — a blank value of \
+             any of the three is refused. The pull request must be open and carry the \
+             `merge:enabled` label; the door refuses a closed or merged pull request, one \
+             without that label, and a head branch equal to the base (line) branch or starting \
+             with `fabro/run/` (the run door's namespace). The server transfers the objects \
+             itself and pushes with its own credentials, refuses non-fast-forward pushes, and \
+             records the push in the calling run's stream. After the push, retry the label \
+             merge door (`fabro pr merge-by-id`).",
         ),
         tool_definition::<crate::FabroObservationListParams>(
             FABRO_OBSERVATION_LIST_TOOL_NAME,
@@ -1170,6 +1204,7 @@ mod tests {
             FABRO_RUN_QUEUE_TOOL_NAME,
             FABRO_RUN_MERGE_TOOL_NAME,
             FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME,
+            FABRO_PR_PUSH_RESOLUTION_TOOL_NAME,
             FABRO_OBSERVATION_LIST_TOOL_NAME,
             FABRO_WORK_RADIUS_TOOL_NAME,
             FABRO_WORK_COMMENTS_TOOL_NAME,

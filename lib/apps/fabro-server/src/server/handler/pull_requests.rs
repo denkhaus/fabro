@@ -30,6 +30,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             post(merge_repository_pull_request),
         )
         .route(
+            "/pull-requests/{number}/resolution",
+            post(super::super::resolution_push::push_pull_request_resolution),
+        )
+        .route(
             "/runs/{id}/pull_request",
             get(get_run_pull_request)
                 .post(create_run_pull_request)
@@ -407,7 +411,7 @@ fn default_state() -> String {
 /// today the GitHub adapter behind [`PullRequestForge`] — a
 /// second forge slots in beside it without touching this handler or the
 /// merger workflow that reads the door through the CLI.
-async fn label_door_forge(
+pub(in crate::server) async fn label_door_forge(
     state: &AppState,
 ) -> Result<std::sync::Arc<dyn fabro_work::PullRequestForge>, Response> {
     let creds = load_server_github_credentials(state)
@@ -456,16 +460,17 @@ async fn list_repository_pull_requests(
             data: listing
                 .into_iter()
                 .map(|item| RepositoryPullRequest {
-                    id:     item.id,
-                    title:  item.title,
-                    state:  item.state,
-                    url:    item.url,
-                    labels: item.labels,
+                    id:          item.id,
+                    title:       item.title,
+                    state:       item.state,
+                    url:         item.url,
+                    labels:      item.labels,
+                    head_branch: item.head_branch,
                 })
                 .collect(),
         })
         .into_response(),
-        Err(ForgePullRequestError::Failed(detail)) => {
+        Err(ForgePullRequestError::Conflict(detail) | ForgePullRequestError::Failed(detail)) => {
             warn!(error = %detail, "The label door listing failed");
             ApiError::new(StatusCode::BAD_GATEWAY, detail).into_response()
         }
@@ -524,6 +529,16 @@ async fn merge_repository_pull_request(
             StatusCode::NOT_FOUND,
             format!("No pull request '{id}' in {}", body.repo),
             "not_found",
+        )
+        .into_response(),
+        // The typed conflict signal (denkhaus/work#1869): the same
+        // merge_conflict code the run merge door carries — the label
+        // arm routes the session pull request to the resolve pass as a
+        // packet on exactly this code, never on prose.
+        Err(fabro_work::ForgePullRequestError::Conflict(detail)) => ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!("The pull request cannot merge: {detail}"),
+            "merge_conflict",
         )
         .into_response(),
         Err(fabro_work::ForgePullRequestError::Failed(detail)) => {

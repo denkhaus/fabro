@@ -4,7 +4,10 @@
 # channel shim — the clean mass merges through the door and marks
 # closable=enabled, a conflicted merge routes to the agent pass as a
 # packet (the merge_conflict signal), a malformed PR-less enabled run
-# parks, and parked runs re-enter as packets. The smoke machine is
+# parks, parked runs re-enter as packets, and the label arm routes a
+# CONFLICTING session pull request to the agent pass as a packet of its
+# own (denkhaus/work#1869: no run behind it — the pull request and its
+# head branch are the identity), naming it in the lap summary. The smoke machine is
 # SKIPPED in this drive (cargo check has no place in a unit smoke: the
 # --smoke flag short-circuits before the tree work, and the smoke
 # helper's transport arms are pinned by the fixture's conflicted run
@@ -59,6 +62,15 @@ write-shim-state $state {
     observations: [],
     radius: {},
     merges: [],
+    # The label arm's worklist (denkhaus/work#1869): one clean session
+    # pull request, one the door declines with the typed conflict
+    # signal, one the door fails outright.
+    pullRequests: [
+        {id: "801", title: "the clean session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/801", labels: ["merge:enabled"], headBranch: "fix/801-clean"}
+        {id: "802", title: "the conflicting session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/802", labels: ["merge:enabled"], headBranch: "fix/802-session-branch", conflicted: true}
+        {id: "803", title: "the failed session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/803", labels: ["merge:enabled"], headBranch: "fix/803-failed", failed: true}
+    ],
+    sessionMerges: [],
 }
 
 # --- The sweep drive (engine-mode argv; the routing envelope must land)
@@ -128,6 +140,47 @@ for excluded in ["01PENDINGRUN000000000000000F" "01REFUSEDRUN0000000000000010"] 
     }
 }
 
+# --- The label arm (denkhaus/work#1869): the conflicting session pull
+# request comes out as a PACKET keyed on the pull request (no run id,
+# the head branch named), the clean one merges and leaves the open
+# worklist, the failed one is a reported failure — and the summary
+# line names the conflicting PR by its own number, never folded into
+# the red count.
+let session_packets = ($packets | where {|pk| ($pk | get -o run_id) == null })
+if ($session_packets | length) != 1 {
+    fail $"exactly one session packet must reach the agent pass: ($session_packets | to json -r)"
+}
+let session_packet = ($session_packets | get 0)
+if $session_packet.kind != "conflict" or $session_packet.pull_request != "802" {
+    fail $"the conflicting session PR must be the packet, keyed on its id: ($session_packet | to json -r)"
+}
+if $session_packet.branch != "fix/802-session-branch" {
+    fail $"the session packet names the head branch the resolve pass materializes: ($session_packet | to json -r)"
+}
+let session_merges = ($after | get -o sessionMerges | default [] | get -o id | default [])
+if ("801" not-in $session_merges) {
+    fail $"the clean session PR must merge through the label door: ($session_merges | to json -r)"
+}
+for refused in ["802" "803"] {
+    if ($refused in $session_merges) {
+        fail $"session PR #($refused) must never merge through the fast path"
+    }
+}
+let summary = ($sweep.stdout | lines | compact | where {|l| $l | str contains "session arm merged"} | get -o 0 | default "")
+if not ($summary | str contains "merged (1) of (3) (0) red") {
+    fail $"the lap summary counts the session arm by its own numbers: ($summary)"
+}
+if not ($summary | str contains "conflicting session PRs packeted for the resolve pass: #802") {
+    fail $"the lap summary names the conflicting session PR by its number: ($summary)"
+}
+if not ($summary | str contains "FAILED the door: #803") {
+    fail $"the lap summary names the failed session PR by its number: ($summary)"
+}
+let label_arm = ($integration | get -o label_arm | default {})
+if (($label_arm | get -o conflicts | default []) | length) != 1 or (($label_arm | get -o failed | default []) | length) != 1 {
+    fail $"the integration record carries the label arm's conflicts and failures: ($label_arm | to json -r)"
+}
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
 
@@ -160,7 +213,7 @@ expect-repo "not-a-remote" null
 
 rm -f $state
 end-fail-gate
-print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse"
+print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
