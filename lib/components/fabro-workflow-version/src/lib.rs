@@ -376,6 +376,11 @@ fn validate_graph_closure(
                     let target = resolve_script_reference(&path, reference)?;
                     require_file(version, &path, ReferenceKind::ScriptFile, target)?;
                 }
+                GraphReferenceKind::ScriptArgument { .. } => {
+                    // A reference only when the version carries the file: the
+                    // collector bundled it when the package had it, and an
+                    // argument naming an absent path is a runtime path.
+                }
             }
         }
     }
@@ -584,10 +589,14 @@ mod tests {
                 .contains_key(&path("scripts/check.nu"))
         );
 
+        // An argument naming an absent path is a runtime path (`nu` runs
+        // with one argument fewer), not a file the version must carry.
+        version_with_graph(r#"digraph W { step [script="nu scripts/absent.nu"] }"#, &[]).unwrap();
+
+        // The command itself must exist.
         let missing =
-            version_with_graph(r#"digraph W { step [script="nu scripts/missing.nu"] }"#, &[
-            ])
-            .unwrap_err();
+            version_with_graph(r#"digraph W { step [script="scripts/missing.nu"] }"#, &[])
+                .unwrap_err();
         assert!(matches!(
             &missing,
             WorkflowVersionError::MissingFile {

@@ -342,8 +342,10 @@ fn validate_reports_missing_template_dependency() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
-      × failed to discover template dependencies
-      ╰─▶ missing template dependency `missing.tpl.md` from `[FIXTURES]/templates/missing_dependency/workflow.fabro`
+      × failed to collect local workflow package `[FIXTURES]/templates/missing_dependency/workflow.fabro`
+      ├─▶ failed to collect workflow `[FIXTURES]/templates/missing_dependency/workflow.fabro`
+      ├─▶ failed to discover template dependencies
+      ╰─▶ missing template dependency `missing.tpl.md` from `test/templates/missing_dependency/workflow.fabro`
     ");
 }
 
@@ -432,4 +434,125 @@ fn invalid_on_failure_is_a_validation_failure() {
     error: [FIXTURES]/on_failure_invalid.fabro:2:12: `on_failure` must be `route`, `exit`, `succeed` or `partially_succeed`, not `stop` (attractor.bad_on_failure)
       × Validation failed
     ");
+}
+
+/// A loose workflow package whose graph is `graph`, under the test's temp
+/// root; the path of its `workflow.toml`.
+fn script_workflow(context: &fabro_test::TestContext, graph: &str) -> std::path::PathBuf {
+    context.write_temp("scripts/workflow.toml", SCRIPT_WORKFLOW_TOML);
+    context.write_temp("scripts/workflow.fabro", graph);
+    context.temp_dir.join("scripts/workflow.toml")
+}
+
+const SCRIPT_WORKFLOW_TOML: &str = r#"_version = 1
+[workflow]
+graph = "workflow.fabro"
+
+[run]
+goal = "Exercise stage scripts"
+
+[run.environment]
+id = "local"
+"#;
+
+const MISSING_COMMAND_GRAPH: &str = r#"digraph Scripts {
+  start [shape=Mdiamond]
+  gate [script="true &&
+
+    scripts/gate.nu --work-item"]
+  exit [shape=Msquare]
+  start -> gate -> exit
+}
+"#;
+
+const MISSING_COMMAND_REFUSAL: &str = "script reference `scripts/gate.nu` at line 5 of `workflow.fabro` is missing from the workflow source";
+
+#[test]
+fn validate_reports_a_missing_command_script_with_line_and_token() {
+    let context = test_context!();
+    let mut cmd = context.validate();
+    cmd.arg(script_workflow(&context, MISSING_COMMAND_GRAPH));
+    let output = cmd.output().expect("validate should run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains(MISSING_COMMAND_REFUSAL), "stderr: {stderr}");
+}
+
+/// Create and validate read the same collector, so they answer the same
+/// refusal for the same script.
+#[test]
+fn create_and_validate_answer_the_same_missing_command_script_refusal() {
+    let mut context = test_context!();
+    context.write_home(
+        ".fabro/settings.toml",
+        "[server.auth]\nmethods = [\"dev-token\"]\n",
+    );
+    context.isolated_server();
+    let workflow = script_workflow(&context, MISSING_COMMAND_GRAPH);
+
+    let validate = context
+        .validate()
+        .arg(&workflow)
+        .output()
+        .expect("validate should run");
+    let create = context
+        .run_cmd()
+        .current_dir(context.temp_dir.join("scripts"))
+        .args(["--auto-approve", "--environment", "local", "workflow.toml"])
+        .output()
+        .expect("create should run");
+
+    let refusal = |output: &std::process::Output| -> String {
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .find(|line| line.contains("is missing from the workflow source"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no refusal in stderr: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            })
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(refusal(&create), refusal(&validate));
+    assert!(refusal(&validate).contains(MISSING_COMMAND_REFUSAL));
+}
+
+#[test]
+fn validate_accepts_runtime_paths_in_argument_position() {
+    for graph in [
+        r#"digraph Runtime {
+  start [shape=Mdiamond]
+  make [script="mkdir -p assets/shared && printf one > assets/shared/report.txt"]
+  exit [shape=Msquare]
+  start -> make -> exit
+}
+"#,
+        r#"digraph Runtime {
+  start [shape=Mdiamond]
+  check [script="test -f assets/report.txt"]
+  exit [shape=Msquare]
+  start -> check -> exit
+}
+"#,
+        r#"digraph Runtime {
+  start [shape=Mdiamond]
+  nested [script="mkdir -p sandbox_dir/download_me/nested && printf keep > sandbox_dir/download_me/nested/child.txt"]
+  prose [script="echo 'lint the dup-run-check/prompt-lint stage'"]
+  exit [shape=Msquare]
+  start -> nested -> prose -> exit
+}
+"#,
+    ] {
+        let context = test_context!();
+        let mut cmd = context.validate();
+        cmd.arg(script_workflow(&context, graph));
+        let output = cmd.output().expect("validate should run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "stderr: {stderr}");
+        assert!(stderr.contains("Validation: OK"), "stderr: {stderr}");
+    }
 }

@@ -249,6 +249,7 @@ impl<'a> WorkflowBundler<'a> {
         let mut children = Vec::new();
 
         for reference in graph.references(position)? {
+            let reference_line = reference.line;
             match reference.kind {
                 GraphReferenceKind::GoalFile { reference } => {
                     let bundled = self.collect_bundled_file(
@@ -310,16 +311,22 @@ impl<'a> WorkflowBundler<'a> {
                     // Script commands run in the run checkout, so their file
                     // tokens anchor at the package root, not at the graph's
                     // directory — the version carries the script bytes the
-                    // command names (ADR-0008, denkhaus/work#1356).
-                    let package_root = self.package_root;
-                    self.collect_bundled_file(
-                        files,
-                        package_root,
-                        reference,
-                        types::ManifestFileRefType::Script,
-                        ReferenceKind::ScriptFile,
-                        Some(workflow.dot_path.clone()),
-                    )?;
+                    // command names (ADR-0008, denkhaus/work#1356). The
+                    // command must exist, so a missing one is refused.
+                    let collected = self.collect_script_file(files, reference, &workflow.dot_path);
+                    collected.map_err(|source| {
+                        locate_missing_script(source, &workflow.dot_path, reference, reference_line)
+                    })?;
+                }
+                GraphReferenceKind::ScriptArgument { reference } => {
+                    // An argument shaped like a path is a file reference only
+                    // when the package carries it; otherwise it is a path the
+                    // script creates, tests or names at run time, and reading
+                    // it would refuse every such script.
+                    if !self.package_carries_file(reference) {
+                        continue;
+                    }
+                    self.collect_script_file(files, reference, &workflow.dot_path)?;
                 }
                 GraphReferenceKind::ChildWorkflow { reference } => children.push(reference),
             }
@@ -546,6 +553,29 @@ impl<'a> WorkflowBundler<'a> {
         Ok(())
     }
 
+    /// Collect a script token as a package-root file of the bundle.
+    fn collect_script_file(
+        &self,
+        files: &mut HashMap<String, types::ManifestFileEntry>,
+        reference: &str,
+        dot_path: &ManifestPath,
+    ) -> Result<()> {
+        self.collect_bundled_file(
+            files,
+            self.package_root,
+            reference,
+            types::ManifestFileRefType::Script,
+            ReferenceKind::ScriptFile,
+            Some(dot_path.clone()),
+        )?;
+        Ok(())
+    }
+
+    /// Whether the package root carries a regular file at `reference`.
+    fn package_carries_file(&self, reference: &str) -> bool {
+        normalize_absolute_path(self.package_root, reference).is_some_and(|path| path.is_file())
+    }
+
     fn collect_bundled_file(
         &self,
         files: &mut HashMap<String, types::ManifestFileEntry>,
@@ -610,6 +640,28 @@ impl<'a> WorkflowBundler<'a> {
                 canonical.display()
             )
         })
+    }
+}
+
+/// Give a missing-file refusal from a script token the line and the token
+/// the collector read, so an author finds it without bisecting the script.
+/// Every other error passes through unchanged.
+fn locate_missing_script(
+    source: anyhow::Error,
+    dot_path: &ManifestPath,
+    token: &str,
+    line: u32,
+) -> anyhow::Error {
+    match source.downcast::<WorkflowVersionCollectError>() {
+        Ok(WorkflowVersionCollectError::MissingPackageFile { .. }) => {
+            anyhow::Error::new(WorkflowVersionCollectError::MissingScriptFile {
+                graph: dot_path.to_string(),
+                line,
+                token: token.to_owned(),
+            })
+        }
+        Ok(other) => anyhow::Error::new(other),
+        Err(source) => source,
     }
 }
 
