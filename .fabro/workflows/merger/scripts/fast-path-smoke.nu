@@ -7,7 +7,10 @@
 # parks, parked runs re-enter as packets, and the label arm routes a
 # CONFLICTING session pull request to the agent pass as a packet of its
 # own (denkhaus/work#1869: no run behind it — the pull request and its
-# head branch are the identity), naming it in the lap summary. The smoke machine is
+# head branch are the identity), naming it in the lap summary, and pins
+# the resolve prompt's union rule (denkhaus/work#1880): BOTH procedures
+# in prompts/resolve.md carry the append-only-union teaching the packet
+# is worked with. The smoke machine is
 # SKIPPED in this drive (cargo check has no place in a unit smoke: the
 # --smoke flag short-circuits before the tree work, and the smoke
 # helper's transport arms are pinned by the fixture's conflicted run
@@ -181,6 +184,32 @@ if (($label_arm | get -o conflicts | default []) | length) != 1 or (($label_arm 
     fail $"the integration record carries the label arm's conflicts and failures: ($label_arm | to json -r)"
 }
 
+# --- The resolve prompt's union rule (denkhaus/work#1880): the session
+# conflict packet is worked by the resolve pass, so BOTH procedures in
+# prompts/resolve.md — the session one AND the run one — must carry the
+# append-only-union teaching: an append-only store such as a
+# `.mulch/**/*.jsonl` expertise file is a UNION and the resolution
+# re-applies both sides' appends (a rebase) instead of hand-merging. A
+# session procedure without it turns every `.mulch` append conflict
+# into a manual merge the run arm never performs.
+def resolve-procedure [src: string, header: string]: nothing -> string {
+    let after = ($src | split row $header | get 1)
+    $after | split row '### ' | get 0
+}
+let resolve_src = (open --raw ($SCRIPTS_DIR | path join '..' 'prompts' 'resolve.md'))
+for arm in ['### A session packet (a conflicting session pull request)' '### A run packet'] {
+    let body = (resolve-procedure $resolve_src $arm)
+    if not ($body | str contains 'expertise file is a UNION') {
+        fail $"the resolve prompt's ($arm) procedure must carry the append-only-union teaching (denkhaus/work#1880)"
+    }
+    if not ($body | str contains '.mulch/**/*.jsonl') {
+        fail $"the resolve prompt's ($arm) procedure must name the append-only store the union rule covers: (.mulch/**/*.jsonl)"
+    }
+    if not ($body | str contains 'rebase') {
+        fail $"the resolve prompt's ($arm) procedure must state the rebase attempt the union rule rides on (denkhaus/work#1880)"
+    }
+}
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
 
@@ -213,7 +242,7 @@ expect-repo "not-a-remote" null
 
 rm -f $state
 end-fail-gate
-print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary"
+print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880)"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
