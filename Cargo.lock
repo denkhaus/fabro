@@ -2914,6 +2914,7 @@ dependencies = [
  "fabro-store",
  "fabro-types",
  "fabro-util",
+ "fabro-work",
  "fabro-workflow-version",
  "futures",
  "httpmock",

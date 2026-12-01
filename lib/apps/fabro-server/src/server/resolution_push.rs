@@ -52,6 +52,7 @@ use fabro_redact::SecretRedactor;
 use fabro_store::platform_records::{PlatformRecord, RunBranchPushedRecord};
 use fabro_types::{OrchestrationField, OrchestrationVerdict, Principal, RunId};
 use fabro_util::shell;
+use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 use pebble_coding_agent::sandbox_driver::{SandboxExec, display_for_log};
 use sandbox_driver::Sandbox;
 use tokio::fs;
@@ -164,7 +165,7 @@ pub(super) async fn push_run_resolution(
     // The branch scope is the ADR's fixed shape: the run's OWN branch,
     // derived server-side from the projection and refused for anything
     // else — main, a foreign ref, or a run without a branch record.
-    let expected_branch = format!("fabro/run/{target}");
+    let expected_branch = format!("{RUN_BRANCH_PREFIX}{target}");
     let run_branch = projection
         .start
         .as_ref()
@@ -205,27 +206,16 @@ pub(super) async fn push_run_resolution(
         head_sha = %full_sha,
         "resolution pushed to the run branch (resolve door)"
     );
-    // The audit record — one per push, on the target run's stream. A
-    // store failure is logged, never a failed response: the push is a
-    // fact on the forge either way (the merge door's record posture).
-    if let Err(err) = run_records::append(
+    // The audit record — one per push, on the target run's stream.
+    record_resolution_push(
         &state,
         target,
-        PlatformRecord::RunBranchPushed(RunBranchPushedRecord {
-            run_branch: run_branch.clone(),
-            head_sha:   full_sha.clone(),
-            by_run:     writer,
-        }),
+        writer,
+        &branch,
+        &full_sha,
+        "recording the resolution push failed",
     )
-    .await
-    {
-        tracing::error!(
-            error = ?err,
-            target_run_id = %target,
-            writer_run_id = %writer,
-            "recording the resolution push failed"
-        );
-    }
+    .await;
     Ok(Json(RunPushResolutionResponse {
         run_id:     target.to_string(),
         pushed:     true,
@@ -358,23 +348,15 @@ pub(super) async fn push_pull_request_resolution(
     );
     // The audit record — one per push, on the WRITER's stream: a
     // session pull request has no run stream of its own.
-    if let Err(err) = run_records::append(
+    record_resolution_push(
         &state,
         writer,
-        PlatformRecord::RunBranchPushed(RunBranchPushedRecord {
-            run_branch: branch.clone(),
-            head_sha:   full_sha.clone(),
-            by_run:     writer,
-        }),
+        writer,
+        &branch,
+        &full_sha,
+        "recording the session resolution push failed",
     )
-    .await
-    {
-        tracing::error!(
-            error = ?err,
-            writer_run_id = %writer,
-            "recording the session resolution push failed"
-        );
-    }
+    .await;
     Ok(Json(PullRequestPushResolutionResponse {
         pull_request: id,
         pushed: true,
@@ -383,12 +365,6 @@ pub(super) async fn push_pull_request_resolution(
     })
     .into_response())
 }
-
-/// The label arm's admission label (ADR-0040's session half).
-const LABEL_DOOR_LABEL: &str = "merge:enabled";
-
-/// The run door's branch namespace: reserved for `fabro/run/<id>`.
-const RUN_BRANCH_PREFIX: &str = "fabro/run/";
 
 /// A forge read the door depends on failed: a 502 naming the operation.
 fn forge_read_failure(op: &str, err: fabro_work::ForgePullRequestError) -> ApiError {
@@ -478,6 +454,40 @@ async fn land_resolution_for(
     }
     push_outcome?;
     Ok((branch.to_string(), full_sha))
+}
+
+/// The audit tail both doors share: one `run.branch_pushed` record per
+/// push, on `stream_run`'s stream — the target run's for the run door,
+/// the writer's for the session door (a session pull request has no
+/// run stream of its own). A store failure is logged, never a failed
+/// response: the push is a fact on the forge either way (the merge
+/// door's record posture).
+async fn record_resolution_push(
+    state: &AppState,
+    stream_run: RunId,
+    writer: RunId,
+    branch: &str,
+    full_sha: &str,
+    recording_failed: &'static str,
+) {
+    if let Err(err) = run_records::append(
+        state,
+        stream_run,
+        PlatformRecord::RunBranchPushed(RunBranchPushedRecord {
+            run_branch: branch.to_string(),
+            head_sha:   full_sha.to_string(),
+            by_run:     writer,
+        }),
+    )
+    .await
+    {
+        tracing::error!(
+            error = ?err,
+            target_run_id = %stream_run,
+            writer_run_id = %writer,
+            message = %recording_failed
+        );
+    }
 }
 
 /// The bundle side of the door: the bytes read out of the caller's

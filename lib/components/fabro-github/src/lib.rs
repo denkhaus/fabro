@@ -1123,10 +1123,11 @@ pub async fn list_pull_requests_with_client(
         .await
         .context("The label door request failed")?;
     if resp.status != 200 {
+        let text = resp.text();
         anyhow::bail!(
             "The label door listing failed: HTTP {}: {}",
             resp.status,
-            &resp.text()[..resp.text().len().min(512)]
+            &text[..text.len().min(512)]
         );
     }
     let items: Vec<IssueListItem> = resp
@@ -1200,10 +1201,11 @@ async fn pull_request_head_refs(
         .await
         .context("The pulls listing request failed")?;
     if resp.status != 200 {
+        let text = resp.text();
         anyhow::bail!(
             "The pulls listing failed: HTTP {}: {}",
             resp.status,
-            &resp.text()[..resp.text().len().min(512)]
+            &text[..text.len().min(512)]
         );
     }
     let items: Vec<PullListItem> = resp.json().context("Decoding the pulls listing failed")?;
