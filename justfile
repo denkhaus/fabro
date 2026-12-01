@@ -320,11 +320,26 @@ vendor-pins:
 # clone), `just vendor import petri` (fork tip -> tree + PINS),
 # `just vendor export petri 'message...'` (tree -> fork commit, pushed;
 # the fork stays the history archive and the upstream-PR vehicle).
-# The message rides an env-exported parameter: parens, #, and spaces
-# arrive verbatim (work#1522 — the raw {{ args }} paste re-parsed
+# The message rides the shell-quoted `{{ quote(message) }}` slot: parens, #, and spaces
+# arrive verbatim (work#1522 — a raw {{ args }} paste re-parsed
 # through bash and died on them).
-vendor verb name='' message='':
-    if [ -n "{{ message }}" ]; then exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ quote(name) }} -m {{ quote(message) }}; elif [ -n "{{ name }}" ]; then exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ quote(name) }}; else exec nu scripts/vendor-sync.nu {{ quote(verb) }}; fi
+#
+# Flags reach the script as flags (denkhaus/work#1866: `just vendor
+# export petri --dry-run` bound `--dry-run` into the message slot and
+# pushed a real fork commit with that message):
+#   just vendor export petri --dry-run              preview, never commits or pushes
+#   just vendor export petri 'message...' --dry-run the message, then the flags
+#   just vendor export petri -m 'message...'        same message, option form (ONE word;
+#                                                   a message with spaces, parens or
+#                                                   # takes the positional form)
+# A `message` that starts with `-` is a flag just bound to the slot, so
+# it is forwarded as one; the `case` classifies the shell-quoted word
+# (never a raw interpolation). Trailing `flags` ride raw: they are single
+# shell words by nature (--dry-run), never a message.
+# Pinned by scripts/vendor-recipe-fixtures.nu (argv inspection through a
+# recording shim; no fork is touched).
+vendor verb name='' message='' *flags='':
+    case {{ quote(message) }} in '') if [ -n "{{ name }}" ]; then exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ quote(name) }} {{ flags }}; else exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ flags }}; fi;; -*) exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ quote(name) }} {{ quote(message) }} {{ flags }};; *) exec nu scripts/vendor-sync.nu {{ quote(verb) }} {{ quote(name) }} -m {{ quote(message) }} {{ flags }};; esac
 
 # Session sprint-ledger rotation (iterate-skill bookkeeping, SESSION-OWNED):
 # iterate-state.json keeps the newest 10 sprints, older ones move to
