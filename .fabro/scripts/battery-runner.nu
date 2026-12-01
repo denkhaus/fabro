@@ -15,7 +15,8 @@
 #                  shared this entry point before ADR-0039 stage G)
 #
 # Scope surface (target contract):
-#   lint      — lint-nu (every repo nu script) + prompt-lint
+#   lint      — lint-nu (every repo nu script) + lint-justfile (recipe
+#               bodies) + prompt-lint
 #   batteries — the registered smokes and fixture batteries below
 #   all       — lint then batteries
 #
@@ -263,6 +264,11 @@ const BATTERIES = [
     # extraction — plus the plumbing pins (justfile arg passthrough,
     # the gate's --condensed flag and full-transcript tee surface).
     '.fabro/scripts/condensed-output-fixtures.nu'
+    # Justfile lint fixture battery (denkhaus/work#1623): the justfile
+    # cannot-start gate must have teeth — the make-style `$$` escape
+    # and a shell syntax error RED, every just-only construct (inline
+    # conditional interpolation, @-prefix, shebang recipe) stays green.
+    'scripts/lint-justfile-fixtures.nu'
 ]
 
 def run-list [kind: string, paths: list<string>]: nothing -> bool {
@@ -284,6 +290,13 @@ def "main lint" []: nothing -> nothing {
     print $lint.stdout
     if ($lint.exit_code != 0) {
         print -e $lint.stderr
+        exit 1
+    }
+    print '== battery-runner lint: lint-justfile (recipe bodies parse, no make-$$) =='
+    let jlint = (do { ^nu scripts/lint-justfile.nu } | complete)
+    print $jlint.stdout
+    if ($jlint.exit_code != 0) {
+        print -e $jlint.stderr
         exit 1
     }
     print '== battery-runner lint: prompt-lint (literal hygiene) =='
