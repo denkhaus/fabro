@@ -81,7 +81,7 @@ pub const WORK_ITEM_VIEWS_MIGRATION_SQL: &str =
 /// migration can apply it next and get the production schema. Install
 /// AFTER the work-queue migration: it alters the claim table.
 pub const WORK_CLAIM_LABEL_MARKERS_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026113001_work_claim_label_markers.sql");
+    include_str!("../migrations/2026120101_work_claim_label_markers.sql");
 
 /// The observation triage decision migration (`observation_triage_decisions`,
 /// ADR-0044), exposed so fixtures in other crates can install the
