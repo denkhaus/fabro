@@ -365,4 +365,6 @@ smoke-window-gate:
 # keep merged branches forever without this). -d refuses unmerged.
 branch-sweep:
     @git fetch --prune origin
-    @git branch --merged origin/denkhaus | grep -vE '^\*?\s*denkhaus$$' | xargs -r git branch -d
+    # The `$$` is the grep end anchor (single-quoted data, not the PID)
+    # — the one documented literal in this justfile, cited for the lint.
+    @git branch --merged origin/denkhaus | grep -vE '^\*?\s*denkhaus$$' | xargs -r git branch -d # justfile-lint: allow-$$
