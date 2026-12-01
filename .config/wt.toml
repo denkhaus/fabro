@@ -1,14 +1,19 @@
 # Worktrunk project hooks (the worktrunk skill: reference/hook.md).
 # Project commands need the operator's approval once:
 #   wt config approvals add
+#
+# Keep values PLAIN strings: wt's TOML parser rejects an inline
+# {% if %} conditional in a value ("missing assignment between
+# key-value pairs") and then refuses EVERY worktree creation — the
+# 2026-12-01 incident this comment comes from.
 
 # The shared build pool (operator decision 2026-12-01): every NEW worktree
 # starts with a hardlinked copy of the primary worktree's warm
 # `target/debug`, so a build agent finds the dependency graph built and
-# compiles only its own crates. `pre-start` rather than `post-start`
-# on purpose: the copy takes seconds, and a background copy would race the
-# build the agent starts right after creation (cargo reading a half-linked
-# target). The script fails open — no warm source means a cold start, never
-# a refused worktree.
+# compiles only its own crates. The script finds the primary worktree
+# itself. `pre-start` rather than `post-start` on purpose: the copy takes
+# seconds, and a background copy would race the build the agent starts
+# right after creation (cargo reading a half-linked target). The script
+# fails open — no warm source means a cold start, never a refused worktree.
 [pre-start]
-warm-target-pool = {% if base_worktree_path %}"nu {{ repo_path }}/scripts/warm-target-pool.nu --from {{ base_worktree_path }} --to {{ worktree_path }}"{% else %}"nu {{ repo_path }}/scripts/warm-target-pool.nu --to {{ worktree_path }}"{% endif %}
+warm-target-pool = "nu {{ repo_path }}/scripts/warm-target-pool.nu --to {{ worktree_path }}"
