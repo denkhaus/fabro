@@ -42,7 +42,8 @@ pub use fork_structured::{
 };
 pub use judgment::{
     Answer, AnswerValue, DEFAULT_BASE_URL, DEFAULT_MODEL, JudgmentClient, JudgmentEndpoint,
-    JudgmentError, JudgmentRequest, JudgmentResponse, JudgmentUsage, Question, is_judgment_model,
+    JudgmentError, JudgmentLogRecord, JudgmentProvenance, JudgmentRequest, JudgmentResponse,
+    JudgmentUsage, Question, is_judgment_model, log_line, questions_hash,
 };
 pub use lithos_llm::client::{Client, ClientBuild};
 pub use lithos_llm::middleware::{CallContext, CancellationToken, RetryPolicy, RetryStage};
