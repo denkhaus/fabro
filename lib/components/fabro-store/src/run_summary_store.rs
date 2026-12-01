@@ -876,22 +876,17 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
     match &query.visibility {
         RunSummaryVisibility::All => {}
         RunSummaryVisibility::Default { include_archived } => {
-            // A needs-human park is an open operator attention item
-            // (ADR-0045: the waiting state is first-class — the
-            // operator's disposition, not the archive, ends it), so the
-            // default listing carries parks of ANY archive state
-            // (work#1508: an archived park was invisible in the UI while
-            // `fabro ps -a` showed it plainly).
-            let parks = format!("status = '{}'", RunStatusKind::HumanNeeded);
+            // Archiving hides a run whatever its status (ADR-0057,
+            // decision 6): the default listing carries no archived row,
+            // a needs-human park included. The park keeps its status; it
+            // is reached through the archive overlay.
             let not_removing = format!("status <> '{}'", RunStatusKind::Removing);
             if *include_archived {
                 builder.push(format!(
                     " AND (archived_at_ms IS NOT NULL OR {not_removing})"
                 ));
             } else {
-                builder.push(format!(
-                    " AND ((archived_at_ms IS NULL AND {not_removing}) OR {parks})"
-                ));
+                builder.push(format!(" AND (archived_at_ms IS NULL AND {not_removing})"));
             }
         }
         RunSummaryVisibility::Selected { statuses, archived } => {
@@ -905,18 +900,10 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
                 if has_condition {
                     builder.push(" OR ");
                 }
-                // The Needs human column answers parks of any archive
-                // state — the waiting state is the column's subject
-                // (ADR-0045, work#1508); every other status keeps the
-                // overlay guard.
-                if statuses.contains(&RunStatusKind::HumanNeeded) {
-                    builder.push(format!(
-                        "((archived_at_ms IS NULL OR status = '{}') AND status IN (",
-                        RunStatusKind::HumanNeeded
-                    ));
-                } else {
-                    builder.push("(archived_at_ms IS NULL AND status IN (");
-                }
+                // The archive overlay guard holds for every status alike
+                // (ADR-0057, decision 6): a needs-human park is hidden
+                // by the archive like any other run.
+                builder.push("(archived_at_ms IS NULL AND status IN (");
                 let mut separated = builder.separated(", ");
                 for status in statuses {
                     separated.push_bind(status.to_string());
@@ -1742,12 +1729,12 @@ mod tests {
         assert_eq!(archived.data[0].id, archived_id);
     }
 
-    /// Parks of any archive state stay first-class board citizens
-    /// (ADR-0045, work#1508): the default listing and the Needs human
-    /// column expose them; the archive overlay keeps hiding everything
-    /// else.
+    /// Archiving hides a run whatever its status (ADR-0057, decision
+    /// 6, superseding the work#1508 exception of ADR-0045): the default
+    /// listing and the Needs human column hide an archived park; the
+    /// archive overlay is the only way to see it.
     #[tokio::test]
-    async fn the_default_listing_and_the_needs_human_column_expose_archived_parks() {
+    async fn the_default_listing_and_the_needs_human_column_hide_archived_parks() {
         async fn listed(
             store: &RunSummaryStore,
             visibility: RunSummaryVisibility,
@@ -1787,8 +1774,8 @@ mod tests {
             write(&store, &projected).await;
         }
 
-        // The default listing carries parks of any archive state and
-        // still hides the plain archived run (newest first).
+        // The default listing hides the archived park beside the plain
+        // archived run.
         let default_ids = listed(
             &store,
             RunSummaryVisibility::Default {
@@ -1797,9 +1784,24 @@ mod tests {
             created_at,
         )
         .await;
-        assert_eq!(default_ids, vec![archived_park_id, live_park_id]);
+        assert_eq!(default_ids, vec![live_park_id]);
 
-        // The Needs human column answers parks of any archive state.
+        // The archive overlay answers every archived row, parks included.
+        let overlay_ids = listed(
+            &store,
+            RunSummaryVisibility::Default {
+                include_archived: true,
+            },
+            created_at,
+        )
+        .await;
+        assert_eq!(overlay_ids, vec![
+            archived_plain_id,
+            archived_park_id,
+            live_park_id
+        ]);
+
+        // The Needs human column hides the archived park too.
         let column_ids = listed(
             &store,
             RunSummaryVisibility::Selected {
@@ -1809,7 +1811,7 @@ mod tests {
             created_at,
         )
         .await;
-        assert_eq!(column_ids, vec![archived_park_id, live_park_id]);
+        assert_eq!(column_ids, vec![live_park_id]);
 
         // A non-park status selection keeps the overlay guard.
         let succeeded_ids = listed(
