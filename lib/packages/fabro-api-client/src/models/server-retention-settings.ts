@@ -15,10 +15,9 @@
 
 
 /**
- * `[server.retention]` — periodic run-history retention (fabro-b1a4, fork). Zero disables a protection; the resolver fills the values from `defaults.toml` (14, 48, 85) and user settings override them.
+ * `[server.retention]` — the periodic sandbox reap (fork). Zero disables a protection; the resolver fills the values from `defaults.toml` (48, 85) and user settings override them. Run retention as a scheduled deletion of old runs retired with ADR-0057: deleting a run is an operator action on a deletable run.
  */
 export interface ServerRetentionSettings {
-    'max_run_age_days': number;
     'terminal_sandbox_age_hours': number;
     'disk_brake_percent': number;
 }

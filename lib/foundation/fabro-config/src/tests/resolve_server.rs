@@ -48,7 +48,7 @@ fn resolve_errors(error: fabro_config::Error) -> Vec<fabro_config::ResolveError>
     }
 }
 
-/// User settings override the 14-day retention default (fabro-b1a4).
+/// User settings override the sandbox-reap defaults (fabro-3377).
 #[test]
 fn resolves_retention_override_from_user_layer() {
     let layer = parse(
@@ -56,10 +56,31 @@ fn resolves_retention_override_from_user_layer() {
 _version = 1
 
 [server.retention]
-max_run_age_days = 7
+terminal_sandbox_age_hours = 7
+disk_brake_percent = 90
 ",
     );
-    assert_eq!(resolve_server(&layer).retention.max_run_age_days, 7);
+    let retention = resolve_server(&layer).retention;
+    assert_eq!(retention.terminal_sandbox_age_hours, 7);
+    assert_eq!(retention.disk_brake_percent, 90);
+}
+
+/// ADR-0057 retired `max_run_age_days`. A settings file that still
+/// carries it loads (tolerated, ignored): no scheduled pass deletes a
+/// run because of its age, and the key names nothing.
+#[test]
+fn the_retired_max_run_age_days_key_is_tolerated_and_ignored() {
+    let layer = parse(
+        r"
+_version = 1
+
+[server.retention]
+max_run_age_days = 7
+terminal_sandbox_age_hours = 12
+",
+    );
+    let retention = resolve_server(&layer).retention;
+    assert_eq!(retention.terminal_sandbox_age_hours, 12);
 }
 
 fn render_resolve_error_lines(error: fabro_config::Error) -> String {
@@ -81,7 +102,8 @@ fn resolves_server_defaults_from_empty_settings() {
     assert!(settings.web.enabled);
     assert_eq!(settings.web.url, "http://localhost:3000");
     assert_eq!(settings.scheduler.max_concurrent_runs, 5);
-    assert_eq!(settings.retention.max_run_age_days, 14);
+    assert_eq!(settings.retention.terminal_sandbox_age_hours, 48);
+    assert_eq!(settings.retention.disk_brake_percent, 85);
     assert_eq!(settings.logging.destination, LogDestination::File);
 
     match settings.listen {

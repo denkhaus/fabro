@@ -431,7 +431,9 @@ pub(crate) struct RunsRemoveArgs {
     #[arg(required = true)]
     pub(crate) runs: Vec<String>,
 
-    /// Force removal of active runs
+    /// Accept a raw run ID without resolving it first. The server's delete
+    /// door checks every deletion blocker regardless (ADR-0057): a blocked
+    /// run is refused whatever this says.
     #[arg(short, long)]
     pub(crate) force: bool,
 }
@@ -988,6 +990,57 @@ pub(crate) struct ProviderLoginArgs {
 pub(crate) struct SystemInfoArgs {
     #[command(flatten)]
     pub(crate) connection: ServerConnectionArgs,
+}
+
+/// One judgment call (ADR-0022): the request as written, where the log
+/// line lands, and the provenance the log records.
+#[derive(Args, Debug, Clone)]
+pub(crate) struct JudgmentArgs {
+    /// JSON file with {state, questions}; omit to read stdin
+    #[arg(long, value_name = "PATH")]
+    pub(crate) request: Option<PathBuf>,
+
+    /// Wire model id; defaults to the engine's judgment model
+    #[arg(long, value_name = "MODEL", default_value = fabro_llm::DEFAULT_MODEL)]
+    pub(crate) model: String,
+
+    /// Judgment endpoint (ops seam: proxies, scripted twins); defaults to the
+    /// engine's endpoint
+    #[arg(long, value_name = "URL", default_value = fabro_llm::DEFAULT_BASE_URL)]
+    pub(crate) endpoint: String,
+
+    /// Where the log line is appended; omit for the canonical session log,
+    /// "-" to log nowhere
+    #[arg(long, value_name = "PATH")]
+    pub(crate) log_file: Option<String>,
+
+    /// Provenance: the calling skill (integrate, iterate, ...)
+    #[arg(long, default_value = "")]
+    pub(crate) skill: String,
+
+    /// Provenance: the phase inside the skill
+    #[arg(long, default_value = "")]
+    pub(crate) phase: String,
+
+    /// Provenance: the judged object (commit sha, file, seed id)
+    #[arg(long, default_value = "")]
+    pub(crate) subject: String,
+
+    /// Provenance: the run whose hook asks (switches to the run log shape)
+    #[arg(long)]
+    pub(crate) run_id: Option<String>,
+
+    /// Provenance: the node that just completed (needs --run-id)
+    #[arg(long, requires = "run_id")]
+    pub(crate) node: Option<String>,
+
+    /// Provenance: the visit number of that node in the run (needs --run-id)
+    #[arg(long, requires = "run_id")]
+    pub(crate) visit: Option<u32>,
+
+    /// Outbound call budget in seconds
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    pub(crate) max_time: u64,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -1710,6 +1763,8 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: Option<ModelsCommand>,
     },
+    /// Ask the judgment model over a request (advisory, fail-open)
+    Judgment(JudgmentArgs),
     /// Model Context Protocol server
     Mcp(McpNamespace),
     /// Server operations
@@ -1815,6 +1870,7 @@ impl Commands {
             Self::Validate(_) => "validate",
             Self::Graph(_) => "graph",
             Self::RunsCmd(cmd) => cmd.name(),
+            Self::Judgment(_) => "judgment",
             Self::Model { command } => match command {
                 Some(ModelsCommand::List(_)) => "model list",
                 Some(ModelsCommand::Test(_)) => "model test",
@@ -1891,6 +1947,9 @@ impl Commands {
                 WorkCommand::Comments(_) => "work comments",
                 WorkCommand::Claims(_) => "work claims",
                 WorkCommand::Refresh(_) => "work refresh",
+                WorkCommand::Project(ns) => match &ns.command {
+                    WorkProjectCommand::Delete(_) => "work project delete",
+                },
             },
             Self::Observation(ns) => match &ns.command {
                 ObservationCommand::Record(_) => "observation record",
@@ -2624,6 +2683,32 @@ pub(crate) enum WorkCommand {
     /// (ADR-0050): one item with `--item`, the project's whole universe
     /// without — the door for foreign edits made directly at the forge
     Refresh(WorkRefreshArgs),
+    /// The project registry's operator verbs
+    Project(WorkProjectNamespace),
+}
+
+/// The `work project` facade: the project registry's operator verbs,
+/// none of which name an item.
+#[derive(Args)]
+pub(crate) struct WorkProjectNamespace {
+    #[command(subcommand)]
+    pub(crate) command: WorkProjectCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkProjectCommand {
+    /// Delete a work project: its record, its materialized view and its
+    /// claim ledger (refused while the project holds live claims; the
+    /// tracker repository on the forge is not touched)
+    Delete(WorkProjectDeleteArgs),
+}
+
+/// The project delete door's args (denkhaus/work#1832): the project id
+/// as the positional — the verb names a project, never an item.
+#[derive(Args)]
+pub(crate) struct WorkProjectDeleteArgs {
+    /// Work project id
+    pub(crate) project: String,
 }
 
 #[derive(Args)]

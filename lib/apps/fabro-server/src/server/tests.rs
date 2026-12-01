@@ -8882,6 +8882,8 @@ async fn worker_token_is_rejected_on_user_only_routes() {
         (Method::GET, format!("/runs/{run_id}/sandbox/services")),
         (Method::GET, format!("/runs/{run_id}/sandbox/file")),
         (Method::PUT, format!("/runs/{run_id}/sandbox/file")),
+        // The project delete door is operator-only (denkhaus/work#1832).
+        (Method::DELETE, "/projects/leftover".to_string()),
     ];
 
     for (method, path) in user_only_routes {
@@ -10646,6 +10648,50 @@ async fn a_failed_run_owner_parks_and_the_archive_disposition_clears_it() {
     assert_status!(response, StatusCode::CONFLICT).await;
 }
 
+/// Flip a created run to a terminal status in both stores AND in the
+/// server's managed map (the fold is not under test): the delete door
+/// judges the managed status first and refuses an active run
+/// (ADR-0057), so the delete pins need a run that reads terminal on
+/// both sides.
+async fn finish_run_as_succeeded(state: &Arc<AppState>, run_id: RunId) {
+    state.petri_projector.settle(run_id).await;
+    let projection = state
+        .stores
+        .run_summaries
+        .load_petri_projection(&run_id)
+        .await
+        .unwrap()
+        .expect("the created run holds a projection");
+    let mut projection = Arc::try_unwrap(projection).unwrap_or_else(|shared| (*shared).clone());
+    projection.status = RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    };
+    let projection_json = serde_json::to_string(&projection).unwrap();
+    let pool = state.stores.run_summaries.pool();
+    let mut tx = pool.begin().await.unwrap();
+    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, &run_id, &projection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO petri_projection (run_id, projection_json, fold_json, positions_json, \
+         stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) ON CONFLICT(run_id) DO \
+         UPDATE SET projection_json = excluded.projection_json",
+    )
+    .bind(run_id.to_string())
+    .bind(&projection_json)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    if let Ok(mut runs) = state.runs.lock() {
+        if let Some(managed_run) = runs.get_mut(&run_id) {
+            managed_run.status = RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            };
+        }
+    }
+}
+
 #[tokio::test]
 async fn delete_run_removes_durable_run() {
     let state = test_app_state();
@@ -10661,10 +10707,11 @@ async fn delete_run_removes_durable_run() {
     let response = app.clone().oneshot(req).await.unwrap();
     let body = body_json(response.into_body()).await;
     let run_id = body["id"].as_str().unwrap();
+    finish_run_as_succeeded(&state, run_id.parse().unwrap()).await;
 
     let req = Request::builder()
         .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
+        .uri(api(&format!("/runs/{run_id}")))
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(req).await.unwrap();
@@ -10695,6 +10742,7 @@ async fn delete_run_removes_the_runs_session_records() {
     let response = app.clone().oneshot(req).await.unwrap();
     let body = body_json(response.into_body()).await;
     let run_id: RunId = body["id"].as_str().unwrap().parse().unwrap();
+    finish_run_as_succeeded(&state, run_id).await;
 
     let session_id = fabro_types::SessionId::new();
     let record =
@@ -10720,7 +10768,7 @@ async fn delete_run_removes_the_runs_session_records() {
 
     let req = Request::builder()
         .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
+        .uri(api(&format!("/runs/{run_id}")))
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(req).await.unwrap();
@@ -10747,8 +10795,10 @@ async fn delete_run_removes_the_runs_session_records() {
     );
 }
 
+/// ADR-0057: an active run is refused under `run_active`, and the
+/// operator's `force` does not bypass the door.
 #[tokio::test]
-async fn delete_active_run_requires_force() {
+async fn delete_active_run_is_refused_and_force_does_not_bypass() {
     let state = test_app_state();
     let app = crate::test_support::build_test_router(Arc::clone(&state));
 
@@ -10763,21 +10813,26 @@ async fn delete_active_run_requires_force() {
     let body = body_json(response.into_body()).await;
     let run_id = body["id"].as_str().unwrap();
 
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    let body = response_json!(response, StatusCode::CONFLICT).await;
-    let short_run_id = &run_id[..12.min(run_id.len())];
-    let expected = format!(
-        "cannot remove active run {short_run_id} (status: submitted, use force=true or --force to force)"
-    );
-    assert_eq!(
-        body["errors"][0]["detail"].as_str(),
-        Some(expected.as_str())
-    );
+    for query in ["", "?force=true"] {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(api(&format!("/runs/{run_id}{query}")))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let body = response_json!(response, StatusCode::CONFLICT).await;
+        assert_eq!(
+            body["errors"][0]["code"].as_str(),
+            Some("run_not_deletable"),
+            "{query}: {body}"
+        );
+        assert_eq!(
+            body["errors"][0]["meta"]["deletion_blockers"],
+            json!(["run_active"]),
+            "{query}: {body}"
+        );
+        assert_eq!(body["errors"][0]["meta"]["deletable"], false, "{query}");
+    }
 
     let req = Request::builder()
         .method("GET")
@@ -10786,39 +10841,6 @@ async fn delete_active_run_requires_force() {
         .unwrap();
     let response = app.oneshot(req).await.unwrap();
     assert_status!(response, StatusCode::OK).await;
-}
-
-#[tokio::test]
-async fn delete_active_run_force_succeeds() {
-    let state = test_app_state();
-    let app = crate::test_support::build_test_router(Arc::clone(&state));
-
-    let req = Request::builder()
-        .method("POST")
-        .uri(api("/runs"))
-        .header("content-type", "application/json")
-        .body(intent_body(&app, MINIMAL_DOT).await)
-        .unwrap();
-
-    let response = app.clone().oneshot(req).await.unwrap();
-    let body = body_json(response.into_body()).await;
-    let run_id = body["id"].as_str().unwrap();
-
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_status!(response, StatusCode::NO_CONTENT).await;
-
-    let req = Request::builder()
-        .method("GET")
-        .uri(api(&format!("/runs/{run_id}")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(req).await.unwrap();
-    assert_status!(response, StatusCode::NOT_FOUND).await;
 }
 
 #[tokio::test]

@@ -10,6 +10,7 @@ use super::{ApiError, AppState, IntoResponse, Json, Response, StatusCode, demo};
 mod artifacts;
 pub(in crate::server) mod automations;
 mod completions;
+pub(super) mod deletion;
 mod environments;
 pub(in crate::server) mod events;
 mod fork_ask_docs;

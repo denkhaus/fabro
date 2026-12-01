@@ -157,17 +157,15 @@ pub(super) async fn exec_stop_grace_escalates_a_timeout(ctx: &Conformance) -> Ch
             ));
         }
         match result.result.signal {
-            Some(SIGKILL) => {
-                if started.elapsed() < Duration::from_secs(5) {
-                    return fail(format!(
-                        "the command was killed {:?} after start, before the grace passed",
-                        started.elapsed()
-                    ));
-                }
+            Some(SIGKILL) if started.elapsed() < Duration::from_secs(5) => {
+                return fail(format!(
+                    "the command was killed {:?} after start, before the grace passed",
+                    started.elapsed()
+                ));
             }
-            None => {
-                // A provider without signal delivery ended it on the TERM.
-            }
+            // SIGKILL after the grace is the expected path; a provider
+            // without signal delivery ended it on the TERM.
+            Some(SIGKILL) | None => {}
             Some(signal) => {
                 return fail(format!(
                     "expected signal {SIGKILL} after the grace, got {signal} (code {:?})",

@@ -15,6 +15,7 @@ mod lane;
 mod link;
 mod list;
 mod lock;
+mod project;
 mod radius;
 mod refresh;
 mod release;
@@ -52,6 +53,7 @@ pub(crate) async fn dispatch(ns: WorkNamespace, base_ctx: &CommandContext) -> Re
         WorkCommand::Comments(args) => comments::comments_command(&args, &ctx).await,
         WorkCommand::Claims(args) => claims::claims_command(&args, &ctx).await,
         WorkCommand::Refresh(args) => refresh::refresh_command(&args, &ctx).await,
+        WorkCommand::Project(ns) => project::dispatch(ns, &ctx).await,
     }
 }
 

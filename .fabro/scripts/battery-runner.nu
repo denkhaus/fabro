@@ -147,12 +147,12 @@ const SMOKES = [
     # file, its scenario names, and the justfile
     # ceremony recipe (`just smoke-window-gate`) that names it pre-deploy.
     '.fabro/scripts/window-gate-smoke.nu'
-    # judgment-shadow sync battery (fabro-d367): the host hook's script
-    # travels INSIDE the four workflow.toml hook commands (quoted
-    # heredoc through nu -c — a host-side hook has no workspace cwd on
-    # the Docker provider, so a repo-relative path exits 1 on every
-    # stage); the battery pins byte-equality with the ONE source file
-    # and simulates the engine's sh -c transport end to end.
+    # judgment-shadow sync battery (fabro-d367, fabro-091b,
+    # denkhaus/work#1858): the develop lane's host hook declares the ONE
+    # source file and runs it by path (the closure is its transport); the
+    # battery simulates the engine's sh -c transport in the worker and
+    # the local shape — both on the fallback road, a CLI without the verb
+    # — and pins that a CLI with the verb receives the call as flags.
     '.fabro/scripts/judgment-shadow-sync-smoke.nu'
     # Tool allow-list admission lint (work#1624, the #1303 class): every
     # agent node's prompt must name only fabro_* tools its x.fabro_tools

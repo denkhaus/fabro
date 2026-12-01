@@ -340,6 +340,9 @@ async fn main_inner(worker_token: Option<String>) -> (String, Result<()>) {
             Commands::Model { command } => {
                 commands::model::execute(command, &base_ctx).await?;
             }
+            Commands::Judgment(args) => {
+                commands::judgment::execute(&args).await?;
+            }
             Commands::Mcp(ns) => {
                 commands::mcp::dispatch(ns, &base_ctx).await?;
             }

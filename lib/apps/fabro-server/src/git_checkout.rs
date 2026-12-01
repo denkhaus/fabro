@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -8,6 +9,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use fabro_proc::ProcessError;
 use fabro_store::KeyedMutex;
 use fabro_types::{GitHubRepositorySlug, GitRunTarget};
+use fabro_util::error::collect_chain;
 use tokio::fs;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -51,6 +53,11 @@ pub(crate) enum GitCheckoutError {
     #[error("failed to fetch exact commit {sha}")]
     FetchCommit {
         sha:    String,
+        #[source]
+        source: GitCommandError,
+    },
+    #[error("failed to deepen the shallow bare repository cache to complete history")]
+    Unshallow {
         #[source]
         source: GitCommandError,
     },
@@ -192,14 +199,14 @@ pub(crate) enum GitCommandError {
 #[derive(Debug)]
 pub(crate) struct GitRepoCache {
     cache_root: PathBuf,
-    locks:      KeyedMutex<(String, String)>,
+    locks:      Arc<KeyedMutex<(String, String)>>,
 }
 
 impl GitRepoCache {
     pub(crate) fn new(cache_root: PathBuf) -> Self {
         Self {
             cache_root,
-            locks: KeyedMutex::new(),
+            locks: Arc::new(KeyedMutex::new()),
         }
     }
 
@@ -220,18 +227,86 @@ impl GitRepoCache {
     /// lifetime (typically a `TempDir`). If stale worktree admin entries from
     /// crashed prior calls block the add, the cache prunes those entries and
     /// retries once.
+    ///
+    /// With [`WorktreeDepth::Full`], a shallow cache deepens first, in a
+    /// task that outlives this future: a client timeout drops the request
+    /// mid-way, and the deepening must finish for the next request instead
+    /// of starting over on every attempt (denkhaus/work#259).
     pub(crate) async fn prepare_worktree(
         &self,
         args: WorktreePrepareInput<'_>,
         clone_url: &str,
     ) -> Result<String, GitCheckoutError> {
-        let _guard = self.lock_repo(args.repo).await;
+        let mut guard = self.lock_repo(args.repo).await;
         let bare_dir = self.bare_dir(args.repo);
+        if args.depth == WorktreeDepth::Full && is_shallow(&bare_dir).await {
+            drop(guard);
+            self.deepen_cache(args.repo, clone_url, args.auth).await?;
+            guard = self.lock_repo(args.repo).await;
+        }
 
+        let _guard = guard;
         with_bare_cache_recovery(&bare_dir, |bare_dir| {
             try_prepare_worktree(bare_dir, &args, clone_url)
         })
         .await
+    }
+
+    /// Deepen the shallow bare cache of `repo` to complete history under
+    /// the per-repository lock, in a task that a dropped caller does not
+    /// cancel. The lock travels into the task, so no later prepare of this
+    /// process runs Git beside the deepening.
+    async fn deepen_cache(
+        &self,
+        repo: &GitHubRepositorySlug,
+        clone_url: &str,
+        auth: Option<&GitAuthConfig>,
+    ) -> Result<(), GitCheckoutError> {
+        let locks = Arc::clone(&self.locks);
+        let key = (repo.owner().to_string(), repo.repo().to_string());
+        let bare_dir = self.bare_dir(repo);
+        let clone_url = clone_url.to_string();
+        let auth = auth.cloned();
+
+        let deepening = tokio::spawn(async move {
+            let _guard = locks.lock(key).await;
+            // A deepening that queued behind another one finds the cache complete.
+            if !is_shallow(&bare_dir).await {
+                return Ok(());
+            }
+            // A dropped prepare cannot clean up after its killed Git step.
+            clear_stale_locks(&bare_dir).await?;
+            let result = run_cache_git_plan(
+                &bare_dir,
+                build_unshallow_plan(&bare_dir, &clone_url, auth.as_ref()),
+            )
+            .await;
+            match &result {
+                Ok(_) => tracing::info!(
+                    clone_url = %safe_clone_url(&clone_url),
+                    bare_dir = %bare_dir.display(),
+                    "deepened the shallow bare repository cache to complete history"
+                ),
+                Err(error) => tracing::error!(
+                    error_chain = ?collect_chain(error),
+                    clone_url = %safe_clone_url(&clone_url),
+                    bare_dir = %bare_dir.display(),
+                    "failed to deepen the shallow bare repository cache"
+                ),
+            }
+            result
+                .map(|_| ())
+                .map_err(|source| GitCheckoutError::Unshallow { source })
+        });
+        deepening
+            .await
+            .map_err(|join_error| GitCheckoutError::Unshallow {
+                source: GitCommandError::Spawn {
+                    command: "git fetch --unshallow origin".to_string(),
+                    source:  std::io::Error::other(join_error),
+                },
+            })
+            .and_then(|deepened| deepened)
     }
 
     /// Read one file out of the commit a selector names on the remote,
@@ -394,13 +469,12 @@ async fn fetch_selector_head(
     } else if depth == WorktreeDepth::Full && is_shallow(bare_dir).await {
         // A shallow cache from the materializer's default deepens once;
         // `fetch --unshallow` makes the shared cache complete for every
-        // later caller.
+        // later caller. [`GitRepoCache::prepare_worktree`] deepens before
+        // taking the lock, so this arm only catches a cache that turned
+        // shallow again under it.
         run_cache_git_plan(bare_dir, build_unshallow_plan(bare_dir, clone_url, auth))
             .await
-            .map_err(|source| GitCheckoutError::FetchBranch {
-                branch: "<unshallow>".to_string(),
-                source,
-            })?;
+            .map_err(|source| GitCheckoutError::Unshallow { source })?;
     }
 
     run_cache_git_plan(
@@ -1679,6 +1753,180 @@ mod tests {
         assert!(
             !bare_dir.join("packed-refs.lock").exists(),
             "the interrupted step must not leave any top-level lock"
+        );
+    }
+
+    /// A bare cache the materializer's depth-1 prepare left shallow, whose
+    /// remote counts its `git upload-pack` runs.
+    struct ShallowFixture {
+        cache:          GitRepoCache,
+        repo:           GitHubRepositorySlug,
+        clone_url:      String,
+        expected_sha:   String,
+        /// Appended once per `git upload-pack` the cache's remote runs.
+        uploadpack_log: PathBuf,
+    }
+
+    fn full_prepare_input<'a>(
+        repo: &'a GitHubRepositorySlug,
+        worktree_dir: &'a Path,
+    ) -> WorktreePrepareInput<'a> {
+        WorktreePrepareInput {
+            repo,
+            selector: GitCheckoutSelector::Branch("main"),
+            auth: None,
+            worktree_dir,
+            depth: WorktreeDepth::Full,
+        }
+    }
+
+    /// A `file://` remote keeps `--depth 1` real (a plain path clone
+    /// hardlinks complete history), so the materializer's first prepare
+    /// leaves a genuinely shallow cache.
+    async fn seed_shallow_cache(root: &Path, uploadpack_body: &str) -> ShallowFixture {
+        let upstream = root.join("upstream.git");
+        let expected_sha = seed_upstream(&upstream);
+        let uploadpack_log = root.join("uploadpack.log");
+        let script = root.join("uploadpack.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\n{uploadpack_body}\nexec git upload-pack \"$@\"\n",
+                uploadpack_log.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            permissions.set_mode(0o755);
+        }
+        fs::set_permissions(&script, permissions).unwrap();
+
+        let cache = GitRepoCache::new(root.join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let clone_url = format!("file://{}", upstream.display());
+        cache
+            .prepare_worktree(
+                shallow_prepare_input(
+                    &repo,
+                    &git_target("main", None, None),
+                    &root.join("wt-seed"),
+                ),
+                &clone_url,
+            )
+            .await
+            .expect("the materializer's shallow prepare");
+        let bare_dir = cache.bare_dir(&repo);
+        assert!(
+            bare_dir.join("shallow").exists(),
+            "the seeded cache must be shallow"
+        );
+        git_in(&bare_dir, &[
+            "config",
+            "remote.origin.uploadpack",
+            script.to_str().unwrap(),
+        ]);
+        ShallowFixture {
+            cache,
+            repo,
+            clone_url,
+            expected_sha,
+            uploadpack_log,
+        }
+    }
+
+    fn uploadpack_runs(fixture: &ShallowFixture) -> usize {
+        fs::read_to_string(&fixture.uploadpack_log)
+            .map(|log| log.lines().filter(|line| *line == "run").count())
+            .unwrap_or_default()
+    }
+
+    /// A full-depth prepare dropped mid-deepening — the handler future a
+    /// client timeout cancels — must not throw the deepening away: the next
+    /// prepare finds the cache complete instead of starting the unshallow
+    /// over (denkhaus/work#259).
+    #[tokio::test]
+    async fn a_dropped_deepening_is_finished_for_the_next_prepare() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_shallow_cache(temp.path(), "sleep 2").await;
+
+        let dropped = time::timeout(
+            Duration::from_millis(500),
+            fixture.cache.prepare_worktree(
+                full_prepare_input(&fixture.repo, &temp.path().join("wt-dropped")),
+                &fixture.clone_url,
+            ),
+        )
+        .await;
+        assert!(
+            dropped.is_err(),
+            "the first prepare must still be deepening"
+        );
+
+        let sha = fixture
+            .cache
+            .prepare_worktree(
+                full_prepare_input(&fixture.repo, &temp.path().join("wt-next")),
+                &fixture.clone_url,
+            )
+            .await
+            .expect("the next prepare must succeed");
+
+        assert_eq!(sha, fixture.expected_sha);
+        assert!(
+            !fixture
+                .cache
+                .bare_dir(&fixture.repo)
+                .join("shallow")
+                .exists(),
+            "the cache must be complete"
+        );
+        assert_eq!(
+            uploadpack_runs(&fixture),
+            2,
+            "one deepening and one selector fetch: a dropped deepening is never restarted"
+        );
+    }
+
+    /// A failed deepening names the step it was and carries git's own error
+    /// as the source: no placeholder branch, no swallowed stderr
+    /// (denkhaus/work#259).
+    #[tokio::test]
+    async fn failed_deepening_names_the_step_and_keeps_the_git_error() {
+        let temp = TempDir::new().unwrap();
+        let fixture = seed_shallow_cache(
+            temp.path(),
+            "echo 'fixture: the remote refused' >&2; exit 3",
+        )
+        .await;
+
+        let error = fixture
+            .cache
+            .prepare_worktree(
+                full_prepare_input(&fixture.repo, &temp.path().join("wt")),
+                &fixture.clone_url,
+            )
+            .await
+            .expect_err("a refused deepening must fail");
+
+        let GitCheckoutError::Unshallow { .. } = &error else {
+            panic!("the failure must name the deepening: {error:?}");
+        };
+        let named = error.to_string();
+        assert!(!named.contains("<unshallow>"), "no placeholder: {named}");
+        let rendered = fabro_util::error::collect_chain(&error).join(": ");
+        assert!(
+            rendered.contains("fixture: the remote refused"),
+            "git's error must be the source: {rendered}"
+        );
+        assert!(
+            !fixture
+                .cache
+                .bare_dir(&fixture.repo)
+                .join("shallow.lock")
+                .exists(),
+            "a failed deepening leaves no lock"
         );
     }
 

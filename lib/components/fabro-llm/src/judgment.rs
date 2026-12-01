@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use lithos_llm::catalog::CatalogModel;
 use lithos_llm::middleware::{RetryPolicy, RetryStage};
 use lithos_llm::types::{Error as LlmError, ErrorData, ErrorKind, RetryClassification};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::sleep;
@@ -39,10 +40,15 @@ use crate::client::{RetryListener, RetryNotice};
 /// direct TypeSafe API later.
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1/systemone";
 
-/// The wire model id, version-pinned so threshold tuning cannot drift with
-/// an alias (ADR-0022). The catalog entry is the fork overlay's override
-/// of the `openrouter/jev-latest` row; the wire spelling OpenRouter expects
-/// is the bare id.
+/// The wire model id. The catalog entry is the fork overlay's override
+/// of the `openrouter/jev-latest` row; the wire spelling OpenRouter
+/// expects is the bare id.
+///
+/// This is the ONE default every Fabro surface asks with — the engine
+/// callers and, since denkhaus/work#1858, the `fabro judgment` verb that
+/// the session wrapper and the develop hook forward to (operator
+/// decision 2026-11-30: consolidate on the engine's constants; the
+/// verb's `--model` flag is the escape hatch for a pinned id).
 pub const DEFAULT_MODEL: &str = "jev-latest";
 
 /// The metadata namespace Fabro's own catalog markers live under.
@@ -297,9 +303,59 @@ impl JudgmentClient {
         questions: BTreeMap<String, Question>,
     ) -> Result<JudgmentResponse, JudgmentError> {
         let request = JudgmentRequest::new(self.endpoint.model.clone(), state, questions);
+        let body = serde_json::to_value(&request).map_err(|error| {
+            LlmError::new(ErrorKind::InvalidRequest, error.to_string())
+                .with_retry(RetryClassification::Never)
+        })?;
+        self.call(api_key, &body).await
+    }
+
+    /// Asks the judgment model with a request body as written by the
+    /// caller: `{state, questions}` with the model added from the
+    /// endpoint, and the answers handed back verbatim.
+    ///
+    /// The typed [`judge`](Self::judge) path is the engine's contract;
+    /// this one serves the `fabro judgment` verb, which forwards a
+    /// request file a session skill wrote — question kinds the typed
+    /// [`Question`] enum does not model included — and must log the
+    /// answers exactly as the endpoint returned them (the judgment log
+    /// corpus is the evaluation corpus, ADR-0022).
+    ///
+    /// # Errors
+    /// [`JudgmentError`] under the same conditions as
+    /// [`judge`](Self::judge).
+    pub async fn judge_raw(
+        &self,
+        api_key: &str,
+        state: Value,
+        questions: Value,
+    ) -> Result<Value, JudgmentError> {
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "model".to_string(),
+            Value::String(self.endpoint.model.clone()),
+        );
+        body.insert("state".to_string(), state);
+        body.insert("questions".to_string(), questions);
+        self.call(api_key, &Value::Object(body)).await
+    }
+
+    /// The retry loop around one exchange: `body` goes to the endpoint
+    /// until it answers or the policy stops retrying, and the response
+    /// body decodes as `T`.
+    ///
+    /// # Errors
+    /// [`JudgmentError`] when the endpoint rejects the request (after
+    /// retries, for retryable failures) or the response body does not
+    /// decode as `T`.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        api_key: &str,
+        body: &Value,
+    ) -> Result<T, JudgmentError> {
         let mut attempt = 1_u32;
         loop {
-            let error = match self.attempt(api_key, &request).await {
+            let error = match self.attempt(api_key, body).await {
                 Ok(response) => return Ok(response),
                 Err(error) => error,
             };
@@ -321,16 +377,16 @@ impl JudgmentClient {
 
     /// One HTTP attempt, mapping every failure onto a lithos error with a
     /// retry classification the policy can read.
-    async fn attempt(
+    async fn attempt<T: DeserializeOwned>(
         &self,
         api_key: &str,
-        request: &JudgmentRequest,
-    ) -> Result<JudgmentResponse, LlmError> {
+        body: &Value,
+    ) -> Result<T, LlmError> {
         let response = self
             .http
             .post(&self.endpoint.base_url)
             .bearer_auth(api_key)
-            .json(request)
+            .json(body)
             .send()
             .await
             .map_err(|error| {
@@ -358,11 +414,160 @@ impl JudgmentClient {
                 .with_status(code)
                 .with_retry(retry));
         }
-        response.json().await.map_err(|error| {
+        let text = response.text().await.map_err(|error| {
+            LlmError::new(ErrorKind::ResponseDecode, error.to_string())
+                .with_retry(RetryClassification::Safe)
+        })?;
+        serde_json::from_str(&text).map_err(|error| {
             LlmError::new(ErrorKind::ResponseDecode, error.to_string())
                 .with_retry(RetryClassification::Safe)
         })
     }
+}
+
+/// The log schema of the judgment streams (ADR-0022): the one
+/// `fabro-judgment-v1` line every Fabro surface writes.
+pub const LOG_SCHEMA: &str = "fabro-judgment-v1";
+
+/// Which surface made a judgment call, as the log line records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JudgmentProvenance<'a> {
+    /// A session instrument (the iterate and integrate skills): the
+    /// skill, the phase inside it, and the judged object.
+    Session {
+        skill:   &'a str,
+        phase:   &'a str,
+        subject: &'a str,
+    },
+    /// A run's judgment hook: the run, the node that just completed, and
+    /// the visit number of that node in the run.
+    Run {
+        run_id: &'a str,
+        node:   &'a str,
+        visit:  Option<u32>,
+    },
+}
+
+/// One judgment call's outcome, as the log line records it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JudgmentLogRecord<'a> {
+    /// The calling surface and its provenance fields.
+    pub provenance:      JudgmentProvenance<'a>,
+    /// The wire model id the call asked for.
+    pub model:           &'a str,
+    /// The SHA-256 of the questions as sent ([`questions_hash`]); empty
+    /// when the request never parsed.
+    pub questions_hash:  &'a str,
+    /// The answers exactly as the endpoint returned them; `None` on a
+    /// degraded call.
+    pub answers:         Option<&'a Value>,
+    /// The call's latency in milliseconds; `None` when the stream
+    /// records no latency for a call that never left the process.
+    pub latency_ms:      Option<f64>,
+    /// The reported cost in USD; `None` when the endpoint reports none.
+    pub cost_usd:        Option<f64>,
+    /// The fail-open reason of a degraded call; `None` for a call that
+    /// answered.
+    pub degraded_reason: Option<&'a str>,
+}
+
+/// Renders one [`LOG_SCHEMA`] line for `record`.
+///
+/// Both streams carry the same judgment fields (`model`,
+/// `questions_hash`, `answers`, `latency_ms`, `cost_usd`) and differ only
+/// in provenance and in how they spell a degraded call — and that is the
+/// shape the evaluation corpus under the session log and the run streams
+/// already holds, so it does not move:
+///
+/// - a session line: `schema, ts, skill, phase, subject, model, questions_hash,
+///   answers, latency_ms, cost_usd, degraded` (a bool) `, error` (null or the
+///   reason);
+/// - a run line: `schema, run_id, node, visit, ts, model, questions_hash,
+///   answers, latency_ms, cost_usd, degraded` (null or the reason).
+///
+/// `ts` is the local wall-clock time in RFC 3339 with nanosecond
+/// precision and the local offset.
+#[must_use]
+pub fn log_line(record: &JudgmentLogRecord<'_>) -> String {
+    let mut line = serde_json::Map::new();
+    line.insert("schema".to_string(), Value::String(LOG_SCHEMA.to_string()));
+    let ts =
+        Value::String(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, false));
+    match record.provenance {
+        JudgmentProvenance::Session {
+            skill,
+            phase,
+            subject,
+        } => {
+            line.insert("ts".to_string(), ts);
+            line.insert("skill".to_string(), Value::String(skill.to_string()));
+            line.insert("phase".to_string(), Value::String(phase.to_string()));
+            line.insert("subject".to_string(), Value::String(subject.to_string()));
+        }
+        JudgmentProvenance::Run {
+            run_id,
+            node,
+            visit,
+        } => {
+            line.insert("run_id".to_string(), Value::String(run_id.to_string()));
+            line.insert("node".to_string(), Value::String(node.to_string()));
+            line.insert("visit".to_string(), visit.map_or(Value::Null, Value::from));
+            line.insert("ts".to_string(), ts);
+        }
+    }
+    line.insert("model".to_string(), Value::String(record.model.to_string()));
+    line.insert(
+        "questions_hash".to_string(),
+        Value::String(record.questions_hash.to_string()),
+    );
+    line.insert(
+        "answers".to_string(),
+        record.answers.cloned().unwrap_or(Value::Null),
+    );
+    line.insert(
+        "latency_ms".to_string(),
+        record.latency_ms.map_or(Value::Null, Value::from),
+    );
+    line.insert(
+        "cost_usd".to_string(),
+        record.cost_usd.map_or(Value::Null, Value::from),
+    );
+    match record.provenance {
+        // The session stream spells a degraded call as a flag plus a
+        // separate reason; the run stream as a nullable reason.
+        JudgmentProvenance::Session { .. } => {
+            line.insert(
+                "degraded".to_string(),
+                Value::Bool(record.degraded_reason.is_some()),
+            );
+            line.insert(
+                "error".to_string(),
+                record
+                    .degraded_reason
+                    .map_or(Value::Null, |reason| Value::String(reason.to_string())),
+            );
+        }
+        JudgmentProvenance::Run { .. } => {
+            line.insert(
+                "degraded".to_string(),
+                record
+                    .degraded_reason
+                    .map_or(Value::Null, |reason| Value::String(reason.to_string())),
+            );
+        }
+    }
+    Value::Object(line).to_string()
+}
+
+/// The SHA-256 hex digest of the questions object of a judgment request,
+/// as the log lines' `questions_hash` field: taken over the compact JSON
+/// rendering of the parsed object, in key order.
+#[must_use]
+pub fn questions_hash(questions: &Value) -> String {
+    use sha2::Digest as _;
+
+    let compact = questions.to_string();
+    hex::encode(sha2::Sha256::digest(compact.as_bytes()))
 }
 
 /// Whether a catalog model is a judgment model — the fabro-side
@@ -671,6 +876,214 @@ mod tests {
             .expect_err("auth fails");
         assert_eq!(error.as_llm_error().kind(), ErrorKind::Authentication);
         mock.assert_calls_async(1).await;
+    }
+
+    /// The session stream's line: key order, the provenance fields, a
+    /// bool `degraded`, and the answers exactly as the endpoint returned
+    /// them (the `legend` of a score answer included).
+    #[test]
+    fn log_line_renders_the_session_stream_shape() {
+        let answers = json!({
+            "risk": {"type": "score", "score": 0.4, "legend": {"0": "low"}},
+            "verdict": {"type": "choice", "choice": "approved"}
+        });
+        let line = super::log_line(&super::JudgmentLogRecord {
+            provenance:      super::JudgmentProvenance::Session {
+                skill:   "integrate",
+                phase:   "commit-triage",
+                subject: "abc1234",
+            },
+            model:           super::DEFAULT_MODEL,
+            questions_hash:  "hash",
+            answers:         Some(&answers),
+            latency_ms:      Some(7.5),
+            cost_usd:        Some(0.000_03),
+            degraded_reason: None,
+        });
+        let value: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
+        let keys = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [
+            "schema",
+            "ts",
+            "skill",
+            "phase",
+            "subject",
+            "model",
+            "questions_hash",
+            "answers",
+            "latency_ms",
+            "cost_usd",
+            "degraded",
+            "error",
+        ]);
+        assert_eq!(value["schema"], super::LOG_SCHEMA);
+        assert_eq!(value["skill"], "integrate");
+        assert_eq!(value["phase"], "commit-triage");
+        assert_eq!(value["subject"], "abc1234");
+        assert_eq!(value["model"], super::DEFAULT_MODEL);
+        assert_eq!(value["answers"], answers, "answers land verbatim");
+        assert_eq!(value["latency_ms"], 7.5);
+        assert_eq!(value["cost_usd"], 0.000_03);
+        assert_eq!(value["degraded"], false);
+        assert!(value["error"].is_null());
+        let ts = value["ts"].as_str().expect("ts is a string");
+        assert_eq!(&ts[10..11], "T", "RFC 3339 date-time: {ts}");
+        assert_ne!(&ts[ts.len() - 1..], "Z", "the local offset, not Zulu: {ts}");
+    }
+
+    /// A degraded session call: null answers and cost, the flag, and the
+    /// reason in `error`.
+    #[test]
+    fn log_line_renders_a_degraded_session_call() {
+        let line = super::log_line(&super::JudgmentLogRecord {
+            provenance:      super::JudgmentProvenance::Session {
+                skill:   "",
+                phase:   "",
+                subject: "",
+            },
+            model:           super::DEFAULT_MODEL,
+            questions_hash:  "",
+            answers:         None,
+            latency_ms:      Some(0.0),
+            cost_usd:        None,
+            degraded_reason: Some("no key"),
+        });
+        let value: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
+        assert_eq!(value["skill"], "");
+        assert!(value["answers"].is_null());
+        assert_eq!(value["latency_ms"], 0.0);
+        assert!(value["cost_usd"].is_null());
+        assert_eq!(value["degraded"], true);
+        assert_eq!(value["error"], "no key");
+    }
+
+    /// The run stream's line: the hook's key order, `visit` as a number
+    /// or null, and a nullable reason in `degraded`.
+    #[test]
+    fn log_line_renders_the_run_stream_shape() {
+        let answers = json!({"verdict_pre_screen": {"type": "choice", "choice": "approved"}});
+        let line = super::log_line(&super::JudgmentLogRecord {
+            provenance:      super::JudgmentProvenance::Run {
+                run_id: "twin-test",
+                node:   "reviewer",
+                visit:  Some(3),
+            },
+            model:           super::DEFAULT_MODEL,
+            questions_hash:  "hash",
+            answers:         Some(&answers),
+            latency_ms:      Some(12.0),
+            cost_usd:        None,
+            degraded_reason: None,
+        });
+        let value: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
+        let keys = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [
+            "schema",
+            "run_id",
+            "node",
+            "visit",
+            "ts",
+            "model",
+            "questions_hash",
+            "answers",
+            "latency_ms",
+            "cost_usd",
+            "degraded",
+        ]);
+        assert_eq!(value["run_id"], "twin-test");
+        assert_eq!(value["node"], "reviewer");
+        assert_eq!(value["visit"], 3);
+        assert!(value["degraded"].is_null(), "an answered call: {value}");
+
+        let degraded = super::log_line(&super::JudgmentLogRecord {
+            provenance:      super::JudgmentProvenance::Run {
+                run_id: "twin-test",
+                node:   "reviewer",
+                visit:  None,
+            },
+            model:           super::DEFAULT_MODEL,
+            questions_hash:  "",
+            answers:         None,
+            latency_ms:      None,
+            cost_usd:        None,
+            degraded_reason: Some("no_key"),
+        });
+        let value: serde_json::Value = serde_json::from_str(&degraded).expect("the line is JSON");
+        assert!(value["visit"].is_null());
+        assert!(value["answers"].is_null());
+        assert!(value["latency_ms"].is_null());
+        assert_eq!(value["degraded"], "no_key");
+    }
+
+    /// The hash is the SHA-256 of the questions' compact JSON in key
+    /// order — the digest the nu scripts recorded for the same object.
+    #[test]
+    fn questions_hash_digests_the_compact_questions_in_key_order() {
+        let questions = json!({"b": {"type": "noul", "instructions": "x"}, "a": 1});
+        assert_eq!(
+            super::questions_hash(&questions),
+            "af8bf417dafb9bc3e70f887fe620e96b62b5dfed48cce2a2d913d090f0c5f8b4"
+        );
+        let reordered = json!({"a": 1, "b": {"type": "noul", "instructions": "x"}});
+        assert_ne!(
+            super::questions_hash(&reordered),
+            super::questions_hash(&questions),
+            "key order is part of the digest, as the nu scripts recorded it"
+        );
+        assert_eq!(super::questions_hash(&questions).len(), 64);
+    }
+
+    /// The raw path forwards a request as written — a question kind the
+    /// typed enum does not model — and hands the answers back verbatim.
+    #[tokio::test]
+    async fn judge_raw_forwards_the_request_as_written_and_returns_raw_answers() {
+        let server = MockServer::start_async().await;
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/")
+                    .header("Authorization", "Bearer test-key")
+                    .body_includes("\"model\":\"jev-latest\"")
+                    .body_includes("\"box\":{\"type\":\"box\"")
+                    .body_includes("\"state\":{\"s\":1}");
+                then.status(200).json_body(json!({
+                    "answers": {
+                        "box": {"type": "box", "box": [1, 2], "extra": "kept"}
+                    },
+                    "usage": {"cost": 0.00003}
+                }));
+            })
+            .await;
+        let client = JudgmentClient::new(
+            test_http_client(),
+            JudgmentEndpoint {
+                base_url: server.url("/"),
+                model:    WIRE_MODEL.to_string(),
+            },
+            fast_policy(),
+            None,
+        );
+        let response = client
+            .judge_raw("test-key", json!({"s": 1}), json!({"box": {"type": "box"}}))
+            .await
+            .expect("the raw judgment succeeds");
+        assert_eq!(
+            response,
+            json!({
+                "answers": {"box": {"type": "box", "box": [1, 2], "extra": "kept"}},
+                "usage": {"cost": 0.00003}
+            }),
+            "the body comes back verbatim"
+        );
+        mock.assert_async().await;
     }
 
     /// A fast policy so twin retry tests do not sleep the real backoff.
