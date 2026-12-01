@@ -420,6 +420,17 @@ pub(crate) struct RunsListArgs {
     /// Only display runs linked to this orchestration parent
     #[arg(long, value_name = "RUN")]
     pub(crate) parent: Option<String>,
+
+    /// Show at most N runs (newest first). The table stops paging the
+    /// server once it holds N matching rows; --json and --quiet cap the
+    /// same way
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=500))]
+    pub(crate) limit: Option<u32>,
+
+    /// Print the table oldest first (the order before work#1413). The
+    /// rows are still the newest N; --json and --quiet stay newest first
+    #[arg(long)]
+    pub(crate) oldest: bool,
 }
 
 #[derive(Args)]
