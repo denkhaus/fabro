@@ -15,7 +15,7 @@
 # Only `target/debug` is linked: it carries the dependency set every
 # build agent needs first. The source must be at rest — a target that was
 # never built, or one a running build still holds (cargo's
-# `target/debug/.cargo-lock` is taken), is skipped: linking a half-written
+# `target/debug/.cargo-build-lock` is taken), is skipped: linking a half-written
 # directory would hand cargo truncated artifacts.
 #
 # Fail-open by design: this is an optimisation. A source without a warm
@@ -37,15 +37,17 @@ export def main [
         print -e $"warm-target-pool: no warm source other than ($dest) itself — cold start, nothing to link"
         return
     }
-    if not ($src_debug | path join .rustc_info.json | path exists) {
-        print -e $"warm-target-pool: no built target at ($src_debug) — cold start, nothing to link"
+    if not ($src | path join target .rustc_info.json | path exists) {
+        print -e $"warm-target-pool: no built target under ($src | path join target) — cold start, nothing to link"
         return
     }
     # A build in progress holds cargo's build lock; its target is half-written.
-    let lock = (do { ^flock -n ($src_debug | path join .cargo-lock) true } | complete)
-    if $lock.exit_code != 0 {
-        print -e $"warm-target-pool: a build holds ($src_debug) — cold start, nothing to link"
-        return
+    for lock in [.cargo-build-lock .cargo-lock] {
+        let probe = (do { ^flock -n ($src_debug | path join $lock) true } | complete)
+        if $probe.exit_code != 0 {
+            print -e $"warm-target-pool: a build holds ($src_debug | path join $lock) — cold start, nothing to link"
+            return
+        }
     }
     if ($dest_debug | path join debug | path exists) {
         print -e $"warm-target-pool: ($dest_debug | path join debug) already exists — keeping it"
@@ -75,7 +77,8 @@ export def main [
     let free_after = (free-bytes $dest)
     let took = ((date now) - $started)
     print $"warm-target-pool: hardlinked ($size) from ($src_debug) into ($dest_debug) in ($took)"
-    print $"warm-target-pool: disk used by the copy: ((($free_before - $free_after) / 1048576) | math round) MiB \(the data is shared\)"
+    let used_mib = ((($free_before - $free_after) / 1048576) | math round)
+    print $"warm-target-pool: disk used by the copy: ($used_mib) MiB \(the data is shared\)"
 }
 
 # The primary worktree of the repository `dir` belongs to (first path of
@@ -102,15 +105,19 @@ def absolute [p: string]: nothing -> string {
 
 # Human-readable apparent size of a directory (the bytes the names stand for, shared or not).
 def dir-size [dir: string]: nothing -> string {
-    let bytes = (do { ^du -sb $dir } | complete | get stdout | str trim | split column '\t' | first | get column1 | into int)
+    let du = (do { ^du -sb $dir } | complete)
+    let du = (do { ^du -sb $dir } | complete)
+    let bytes = ($du.stdout | str trim | parse --regex '^(?<bytes>[0-9]+)\s' | first | get bytes | into int)
     if $bytes >= 1073741824 {
-        $"\(($bytes / 1073741824) | math round --precision 1) GiB"
+        let gib = (($bytes / 1073741824) | math round --precision 1)
+        $"($gib) GiB"
     } else {
-        $"\(($bytes / 1048576) | math round) MiB"
+        let mib = (($bytes / 1048576) | math round)
+        $"($mib) MiB"
     }
 }
 
 # Free bytes of the filesystem that holds `dir`.
 def free-bytes [dir: string]: nothing -> int {
-    df --output avail -B1 $dir | lines | skip 1 | first | str trim | into int
+    ^df -B1 --output=avail $dir | lines | skip 1 | first | str trim | into int
 }
