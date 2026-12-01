@@ -33,13 +33,14 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use fabro_types::SortDirection;
 use sha2::{Digest as _, Sha256};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqlitePool};
 
 use crate::tracker::{
     TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter, WorkItemPage,
-    WorkItemStateFilter,
+    WorkItemSort, WorkItemStateFilter,
 };
 use crate::{Error, Result, WorkProject};
 
@@ -51,6 +52,7 @@ pub struct MaterializedItem {
     pub item:         WorkItem,
     pub fetched_at:   DateTime<Utc>,
     pub content_hash: String,
+    pub filed_at:     Option<DateTime<Utc>>,
 }
 
 /// What a full walk materialized: how many rows it wrote, how many had
@@ -89,7 +91,7 @@ impl WorkItemViewStore {
             r"
 SELECT item_key, title, body, state, labels_json, priority, url,
        updated_at_ms, created_at_ms, closed_at_ms, content_hash,
-       fetched_at_ms
+       fetched_at_ms, filed_at_ms
 FROM work_item_views
 WHERE project_id = ? AND item_key = ?
 ",
@@ -108,7 +110,7 @@ WHERE project_id = ? AND item_key = ?
             r"
 SELECT item_key, title, body, state, labels_json, priority, url,
        updated_at_ms, created_at_ms, closed_at_ms, content_hash,
-       fetched_at_ms
+       fetched_at_ms, filed_at_ms
 FROM work_item_views
 WHERE project_id = ?
 ORDER BY item_key
@@ -126,6 +128,7 @@ ORDER BY item_key
         let labels = serde_json::to_string(&item.labels)?;
         let hash = content_hash(item);
         let now = Utc::now().timestamp_millis();
+        let filed_at_ms = filed_at(item).map(|at| at.timestamp_millis());
         let previous: Option<(String,)> = sqlx::query_as(
             "SELECT content_hash FROM work_item_views WHERE project_id = ? AND item_key = ?",
         )
@@ -138,8 +141,8 @@ ORDER BY item_key
 INSERT INTO work_item_views (
     project_id, item_key, title, body, state, labels_json, priority,
     url, updated_at_ms, created_at_ms, closed_at_ms, content_hash,
-    fetched_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    fetched_at_ms, filed_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(project_id, item_key) DO UPDATE SET
     title = excluded.title,
     body = excluded.body,
@@ -151,7 +154,8 @@ ON CONFLICT(project_id, item_key) DO UPDATE SET
     created_at_ms = excluded.created_at_ms,
     closed_at_ms = excluded.closed_at_ms,
     content_hash = excluded.content_hash,
-    fetched_at_ms = excluded.fetched_at_ms
+    fetched_at_ms = excluded.fetched_at_ms,
+    filed_at_ms = excluded.filed_at_ms
 ",
         )
         .bind(project_id)
@@ -167,6 +171,7 @@ ON CONFLICT(project_id, item_key) DO UPDATE SET
         .bind(item.closed_at.map(|at| at.timestamp_millis()))
         .bind(&hash)
         .bind(now)
+        .bind(filed_at_ms)
         .execute(&self.pool)
         .await?;
         Ok(previous.is_none_or(|(previous,)| previous != hash))
@@ -296,6 +301,119 @@ ON CONFLICT(project_id, item_key) DO UPDATE SET seen_at_ms = excluded.seen_at_ms
     }
 }
 
+/// Order the view's rows the way the filter asks (denkhaus/work#1853).
+/// The rules are the runs list's `push_order` (`run_summary_store.rs`),
+/// in memory:
+///
+/// - by the column, the direction's way;
+/// - a MISSING value sorts last in both directions (the runs list's
+///   `COALESCE(..., '')` posture, made explicit: no value is the end of the
+///   list, never its start);
+/// - equal column values tie by item key, ascending — the deterministic
+///   tie-break, the same under both directions (the runs list's `, id`);
+/// - text compares case-insensitively (the runs list's `COLLATE NOCASE`).
+///
+/// No sort keeps the port's list order `(priority, updated_at)`, with
+/// the key as the tie-break.
+fn sort_rows(rows: &mut [MaterializedItem], sort: Option<WorkItemSort>, direction: SortDirection) {
+    match sort {
+        None => rows.sort_by(|a, b| {
+            (a.item.priority, a.item.updated_at)
+                .cmp(&(b.item.priority, b.item.updated_at))
+                .then_with(|| a.item.item_key.cmp(&b.item.item_key))
+        }),
+        Some(column) => rows.sort_by(|a, b| {
+            let ordering = match (sort_value(a, column), sort_value(b, column)) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(left), Some(right)) => match direction {
+                    SortDirection::Asc => left.cmp(&right),
+                    SortDirection::Desc => left.cmp(&right).reverse(),
+                },
+            };
+            ordering.then_with(|| a.item.item_key.cmp(&b.item.item_key))
+        }),
+    }
+}
+
+/// The comparison key of one row for one column; `None` is a missing
+/// value. Priority, title, state and key are never missing (the view
+/// stores them NOT NULL); `filed` and `updated` are when the forge
+/// named no time.
+fn sort_value(row: &MaterializedItem, column: WorkItemSort) -> Option<SortKey> {
+    let text = |value: &str| Some(SortKey::Text(value.trim().to_lowercase()));
+    match column {
+        WorkItemSort::Filed => row.filed_at.map(SortKey::Time),
+        WorkItemSort::Updated => row.item.updated_at.map(SortKey::Time),
+        WorkItemSort::Priority => Some(SortKey::Rank(row.item.priority)),
+        WorkItemSort::Title => text(&row.item.title),
+        WorkItemSort::State => text(&row.item.state),
+        WorkItemSort::Key => text(&row.item.item_key),
+    }
+}
+
+/// One column's comparison key. A column always yields the same
+/// variant, so the mixed arms (unreachable) compare equal.
+enum SortKey {
+    Time(DateTime<Utc>),
+    Rank(i64),
+    Text(String),
+}
+
+impl PartialEq for SortKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for SortKey {}
+
+impl PartialOrd for SortKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SortKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Time(left), Self::Time(right)) => left.cmp(right),
+            (Self::Rank(left), Self::Rank(right)) => left.cmp(right),
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            _ => std::cmp::Ordering::Equal,
+        }
+    }
+}
+
+/// When the item was FILED (denkhaus/work#1853): the `Original-Created`
+/// trailer when the body carries one — an item migrated from the retired
+/// seeds tracker was imported with the import's timestamps, its true
+/// creation time lives in that trailer (ADR-0032 section 9; the
+/// friction-score census reads the same trailer) — and otherwise the
+/// tracker's creation date. No usable date is `None`: such a row sorts
+/// last. Stored once per row as `filed_at_ms`, so the sort needs no
+/// body parse per row.
+#[must_use]
+fn filed_at(item: &WorkItem) -> Option<DateTime<Utc>> {
+    original_created(&item.body).or(item.created_at)
+}
+
+/// The trailer block's `Original-Created: <RFC 3339>` time: on the
+/// trailer's own line (the body's first line included), never a mention
+/// in the middle of prose. The migration's backfill SQL mirrors this.
+fn original_created(body: &str) -> Option<DateTime<Utc>> {
+    const TRAILER: &str = "Original-Created: ";
+    let rest = body.strip_prefix(TRAILER).or_else(|| {
+        let start = body.find(&format!("\n{TRAILER}"))? + TRAILER.len() + 1;
+        Some(&body[start..])
+    })?;
+    let line = rest.lines().next().unwrap_or(rest).trim();
+    chrono::DateTime::parse_from_rfc3339(line)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
 /// Decode one view row. Timestamps are epoch milliseconds; a value
 /// outside chrono's range reads as the invalid-stored-timestamp error
 /// the work store family shares.
@@ -332,6 +450,7 @@ fn view_from_row(row: &SqliteRow) -> Result<MaterializedItem> {
                 .ok_or_else(|| invalid("fetched_at_ms", fetched_ms))?
         },
         content_hash: row.try_get("content_hash")?,
+        filed_at:     timestamp("filed_at_ms", row.try_get("filed_at_ms")?)?,
     })
 }
 
@@ -429,9 +548,13 @@ impl MaterializedTracker {
 
     /// List through the view: assemble locally from the materialized
     /// rows, with the exact total within the universe. Filter, sort
-    /// (`(priority, updated_at)` ascending, the port contract's list
-    /// order) and page are all local — a warm listing costs the forge
-    /// nothing.
+    /// and page are all local — a warm listing costs the forge nothing.
+    ///
+    /// The sort is exact over the WHOLE project: [`sort_rows`] orders
+    /// every matching row before the page is cut (denkhaus/work#1853 —
+    /// the runs list's server-side sort pattern, in memory). Without a
+    /// sort the port's list order holds: `(priority, updated_at)`
+    /// ascending.
     ///
     /// The search arm (`filter.query`) ranks by the same local order,
     /// not by the forge's relevance ranking — an honest boundary of the
@@ -443,12 +566,15 @@ impl MaterializedTracker {
         filter: WorkItemFilter,
     ) -> anyhow::Result<WorkItemPage> {
         let rows = self.materialized_rows(project).await?;
-        let mut items: Vec<WorkItem> = rows
+        // The honesty line: the oldest row of the project's view, over
+        // every row (not only the filter's matches).
+        let view_fetched_at = rows.iter().map(|row| row.fetched_at).min();
+        let mut rows: Vec<MaterializedItem> = rows
             .into_iter()
-            .map(|row| row.item)
-            .filter(|item| item_matches_filter(project, &filter, item))
+            .filter(|row| item_matches_filter(project, &filter, &row.item))
             .collect();
-        items.sort_by_key(|item| (item.priority, item.updated_at));
+        sort_rows(&mut rows, filter.sort, filter.direction);
+        let items: Vec<WorkItem> = rows.into_iter().map(|row| row.item).collect();
         let total = u64::try_from(items.len()).unwrap_or(u64::MAX);
         let page = filter.page.max(1);
         let limit = filter.limit.clamp(1, 100);
@@ -460,6 +586,7 @@ impl MaterializedTracker {
         Ok(WorkItemPage {
             items,
             total: Some(total),
+            view_fetched_at,
         })
     }
 
@@ -527,16 +654,18 @@ impl MaterializedTracker {
         for key in missing {
             match self.forge.get(project, &key).await {
                 Ok(Some(item)) => {
+                    let filed_at = filed_at(&item);
                     self.views
                         .put(project_id, &item)
                         .await
                         .with_context(|| format!("materializing {key}"))?;
                     rows.push(MaterializedItem {
                         item,
-                        // The row's own age fields are irrelevant to the
-                        // assembly; put just wrote the honest ones.
+                        // The row's own age field is irrelevant to the
+                        // assembly; put just wrote the honest one.
                         fetched_at: Utc::now(),
                         content_hash: String::new(),
+                        filed_at,
                     });
                 }
                 Ok(None) => {
@@ -583,6 +712,8 @@ impl MaterializedTracker {
                 priority: None,
                 page,
                 state: WorkItemStateFilter::All,
+                sort: None,
+                direction: SortDirection::default(),
             };
             let batch = self.forge.list(project, filter).await?;
             let exhausted = batch.len() < WALK_PAGE;
@@ -938,11 +1069,12 @@ mod tests {
 
     use async_trait::async_trait;
     use chrono::Utc;
+    use fabro_types::SortDirection;
 
     use super::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
     use crate::WorkProject;
     use crate::tracker::{
-        TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemStateFilter,
+        TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter,
     };
 
     // ------------------------------------------------------------------
@@ -1311,13 +1443,15 @@ mod tests {
 
     fn open_filter() -> WorkItemFilter {
         WorkItemFilter {
-            lane:     None,
-            limit:    50,
-            query:    None,
-            label:    None,
-            priority: None,
-            page:     1,
-            state:    WorkItemStateFilter::Open,
+            lane:      None,
+            limit:     50,
+            query:     None,
+            label:     None,
+            priority:  None,
+            page:      1,
+            state:     WorkItemStateFilter::Open,
+            sort:      None,
+            direction: SortDirection::default(),
         }
     }
 
@@ -1903,11 +2037,353 @@ mod tests {
         let item = item(7, "Aged", "open", &["project:fabro"]);
         let row = MaterializedItem {
             fetched_at: Utc::now(),
+            filed_at: None,
             content_hash: "0f00".to_string(),
             item,
         };
         assert_eq!(row.item.state, "open");
         assert!(row.fetched_at <= Utc::now());
         let _: WalkReport = WalkReport::default();
+    }
+
+    // ------------------------------------------------------------------
+    // The sort (denkhaus/work#1853)
+    // ------------------------------------------------------------------
+
+    /// One item with every sort-relevant column set.
+    fn sortable(
+        number: u64,
+        title: &str,
+        priority: i64,
+        state: &str,
+        updated_ms: Option<i64>,
+        created_ms: Option<i64>,
+        body: &str,
+    ) -> WorkItem {
+        let millis = |ms: i64| chrono::DateTime::from_timestamp_millis(ms);
+        WorkItem {
+            item_key: format!("denkhaus/work#{number}"),
+            title: title.to_string(),
+            body: body.to_string(),
+            state: state.to_string(),
+            labels: vec!["project:fabro".to_string()],
+            priority,
+            url: format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: updated_ms.and_then(millis),
+            created_at: created_ms.and_then(millis),
+            closed_at: None,
+        }
+    }
+
+    fn item_number(key: &str) -> u64 {
+        key.rsplit('#').next().unwrap().parse().unwrap()
+    }
+
+    /// Every key of the project in the served order, walked through
+    /// every page of `limit`.
+    async fn walk_sorted(
+        tracker: &MaterializedTracker,
+        sort: Option<WorkItemSort>,
+        direction: SortDirection,
+        limit: usize,
+    ) -> Vec<String> {
+        let mut keys = Vec::new();
+        let mut page = 1;
+        loop {
+            let served = tracker
+                .list_with_total(&project(), WorkItemFilter {
+                    limit,
+                    page,
+                    state: WorkItemStateFilter::All,
+                    sort,
+                    direction,
+                    ..open_filter()
+                })
+                .await
+                .unwrap();
+            keys.extend(served.items.iter().map(|item| item.item_key.clone()));
+            if served.items.len() < limit {
+                return keys;
+            }
+            page += 1;
+        }
+    }
+
+    /// The expected order under the rule the view promises: by the
+    /// column (the direction's way), ties by item key ascending — the
+    /// key is an opaque string, so its order is the string's.
+    fn expected_order(sort: WorkItemSort, direction: SortDirection) -> Vec<String> {
+        let mut keys: Vec<String> = (1..=PERMUTED_COUNT)
+            .map(|n| format!("denkhaus/work#{n}"))
+            .collect();
+        keys.sort();
+        keys.sort_by(|a, b| {
+            let number = |key: &str| item_number(key);
+            let ordering = match sort {
+                WorkItemSort::Title => format!("Item {:04}", PERMUTED_COUNT - number(a))
+                    .cmp(&format!("Item {:04}", PERMUTED_COUNT - number(b))),
+                WorkItemSort::Key => a.cmp(b),
+                WorkItemSort::Priority => (number(a) % 4).cmp(&(number(b) % 4)),
+                WorkItemSort::State => {
+                    let state = |key: &str| {
+                        if number(key) % 5 == 0 {
+                            "closed"
+                        } else {
+                            "open"
+                        }
+                    };
+                    state(a).cmp(state(b))
+                }
+                WorkItemSort::Updated => number(b).cmp(&number(a)),
+                WorkItemSort::Filed => number(a).cmp(&number(b)),
+            };
+            if direction == SortDirection::Desc {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        });
+        keys
+    }
+
+    /// The project scale: more than 300 items, the bound the old door
+    /// accumulated tracker pages in memory under.
+    const PERMUTED_COUNT: u64 = 320;
+
+    /// Seed the forge with `PERMUTED_COUNT` items whose column orders
+    /// are all permuted against the key: titles run backwards,
+    /// priorities cycle, every fifth item is closed, `updated_at`
+    /// descends with the key and `created_at` rises with it.
+    fn seed_permuted(forge: &ScriptedForge) {
+        let mut state = forge.state.lock().expect("forge state lock");
+        state.next_number = PERMUTED_COUNT + 1;
+        for number in 1..=PERMUTED_COUNT {
+            state.items.insert(
+                format!("denkhaus/work#{number}"),
+                sortable(
+                    number,
+                    &format!("Item {:04}", PERMUTED_COUNT - number),
+                    i64::try_from(number % 4).unwrap(),
+                    if number % 5 == 0 { "closed" } else { "open" },
+                    Some(1_000_000 - i64::try_from(number).unwrap()),
+                    Some(500_000 + i64::try_from(number).unwrap()),
+                    "the spec",
+                ),
+            );
+        }
+    }
+
+    /// The exact order over the WHOLE project, across pages: every
+    /// column, both directions, 320 items at 100 per page (four pages).
+    #[tokio::test]
+    async fn every_sort_column_is_exact_over_more_than_300_items_across_pages() {
+        let (_directory, forge, tracker) = fixture().await;
+        seed_permuted(&forge);
+        for sort in [
+            WorkItemSort::Filed,
+            WorkItemSort::Updated,
+            WorkItemSort::Priority,
+            WorkItemSort::Title,
+            WorkItemSort::State,
+            WorkItemSort::Key,
+        ] {
+            for direction in [SortDirection::Asc, SortDirection::Desc] {
+                let served = walk_sorted(&tracker, Some(sort), direction, 100).await;
+                assert_eq!(
+                    served.len(),
+                    usize::try_from(PERMUTED_COUNT).unwrap(),
+                    "{sort} {direction:?}: every item is served"
+                );
+                assert_eq!(
+                    served,
+                    expected_order(sort, direction),
+                    "{sort} {direction:?}: the order is exact across pages"
+                );
+            }
+        }
+    }
+
+    /// No sort keeps the port's list order: `(priority, updated_at)`.
+    #[tokio::test]
+    async fn no_sort_keeps_the_port_order() {
+        let (_directory, forge, tracker) = fixture().await;
+        seed_permuted(&forge);
+        let mut expected: Vec<String> = (1..=PERMUTED_COUNT)
+            .map(|n| format!("denkhaus/work#{n}"))
+            .collect();
+        expected.sort_by_key(|key| (item_number(key) % 4, std::cmp::Reverse(item_number(key))));
+        assert_eq!(
+            walk_sorted(&tracker, None, SortDirection::Desc, 100).await,
+            expected
+        );
+    }
+
+    /// Missing values sort last in BOTH directions, and equal column
+    /// values tie deterministically by item key (ascending, whatever
+    /// the direction).
+    #[tokio::test]
+    async fn missing_values_sort_last_in_both_directions_and_ties_break_by_key() {
+        let (_directory, forge, tracker) = fixture().await;
+        {
+            let mut state = forge.state.lock().expect("forge state lock");
+            state.next_number = 6;
+            // updated: #2 and #5 tie at 300, #3 is 100, #1 and #4 have none.
+            // filed (created): #1 10, #2 20, #3 30, #5 40, #4 has none.
+            for (number, updated, created) in [
+                (1, None, Some(10)),
+                (2, Some(300), Some(20)),
+                (3, Some(100), Some(30)),
+                (4, None, None),
+                (5, Some(300), Some(40)),
+            ] {
+                let key = format!("denkhaus/work#{number}");
+                state.items.insert(
+                    key,
+                    sortable(number, "Same", 2, "open", updated, created, "the spec"),
+                );
+            }
+        }
+        for (sort, asc, desc) in [
+            (WorkItemSort::Updated, vec![3, 2, 5, 1, 4], vec![
+                2, 5, 3, 1, 4,
+            ]),
+            (WorkItemSort::Filed, vec![1, 2, 3, 5, 4], vec![
+                5, 3, 2, 1, 4,
+            ]),
+        ] {
+            for (direction, expected) in [(SortDirection::Asc, asc), (SortDirection::Desc, desc)] {
+                let served: Vec<u64> = walk_sorted(&tracker, Some(sort), direction, 100)
+                    .await
+                    .iter()
+                    .map(|key| item_number(key))
+                    .collect();
+                assert_eq!(
+                    served, expected,
+                    "{sort} {direction:?}: missing last, ties by key"
+                );
+            }
+        }
+    }
+
+    const NATIVE_CREATED_MS: i64 = 1_700_000_000_000;
+
+    fn filed_cases() -> [(WorkItem, Option<&'static str>); 4] {
+        [
+            (
+                sortable(
+                    1,
+                    "Native",
+                    2,
+                    "open",
+                    Some(1),
+                    Some(NATIVE_CREATED_MS),
+                    "the spec",
+                ),
+                Some("2023-11-14T22:13:20Z"),
+            ),
+            (
+                sortable(
+                    2,
+                    "Migrated",
+                    2,
+                    "open",
+                    Some(1),
+                    Some(NATIVE_CREATED_MS),
+                    "Migrated from the retired tracker.\n\nLegacy-ID: fabro-1234\nOriginal-Created: 2024-03-04T05:06:07Z\nOriginal-Closed: 2024-03-05T05:06:07Z\n",
+                ),
+                // The trailer wins over the import's creation date.
+                Some("2024-03-04T05:06:07Z"),
+            ),
+            (
+                sortable(
+                    3,
+                    "Unparsable trailer",
+                    2,
+                    "open",
+                    Some(1),
+                    Some(NATIVE_CREATED_MS),
+                    "Original-Created: not a date\n",
+                ),
+                Some("2023-11-14T22:13:20Z"),
+            ),
+            (
+                sortable(4, "Undated", 2, "open", Some(1), None, "the spec"),
+                None,
+            ),
+        ]
+    }
+
+    fn utc(iso: &str) -> Option<chrono::DateTime<Utc>> {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .ok()
+            .map(|at| at.with_timezone(&Utc))
+    }
+
+    /// `filed`: a native item files at the tracker's creation date, a
+    /// migrated item at its Original-Created trailer, an item without
+    /// a usable date has none — the row stores exactly that.
+    #[tokio::test]
+    async fn filed_is_the_creation_date_or_the_original_created_trailer() {
+        let (_directory, store) = store_fixture().await;
+        for (item, expected) in filed_cases() {
+            let key = item.item_key.clone();
+            store.put("fabro", &item).await.unwrap();
+            assert_eq!(
+                store
+                    .get("fabro", &key)
+                    .await
+                    .unwrap()
+                    .expect("the row exists")
+                    .filed_at,
+                expected.and_then(utc),
+                "{} files at {expected:?}",
+                item.title
+            );
+        }
+    }
+
+    /// The one-time backfill (the migration's SQL) derives what the
+    /// write path derives, row for row: the stored rows of an upgraded
+    /// database land where `put` would have put them.
+    #[tokio::test]
+    async fn the_migration_backfill_agrees_with_the_write_path() {
+        use fabro_db::test_support::pre_filed_work_item_views_pool;
+        let pool = pre_filed_work_item_views_pool().await.unwrap();
+        for (item, _expected) in filed_cases() {
+            sqlx::query(
+                "INSERT INTO work_item_views (project_id, item_key, title, body, state, labels_json, priority, url, updated_at_ms, created_at_ms, closed_at_ms, content_hash, fetched_at_ms) VALUES ('fabro', ?, ?, ?, ?, '[]', 2, '', 1, ?, NULL, 'hash', 1)",
+            )
+            .bind(&item.item_key)
+            .bind(&item.title)
+            .bind(&item.body)
+            .bind(&item.state)
+            .bind(item.created_at.map(|at| at.timestamp_millis()))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(fabro_db::WORK_ITEM_FILED_MIGRATION_SQL)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let stored: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT item_key, filed_at_ms FROM work_item_views ORDER BY item_key")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let expected: Vec<(String, Option<i64>)> = filed_cases()
+            .iter()
+            .map(|(item, expected)| {
+                (
+                    item.item_key.clone(),
+                    expected.and_then(utc).map(|at| at.timestamp_millis()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stored, expected,
+            "the backfill lands where the write path lands"
+        );
     }
 }

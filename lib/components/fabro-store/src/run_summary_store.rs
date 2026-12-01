@@ -70,13 +70,10 @@ pub enum RunSummarySort {
     Size,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RunSummarySortDirection {
-    Asc,
-    #[default]
-    Desc,
-}
+/// The direction of a runs-list sort: the shared list-sort direction
+/// (denkhaus/work#1853 lifted it to `fabro-types`), re-exported under
+/// the name the runs list always used.
+pub use fabro_types::SortDirection as RunSummarySortDirection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunSummaryVisibility {

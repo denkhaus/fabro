@@ -27,6 +27,11 @@ pub const BLOBS_MIGRATION_SQL: &str = include_str!("../migrations/2026081301_blo
 /// the production schema without a filesystem path into this crate.
 pub const RUNS_MIGRATION_SQL: &str = include_str!("../migrations/2026071104_runs.sql");
 
+/// The `filed_at_ms` column of the work-item read view (denkhaus/work#1853)
+/// with its one-time backfill.
+pub const WORK_ITEM_FILED_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026113001_work_item_filed_at.sql");
+
 /// The `human_needed` terminal status (work#1072): rebuilds `runs` with the
 /// extended status CHECK. Exposed so fixtures that install
 /// [`RUNS_MIGRATION_SQL`] can apply it next and get the production schema.
@@ -561,6 +566,117 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// One view row in the PRE-#1853 shape (no `filed_at_ms`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PreFiledRow {
+        item_key:   &'static str,
+        body:       &'static str,
+        created_ms: Option<i64>,
+    }
+
+    /// The `filed_at_ms` backfill (denkhaus/work#1853): over the rows an
+    /// upgraded database carries, the trailer fills migrated items, the
+    /// creation date fills native ones, an unparsable or absent date stays
+    /// NULL — and a replay of the backfill statements changes nothing.
+    #[tokio::test]
+    async fn the_filed_at_backfill_fills_the_existing_rows_once() -> anyhow::Result<()> {
+        let rows = [
+            // A native item: the tracker's creation date.
+            PreFiledRow {
+                item_key:   "denkhaus/work#1",
+                body:       "the spec",
+                created_ms: Some(1_700_000_000_000),
+            },
+            // A migrated item on its own line: the trailer wins.
+            PreFiledRow {
+                item_key:   "denkhaus/work#2",
+                body:       "Legacy-ID: fabro-1\nOriginal-Created: 2024-03-04T05:06:07Z\nOriginal-Closed: 2024-03-05T05:06:07Z",
+                created_ms: Some(1_700_000_000_000),
+            },
+            // The trailer as the body's first line counts too.
+            PreFiledRow {
+                item_key:   "denkhaus/work#3",
+                body:       "Original-Created: 2024-03-04T05:06:07Z",
+                created_ms: Some(1_700_000_000_000),
+            },
+            // An unparsable trailer falls back to the creation date.
+            PreFiledRow {
+                item_key:   "denkhaus/work#4",
+                body:       "Original-Created: not a date",
+                created_ms: Some(1_700_000_000_000),
+            },
+            // A trailer mentioned mid-prose is no trailer; the creation
+            // date answers.
+            PreFiledRow {
+                item_key:   "denkhaus/work#5",
+                body:       "see Original-Created: 2024-03-04T05:06:07Z above",
+                created_ms: Some(1_700_000_000_000),
+            },
+            // No usable date at all.
+            PreFiledRow {
+                item_key:   "denkhaus/work#6",
+                body:       "the spec",
+                created_ms: None,
+            },
+        ];
+        let pool = test_support::pre_filed_work_item_views_pool().await?;
+        for row in &rows {
+            sqlx::query(
+                "INSERT INTO work_item_views (project_id, item_key, title, body, state, labels_json, priority, url, updated_at_ms, created_at_ms, closed_at_ms, content_hash, fetched_at_ms) VALUES ('fabro', ?, 't', ?, 'open', '[]', 2, '', 1, ?, NULL, 'hash', 1)",
+            )
+            .bind(row.item_key)
+            .bind(row.body)
+            .bind(row.created_ms)
+            .execute(&pool)
+            .await?;
+        }
+
+        sqlx::raw_sql(WORK_ITEM_FILED_MIGRATION_SQL)
+            .execute(&pool)
+            .await?;
+
+        let expected_trailer_ms =
+            chrono::DateTime::parse_from_rfc3339("2024-03-04T05:06:07Z")?.timestamp_millis();
+        let expected: Vec<(String, Option<i64>)> = rows
+            .iter()
+            .map(|row| {
+                let trailer = matches!(row.item_key, "denkhaus/work#2" | "denkhaus/work#3");
+                let filed = if trailer {
+                    Some(expected_trailer_ms)
+                } else {
+                    row.created_ms
+                };
+                (row.item_key.to_string(), filed)
+            })
+            .collect();
+        let stored: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT item_key, filed_at_ms FROM work_item_views ORDER BY item_key")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(
+            stored, expected,
+            "six fixture rows: four filled, one falls back, one stays NULL"
+        );
+        assert!(
+            stored.iter().filter(|(_, filed)| filed.is_some()).count() == 5,
+            "five rows carry a date, the undated row stays NULL"
+        );
+
+        // The replay: the backfill statements alone, run again, change
+        // nothing (every row either holds a value or derives none).
+        let backfill = &WORK_ITEM_FILED_MIGRATION_SQL[WORK_ITEM_FILED_MIGRATION_SQL
+            .find("UPDATE work_item_views")
+            .expect("the backfill statements")..];
+        let replay = sqlx::raw_sql(backfill).execute(&pool).await?;
+        assert_eq!(replay.rows_affected(), 0, "the replay touches no row");
+        let stored_again: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT item_key, filed_at_ms FROM work_item_views ORDER BY item_key")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(stored_again, stored);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn snapshot_stays_hidden_until_it_has_private_permissions() -> anyhow::Result<()> {

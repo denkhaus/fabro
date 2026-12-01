@@ -5,6 +5,7 @@
 //! `(project, item)` and per run while it is non-terminal.
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr as _;
 use std::sync::Arc;
 
 use axum_extra::extract::Query as ExtraQuery;
@@ -22,10 +23,10 @@ use fabro_api::types::{
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, WorkClaimedRecord, WorkLandedRecord, WorkReleasedRecord,
 };
-use fabro_types::RunId;
+use fabro_types::{RunId, SortDirection};
 use fabro_work::{
     ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent, WorkItem,
-    WorkItemDraft, WorkItemFilter, WorkItemStateFilter, WorkProject,
+    WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject,
 };
 
 use super::super::{
@@ -525,100 +526,62 @@ async fn list_work_items(
         },
     };
     let page_size = params.limit.unwrap_or(50).clamp(1, 100) as usize;
-    let sort = match params.sort.as_deref() {
-        None => None,
-        Some("priority") => Some(("priority", false)),
-        Some("-priority") => Some(("priority", true)),
-        Some("updated") => Some(("updated", false)),
-        Some("-updated") => Some(("updated", true)),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown sort key '{other}' (priority | -priority | updated | -updated)"
-            )));
-        }
+    // The sort (denkhaus/work#1853): the runs list's `sort` + `direction`
+    // pair, plus the `-` prefix as the short form of `direction=desc`
+    // (it wins over an explicit `asc`). The column names the filter the
+    // materialized view sorts by — over the WHOLE project, before the
+    // page is cut — so the door reads ONE page, whatever the sort. An
+    // unknown column or direction is refused with the teaching list.
+    let (sort, prefix_descending) = match params.sort.as_deref().map(str::trim) {
+        None | Some("") => (None, false),
+        Some(value) => match value.strip_prefix('-') {
+            Some(column) => (Some(parse_sort_column(column)?), true),
+            None => (Some(parse_sort_column(value)?), false),
+        },
+    };
+    let direction = match params.direction.as_deref().map(str::trim) {
+        None | Some("") => SortDirection::default(),
+        Some(value) => match SortDirection::from_str(value) {
+            Ok(direction) => direction,
+            Err(_) => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown direction '{}' (asc | desc)",
+                    params.direction.as_deref().unwrap_or_default()
+                )));
+            }
+        },
+    };
+    // The door's default direction is ASCENDING — the pre-#1853 meaning
+    // of a bare `updated` or `priority` (oldest / lowest first); the
+    // shared type defaults to `Desc` for the runs list.
+    let direction = if prefix_descending {
+        SortDirection::Desc
+    } else if params.direction.as_deref().is_none_or(str::is_empty) {
+        SortDirection::Asc
+    } else {
+        direction
     };
     // The pager's truthful total (denkhaus/work#1296): the tracker's
     // counting read names the number of items the filter matches,
-    // independent of paging — the page-window estimate is gone.
+    // independent of paging — the page-window estimate is gone. The
+    // materialized view also names the age of the project's view.
     let page = usize::try_from(page).unwrap_or(1);
-    let mut total: Option<u64> = None;
-    let items = match sort {
-        None => {
-            let page = tracker
-                .list_with_total(project, WorkItemFilter {
-                    lane: params.lane,
-                    limit: page_size,
-                    query: params.query,
-                    label: params.label,
-                    priority: params.priority,
-                    page,
-                    state: state_filter,
-                })
-                .await
-                .map_err(tracker_failed)?;
-            total = page.total;
-            page.items
-        }
-        Some((key, inverted)) => {
-            // Sorting applies before paging: accumulate enough tracker
-            // pages to cover the requested one (bounded to three tracker
-            // pages of 100 — the project's scale), sort, slice. The
-            // total rides the FIRST tracker page's counting read; the
-            // later pages fetch items only (the count is page-invariant).
-            const TRACKER_PAGE: usize = 100;
-            let pages_needed = (page * page_size).div_ceil(TRACKER_PAGE);
-            let mut accumulated: Vec<fabro_work::WorkItem> = Vec::new();
-            for tracker_page in 1..=pages_needed.min(3) {
-                let filter = WorkItemFilter {
-                    lane:     params.lane.clone(),
-                    limit:    TRACKER_PAGE,
-                    query:    params.query.clone(),
-                    label:    params.label.clone(),
-                    priority: params.priority.clone(),
-                    page:     tracker_page,
-                    state:    state_filter,
-                };
-                let batch = if tracker_page == 1 {
-                    let page = tracker
-                        .list_with_total(project, filter)
-                        .await
-                        .map_err(tracker_failed)?;
-                    total = page.total;
-                    page.items
-                } else {
-                    tracker
-                        .list(project, filter)
-                        .await
-                        .map_err(tracker_failed)?
-                };
-                let exhausted = batch.len() < TRACKER_PAGE;
-                accumulated.extend(batch);
-                if exhausted {
-                    break;
-                }
-            }
-            accumulated.sort_by(|a, b| {
-                let ordering = match key {
-                    "updated" => a.updated_at.cmp(&b.updated_at),
-                    _ => a
-                        .priority
-                        .cmp(&b.priority)
-                        .then(a.updated_at.cmp(&b.updated_at)),
-                };
-                if inverted {
-                    ordering.reverse()
-                } else {
-                    ordering
-                }
-            });
-            let start = (page - 1) * page_size;
-            accumulated
-                .into_iter()
-                .skip(start)
-                .take(page_size)
-                .collect::<Vec<_>>()
-        }
-    };
+    let listing = tracker
+        .list_with_total(project, WorkItemFilter {
+            lane: params.lane,
+            limit: page_size,
+            query: params.query,
+            label: params.label,
+            priority: params.priority,
+            page,
+            state: state_filter,
+            sort,
+            direction,
+        })
+        .await
+        .map_err(tracker_failed)?;
+    let total = listing.total;
+    let items = listing.items;
     // The served-item read path (work#1488): ONE overlay of the
     // operator-lock badge — the store read happens once for the page.
     let served = served_items(&state, project, items).await?;
@@ -635,34 +598,52 @@ async fn list_work_items(
         data: served,
         total: total.map(|total| total.min(i64::MAX.unsigned_abs()).cast_signed()),
         next_cursor,
+        // The freshness line: the oldest row of the project's view, or
+        // null when the provider serves none.
+        view_fetched_at: listing.view_fetched_at,
     };
     Ok(Json(response).into_response())
 }
 
+/// One sort column of the `sort` query parameter, or the refusal naming
+/// every column the list sorts by.
+fn parse_sort_column(value: &str) -> Result<WorkItemSort, ApiError> {
+    WorkItemSort::from_str(value).map_err(|_| {
+        ApiError::bad_request(format!(
+            "unknown sort '{value}' ({})",
+            WorkItemSort::teaching_list()
+        ))
+    })
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 struct WorkItemQuery {
-    lane:     Option<String>,
-    limit:    Option<u32>,
-    query:    Option<String>,
+    lane:      Option<String>,
+    limit:     Option<u32>,
+    query:     Option<String>,
     /// Raw tracker label name, filtered beside the project/lane labels
     /// (denkhaus/work#1001).
-    label:    Option<String>,
+    label:     Option<String>,
     /// Priority name (canonical values `p0`-`p3`), served as the
     /// `prio:<priority>` label beside the project/lane labels
     /// (denkhaus/work#1665).
-    priority: Option<String>,
+    priority:  Option<String>,
     /// 1-based results page; `limit` is the page size (denkhaus/work#1001).
-    page:     Option<u32>,
-    /// Server-side sort key: `priority` or `updated`, `-` inverts.
-    /// Applies before paging: the handler accumulates tracker pages
-    /// (bounded), sorts, and slices the requested page.
-    sort:     Option<String>,
+    page:      Option<u32>,
+    /// Server-side sort column (denkhaus/work#1853): `filed`, `updated`,
+    /// `priority`, `title`, `state` or `key`; a `-` prefix inverts.
+    /// The tracker filter carries it — the materialized view sorts
+    /// before paging. Unknown values are refused with the column list.
+    sort:      Option<String>,
+    /// Which way `sort` runs (the runs list's `direction`): `asc` or
+    /// `desc`. Unset means `asc` here; a `-` prefix wins over it.
+    direction: Option<String>,
     /// Which states the listing enumerates: `open` (the default),
     /// `closed`, or `all` — the census read (work#1476).
-    state:    Option<String>,
+    state:     Option<String>,
     /// The previous response's opaque next-page token (work#1476);
     /// absent or empty starts at the first page. Overrides `page`.
-    cursor:   Option<String>,
+    cursor:    Option<String>,
 }
 
 /// One work item by key, including closed items (denkhaus/work#1235):
@@ -1529,15 +1510,17 @@ async fn claim_next(
         })?;
     let items = tracker
         .list(project, WorkItemFilter {
-            lane:     Some(request.lane.clone()),
+            lane:      Some(request.lane.clone()),
             // The claim pool reads OPEN items on one bounded page
             // (work#1488): `Open` is the claimable reality, not `All`.
-            limit:    work_claim_pool::CLAIM_POOL.page,
-            query:    None,
-            label:    None,
-            priority: None,
-            page:     1,
-            state:    work_claim_pool::CLAIM_POOL.state,
+            limit:     work_claim_pool::CLAIM_POOL.page,
+            query:     None,
+            label:     None,
+            priority:  None,
+            page:      1,
+            state:     work_claim_pool::CLAIM_POOL.state,
+            sort:      None,
+            direction: SortDirection::default(),
         })
         .await
         .map_err(tracker_failed)?;
