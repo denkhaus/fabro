@@ -8,7 +8,7 @@ use fabro_tool::{self as run_tools, FabroToolBackend};
 use fabro_util::version::FABRO_VERSION;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::stdio;
 use rmcp::{ErrorData, ServerHandler, serve_server, tool, tool_handler, tool_router};
 use serde::Serialize;
@@ -69,8 +69,8 @@ pub async fn start(settings: FabroMcpServerSettings) -> Result<()> {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FabroMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, FABRO_VERSION).with_title("Fabro"))
             .with_instructions("Use these tools to register workflow versions and create, inspect, control, wait for, and read events from Fabro workflow runs.")
     }
@@ -292,12 +292,12 @@ fn success_result<T: Serialize>(
         )
     })?;
     let mut result = CallToolResult::structured(structured_content);
-    result.content = vec![Content::text(text.into())];
+    result.content = vec![ContentBlock::text(text.into())];
     Ok(result)
 }
 
 fn error_result(err: &run_tools::ToolError) -> CallToolResult {
-    CallToolResult::error(vec![Content::text(err.to_string())])
+    CallToolResult::error(vec![ContentBlock::text(err.to_string())])
 }
 
 #[cfg(test)]
@@ -346,7 +346,13 @@ mod tests {
             .find(|tool| tool.name == "fabro_workflow_version_create")
             .unwrap();
         let mut expected = definition.parameters.clone();
-        expected.as_object_mut().unwrap().remove("$schema");
+        // rmcp 3.x's tool router emits the input schema without the
+        // root-level `title` and `description` (denkhaus/work#1877); the
+        // schema contract is the properties and required keys, and the
+        // description contract is asserted on the tool itself below.
+        for root_key in ["$schema", "title", "description"] {
+            expected.as_object_mut().unwrap().remove(root_key);
+        }
         let mut actual = Value::Object(tool.input_schema.as_ref().clone());
         actual.as_object_mut().unwrap().remove("$schema");
         assert_eq!(actual, expected);
@@ -484,7 +490,12 @@ mod tests {
             .find(|definition| definition.name == "fabro_run_create")
             .unwrap();
         let mut expected = definition.parameters.clone();
-        expected.as_object_mut().unwrap().remove("$schema");
+        // Root-level `title` and `description` are dropped by rmcp 3.x's
+        // tool router (denkhaus/work#1877); see the surface-matching test
+        // above for the contract split.
+        for root_key in ["$schema", "title", "description"] {
+            expected.as_object_mut().unwrap().remove(root_key);
+        }
         let mut actual = schema;
         actual.as_object_mut().unwrap().remove("$schema");
         assert_eq!(actual, expected);
