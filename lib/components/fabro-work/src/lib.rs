@@ -21,8 +21,8 @@ pub use hold::{HoldReason, hold_reason};
 pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
 pub use store::{
     ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest, LinkOutcome,
-    ObservationLink, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent,
-    WorkOutboxEntry, WorkProject, WorkStore,
+    ObservationLink, ProjectDeletion, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim,
+    WorkClaimEvent, WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,
@@ -42,6 +42,14 @@ pub enum Error {
     WorkProjectNotFound(String),
     #[error("work claim not found: {0}")]
     WorkClaimNotFound(String),
+    #[error(
+        "work project {project_id} holds {count} live claim(s) — a project with a live claim \
+         cannot be deleted"
+    )]
+    WorkProjectHasLiveClaims {
+        project_id: String,
+        count:      usize,
+    },
     #[error("work claim conflict: {0}")]
     WorkClaimConflict(String),
     #[error("work item is locked: {0}")]

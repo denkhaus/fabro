@@ -1619,6 +1619,9 @@ paths:
         Each run is processed independently. A valid batch returns `200` even
         when some items fail; inspect `results` and `summary` for per-run
         outcomes. Invalid request bodies are rejected before mutating any run.
+        Every run goes through the delete door (ADR-0057): a blocked run reports
+        `outcome: conflict` with error code `run_not_deletable` and the codes in
+        `meta.deletion_blockers`. `force` is accepted and ignored.
       requestBody:
         required: true
         content:
@@ -2154,7 +2157,13 @@ paths:
       operationId: deleteRun
       tags: [Runs]
       summary: Delete Run
-      description: Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+      description: >
+        Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled.
+        The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`,
+        and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored.
+        Archive and deletion are separate: an archived deletable run is deleted without unarchiving.
+        The observation links, triage decisions and materialized triage state of the run's records go with it;
+        claim rows stay as released history; the run tombstone stays.
       parameters:
         - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/ForceRunDelete"
@@ -2177,7 +2186,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run is active and requires `force=true`
+          description: >
+            Run not deletable: at least one deletion blocker stands on the run
+            (`run_active`, `human_needed`, `live_claim`, `untriaged_observations`,
+            `filing_blocked`, `open_linked_items`, `in_progress_linked_items`,
+            `pr_open`, `publish_without_pr`). Code `run_not_deletable`;
+            `meta.deletable` is `false` and `meta.deletion_blockers` lists the codes.
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -6921,7 +6935,10 @@ paths:
       operationId: pruneRuns
       tags: [System]
       summary: Prune Runs
-      description: Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+      description: >
+        Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+        Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan,
+        so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
       requestBody:
         required: true
         content:
@@ -7562,6 +7579,49 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Project configuration failed validation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Work store operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteWorkProject
+      tags: [Work Items]
+      summary: Delete a work project
+      description: |
+        Operator-only door (a user principal; a worker principal is
+        refused). Removes the project record and everything scoped to it
+        in fabro's own database: the materialized work-item view, the
+        operator item locks, the observation links, and the project's
+        claim ledger rows (terminal history included, with their events
+        and pending outbox entries). The runs' own claim platform records
+        stay as run history; observation triage decisions are keyed on the
+        observation alone and stay as well.
+
+        Fail-closed on live claims: while the project holds a claim in
+        `granted`, `active` or `awaiting_merge`, the door refuses with
+        `409`, names the live count, and nothing moves — release the
+        claims first (`fabro work release`).
+
+        The tracker repository on the forge is NOT touched: its issues and
+        labels stay, and archiving the repository remains an operator
+        decision.
+      responses:
+        "204":
+          description: Work project deleted
+        "404":
+          description: Work project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project holds live claims; the deletion was refused
           content:
             application/json:
               schema:
@@ -9195,7 +9255,9 @@ components:
       name: force
       in: query
       required: false
-      description: Whether to force deletion of an active run. Defaults to `false`.
+      description: >
+        Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass.
+        The door checks every deletion blocker whatever this says. Defaults to `false`.
       schema:
         type: boolean
         default: false
@@ -10954,7 +11016,9 @@ components:
             example: 01HZX6M29F1CD5YYMHT1F5D7WQ
         force:
           type: boolean
-          description: Whether to force deletion of active runs. Defaults to `false`.
+          description: >
+            Accepted for older clients and ignored (ADR-0057): the operator
+            surface has no bypass. Defaults to `false`.
           default: false
 
     BatchDeleteRunsResponse:
@@ -19441,15 +19505,14 @@ components:
 
     ServerRetentionSettings:
       description: |
-        `[server.retention]` — periodic run-history retention (fabro-b1a4,
-        fork). Zero disables a protection; the resolver fills the values
-        from `defaults.toml` (14, 48, 85) and user settings override them.
+        `[server.retention]` — the periodic sandbox reap (fork). Zero
+        disables a protection; the resolver fills the values from
+        `defaults.toml` (48, 85) and user settings override them. Run
+        retention as a scheduled deletion of old runs retired with
+        ADR-0057: deleting a run is an operator action on a deletable run.
       type: object
-      required: [max_run_age_days, terminal_sandbox_age_hours, disk_brake_percent]
+      required: [terminal_sandbox_age_hours, disk_brake_percent]
       properties:
-        max_run_age_days:
-          type: integer
-          minimum: 0
         terminal_sandbox_age_hours:
           type: integer
           minimum: 0
@@ -21155,9 +21218,9 @@ components:
         archived_only:
           type: boolean
           description: >-
-            Include only archived runs. The scheduled retention pass sets
-            this to true — the operator's archive gesture is the drain;
-            manual CLI requests default to false and keep full power.
+            Include only archived runs. Archive and deletion are separate
+            (ADR-0057): the flag narrows the plan, it never gates the delete.
+            Defaults to false.
           default: false
 
     PruneRunsResponse:

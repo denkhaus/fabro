@@ -989,7 +989,11 @@ fn validate_batch_run_ids(run_ids: Vec<String>) -> Result<Vec<RunId>, ApiError> 
 }
 
 async fn batch_delete_run_item(state: &AppState, id: RunId, force: bool) -> BatchDeleteRunsResult {
-    match delete_run_internal(state, id, force).await {
+    // The operator surface has no bypass (ADR-0057): the door checks
+    // every blocker whatever the request asked for. `force` stays on the
+    // wire for older clients; here it means nothing.
+    let _ = force;
+    match delete_run_internal(state, id, false).await {
         Ok(DeleteRunOutcome::Deleted) => {
             batch_delete_success(id, BatchDeleteRunsResultOutcome::Deleted, None)
         }

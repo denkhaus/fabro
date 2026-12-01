@@ -99,14 +99,20 @@ pub enum GraphReferenceKind<'graph> {
     },
     /// A non-`@` node prompt: inline template content.
     InlinePrompt { content: &'graph str },
-    /// A file token in a command node's `script` attribute: a
-    /// whitespace-separated token that names a path (it contains `/`, is
-    /// relative, and carries no shell syntax). Unlike every other file
+    /// A command-position token in a command node's `script` attribute:
+    /// the word the shell runs — the first word of the script or the first
+    /// after a separator. The command must exist when the run starts, so it
+    /// is a mandatory package file reference. Unlike every other file
     /// reference, script tokens anchor at the workflow package root, not at
     /// the graph's directory: the command runs in the run checkout, so its
-    /// file arguments are package-root-relative (ADR-0008's unit — the script
+    /// file tokens are package-root-relative (ADR-0008's unit — the script
     /// rides the version it belongs to, denkhaus/work#1356).
     Script { reference: &'graph str },
+    /// An argument-position token in a `script` that is shaped like a
+    /// package path. It is a file reference only when the package carries
+    /// the file at collection time; otherwise it is a path the script
+    /// creates, tests or otherwise touches at run time (a runtime path).
+    ScriptArgument { reference: &'graph str },
 }
 
 impl<'graph> GraphReferenceKind<'graph> {
@@ -119,7 +125,9 @@ impl<'graph> GraphReferenceKind<'graph> {
             Self::Import { reference } => Some((reference, ReferenceKind::Import)),
             Self::ChildWorkflow { reference } => Some((reference, ReferenceKind::ChildWorkflow)),
             Self::FileInline { reference, .. } => Some((reference, ReferenceKind::FileInline)),
-            Self::Script { reference } => Some((reference, ReferenceKind::ScriptFile)),
+            Self::Script { reference } | Self::ScriptArgument { reference } => {
+                Some((reference, ReferenceKind::ScriptFile))
+            }
             Self::GoalInline { .. }
             | Self::ModelStylesheetInline { .. }
             | Self::InlinePrompt { .. } => None,
@@ -301,24 +309,191 @@ fn node_references<'graph>(
     Ok(())
 }
 
-/// Characters that mark a `script` token as shell syntax rather than a
-/// package-root file reference: separators, redirection, quoting, globbing,
-/// expansion, comments, assignments, URL schemes, and drive letters.
+/// Characters that mark a `script` word as shell syntax rather than a
+/// package-root file reference: expansion, globbing, comments, assignments,
+/// URL schemes, and drive letters. Separators, redirection and quoting are
+/// read by [`script_words`], which never hands out a word carrying them.
 const SCRIPT_TOKEN_DENYLIST: &[char] = &[
-    ';', '&', '|', '>', '<', '(', ')', '{', '}', '[', ']', '*', '?', '$', '`', '\'', '"', '\\',
-    '#', '=', ':', '~', '%',
+    '{', '}', '[', ']', '*', '?', '$', '`', '\\', '#', '=', ':', '~', '%',
 ];
+
+/// Words that may precede the command without being it: shell keywords,
+/// wrappers that run the command given to them, and the reserved punctuation
+/// of a brace group. A path after one of these is still in command position.
+const SCRIPT_COMMAND_PREFIXES: &[&str] = &[
+    "!", "{", "}", "[", "[[", "if", "then", "else", "elif", "while", "until", "do", "time", "exec",
+    "env", "sudo", "builtin", "command", "nohup",
+];
+
+/// Where a word of a script sits in the shell's grammar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WordPosition {
+    /// The word the shell runs: first in the script or first after a
+    /// separator (`;`, `&&`, `||`, `|`, a newline, a subshell's parentheses).
+    Command,
+    /// Anything else: an option, an argument, or a redirection target.
+    Argument,
+}
+
+/// One whitespace-separated word of a script, quotes stripped.
+struct ScriptWord {
+    text:     String,
+    position: WordPosition,
+    /// Byte offset of the word's first character in the script.
+    offset:   usize,
+}
+
+/// Whether a command-position word is a variable assignment (`NAME=value`),
+/// which precedes the command without being it.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            && !name.starts_with(|character: char| character.is_ascii_digit())
+    })
+}
+
+/// Read a script as a shell command line: its words with quotes stripped and
+/// the position each sits in.
+///
+/// A script is a command, not a path, so this is a line reader, not a shell:
+/// it knows unquoted whitespace as the word separator, `;`, `|`, `&`, `(`,
+/// `)` and a newline as command separators, `>` and `<` as redirection (the
+/// next word is a target, not a command), `\` as an escape, `'` and `"` as
+/// quoting, and a `#` at a word start as a comment to the end of the line.
+/// Words inside quotes are words like any other; a quoted string may hold
+/// prose, and prose is not a path unless the package carries it.
+fn script_words(script: &str) -> Vec<ScriptWord> {
+    let mut reader = ScriptReader {
+        script,
+        words: Vec::new(),
+        word: String::new(),
+        opened: None,
+        next: WordPosition::Command,
+    };
+    reader.read();
+    reader.words
+}
+
+struct ScriptReader<'script> {
+    script: &'script str,
+    words:  Vec<ScriptWord>,
+    /// The word being read, quotes stripped.
+    word:   String,
+    /// Byte offset of the word being read; `None` while no word is open.
+    opened: Option<usize>,
+    /// The position the next word is read in.
+    next:   WordPosition,
+}
+
+impl ScriptReader<'_> {
+    fn read(&mut self) {
+        let mut previous = '\0';
+        let mut quote = None;
+        let mut characters = self.script.char_indices().peekable();
+        while let Some((offset, character)) = characters.next() {
+            if let Some(open) = quote {
+                if character == open {
+                    quote = None;
+                } else if open == '"' && character == '\\' {
+                    self.push(offset, character);
+                    if let Some((next_offset, next)) = characters.next() {
+                        self.push(next_offset, next);
+                    }
+                } else if character.is_whitespace() {
+                    self.end_word();
+                } else {
+                    self.push(offset, character);
+                }
+                previous = character;
+                continue;
+            }
+
+            match character {
+                '\\' => {
+                    self.push(offset, character);
+                    if let Some((next_offset, next)) = characters.next() {
+                        self.push(next_offset, next);
+                    }
+                }
+                '\'' | '"' => quote = Some(character),
+                character if character.is_whitespace() => {
+                    self.end_word();
+                    if character == '\n' {
+                        self.next = WordPosition::Command;
+                    }
+                }
+                ';' | '|' | '(' | ')' => {
+                    self.end_word();
+                    self.next = WordPosition::Command;
+                }
+                '&' if !matches!(previous, '>' | '<' | '|') => {
+                    self.end_word();
+                    self.next = WordPosition::Command;
+                }
+                '>' | '<' => {
+                    self.end_word();
+                    self.next = WordPosition::Argument;
+                }
+                '#' if self.opened.is_none() => {
+                    for (_, commented) in characters.by_ref() {
+                        if commented == '\n' {
+                            self.end_word();
+                            self.next = WordPosition::Command;
+                            break;
+                        }
+                    }
+                }
+                character => self.push(offset, character),
+            }
+            previous = character;
+        }
+        self.end_word();
+    }
+
+    fn push(&mut self, offset: usize, character: char) {
+        self.opened.get_or_insert(offset);
+        self.word.push(character);
+    }
+
+    /// Close the open word, if any. A command-position word that is a real
+    /// command consumes the command position; a reserved word or an
+    /// assignment leaves it for the word that follows.
+    fn end_word(&mut self) {
+        let Some(offset) = self.opened.take() else {
+            return;
+        };
+        let text = std::mem::take(&mut self.word);
+        let position = self.next;
+        if position == WordPosition::Command
+            && !SCRIPT_COMMAND_PREFIXES.contains(&text.as_str())
+            && !is_assignment(&text)
+        {
+            self.next = WordPosition::Argument;
+        }
+        self.words.push(ScriptWord {
+            text,
+            position,
+            offset,
+        });
+    }
+}
 
 /// Extract the file references a command node's `script` attribute names.
 ///
-/// A script is a shell command, not a path, so the walk is a token scan: every
-/// whitespace-separated token that names a package file (it contains `/`, is
-/// relative, and carries none of the shell characters in
-/// [`SCRIPT_TOKEN_DENYLIST`]) is a file reference; every other token is a
-/// command, a flag, or an argument. The slash requirement keeps commands
-/// (`sh`, `just`, `true`) and arguments (`develop`, `--work-item`) out of the
+/// The walk is [`script_words`] over the script. A word that is shaped like a
+/// package file (it contains `/`, is relative, and carries none of the shell
+/// characters in [`SCRIPT_TOKEN_DENYLIST`]) is a reference in command
+/// position, always — the command must exist when the run starts — and in
+/// argument position only as a conditional one: the consumer decides by
+/// whether the package carries the file, because a script creates, tests and
+/// names paths at run time (`mkdir -p assets/shared`, `test -f out/report`)
+/// that are not files it ships. The slash requirement keeps commands (`sh`,
+/// `just`, `true`) and arguments (`develop`, `--work-item`) out of the
 /// vocabulary; Fabro's script file references are always paths under the
-/// package. Tokens with template syntax are skipped, not refused: Petri
+/// package. Words with template syntax are skipped, not refused: Petri
 /// renders script text through the workflow template, so a script may carry
 /// dynamic content the static-reference rule rightly rejects.
 fn collect_script_references<'graph>(
@@ -328,23 +503,40 @@ fn collect_script_references<'graph>(
     column: u32,
     found: &mut Vec<GraphReference<'graph>>,
 ) {
-    for token in script.split_whitespace() {
-        let is_file_token = token.contains('/')
-            && !token.starts_with(['/', '-', '~'])
-            && !token
-                .chars()
-                .any(|character| SCRIPT_TOKEN_DENYLIST.contains(&character))
-            && validate_static_reference(token, ReferenceKind::ScriptFile).is_ok();
-        if !is_file_token {
+    for word in script_words(script) {
+        if !is_file_word(&word.text) {
             continue;
         }
+        // `script_words` hands back text that slices out of the script:
+        // quotes are dropped and escapes are kept, so a word is not always a
+        // substring; borrow the script when it is, and keep the owned text
+        // otherwise.
+        let reference: &'graph str = match script.get(word.offset..word.offset + word.text.len()) {
+            Some(slice) if slice == word.text => slice,
+            _ => continue,
+        };
+        let kind = match word.position {
+            WordPosition::Command => GraphReferenceKind::Script { reference },
+            WordPosition::Argument => GraphReferenceKind::ScriptArgument { reference },
+        };
         found.push(GraphReference {
-            kind: GraphReferenceKind::Script { reference: token },
+            kind,
             node: Some(&node.id),
-            line,
+            line: line
+                + u32::try_from(script[..word.offset].matches('\n').count()).unwrap_or(u32::MAX),
             column,
         });
     }
+}
+
+/// Whether a script word is shaped like a package-root file path.
+fn is_file_word(word: &str) -> bool {
+    word.contains('/')
+        && !word.starts_with(['/', '-', '~'])
+        && !word
+            .chars()
+            .any(|character| SCRIPT_TOKEN_DENYLIST.contains(&character))
+        && validate_static_reference(word, ReferenceKind::ScriptFile).is_ok()
 }
 
 #[cfg(test)]

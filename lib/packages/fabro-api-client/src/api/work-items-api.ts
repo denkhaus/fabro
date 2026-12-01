@@ -214,6 +214,46 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteWorkProject: async (projectId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('deleteWorkProject', 'projectId', projectId)
+            const localVarPath = `/api/v1/projects/{projectId}`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1140,6 +1180,19 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteWorkProject(projectId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.deleteWorkProject']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1451,6 +1504,16 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.createWorkItem(projectId, workItemCreateRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteWorkProject(projectId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1703,6 +1766,17 @@ export class WorkItemsApi extends BaseAPI {
      */
     public createWorkItem(projectId: string, workItemCreateRequest: WorkItemCreateRequest, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).createWorkItem(projectId, workItemCreateRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+     * @summary Delete a work project
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).deleteWorkProject(projectId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
