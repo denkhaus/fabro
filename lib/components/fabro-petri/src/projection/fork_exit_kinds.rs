@@ -180,12 +180,18 @@ fn parse_x_kind(block: &str) -> Option<&str> {
 /// The value of `name="…"` inside a DOT attribute block, quotes
 /// excluded. Shared by the `x.kind` classifier and the `label` prose the
 /// conclusion carries (work#1418).
+///
+/// An occurrence counts only at an attribute boundary on BOTH sides
+/// (work#1431 left, denkhaus/work#1855 right): a name with an identifier
+/// glued to either end is not this attribute, and the scan skips it to
+/// the next occurrence.
 fn parse_quoted_attr<'a>(block: &'a str, name: &str) -> Option<&'a str> {
-    let marker = name;
     block
-        .match_indices(marker)
-        .find(|(start, _)| is_attr_boundary(block, *start))
-        .and_then(|(start, _)| attr_value_after(block, start + marker.len()))
+        .match_indices(name)
+        .find(|(start, _)| {
+            is_attr_boundary(block, *start) && is_attr_end(block, *start + name.len())
+        })
+        .and_then(|(start, _)| attr_value_after(block, start + name.len()))
 }
 
 /// Whether the name occurrence at `start` begins at an attribute
@@ -199,6 +205,15 @@ fn is_attr_boundary(block: &str, start: usize) -> bool {
             .chars()
             .next_back()
             .is_some_and(|before| before.is_whitespace() || before == '[' || before == ',')
+}
+
+/// Whether the name occurrence ending at `end` ends at an attribute
+/// boundary: the next non-whitespace character is `=` (denkhaus/work#1855).
+/// Without this anchor, `labelfoo=` passes the left check for `label`
+/// and, because it has no value at that position, shadows a genuine
+/// `label=` declared later in the block.
+fn is_attr_end(block: &str, end: usize) -> bool {
+    block[end..].trim_start().starts_with('=')
 }
 
 /// The value text after the name occurrence at `start` (quotes excluded).
@@ -295,6 +310,43 @@ digraph Develop {
         assert!(
             kinds.has_plain_edge("node", "exit"),
             "the glued edge is a plain route"
+        );
+    }
+
+    /// denkhaus/work#1855: the anchor holds on BOTH sides. A name with an
+    /// identifier glued on its RIGHT (`labelfoo=`) shares the name's
+    /// prefix and has a boundary character before it, so the left anchor
+    /// alone lets it through — the name must end where `=` begins.
+    #[test]
+    fn attribute_matching_is_anchored_on_the_right() {
+        let right_glued = r#"node -> exit [labelfoo="Glued"]"#;
+        assert_eq!(
+            parse_quoted_attr(right_glued, "label"),
+            None,
+            "labelfoo is not the label attribute"
+        );
+        assert_eq!(
+            ExitKinds::parse(right_glued).label_of("node", "exit", "success"),
+            None,
+            "a right-glued name yields no label prose"
+        );
+        assert_eq!(
+            parse_quoted_attr(r#"node -> exit [labelfoo="Glued", label="Body"]"#, "label"),
+            Some("Body"),
+            "a rejected right-glued occurrence skips to the genuine attribute"
+        );
+        // The `=` may carry whitespace on either side.
+        assert_eq!(
+            parse_quoted_attr(r#"node -> exit [label = "Spaced"]"#, "label"),
+            Some("Spaced"),
+            "whitespace around the equals sign still resolves"
+        );
+        // The same holds for the kind attribute: a right-glued name makes
+        // the edge PLAIN.
+        let kinds = ExitKinds::parse(r#"node -> exit [x.kindfoo="soft"]"#);
+        assert!(
+            kinds.has_plain_edge("node", "exit"),
+            "x.kind must not match inside x.kindfoo"
         );
     }
 
