@@ -122,6 +122,8 @@ mod tests {
             released_at: None,
             release_reason: None,
             pr_url: None,
+            label_projected_at: None,
+            label_cleared_at: None,
         }
     }
 

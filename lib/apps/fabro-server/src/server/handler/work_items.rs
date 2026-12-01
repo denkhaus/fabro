@@ -1687,6 +1687,24 @@ async fn claim_next(
                             &format!("claim-projected:{}:granted", claim.claim_id),
                         )
                         .await;
+                } else {
+                    // The write-through door records what the forge just
+                    // proved (denkhaus/work#1857): an unset marker would
+                    // read as "never projected" and put the reconciler's
+                    // healing sweep back on the forge for this claim. The
+                    // grant's own outbox job still drains and marks, so a
+                    // failed marker write here is logged, not fatal.
+                    if let Err(error) = state
+                        .work_store()
+                        .mark_label_projected(&claim.claim_id, chrono::Utc::now())
+                        .await
+                    {
+                        tracing::warn!(
+                            claim_id = %claim.claim_id,
+                            error = ?error,
+                            "tracker claim projection marker write failed; the outbox job marks on drain"
+                        );
+                    }
                 }
                 append_work_record(
                     &state,
@@ -2305,6 +2323,24 @@ async fn best_effort_clear_claim(state: &Arc<AppState>, project: &WorkProject, c
                 &format!("claim-cleared:{}", claim.claim_id),
             )
             .await;
+        return;
+    }
+    // The write-through door records what the forge just proved
+    // (denkhaus/work#1857): the clear marker keeps the reconciler's
+    // awaiting-merge arm off the forge and makes a label collection
+    // due. A failed write is logged, never fatal: the transition's own
+    // outbox job (enqueued with the state change) drains, clears again
+    // and marks in its completion transaction.
+    if let Err(error) = state
+        .work_store()
+        .mark_label_cleared(&claim.claim_id, chrono::Utc::now())
+        .await
+    {
+        tracing::warn!(
+            claim_id = %claim.claim_id,
+            error = ?error,
+            "tracker claim clear marker write failed; the outbox job marks on drain"
+        );
     }
 }
 
@@ -3152,6 +3188,58 @@ mod resolve_self_tests {
             .await
             .unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    /// The write-through doors record what the forge proved
+    /// (denkhaus/work#1857): the grant door marks the projection, the
+    /// clear after a release marks the clear. An unset marker would read
+    /// as "never projected" and put the reconciler's sweep back on the
+    /// forge.
+    #[tokio::test]
+    async fn the_write_through_doors_mark_the_claim_label_state() {
+        let tracker = Arc::new(MoveableItemTracker {
+            updated_at: std::sync::Mutex::new(Utc::now()),
+        });
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        let project = bound_project();
+        state.work_store().upsert_project(&project).await.unwrap();
+
+        let run = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let granted = claim_next_for_run(&state, run).await;
+        assert_eq!(granted["outcome"], "granted", "{granted}");
+        let claim_id = granted["claim"]["claimId"].as_str().unwrap().to_string();
+
+        let projected = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            projected.label_projected_at.is_some(),
+            "the grant door marked the projection it wrote through"
+        );
+        assert_eq!(projected.label_cleared_at, None);
+
+        let released = state.work_store().release(&claim_id, "test").await.unwrap();
+        super::best_effort_clear_claim(&state, &project, &released).await;
+        let cleared = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            cleared.label_cleared_at.is_some(),
+            "the clear marked the claim"
+        );
+        assert_eq!(
+            cleared.label_projected_at, None,
+            "the markers are exclusive"
+        );
     }
 
     #[tokio::test]

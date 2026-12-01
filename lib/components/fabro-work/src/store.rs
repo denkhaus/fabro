@@ -104,17 +104,25 @@ impl ClaimState {
 /// (for GitHub: `owner/repo#number`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkClaim {
-    pub claim_id:       String,
-    pub project_id:     String,
-    pub item_key:       String,
-    pub run_id:         RunId,
-    pub lane:           String,
-    pub state:          ClaimState,
-    pub granted_at:     DateTime<Utc>,
-    pub updated_at:     DateTime<Utc>,
-    pub released_at:    Option<DateTime<Utc>>,
-    pub release_reason: Option<String>,
-    pub pr_url:         Option<String>,
+    pub claim_id:           String,
+    pub project_id:         String,
+    pub item_key:           String,
+    pub run_id:             RunId,
+    pub lane:               String,
+    pub state:              ClaimState,
+    pub granted_at:         DateTime<Utc>,
+    pub updated_at:         DateTime<Utc>,
+    pub released_at:        Option<DateTime<Utc>>,
+    pub release_reason:     Option<String>,
+    pub pr_url:             Option<String>,
+    /// When the forge last proved the run-id label ON the item
+    /// (denkhaus/work#1857). `None` until the outbox, a write-through
+    /// door or the reconciler's healing sweep projected the claim.
+    pub label_projected_at: Option<DateTime<Utc>>,
+    /// When the forge last proved the label OFF the item and its object
+    /// deleted. Exclusive with `label_projected_at`: writing one marker
+    /// clears the other.
+    pub label_cleared_at:   Option<DateTime<Utc>>,
 }
 
 /// One transition of a claim. `seq` starts at 1 per claim.
@@ -208,6 +216,17 @@ pub struct WorkOutboxEntry {
     pub created_at:      DateTime<Utc>,
     pub completed_at:    Option<DateTime<Utc>>,
     pub last_error:      Option<String>,
+}
+
+/// The forge fact an applied projection job proved
+/// ([`WorkStore::complete`], denkhaus/work#1857): which claim marker the
+/// job's completion writes onto the claim row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectionMarker {
+    /// The run-id label is on the item.
+    LabelProjected,
+    /// The label is off the item and its object deleted.
+    LabelCleared,
 }
 
 /// A work-item ↔ observation-record link (ADR-0038): the chain's link
@@ -639,7 +658,8 @@ INSERT INTO work_claims (
         let live = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state IN ('granted', 'active', 'awaiting_merge')
@@ -664,7 +684,8 @@ WHERE project_id = ? AND item_key = ?
         let successor_live = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -899,7 +920,8 @@ WHERE claim_id = ?
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state = 'landed'
@@ -924,7 +946,8 @@ LIMIT 1
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state IN ('granted', 'active', 'awaiting_merge')
@@ -942,7 +965,8 @@ WHERE project_id = ? AND item_key = ?
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -966,7 +990,8 @@ WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
             let row = sqlx::query(
                 r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ?
 ORDER BY granted_at_ms DESC, claim_id DESC
@@ -995,7 +1020,8 @@ LIMIT 1
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
 ORDER BY granted_at_ms, claim_id
@@ -1028,7 +1054,8 @@ ORDER BY granted_at_ms, claim_id
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ORDER BY granted_at_ms
@@ -1052,7 +1079,8 @@ ORDER BY granted_at_ms
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state = 'released'
 ORDER BY released_at_ms
@@ -1557,18 +1585,111 @@ LIMIT ?
     }
 
     /// Mark a projection job complete.
-    pub async fn complete(&self, id: &str) -> Result<()> {
+    ///
+    /// With `marker`, the forge fact the job proved is written onto the
+    /// claim row IN THE SAME TRANSACTION as the completion
+    /// (denkhaus/work#1857): a completed job always leaves its marker,
+    /// or neither write lands. A job whose claim row is gone (or whose
+    /// payload names none) completes without a marker. `None` completes a
+    /// job that proved no claim fact.
+    pub async fn complete(&self, id: &str, marker: Option<ProjectionMarker>) -> Result<()> {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut tx = self.begin_write().await?;
         let result = sqlx::query(
             "UPDATE work_outbox SET completed_at_ms = ? WHERE id = ? AND completed_at_ms IS NULL",
         )
-        .bind(Utc::now().timestamp_millis())
+        .bind(now_ms)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         if result.rows_affected() == 0 {
+            tx.rollback().await.ok();
             return Err(Error::WorkOutboxEntryNotFound(id.to_string()));
         }
+        if let Some(marker) = marker {
+            let payload_json: Option<String> =
+                sqlx::query_scalar("SELECT payload_json FROM work_outbox WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let claim_id = payload_json
+                .and_then(|payload| serde_json::from_str::<Value>(&payload).ok())
+                .and_then(|payload| {
+                    payload
+                        .get("claim_id")
+                        .and_then(Value::as_str)
+                        .filter(|claim_id| !claim_id.is_empty())
+                        .map(str::to_string)
+                });
+            if let Some(claim_id) = claim_id {
+                let statement = match marker {
+                    ProjectionMarker::LabelProjected => MARK_PROJECTED,
+                    ProjectionMarker::LabelCleared => MARK_CLEARED,
+                };
+                // A claim row that is gone has nothing to carry the
+                // marker: label GC owns its forge side.
+                sqlx::query(statement)
+                    .bind(now_ms)
+                    .bind(claim_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// Record that the forge proved the claim's run-id label ON the item
+    /// (denkhaus/work#1857). Write-through doors call this right after a
+    /// successful projection; a missing row is an error, never a silent
+    /// skip — a marker left unset would turn the reconciler's healing
+    /// sweep back into a per-pass forge caller.
+    pub async fn mark_label_projected(&self, claim_id: &str, at: DateTime<Utc>) -> Result<()> {
+        let result = sqlx::query(MARK_PROJECTED)
+            .bind(at.timestamp_millis())
+            .bind(claim_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(Error::WorkClaimNotFound(claim_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Record that the forge proved the claim's label OFF the item and
+    /// its object deleted (denkhaus/work#1857). The clear marker is what
+    /// keeps the reconciler's awaiting-merge arm off the forge, and what
+    /// makes a label collection due.
+    pub async fn mark_label_cleared(&self, claim_id: &str, at: DateTime<Utc>) -> Result<()> {
+        let result = sqlx::query(MARK_CLEARED)
+            .bind(at.timestamp_millis())
+            .bind(claim_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(Error::WorkClaimNotFound(claim_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The newest clear marker of a project's claims: the durable fact
+    /// that a label came off an item since some collection ran.
+    pub async fn latest_label_cleared(&self, project_id: &str) -> Result<Option<DateTime<Utc>>> {
+        let newest: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(label_cleared_at_ms) FROM work_claims WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        newest
+            .map(|value| {
+                DateTime::from_timestamp_millis(value).ok_or(Error::InvalidStoredTimestamp {
+                    record: "work claim",
+                    field: "label_cleared_at_ms",
+                    value,
+                })
+            })
+            .transpose()
     }
 
     /// Record a failed attempt and schedule the next one.
@@ -1624,7 +1745,8 @@ WHERE id = ?
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -1719,10 +1841,17 @@ ON CONFLICT(idempotency_key) DO NOTHING
 
 const CLAIM_SELECT: &str = r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE claim_id = ?
 ";
+
+/// The markers are exclusive: proving one unproves the other.
+const MARK_PROJECTED: &str = "UPDATE work_claims SET label_projected_at_ms = ?, label_cleared_at_ms = NULL \
+     WHERE claim_id = ?";
+const MARK_CLEARED: &str = "UPDATE work_claims SET label_cleared_at_ms = ?, label_projected_at_ms = NULL \
+     WHERE claim_id = ?";
 
 fn can_transition(from: ClaimState, to: ClaimState) -> bool {
     matches!(
@@ -1768,17 +1897,19 @@ fn project_from_row(row: &SqliteRow) -> Result<WorkProject> {
 
 fn claim_from_row(row: &SqliteRow) -> Result<WorkClaim> {
     Ok(WorkClaim {
-        claim_id:       row.try_get("claim_id")?,
-        project_id:     row.try_get("project_id")?,
-        item_key:       row.try_get("item_key")?,
-        run_id:         parse_run_id(&row.try_get::<String, _>("run_id")?)?,
-        lane:           row.try_get("lane")?,
-        state:          ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
-        granted_at:     timestamp_from_row(row, "work claim", "granted_at_ms")?,
-        updated_at:     timestamp_from_row(row, "work claim", "updated_at_ms")?,
-        released_at:    optional_timestamp(row, "released_at_ms")?,
-        release_reason: row.try_get("release_reason")?,
-        pr_url:         row.try_get("pr_url")?,
+        claim_id:           row.try_get("claim_id")?,
+        project_id:         row.try_get("project_id")?,
+        item_key:           row.try_get("item_key")?,
+        run_id:             parse_run_id(&row.try_get::<String, _>("run_id")?)?,
+        lane:               row.try_get("lane")?,
+        state:              ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
+        granted_at:         timestamp_from_row(row, "work claim", "granted_at_ms")?,
+        updated_at:         timestamp_from_row(row, "work claim", "updated_at_ms")?,
+        released_at:        optional_timestamp(row, "released_at_ms")?,
+        release_reason:     row.try_get("release_reason")?,
+        pr_url:             row.try_get("pr_url")?,
+        label_projected_at: optional_timestamp(row, "label_projected_at_ms")?,
+        label_cleared_at:   optional_timestamp(row, "label_cleared_at_ms")?,
     })
 }
 
@@ -1875,8 +2006,8 @@ mod tests {
     use tokio::task::JoinSet;
 
     use super::{
-        ClaimState, GrantOutcome, GrantRequest, ProjectDeletion, TransferOutcome, TransferRefusal,
-        TransferRequest, WorkClaim, WorkProject, WorkStore,
+        ClaimState, GrantOutcome, GrantRequest, ProjectDeletion, ProjectionMarker, TransferOutcome,
+        TransferRefusal, TransferRequest, WorkClaim, WorkProject, WorkStore,
     };
     use crate::Error;
 
@@ -1932,6 +2063,11 @@ mod tests {
     }
 
     /// The granted live claim of one item, panicking when absent.
+    /// An instant truncated to the markers' millisecond precision.
+    fn millis(at: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+        chrono::DateTime::from_timestamp_millis(at.timestamp_millis()).expect("a valid instant")
+    }
+
     async fn live_claim(store: &WorkStore, item: &str, run_id: fabro_types::RunId) -> WorkClaim {
         match store.grant(&request(item, run_id)).await.unwrap() {
             GrantOutcome::Granted(claim) => claim,
@@ -3105,7 +3241,7 @@ mod tests {
                 .is_empty()
         );
 
-        store.complete(&due[0].id).await.unwrap();
+        store.complete(&due[0].id, None).await.unwrap();
         assert!(
             store
                 .due(now + Duration::seconds(10), 10)
@@ -3114,9 +3250,177 @@ mod tests {
                 .is_empty()
         );
         assert!(matches!(
-            store.complete(&due[0].id).await.unwrap_err(),
+            store.complete(&due[0].id, None).await.unwrap_err(),
             Error::WorkOutboxEntryNotFound(_)
         ));
+    }
+
+    /// A projected claim with one due outbox job, the shape every
+    /// marker test starts from.
+    async fn claim_with_due_job(store: &WorkStore, item: &str) -> (WorkClaim, String) {
+        let claim = live_claim(store, item, fabro_types::RunId::new()).await;
+        let due = store
+            .due(Utc::now() + Duration::seconds(1), 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "the grant enqueued one projection job");
+        (claim, due[0].id.clone())
+    }
+
+    /// denkhaus/work#1857: completing a projection job writes the claim's
+    /// marker in the SAME transaction, and the markers are exclusive.
+    #[tokio::test]
+    async fn completing_a_projection_job_marks_the_claim_in_the_same_transaction() {
+        let (_directory, store) = store().await;
+        let (claim, job) = claim_with_due_job(&store, "denkhaus/work#1857p").await;
+        assert_eq!(
+            claim.label_projected_at, None,
+            "a fresh claim carries no marker"
+        );
+
+        // The markers are millisecond columns: compare at that precision.
+        let before = millis(Utc::now());
+        store
+            .complete(&job, Some(ProjectionMarker::LabelProjected))
+            .await
+            .unwrap();
+        let marked = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        let projected_at = marked
+            .label_projected_at
+            .expect("the job's completion wrote the marker");
+        assert!(
+            projected_at >= before,
+            "the marker is the completion instant"
+        );
+        assert_eq!(marked.label_cleared_at, None);
+        assert!(
+            store
+                .outbox_entry(&job)
+                .await
+                .unwrap()
+                .unwrap()
+                .completed_at
+                .is_some(),
+            "the job completed"
+        );
+
+        // The clear marker replaces the projection marker.
+        store
+            .mark_label_cleared(&claim.claim_id, before + Duration::seconds(1))
+            .await
+            .unwrap();
+        let cleared = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(
+            cleared.label_cleared_at,
+            Some(before + Duration::seconds(1))
+        );
+        assert_eq!(
+            cleared.label_projected_at, None,
+            "the markers are exclusive"
+        );
+
+        // ...and a projection clears the clear marker again.
+        store
+            .mark_label_projected(&claim.claim_id, before + Duration::seconds(2))
+            .await
+            .unwrap();
+        let reprojected = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(reprojected.label_cleared_at, None);
+        assert_eq!(
+            reprojected.label_projected_at,
+            Some(before + Duration::seconds(2))
+        );
+    }
+
+    /// A completed job without a marker (an unknown kind, a gone claim
+    /// row) leaves the claim's markers untouched; a marker for a claim
+    /// row that is gone completes the job without failing.
+    #[tokio::test]
+    async fn a_job_without_a_marker_or_a_claim_completes_without_writing_one() {
+        let (_directory, store) = store().await;
+        let (claim, job) = claim_with_due_job(&store, "denkhaus/work#1857q").await;
+        store.complete(&job, None).await.unwrap();
+        let untouched = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(untouched.label_projected_at, None);
+        assert_eq!(untouched.label_cleared_at, None);
+
+        store
+            .enqueue(
+                "claim.projected",
+                serde_json::json!({"claim_id": "gone-claim"}),
+                "claim-projected:gone",
+            )
+            .await
+            .unwrap();
+        let orphan = store
+            .due(Utc::now() + Duration::seconds(1), 10)
+            .await
+            .unwrap()[0]
+            .id
+            .clone();
+        store
+            .complete(&orphan, Some(ProjectionMarker::LabelCleared))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .outbox_entry(&orphan)
+                .await
+                .unwrap()
+                .unwrap()
+                .completed_at
+                .is_some(),
+            "a gone claim row never blocks the completion"
+        );
+    }
+
+    /// A marker for a claim row that does not exist is an error, never a
+    /// silent skip (denkhaus/work#1857): a write-through door must learn
+    /// that its marker did not land.
+    #[tokio::test]
+    async fn marking_a_missing_claim_fails_instead_of_skipping() {
+        let (_directory, store) = store().await;
+        let now = Utc::now();
+        assert!(matches!(
+            store
+                .mark_label_projected("missing", now)
+                .await
+                .unwrap_err(),
+            Error::WorkClaimNotFound(_)
+        ));
+        assert!(matches!(
+            store.mark_label_cleared("missing", now).await.unwrap_err(),
+            Error::WorkClaimNotFound(_)
+        ));
+    }
+
+    /// The clear-marker read the reconciler's label GC schedules on: the
+    /// newest clear of the project's claims, `None` before any.
+    #[tokio::test]
+    async fn the_latest_clear_of_a_project_is_none_until_a_clear_is_recorded() {
+        let (_directory, store) = store().await;
+        assert_eq!(store.latest_label_cleared("fabro").await.unwrap(), None);
+
+        let first = live_claim(&store, "denkhaus/work#1857r", fabro_types::RunId::new()).await;
+        let at = millis(Utc::now() - Duration::minutes(5));
+        store.mark_label_cleared(&first.claim_id, at).await.unwrap();
+        assert_eq!(store.latest_label_cleared("fabro").await.unwrap(), Some(at));
+
+        let second = live_claim(&store, "denkhaus/work#1857s", fabro_types::RunId::new()).await;
+        let later = at + Duration::minutes(1);
+        store
+            .mark_label_cleared(&second.claim_id, later)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.latest_label_cleared("fabro").await.unwrap(),
+            Some(later)
+        );
+        assert_eq!(
+            store.latest_label_cleared("other-project").await.unwrap(),
+            None,
+            "the read is scoped to the project"
+        );
     }
 
     /// A foreign connection with its own short busy budget, opened on the
