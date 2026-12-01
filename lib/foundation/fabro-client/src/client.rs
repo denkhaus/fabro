@@ -2208,6 +2208,22 @@ impl Client {
         convert_type(response.into_inner())
     }
 
+    /// Delete a work project and everything scoped to it
+    /// (denkhaus/work#1832). The server refuses with `409` while the
+    /// project holds a live claim and leaves the tracker repository
+    /// untouched.
+    pub async fn delete_work_project(&self, project_id: &str) -> Result<()> {
+        self.send_api(|client| async move {
+            client
+                .delete_work_project()
+                .project_id(project_id.to_string())
+                .send()
+                .await
+        })
+        .await?;
+        Ok(())
+    }
+
     /// The atomic next-item grant: the server picks the highest-priority
     /// free item of the project's lane and grants it to `run_id`.
     pub async fn claim_next_work_item(
