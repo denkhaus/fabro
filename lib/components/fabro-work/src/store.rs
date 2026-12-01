@@ -1279,6 +1279,59 @@ ORDER BY item_key, seq
         rows.iter().map(link_from_row).collect()
     }
 
+    /// The live claims (granted, active or awaiting merge) on any of the
+    /// given items, one read (ADR-0057): the delete door asks which of a
+    /// run's DIRECTLY linked items are being worked, by any run. Pairs
+    /// are (project_id, item_key).
+    pub async fn live_claims_for_items(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<Vec<WorkClaim>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT claim_id, project_id, item_key, run_id, lane, state, \
+             granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url \
+             FROM work_claims WHERE state IN ('granted', 'active', 'awaiting_merge') AND (",
+        );
+        for (index, (project_id, item_key)) in items.iter().enumerate() {
+            if index > 0 {
+                query.push(" OR ");
+            }
+            query.push("(project_id = ");
+            query.push_bind(project_id.clone());
+            query.push(" AND item_key = ");
+            query.push_bind(item_key.clone());
+            query.push(")");
+        }
+        query.push(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(claim_from_row).collect()
+    }
+
+    /// Remove every observation link and every triage decision that
+    /// names one of the run's records (ADR-0057): the chain state dies
+    /// with the records. Claim rows are NOT touched here — they stay as
+    /// released history. Returns the number of link and decision rows
+    /// removed.
+    pub async fn delete_observation_chain_state_for_run(
+        &self,
+        run_id: &RunId,
+    ) -> Result<(u64, u64)> {
+        let links = sqlx::query("DELETE FROM work_observation_links WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        let decisions = sqlx::query("DELETE FROM observation_triage_decisions WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        Ok((links, decisions))
+    }
+
     /// Every run that ever claimed `item_key` in the project, live or
     /// terminal, ordered by first grant. The claim store is the radius's
     /// authority for item → runs: `WorkClaimed` records are audit, and a

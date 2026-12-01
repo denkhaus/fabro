@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,12 +18,14 @@ use super::super::{
     AggregateUsage, AggregateUsageTotals, ApiError, AppState, DfParams, FABRO_VERSION,
     GithubIntegrationStrategy, IntegrationConnectionState, IntegrationProvider, IntegrationStatus,
     IntoResponse, Json, Path, PrunePlan, PruneRunsRequest, PruneRunsResponse, Query, RequiredUser,
-    Response, Router, RunStatus, State, StatusCode, SystemInfoResponse, SystemIntegrationStatus,
-    SystemIntegrationsResponse, SystemRepairRunIssue, SystemRepairRunsResponse, SystemRunCounts,
-    SystemStatsResponse, UsageByModel, build_disk_usage_response, build_prune_plan,
-    counts_toward_scheduler_capacity, delete_run_internal, diagnostics, fork_system_stats, get,
-    post, resource_sampler, spawn_blocking, system_sandbox_provider, to_i64,
+    Response, Router, RunId, RunStatus, State, StatusCode, SystemInfoResponse,
+    SystemIntegrationStatus, SystemIntegrationsResponse, SystemRepairRunIssue,
+    SystemRepairRunsResponse, SystemRunCounts, SystemStatsResponse, UsageByModel,
+    build_disk_usage_response, build_prune_plan, counts_toward_scheduler_capacity,
+    delete_run_internal, diagnostics, fork_system_stats, get, post, resource_sampler,
+    spawn_blocking, system_sandbox_provider, to_i64,
 };
+use super::deletion;
 
 const SERVER_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -418,11 +420,11 @@ async fn prune_runs(
 
 /// Plan one prune pass against the live run summaries.
 ///
-/// Shared by the HTTP handler above and the fork's run-retention
-/// supervisor (fabro-b1a4) so the age semantics of the manual CLI and the
-/// scheduled pass cannot drift: both go through `build_prune_plan` and
-/// both callers keep their own error mapping at the edge (this returns
-/// the typed `ApiError`, the supervisor renders it for the fail-open log).
+/// The filters (`build_prune_plan`) narrow the set; then the delete
+/// door's blockers narrow it again (ADR-0057): a run the door would
+/// refuse is not in the plan, so a dry-run preview never promises a
+/// delete the execution refuses. Age is a filter an operator may apply,
+/// never a reason to delete.
 pub(crate) async fn plan_prune(
     state: &AppState,
     request: &PruneRunsRequest,
@@ -435,19 +437,52 @@ pub(crate) async fn plan_prune(
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
     let request = request.clone();
-    spawn_blocking(move || build_prune_plan(&request, &summaries, &storage_dir))
+    let mut plan = spawn_blocking(move || build_prune_plan(&request, &summaries, &storage_dir))
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
-        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, err.to_string()))
+        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, err.to_string()))?;
+    keep_deletable(state, &mut plan).await?;
+    Ok(plan)
+}
+
+/// Narrow a prune plan to the runs the delete door admits. A run whose
+/// facts cannot be read is left out (fail-closed), never planned.
+pub(crate) async fn keep_deletable(state: &AppState, plan: &mut PrunePlan) -> Result<(), ApiError> {
+    let mut deletable = Vec::with_capacity(plan.run_ids.len());
+    for run_id in &plan.run_ids {
+        if deletion::deletion_blockers_of(state, run_id)
+            .await?
+            .is_empty()
+        {
+            deletable.push(*run_id);
+        }
+    }
+    plan.run_ids = deletable;
+    let retained: HashSet<RunId> = plan.run_ids.iter().copied().collect();
+    plan.rows.retain(|row| {
+        row.run_id
+            .as_deref()
+            .and_then(|run_id| run_id.parse().ok())
+            .is_some_and(|run_id| retained.contains(&run_id))
+    });
+    plan.total_size_bytes = plan
+        .rows
+        .iter()
+        .map(|row| row.size_bytes.unwrap_or_default())
+        .sum::<i64>()
+        .max(0)
+        .try_into()
+        .unwrap_or_default();
+    Ok(())
 }
 
 /// Execute a prune plan through the shared delete path: store row, run
-/// dir, and Petri's lease-ledger sandbox prune (fabro-b1a4 shares this
-/// with the retention supervisor; `force` matches the handler's contract
-/// for terminal runs).
+/// dir, Petri's lease-ledger sandbox prune and the chain state. An
+/// operator action, so `force` is false: the door is the authority and
+/// refuses a run that became blocked after the plan was built.
 pub(crate) async fn execute_prune(state: &AppState, plan: &PrunePlan) -> Result<usize, ApiError> {
     for run_id in &plan.run_ids {
-        delete_run_internal(state, *run_id, true).await?;
+        delete_run_internal(state, *run_id, false).await?;
     }
     Ok(plan.run_ids.len())
 }

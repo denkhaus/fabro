@@ -246,7 +246,7 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -494,10 +494,10 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2335,7 +2335,7 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -2414,10 +2414,10 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -3010,7 +3010,7 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.batchArchiveRuns(batchRunLifecycleRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -3071,10 +3071,10 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.createRunPullRequest(id, createRunPullRequestRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -3548,7 +3548,7 @@ export class RunsApi extends BaseAPI {
     }
 
     /**
-     * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+     * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
      * @summary Delete Runs
      * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
      * @param {*} [options] Override http request option.
@@ -3615,10 +3615,10 @@ export class RunsApi extends BaseAPI {
     }
 
     /**
-     * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+     * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
      * @summary Delete Run
      * @param {string} id Unique run identifier (ULID).
-     * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+     * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
