@@ -74,6 +74,17 @@ export def main [
         let _ = rm --recursive --force ($dest_debug | path join debug)
         return
     }
+    # The lock files came across as hardlinks: every pooled worktree would
+    # hold the SAME lock inode as the source and as each other, and cargo
+    # would serialise every build agent on it (observed 2026-12-01: two
+    # worktrees' builds held the primary worktree's .cargo-build-lock).
+    # Cargo recreates them; drop the links so each worktree locks alone.
+    for lock in [.cargo-lock .cargo-build-lock .cargo-artifact-lock] {
+        let path = ($dest_debug | path join debug $lock)
+        if ($path | path exists) {
+            let _ = rm --force $path
+        }
+    }
     let free_after = (free-bytes $dest)
     let took = ((date now) - $started)
     print $"warm-target-pool: hardlinked ($size) from ($src_debug) into ($dest_debug) in ($took)"
@@ -93,7 +104,8 @@ def primary-worktree [dir: string]: nothing -> any {
     if $first == null {
         return null
     }
-    absolute ($first | str substring 10..)
+    # `worktree <path>`: strip the keyword and its space, keep the path's own leading slash.
+    absolute ($first | str replace --regex '^worktree ' '')
 }
 
 # An absolute path as-is, a relative one resolved against the current
