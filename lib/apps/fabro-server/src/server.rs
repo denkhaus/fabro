@@ -182,6 +182,8 @@ pub(crate) mod fork_env_build_reaper;
 #[cfg(test)]
 mod fork_env_build_reaper_tests;
 #[cfg(test)]
+mod fork_frozen_resume_tests;
+#[cfg(test)]
 mod fork_graphviz_env_guard_tests;
 #[cfg(test)]
 mod fork_inspection_guard_tests;
