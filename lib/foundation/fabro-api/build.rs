@@ -170,7 +170,7 @@ fn assert_generated_operations(spec: &openapiv3::OpenAPI, generated: &str) {
             );
         };
         let method_name = operation_id.to_snake_case();
-        if !generated.contains(&format!("fn {method_name}")) {
+        if !generated.contains(&format!("fn {method_name}(")) {
             missing.push(method_name);
         }
     }

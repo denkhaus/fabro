@@ -13,6 +13,7 @@
 # asserts a dependency artifact DID travel, so a warm SKIP can never
 # pass vacuously.
 #
+# Usage: nu scripts/warm-target-pool-fixture.nu
 # Exit 0 = the pool refuses the transplant. Exit 1 = the fossil survived
 # (or the warm never happened — also a fail).
 
@@ -25,9 +26,13 @@ $foreign/lib/foundation/fabro-api/Cargo.toml
 "
 }
 
+def cleanup [base: string]: nothing -> nothing {
+    rm --recursive --force $base
+}
+
 def main []: nothing -> nothing {
     let script = ($env.CURRENT_FILE | path dirname | path dirname | path join scripts warm-target-pool.nu)
-    let base = (^mktemp -d -t 'warm-pool-fixture-XXXXXXXX' | str trim)
+    let base = (mktemp -d -t 'warm-pool-fixture-XXXXXXXX' | str trim)
     let foreign = ([$base 'foreign-tree'] | path join)
     let src = ([$base 'src-worktree'] | path join)
     let dest = ([$base 'dest-worktree'] | path join)
@@ -49,7 +54,7 @@ def main []: nothing -> nothing {
     let warm = (do { nu $script --from $src --to $dest } | complete)
     if $warm.exit_code != 0 {
         print -e $"fixture: the warm script exited ($warm.exit_code): ($warm.stderr | str trim)"
-        rm --recursive --force $base
+        cleanup $base
         exit 1
     }
 
@@ -58,17 +63,17 @@ def main []: nothing -> nothing {
     if not ($traveled | path exists) {
         print -e "fixture: the warm never linked the dependency artifacts — the assertion would pass vacuously"
         print -e $"fixture: warm stderr: ($warm.stderr | str trim)"
-        rm --recursive --force $base
+        cleanup $base
         exit 1
     }
 
     let fossil = ([$dest_debug 'build'] | path join)
     if ($fossil | path exists) {
         print -e "fixture: FAIL — the fossil build-script unit survived the warm; cross-tree build truth traveled with the pool (work#1885)"
-        rm --recursive --force $base
+        cleanup $base
         exit 1
     }
 
     print "fixture: PASS — dependencies traveled, the build-script unit did not"
-    rm --recursive --force $base
+    cleanup $base
 }
