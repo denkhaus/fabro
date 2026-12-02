@@ -275,6 +275,11 @@ const BATTERIES = [
     # and a shell syntax error RED, every just-only construct (inline
     # conditional interpolation, @-prefix, shebang recipe) stays green.
     'scripts/lint-justfile-fixtures.nu'
+    # Warm-pool fossil-transplant battery (work#1885): the pool shares
+    # ARTIFACTS, never build truth — a seeded build-script unit whose
+    # dep-info points into a foreign tree must NOT survive the warm,
+    # while a dependency artifact does (the vacuous-skip guard).
+    'scripts/warm-target-pool-fixture.nu'
 ]
 
 def run-list [kind: string, paths: list<string>]: nothing -> bool {

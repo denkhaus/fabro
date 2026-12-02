@@ -13,7 +13,14 @@
 # the rebuilt artifact a new inode (pinned by the measurement in the PR).
 #
 # Only `target/debug` is linked: it carries the dependency set every
-# build agent needs first. The source must be at rest — a target that was
+# build agent needs first. `target/debug/build` is dropped again after
+# the link: build-script units carry fingerprints and dep-info files
+# whose `rerun-if-changed` entries hold ABSOLUTE paths of the tree that
+# built them, so a transplanted unit can read as fresh in a sibling tree
+# and cargo silently reuses codegen from ANOTHER tree's spec (the
+# coin-flip workspace build, work#1885). The pool shares ARTIFACTS,
+# never build truth: build scripts recompile and rerun per tree. The
+# source must be at rest — a target that was
 # never built, or one a running build still holds (cargo's
 # `target/debug/.cargo-build-lock` is taken), is skipped: linking a half-written
 # directory would hand cargo truncated artifacts.
@@ -31,7 +38,7 @@ export def main [
     let dest = (absolute ($to | default $env.PWD))
     let src = (absolute ($from | default (primary-worktree $dest) | default $dest))
     let src_debug = ($src | path join target debug)
-    let dest_debug = ($dest | path join target)
+    let dest_target = ($dest | path join target)
 
     if $src == $dest {
         print -e $"warm-target-pool: no warm source other than ($dest) itself — cold start, nothing to link"
@@ -49,8 +56,8 @@ export def main [
             return
         }
     }
-    if ($dest_debug | path join debug | path exists) {
-        print -e $"warm-target-pool: ($dest_debug | path join debug) already exists — keeping it"
+    if ($dest_target | path join debug | path exists) {
+        print -e $"warm-target-pool: ($dest_target | path join debug) already exists — keeping it"
         return
     }
     if not ($dest | path exists) {
@@ -60,18 +67,18 @@ export def main [
 
     let size = (dir-size $src_debug)
     if $dry_run {
-        print $"warm-target-pool: dry-run — would hardlink ($size) from ($src_debug) into ($dest_debug)"
+        print $"warm-target-pool: dry-run — would hardlink ($size) from ($src_debug) into ($dest_target)"
         return
     }
 
     let free_before = (free-bytes $dest)
     let started = (date now)
-    mkdir $dest_debug
-    let cp = (do { ^cp -al $src_debug $dest_debug } | complete)
+    mkdir $dest_target
+    let cp = (do { ^cp -al $src_debug $dest_target } | complete)
     if $cp.exit_code != 0 {
         print -e $"warm-target-pool: cp -al failed \(exit ($cp.exit_code)\): ($cp.stderr | str trim | str substring 0..200)"
         print -e "warm-target-pool: the partially linked directory is removed; the worktree builds cold"
-        let _ = rm --recursive --force ($dest_debug | path join debug)
+        let _ = rm --recursive --force ($dest_target | path join debug)
         return
     }
     # The lock files came across as hardlinks: every pooled worktree would
@@ -80,14 +87,20 @@ export def main [
     # worktrees' builds held the primary worktree's .cargo-build-lock).
     # Cargo recreates them; drop the links so each worktree locks alone.
     for lock in [.cargo-lock .cargo-build-lock .cargo-artifact-lock] {
-        let path = ($dest_debug | path join debug $lock)
+        let path = ($dest_target | path join debug $lock)
         if ($path | path exists) {
             let _ = rm --force $path
         }
     }
+    # Build-script units must NOT travel (the fossil-transplant mechanism
+    # is recorded in the header above): work#1885.
+    let dest_build = ($dest_target | path join debug build)
+    if ($dest_build | path exists) {
+        let _ = rm --recursive --force $dest_build
+    }
     let free_after = (free-bytes $dest)
     let took = ((date now) - $started)
-    print $"warm-target-pool: hardlinked ($size) from ($src_debug) into ($dest_debug) in ($took)"
+    print $"warm-target-pool: hardlinked ($size) from ($src_debug) into ($dest_target) in ($took)"
     let used_mib = ((($free_before - $free_after) / 1048576) | math round)
     print $"warm-target-pool: disk used by the copy: ($used_mib) MiB \(the data is shared\)"
 }

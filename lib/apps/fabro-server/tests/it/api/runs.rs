@@ -456,15 +456,6 @@ async fn create_run_can_set_parent_and_list_children() {
 /// include the run.
 #[tokio::test]
 async fn the_in_flight_slice_filters_apply_server_side() {
-    let workspace = tempfile::tempdir().expect("run target workspace should be created");
-    let app = fabro_server::test_support::build_test_router(crate::helpers::test_app_state());
-    let run = create_run(
-        &app,
-        minimal_intent_json(&app, MINIMAL_DOT, workspace.path()).await,
-    )
-    .await;
-    let run_id = run["id"].as_str().unwrap().to_string();
-
     async fn lists_run(app: &axum::Router, run_id: &str, query: &str) -> bool {
         let request = Request::builder()
             .method("GET")
@@ -483,6 +474,15 @@ async fn the_in_flight_slice_filters_apply_server_side() {
             .iter()
             .any(|row| row["id"] == run_id)
     }
+
+    let workspace = tempfile::tempdir().expect("run target workspace should be created");
+    let app = fabro_server::test_support::build_test_router(crate::helpers::test_app_state());
+    let run = create_run(
+        &app,
+        minimal_intent_json(&app, MINIMAL_DOT, workspace.path()).await,
+    )
+    .await;
+    let run_id = run["id"].as_str().unwrap().to_string();
 
     // The fresh run is in flight and answers the fold.
     assert!(
@@ -621,6 +621,20 @@ async fn deleting_parent_leaves_child_parent_id_as_historical_reference() {
     child_intent["parent_id"] = serde_json::json!(parent_id);
     let child = create_run(&app, child_intent).await;
     let child_id = child["id"].as_str().unwrap();
+
+    // The parent must reach a terminal state before the delete: since the
+    // blocker pass (denkhaus/work#1843) an in-flight run refuses deletion
+    // with the run_active blocker. The test app never executes the run, so
+    // it stays `submitted` — cancel it, which resolves synchronously for
+    // pre-execution runs.
+    request_json(
+        &app,
+        "POST",
+        format!("/runs/{parent_id}/cancel"),
+        serde_json::json!({}),
+        StatusCode::OK,
+    )
+    .await;
 
     let delete_request = Request::builder()
         .method("DELETE")
