@@ -327,6 +327,51 @@ impl RunSummaryStore {
         Ok(ids)
     }
 
+    /// Runs whose folded view refused a lifecycle transition out of an
+    /// immutable status (denkhaus/work#1194), with the refusal sitting in
+    /// the crossing window `[older_than, younger_than)`: the divergence
+    /// watchdog arm's candidates, a divergence surfacing once as it
+    /// crosses the threshold. The refusal lives on the fold JSON
+    /// (`status_refused`), the same place the projector writes it when a
+    /// stream record asks a frozen run for another verdict.
+    pub async fn status_divergences_aged_between(
+        &self,
+        older_than: DateTime<Utc>,
+        younger_than: DateTime<Utc>,
+    ) -> Result<Vec<StatusDivergence>> {
+        type RefusalRow = (String, Option<i64>, Option<String>, Option<String>);
+        let rows: Vec<RefusalRow> = sqlx::query_as(
+            "SELECT run_id, \
+             json_extract(fold_json, '$.status_refused.at'), \
+             json_extract(fold_json, '$.status_refused.from.kind'), \
+             json_extract(fold_json, '$.status_refused.to.kind') \
+             FROM petri_projection \
+             WHERE json_extract(fold_json, '$.status_refused.at') IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut divergences = Vec::new();
+        for (run_id, refused_at_ms, from_kind, to_kind) in rows {
+            let Some(refused_at_ms) = refused_at_ms else {
+                continue;
+            };
+            let Some(refused_at) = DateTime::from_timestamp_millis(refused_at_ms) else {
+                continue;
+            };
+            if refused_at >= older_than && refused_at < younger_than {
+                if let Ok(id) = parse_stored_run_id(run_id) {
+                    divergences.push(StatusDivergence {
+                        run_id: id,
+                        from_kind: from_kind.unwrap_or_else(|| "unknown".to_string()),
+                        to_kind: to_kind.unwrap_or_else(|| "unknown".to_string()),
+                        refused_at_ms,
+                    });
+                }
+            }
+        }
+        Ok(divergences)
+    }
+
     pub async fn get(&self, run_id: &RunId, now: DateTime<Utc>) -> Result<Option<Run>> {
         let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
         query
@@ -772,6 +817,20 @@ pub struct RunSummaryIdentity {
     pub repository_origin_url: Option<String>,
 }
 
+/// One folded refusal of a lifecycle transition (denkhaus/work#1194): the
+/// stream's tail carries a terminal verdict the frozen summary does not.
+/// What the divergence watchdog arm warns about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusDivergence {
+    pub run_id:        RunId,
+    /// The frozen status kind the summary keeps.
+    pub from_kind:     String,
+    /// The refused record's status kind the stream carries.
+    pub to_kind:       String,
+    /// When the refused record was recorded, in epoch milliseconds.
+    pub refused_at_ms: i64,
+}
+
 #[derive(Debug)]
 struct PreparedRunSummary {
     run:              Run,
@@ -1117,6 +1176,75 @@ mod tests {
 
     async fn store() -> (tempfile::TempDir, RunSummaryStore) {
         store_test_support::sqlite_run_summary_store().await
+    }
+
+    /// Seed a petri_projection row whose fold carries the work#1194
+    /// refusal marker at `refused_at` — the way the projector leaves a
+    /// refused lifecycle transition on the fold state.
+    async fn seed_status_refusal(store: &RunSummaryStore, run_id: &RunId, refused_at_ms: i64) {
+        let fold_json = format!(
+            r#"{{"status_refused":{{"from":{{"kind":"human_needed"}},"to":{{"kind":"succeeded","reason":"completed"}},"at":{refused_at_ms}}}}}"#,
+        );
+        let mut tx = store.pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, '{}', ?, '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET fold_json = excluded.fold_json",
+        )
+        .bind(run_id.to_string())
+        .bind(&fold_json)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// denkhaus/work#1194: the divergence query finds a folded refusal in
+    /// its crossing window, names both sides, and skips refusals outside
+    /// the window.
+    #[tokio::test]
+    async fn status_divergences_are_found_in_their_crossing_window() {
+        let (_dir, store) = store().await;
+        let crossing = RunId::new();
+        let fresh = RunId::new();
+        let ancient = RunId::new();
+        let now = Utc::now();
+        seed_status_refusal(
+            &store,
+            &crossing,
+            (now - chrono::Duration::minutes(35)).timestamp_millis(),
+        )
+        .await;
+        seed_status_refusal(
+            &store,
+            &fresh,
+            (now - chrono::Duration::minutes(5)).timestamp_millis(),
+        )
+        .await;
+        seed_status_refusal(
+            &store,
+            &ancient,
+            (now - chrono::Duration::hours(2)).timestamp_millis(),
+        )
+        .await;
+
+        let divergences = store
+            .status_divergences_aged_between(
+                now - chrono::Duration::minutes(45),
+                now - chrono::Duration::minutes(30),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            divergences.len(),
+            1,
+            "only the crossing refusal is selected"
+        );
+        let divergence = &divergences[0];
+        assert_eq!(divergence.run_id, crossing);
+        assert_eq!(divergence.from_kind, "human_needed");
+        assert_eq!(divergence.to_kind, "succeeded");
     }
 
     /// Write the run's row as its projector does.

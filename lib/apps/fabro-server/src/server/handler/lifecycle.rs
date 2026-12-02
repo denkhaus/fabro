@@ -105,6 +105,25 @@ pub(in crate::server) async fn queue_run_start(
     let run_state = run_records::require_projection(state, id).await?;
 
     if resume {
+        // FREEZE IS TRUTH (denkhaus/work#1194): the engine must not
+        // continue a run the platform froze. A parked `human_needed` run
+        // is a decision request, a settled verdict is settled; the
+        // 2026-11-08 incident resumed three such runs through this door
+        // and their workers recorded terminal verdicts the summary fold
+        // refused, wedging run_publish and the claims silently. The
+        // explicit dispositions — retry, rewind, the owner park — are the
+        // way out, each through its own door.
+        if run_state.status.is_immutable() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "cannot resume run: status is {status} and frozen runs stay stopped — \
+                     continue through an explicit disposition (retry, rewind, owner park) \
+                     (denkhaus/work#1194)",
+                    status = run_state.status
+                ),
+            ));
+        }
         if run_state.current_checkpoint().is_none() {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
