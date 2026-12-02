@@ -76,6 +76,8 @@ import type { PullRequestPushResolutionResponse } from '../models';
 // @ts-ignore
 import type { PullRequestResponse } from '../models';
 // @ts-ignore
+import type { PullRequestState } from '../models';
+// @ts-ignore
 import type { RenderWorkflowGraphRequest } from '../models';
 // @ts-ignore
 import type { RetryLatestRequest } from '../models';
@@ -1158,12 +1160,15 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listRuns: async (pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listRuns: async (pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/v1/runs`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -1200,6 +1205,18 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
 
             if (status) {
                 localVarQueryParameter['status'] = status;
+            }
+
+            if (inFlight !== undefined) {
+                localVarQueryParameter['in_flight'] = inFlight;
+            }
+
+            if (repository !== undefined) {
+                localVarQueryParameter['repository'] = repository;
+            }
+
+            if (pullRequestState !== undefined) {
+                localVarQueryParameter['pull_request_state'] = pullRequestState;
             }
 
             if (sort !== undefined) {
@@ -2670,13 +2687,16 @@ export const RunsApiFp = function(configuration?: Configuration) {
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaginatedRunList>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options);
+        async listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaginatedRunList>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['RunsApi.listRuns']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -3299,13 +3319,16 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRunList> {
-            return localVarFp.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options).then((request) => request(axios, basePath));
+        listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRunList> {
+            return localVarFp.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options).then((request) => request(axios, basePath));
         },
         /**
          * The verdict write door (ADR-0039, denkhaus/work#1107 stage D): appends one `run.orchestration` record to the TARGET run named by the path. The WRITER is the caller\'s own run — a workflow run whose workflow is on the orchestration allowlist, bound to exactly one field: `adjudicator` runs write `merge`, `merger` runs write `closable`. One writer per field, enforced at the door: a call naming a field the caller\'s workflow does not own is refused with `403`, whatever the target. The target run is always an explicit run id — the adjudicator and merger write verdicts about OTHER runs; a run marking itself is the conflict of interest this door exists to end (refused with `403`, code `orchestration_self_mark`).  Failures return `403` (`orchestration_not_allowed` — the caller\'s workflow is not on the allowlist; or the field is not the caller\'s to write; or the caller is not a workflow run at all), `404` (`run not found`), `400` (invalid field or verdict).
@@ -3868,13 +3891,16 @@ export class RunsApi extends BaseAPI {
      * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
      * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
      * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+     * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+     * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+     * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
      * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
      * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig) {
-        return RunsApiFp(this.configuration).listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options).then((request) => request(this.axios, this.basePath));
+    public listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

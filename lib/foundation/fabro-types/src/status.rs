@@ -35,6 +35,31 @@ pub enum RunStatusKind {
 }
 
 impl RunStatusKind {
+    /// The status kinds of a run still in flight (denkhaus/work#227):
+    /// the non-terminal set the develop planner's IN-FLIGHT EXCLUSION
+    /// step needs — `removing` never counts (a run being deleted never
+    /// comes back), and neither does a terminal verdict. One slice for
+    /// the store's listing filter, the run tool's `in_flight` description
+    /// and its client-side retain, pinned by
+    /// `in_flight_set_covers_exactly_the_non_terminal_statuses` so the
+    /// set cannot drift from the taxonomy.
+    pub const IN_FLIGHT_KINDS: [Self; 7] = [
+        Self::Submitted,
+        Self::Pending,
+        Self::Runnable,
+        Self::Starting,
+        Self::Running,
+        Self::Blocked,
+        Self::Paused,
+    ];
+
+    /// Whether the run's status kind is still in flight
+    /// ([`RunStatusKind::IN_FLIGHT_KINDS`]).
+    #[must_use]
+    pub fn is_in_flight(self) -> bool {
+        Self::IN_FLIGHT_KINDS.contains(&self)
+    }
+
     /// Position of this status in the run-board column order. A rank is
     /// the position of the status's mapped board column in the API
     /// `BoardColumn` enum (pending 0, runnable 1, initializing 2, running
@@ -528,6 +553,54 @@ mod tests {
             serde_json::to_string(&RunStatus::HumanNeeded.kind()).unwrap(),
             "\"human_needed\""
         );
+    }
+
+    /// denkhaus/work#227: the in-flight set covers EXACTLY the kinds that
+    /// are neither terminal nor being removed — every kind in the slice is
+    /// in flight, every in-flight kind is in the slice. The taxonomy and
+    /// the slice cannot drift apart (the `terminal_set_covers_exactly…`
+    /// precedent in the store).
+    #[test]
+    fn in_flight_set_covers_exactly_the_non_terminal_statuses() {
+        fn sample_status(kind: super::RunStatusKind) -> RunStatus {
+            match kind {
+                super::RunStatusKind::Submitted => RunStatus::Submitted,
+                super::RunStatusKind::Pending => RunStatus::Pending {
+                    reason: PendingReason::ApprovalRequired,
+                },
+                super::RunStatusKind::Runnable => RunStatus::Runnable,
+                super::RunStatusKind::Starting => RunStatus::Starting,
+                super::RunStatusKind::Running => RunStatus::Running,
+                super::RunStatusKind::Blocked => RunStatus::Blocked {
+                    blocked_reason: BlockedReason::HumanInputRequired,
+                },
+                super::RunStatusKind::Paused => RunStatus::Paused { prior_block: None },
+                super::RunStatusKind::Removing => RunStatus::Removing,
+                super::RunStatusKind::Succeeded => RunStatus::Succeeded {
+                    reason: SuccessReason::Completed,
+                },
+                super::RunStatusKind::HumanNeeded => RunStatus::HumanNeeded,
+                super::RunStatusKind::Failed => RunStatus::Failed {
+                    reason: FailureReason::WorkflowError,
+                },
+                super::RunStatusKind::Dead => RunStatus::Dead,
+            }
+        }
+
+        for kind in super::RunStatusKind::VARIANTS {
+            let status = sample_status(*kind);
+            let expected = !status.is_terminal() && status.kind() != super::RunStatusKind::Removing;
+            let in_slice = super::RunStatusKind::IN_FLIGHT_KINDS.contains(kind);
+            assert_eq!(
+                in_slice, expected,
+                "kind {kind}: in-slice={in_slice} non-terminal-and-not-removing={expected}"
+            );
+            assert_eq!(
+                kind.is_in_flight(),
+                in_slice,
+                "kind {kind}: is_in_flight disagrees with the slice"
+            );
+        }
     }
 
     #[test]

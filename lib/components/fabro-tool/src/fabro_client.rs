@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use fabro_api::types;
+use fabro_client::StoreRunFilter;
 use fabro_store::platform_records::StagePosition;
 use fabro_types::{
     PairId, PairMessageRecord, PairMessageRequest, PairRecord, PairTranscriptResponse, Run, RunId,
@@ -641,16 +642,17 @@ impl FabroToolBackend for ClientBackend {
         self.client.unarchive_run(run_id).await
     }
 
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
+    async fn list_store_runs(&self, filter: StoreRunFilter) -> anyhow::Result<Vec<Run>> {
+        if let Some(parent_id) = filter.parent_id {
+            // A scoped worker may list its own children; any other parent
+            // selector is out of its view.
+            self.ensure_run_scope(&parent_id)?;
+            return self.client.list_store_runs_filtered(filter).await;
+        }
         if let Some(run_id) = self.run_scope {
             return Ok(vec![self.retrieve_run(&run_id).await?]);
         }
-        self.client.list_store_runs().await
-    }
-
-    async fn list_store_runs_by_parent(&self, parent_id: RunId) -> anyhow::Result<Vec<Run>> {
-        self.ensure_run_scope(&parent_id)?;
-        self.client.list_store_runs_by_parent(parent_id).await
+        self.client.list_store_runs_filtered(filter).await
     }
 
     async fn link_run_parent(&self, child_id: &RunId, parent_id: &RunId) -> anyhow::Result<Run> {

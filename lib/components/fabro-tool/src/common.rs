@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use fabro_api::types;
+use fabro_client::StoreRunFilter;
 use fabro_store::platform_records::StagePosition;
 use fabro_types::{
     OrchestrationField, OrchestrationVerdict, PairId, PairMessageRecord, PairMessageRequest,
@@ -364,8 +365,11 @@ pub trait FabroToolBackend: Send + Sync {
     async fn steer_run(&self, run_id: &RunId, text: String, interrupt: bool) -> anyhow::Result<()>;
     async fn archive_run(&self, run_id: &RunId) -> anyhow::Result<Run>;
     async fn unarchive_run(&self, run_id: &RunId) -> anyhow::Result<Run>;
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>>;
-    async fn list_store_runs_by_parent(&self, parent_id: RunId) -> anyhow::Result<Vec<Run>>;
+    /// The run-store listing with server-side filters (denkhaus/work#227):
+    /// the filter rides the request, so the server answers with the
+    /// caller's slice — one parent, in flight only, one repository, one
+    /// recorded pull request outcome — instead of the whole inventory.
+    async fn list_store_runs(&self, filter: StoreRunFilter) -> anyhow::Result<Vec<Run>>;
     async fn link_run_parent(&self, child_id: &RunId, parent_id: &RunId) -> anyhow::Result<Run>;
     async fn unlink_run_parent(&self, child_id: &RunId) -> anyhow::Result<Run>;
     async fn get_run_state(&self, run_id: &RunId) -> anyhow::Result<fabro_types::RunProjection>;
@@ -652,6 +656,7 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use fabro_types::{
         MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
         MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
+        RunStatusKind,
     };
     use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
@@ -670,6 +675,12 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
     use crate::wait::MAX_WAIT_TIMEOUT_MS;
     use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT};
+
+    let in_flight_statuses = RunStatusKind::IN_FLIGHT_KINDS
+        .iter()
+        .map(RunStatusKind::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
 
     vec![
         tool_definition::<crate::FabroWorkflowVersionCreateParams>(
@@ -706,7 +717,13 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  state, and creation time. `first` returns at most {MAX_SEARCH_FIRST} runs (more \
                  is refused); `run_ids` takes 1 to {MAX_SEARCH_RUN_IDS} selectors (fewer or more \
                  is refused); `created_after` and `created_before` are RFC3339 timestamps or \
-                 YYYY-MM-DD dates.",
+                 YYYY-MM-DD dates. `in_flight=true` answers only with runs whose status is still \
+                 non-terminal ({in_flight_statuses} — a `removing` run never counts); \
+                 `repository` is an exact `owner/repository` match, so another repository's runs \
+                 never come back; `pull_request_state` is `open`, `merged`, or `closed`, matched \
+                 against the run's recorded pull request outcome — a run with no pull request, or \
+                 whose link carries no recorded outcome, matches none. These three filters apply \
+                 server-side, before pagination.",
             ),
         ),
         tool_definition::<crate::FabroRunGetParams>(

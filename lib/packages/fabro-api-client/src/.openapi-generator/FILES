@@ -374,6 +374,7 @@ models/pull-request-push-resolution-response.ts
 models/pull-request-ref.ts
 models/pull-request-response.ts
 models/pull-request-settings.ts
+models/pull-request-state.ts
 models/pull-request-user.ts
 models/pull-request.ts
 models/question-type.ts
