@@ -292,6 +292,10 @@ pub(in crate::server) async fn deletion_facts_of(
         .linked_items_for_run(run_id)
         .await
         .map_err(|err| read_failed(run_id, "observation links", &err))?;
+    // The archive freeze (work#1372): an ARCHIVED run's linkless records
+    // derive `reviewed`, so the untriaged-observations blocker does not
+    // fire for a run the operator already archived.
+    let run_archived = super::observation_triage::run_is_archived(state, run_id).await;
     let observations = records
         .iter()
         .map(|record| {
@@ -314,6 +318,7 @@ pub(in crate::server) async fn deletion_facts_of(
                         .get(&record.seq)
                         .map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms)),
                     chrono::Utc::now().timestamp_millis(),
+                    run_archived,
                 )
             })
         })
