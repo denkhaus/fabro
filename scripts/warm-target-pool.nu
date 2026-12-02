@@ -13,7 +13,14 @@
 # the rebuilt artifact a new inode (pinned by the measurement in the PR).
 #
 # Only `target/debug` is linked: it carries the dependency set every
-# build agent needs first. The source must be at rest — a target that was
+# build agent needs first. `target/debug/build` is dropped again after
+# the link: build-script units carry fingerprints and dep-info files
+# whose `rerun-if-changed` entries hold ABSOLUTE paths of the tree that
+# built them, so a transplanted unit can read as fresh in a sibling tree
+# and cargo silently reuses codegen from ANOTHER tree's spec (the
+# coin-flip workspace build, work#1885). The pool shares ARTIFACTS,
+# never build truth: build scripts recompile and rerun per tree. The
+# source must be at rest — a target that was
 # never built, or one a running build still holds (cargo's
 # `target/debug/.cargo-build-lock` is taken), is skipped: linking a half-written
 # directory would hand cargo truncated artifacts.
@@ -84,6 +91,17 @@ export def main [
         if ($path | path exists) {
             let _ = rm --force $path
         }
+    }
+    # Build-script units must NOT travel: their fingerprints and dep-info
+    # files carry absolute `rerun-if-changed` paths of the tree that built
+    # them, so a transplanted unit can read as fresh in a sibling tree and
+    # cargo silently reuses codegen generated from ANOTHER tree's spec —
+    # the coin-flip `cargo build --workspace` at the tip (work#1885). The
+    # pool shares ARTIFACTS, never build truth: dependencies stay warm,
+    # build scripts recompile (cheap) and rerun in the new tree.
+    let dest_build = ($dest_debug | path join debug build)
+    if ($dest_build | path exists) {
+        let _ = rm --recursive --force $dest_build
     }
     let free_after = (free-bytes $dest)
     let took = ((date now) - $started)
