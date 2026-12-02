@@ -53,18 +53,18 @@ imported = "2026-12-01"
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
-fork_sha = "381d9d0a7398349d09493b3454d310d86e0539ef"
+fork_sha = "15d7d09273ccd8b79d21572db76e4cddcc532190"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
-tree_sha = "91c8c565ebad1cb4c533c1c91f1b295ae90d4e86"
-content_sha256 = "8fed5f5e6fe3715da8e2ef00422cd367b83a1b8f63151f310fee1c67abb42946"
+tree_sha = "3dedfbf97fab53b577b8dd3a6b8b8c80256f2f19"
+content_sha256 = "da84f3158fa49a371721b6c9e386a812891f5446ba0d320a345ada608216cb5d"
 files = 527
 crates = [
     "pebble-agent",
     "pebble-cli-core",
     "pebble-coding-agent",
 ]
-imported = "2026-11-25"
+imported = "2026-12-02"
 [sandbox-driver]
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"

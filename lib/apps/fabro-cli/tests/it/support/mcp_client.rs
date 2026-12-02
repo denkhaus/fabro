@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use fabro_types::settings::run::{McpServerSettings, McpTransport};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientInfo, Implementation,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
     ProtocolVersion,
 };
 use rmcp::service::{RoleClient, RunningService, serve_client};
@@ -23,7 +23,7 @@ use tokio::time;
 
 enum State {
     Connecting(Option<TokioChildProcess>),
-    Ready(Arc<RunningService<RoleClient, ClientInfo>>),
+    Ready(Arc<RunningService<RoleClient, ClientConfig>>),
     Closed,
 }
 
@@ -83,7 +83,7 @@ impl McpStdioTestClient {
                 State::Closed => return Err(anyhow!("MCP client is shut down")),
             }
         };
-        let info = ClientInfo::new(
+        let info = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new("fabro-mcp-test", env!("CARGO_PKG_VERSION")),
         )
@@ -105,8 +105,8 @@ impl McpStdioTestClient {
         if let Some(peer) = service.peer().peer_info() {
             tracing::info!(
                 server = %self.server_name,
-                server_name = %peer.server_info.name,
-                server_version = %peer.server_info.version,
+                server_name = peer.server_info.as_ref().map(|info| info.name.as_str()),
+                server_version = peer.server_info.as_ref().map(|info| info.version.as_str()),
                 "MCP server initialized"
             );
         }
@@ -189,7 +189,7 @@ impl McpStdioTestClient {
         Ok(())
     }
 
-    async fn service(&self) -> Result<Arc<RunningService<RoleClient, ClientInfo>>> {
+    async fn service(&self) -> Result<Arc<RunningService<RoleClient, ClientConfig>>> {
         match &*self.state.lock().await {
             State::Ready(service) => Ok(Arc::clone(service)),
             State::Connecting(_) => Err(anyhow!("MCP client not initialized")),
