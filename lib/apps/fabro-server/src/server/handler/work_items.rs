@@ -5,6 +5,7 @@
 //! `(project, item)` and per run while it is non-terminal.
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr as _;
 use std::sync::Arc;
 
 use axum_extra::extract::Query as ExtraQuery;
@@ -22,10 +23,10 @@ use fabro_api::types::{
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, WorkClaimedRecord, WorkLandedRecord, WorkReleasedRecord,
 };
-use fabro_types::RunId;
+use fabro_types::{RunId, SortDirection};
 use fabro_work::{
     ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent, WorkItem,
-    WorkItemDraft, WorkItemFilter, WorkItemStateFilter, WorkProject,
+    WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject,
 };
 
 use super::super::{
@@ -41,7 +42,9 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/projects", get(list_projects))
         .route(
             "/projects/{projectId}",
-            get(retrieve_project).put(upsert_project),
+            get(retrieve_project)
+                .put(upsert_project)
+                .delete(delete_project),
         )
         .route(
             "/projects/{projectId}/claims",
@@ -158,6 +161,39 @@ async fn upsert_project(
         .await
         .map_err(store_error)?;
     Ok(Json(api_project(project)).into_response())
+}
+
+/// The project delete door (denkhaus/work#1832): an operator action —
+/// the `RequiredUser` extractor refuses a worker principal before this
+/// body runs, so no run tool reaches it and none exists (ADR-0019). The
+/// store refuses, fail-closed, while the project holds a live claim; the
+/// teaching refusal names the count and the release door. Otherwise the
+/// store removes the record with everything scoped to it in one
+/// transaction, and the observations whose links went with it re-derive
+/// their materialized triage state once (the write doors' contract,
+/// work#1385). The tracker repository is deliberately not touched:
+/// archiving it stays an operator decision.
+async fn delete_project(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let deletion = state
+        .work_store()
+        .delete_project(&project_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| not_found("work project", &project_id))?;
+    for (run_id, seq) in &deletion.links {
+        super::observation_triage::rederive_and_materialize(&state, run_id, *seq).await;
+    }
+    tracing::info!(
+        project_id = %project_id,
+        claims = deletion.claims,
+        links = deletion.links.len(),
+        "work project deleted; the tracker repository is untouched (archiving it is an operator          decision)"
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn list_claims(
@@ -419,6 +455,15 @@ fn store_error(error: fabro_work::Error) -> ApiError {
         fabro_work::Error::WorkClaimConflict(message) => {
             ApiError::new(StatusCode::CONFLICT, message)
         }
+        fabro_work::Error::WorkProjectHasLiveClaims { project_id, count } => ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "work project {project_id} holds {count} live claim(s) and cannot be deleted \
+                 — release them first (`fabro work release --project {project_id} <item>`); the \
+                 live ledger: `fabro work claims --project {project_id}`"
+            ),
+            "work_project_has_live_claims",
+        ),
         fabro_work::Error::WorkItemLocked(item_key) => ApiError::with_code(
             StatusCode::CONFLICT,
             format!(
@@ -481,100 +526,62 @@ async fn list_work_items(
         },
     };
     let page_size = params.limit.unwrap_or(50).clamp(1, 100) as usize;
-    let sort = match params.sort.as_deref() {
-        None => None,
-        Some("priority") => Some(("priority", false)),
-        Some("-priority") => Some(("priority", true)),
-        Some("updated") => Some(("updated", false)),
-        Some("-updated") => Some(("updated", true)),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown sort key '{other}' (priority | -priority | updated | -updated)"
-            )));
-        }
+    // The sort (denkhaus/work#1853): the runs list's `sort` + `direction`
+    // pair, plus the `-` prefix as the short form of `direction=desc`
+    // (it wins over an explicit `asc`). The column names the filter the
+    // materialized view sorts by — over the WHOLE project, before the
+    // page is cut — so the door reads ONE page, whatever the sort. An
+    // unknown column or direction is refused with the teaching list.
+    let (sort, prefix_descending) = match params.sort.as_deref().map(str::trim) {
+        None | Some("") => (None, false),
+        Some(value) => match value.strip_prefix('-') {
+            Some(column) => (Some(parse_sort_column(column)?), true),
+            None => (Some(parse_sort_column(value)?), false),
+        },
+    };
+    let direction = match params.direction.as_deref().map(str::trim) {
+        None | Some("") => SortDirection::default(),
+        Some(value) => match SortDirection::from_str(value) {
+            Ok(direction) => direction,
+            Err(_) => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown direction '{}' (asc | desc)",
+                    params.direction.as_deref().unwrap_or_default()
+                )));
+            }
+        },
+    };
+    // The door's default direction is ASCENDING — the pre-#1853 meaning
+    // of a bare `updated` or `priority` (oldest / lowest first); the
+    // shared type defaults to `Desc` for the runs list.
+    let direction = if prefix_descending {
+        SortDirection::Desc
+    } else if params.direction.as_deref().is_none_or(str::is_empty) {
+        SortDirection::Asc
+    } else {
+        direction
     };
     // The pager's truthful total (denkhaus/work#1296): the tracker's
     // counting read names the number of items the filter matches,
-    // independent of paging — the page-window estimate is gone.
+    // independent of paging — the page-window estimate is gone. The
+    // materialized view also names the age of the project's view.
     let page = usize::try_from(page).unwrap_or(1);
-    let mut total: Option<u64> = None;
-    let items = match sort {
-        None => {
-            let page = tracker
-                .list_with_total(project, WorkItemFilter {
-                    lane: params.lane,
-                    limit: page_size,
-                    query: params.query,
-                    label: params.label,
-                    priority: params.priority,
-                    page,
-                    state: state_filter,
-                })
-                .await
-                .map_err(tracker_failed)?;
-            total = page.total;
-            page.items
-        }
-        Some((key, inverted)) => {
-            // Sorting applies before paging: accumulate enough tracker
-            // pages to cover the requested one (bounded to three tracker
-            // pages of 100 — the project's scale), sort, slice. The
-            // total rides the FIRST tracker page's counting read; the
-            // later pages fetch items only (the count is page-invariant).
-            const TRACKER_PAGE: usize = 100;
-            let pages_needed = (page * page_size).div_ceil(TRACKER_PAGE);
-            let mut accumulated: Vec<fabro_work::WorkItem> = Vec::new();
-            for tracker_page in 1..=pages_needed.min(3) {
-                let filter = WorkItemFilter {
-                    lane:     params.lane.clone(),
-                    limit:    TRACKER_PAGE,
-                    query:    params.query.clone(),
-                    label:    params.label.clone(),
-                    priority: params.priority.clone(),
-                    page:     tracker_page,
-                    state:    state_filter,
-                };
-                let batch = if tracker_page == 1 {
-                    let page = tracker
-                        .list_with_total(project, filter)
-                        .await
-                        .map_err(tracker_failed)?;
-                    total = page.total;
-                    page.items
-                } else {
-                    tracker
-                        .list(project, filter)
-                        .await
-                        .map_err(tracker_failed)?
-                };
-                let exhausted = batch.len() < TRACKER_PAGE;
-                accumulated.extend(batch);
-                if exhausted {
-                    break;
-                }
-            }
-            accumulated.sort_by(|a, b| {
-                let ordering = match key {
-                    "updated" => a.updated_at.cmp(&b.updated_at),
-                    _ => a
-                        .priority
-                        .cmp(&b.priority)
-                        .then(a.updated_at.cmp(&b.updated_at)),
-                };
-                if inverted {
-                    ordering.reverse()
-                } else {
-                    ordering
-                }
-            });
-            let start = (page - 1) * page_size;
-            accumulated
-                .into_iter()
-                .skip(start)
-                .take(page_size)
-                .collect::<Vec<_>>()
-        }
-    };
+    let listing = tracker
+        .list_with_total(project, WorkItemFilter {
+            lane: params.lane,
+            limit: page_size,
+            query: params.query,
+            label: params.label,
+            priority: params.priority,
+            page,
+            state: state_filter,
+            sort,
+            direction,
+        })
+        .await
+        .map_err(tracker_failed)?;
+    let total = listing.total;
+    let items = listing.items;
     // The served-item read path (work#1488): ONE overlay of the
     // operator-lock badge — the store read happens once for the page.
     let served = served_items(&state, project, items).await?;
@@ -591,34 +598,52 @@ async fn list_work_items(
         data: served,
         total: total.map(|total| total.min(i64::MAX.unsigned_abs()).cast_signed()),
         next_cursor,
+        // The freshness line: the oldest row of the project's view, or
+        // null when the provider serves none.
+        view_fetched_at: listing.view_fetched_at,
     };
     Ok(Json(response).into_response())
 }
 
+/// One sort column of the `sort` query parameter, or the refusal naming
+/// every column the list sorts by.
+fn parse_sort_column(value: &str) -> Result<WorkItemSort, ApiError> {
+    WorkItemSort::from_str(value).map_err(|_| {
+        ApiError::bad_request(format!(
+            "unknown sort '{value}' ({})",
+            WorkItemSort::teaching_list()
+        ))
+    })
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 struct WorkItemQuery {
-    lane:     Option<String>,
-    limit:    Option<u32>,
-    query:    Option<String>,
+    lane:      Option<String>,
+    limit:     Option<u32>,
+    query:     Option<String>,
     /// Raw tracker label name, filtered beside the project/lane labels
     /// (denkhaus/work#1001).
-    label:    Option<String>,
+    label:     Option<String>,
     /// Priority name (canonical values `p0`-`p3`), served as the
     /// `prio:<priority>` label beside the project/lane labels
     /// (denkhaus/work#1665).
-    priority: Option<String>,
+    priority:  Option<String>,
     /// 1-based results page; `limit` is the page size (denkhaus/work#1001).
-    page:     Option<u32>,
-    /// Server-side sort key: `priority` or `updated`, `-` inverts.
-    /// Applies before paging: the handler accumulates tracker pages
-    /// (bounded), sorts, and slices the requested page.
-    sort:     Option<String>,
+    page:      Option<u32>,
+    /// Server-side sort column (denkhaus/work#1853): `filed`, `updated`,
+    /// `priority`, `title`, `state` or `key`; a `-` prefix inverts.
+    /// The tracker filter carries it — the materialized view sorts
+    /// before paging. Unknown values are refused with the column list.
+    sort:      Option<String>,
+    /// Which way `sort` runs (the runs list's `direction`): `asc` or
+    /// `desc`. Unset means `asc` here; a `-` prefix wins over it.
+    direction: Option<String>,
     /// Which states the listing enumerates: `open` (the default),
     /// `closed`, or `all` — the census read (work#1476).
-    state:    Option<String>,
+    state:     Option<String>,
     /// The previous response's opaque next-page token (work#1476);
     /// absent or empty starts at the first page. Overrides `page`.
-    cursor:   Option<String>,
+    cursor:    Option<String>,
 }
 
 /// One work item by key, including closed items (denkhaus/work#1235):
@@ -1485,15 +1510,17 @@ async fn claim_next(
         })?;
     let items = tracker
         .list(project, WorkItemFilter {
-            lane:     Some(request.lane.clone()),
+            lane:      Some(request.lane.clone()),
             // The claim pool reads OPEN items on one bounded page
             // (work#1488): `Open` is the claimable reality, not `All`.
-            limit:    work_claim_pool::CLAIM_POOL.page,
-            query:    None,
-            label:    None,
-            priority: None,
-            page:     1,
-            state:    work_claim_pool::CLAIM_POOL.state,
+            limit:     work_claim_pool::CLAIM_POOL.page,
+            query:     None,
+            label:     None,
+            priority:  None,
+            page:      1,
+            state:     work_claim_pool::CLAIM_POOL.state,
+            sort:      None,
+            direction: SortDirection::default(),
         })
         .await
         .map_err(tracker_failed)?;
@@ -1660,6 +1687,24 @@ async fn claim_next(
                             &format!("claim-projected:{}:granted", claim.claim_id),
                         )
                         .await;
+                } else {
+                    // The write-through door records what the forge just
+                    // proved (denkhaus/work#1857): an unset marker would
+                    // read as "never projected" and put the reconciler's
+                    // healing sweep back on the forge for this claim. The
+                    // grant's own outbox job still drains and marks, so a
+                    // failed marker write here is logged, not fatal.
+                    if let Err(error) = state
+                        .work_store()
+                        .mark_label_projected(&claim.claim_id, chrono::Utc::now())
+                        .await
+                    {
+                        tracing::warn!(
+                            claim_id = %claim.claim_id,
+                            error = ?error,
+                            "tracker claim projection marker write failed; the outbox job marks on drain"
+                        );
+                    }
                 }
                 append_work_record(
                     &state,
@@ -2278,6 +2323,24 @@ async fn best_effort_clear_claim(state: &Arc<AppState>, project: &WorkProject, c
                 &format!("claim-cleared:{}", claim.claim_id),
             )
             .await;
+        return;
+    }
+    // The write-through door records what the forge just proved
+    // (denkhaus/work#1857): the clear marker keeps the reconciler's
+    // awaiting-merge arm off the forge and makes a label collection
+    // due. A failed write is logged, never fatal: the transition's own
+    // outbox job (enqueued with the state change) drains, clears again
+    // and marks in its completion transaction.
+    if let Err(error) = state
+        .work_store()
+        .mark_label_cleared(&claim.claim_id, chrono::Utc::now())
+        .await
+    {
+        tracing::warn!(
+            claim_id = %claim.claim_id,
+            error = ?error,
+            "tracker claim clear marker write failed; the outbox job marks on drain"
+        );
     }
 }
 
@@ -3125,6 +3188,58 @@ mod resolve_self_tests {
             .await
             .unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    /// The write-through doors record what the forge proved
+    /// (denkhaus/work#1857): the grant door marks the projection, the
+    /// clear after a release marks the clear. An unset marker would read
+    /// as "never projected" and put the reconciler's sweep back on the
+    /// forge.
+    #[tokio::test]
+    async fn the_write_through_doors_mark_the_claim_label_state() {
+        let tracker = Arc::new(MoveableItemTracker {
+            updated_at: std::sync::Mutex::new(Utc::now()),
+        });
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        let project = bound_project();
+        state.work_store().upsert_project(&project).await.unwrap();
+
+        let run = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let granted = claim_next_for_run(&state, run).await;
+        assert_eq!(granted["outcome"], "granted", "{granted}");
+        let claim_id = granted["claim"]["claimId"].as_str().unwrap().to_string();
+
+        let projected = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            projected.label_projected_at.is_some(),
+            "the grant door marked the projection it wrote through"
+        );
+        assert_eq!(projected.label_cleared_at, None);
+
+        let released = state.work_store().release(&claim_id, "test").await.unwrap();
+        super::best_effort_clear_claim(&state, &project, &released).await;
+        let cleared = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            cleared.label_cleared_at.is_some(),
+            "the clear marked the claim"
+        );
+        assert_eq!(
+            cleared.label_projected_at, None,
+            "the markers are exclusive"
+        );
     }
 
     #[tokio::test]
@@ -4200,6 +4315,182 @@ mod view_materialization_tests {
         assert_eq!(
             served["state"], "closed",
             "the closed state serves from the view while the forge is down"
+        );
+    }
+}
+
+/// The project delete door (denkhaus/work#1832): fail-closed on live
+/// claims, and total otherwise — the record and the view go, a later read
+/// answers not-found.
+#[cfg(test)]
+mod project_delete_tests {
+    use std::sync::Arc;
+
+    use axum::extract::{Path, State};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
+    use fabro_static::EnvVars;
+    use fabro_types::{AuthMethod, IdpIdentity, RunId, UserPrincipal};
+
+    use super::{delete_project, retrieve_project};
+    use crate::error::ApiError;
+    use crate::principal_middleware::RequiredUser;
+    use crate::server::AppState;
+    use crate::test_support::TestAppStateBuilder;
+
+    fn operator() -> RequiredUser {
+        RequiredUser(UserPrincipal {
+            identity:    IdpIdentity::new("https://issuer.test", "operator")
+                .expect("issuer and subject are non-empty"),
+            login:       "operator".to_string(),
+            auth_method: AuthMethod::DevToken,
+            avatar_url:  None,
+        })
+    }
+
+    fn state() -> Arc<AppState> {
+        TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .build()
+    }
+
+    fn project() -> fabro_work::WorkProject {
+        fabro_work::WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              Some("denkhaus/fabro".to_string()),
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "fabro:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        }
+    }
+
+    async fn seed_project(state: &Arc<AppState>) {
+        state.work_store().upsert_project(&project()).await.unwrap();
+    }
+
+    async fn delete(state: &Arc<AppState>, project_id: &str) -> Result<StatusCode, ApiError> {
+        delete_project(
+            operator(),
+            State(Arc::clone(state)),
+            Path(project_id.to_string()),
+        )
+        .await
+        .map(|response| response.into_response().status())
+    }
+
+    async fn read(state: &Arc<AppState>, project_id: &str) -> Result<StatusCode, ApiError> {
+        retrieve_project(
+            operator(),
+            State(Arc::clone(state)),
+            Path(project_id.to_string()),
+        )
+        .await
+        .map(|response| response.into_response().status())
+    }
+
+    /// A live claim refuses the deletion; the refusal names the count and
+    /// the remedy, and the project stands untouched.
+    #[tokio::test]
+    async fn a_live_claim_refuses_the_deletion_and_teaches_the_remedy() {
+        let state = state();
+        seed_project(&state).await;
+        let store = state.work_store();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#1".to_string(),
+                run_id:     RunId::new(),
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+        let terminal = match store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#2".to_string(),
+                run_id:     RunId::new(),
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap()
+        {
+            fabro_work::GrantOutcome::Granted(claim) => claim,
+            other => panic!("the fixture grant wins: {other:?}"),
+        };
+        store
+            .release(&terminal.claim_id, "test history")
+            .await
+            .unwrap();
+
+        let error = delete(&state, "fabro")
+            .await
+            .expect_err("a live claim refuses the deletion");
+
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        let text = error.to_string();
+        assert!(
+            text.contains("1 live claim"),
+            "the refusal names the count: {text}"
+        );
+        assert!(
+            text.contains("fabro work release"),
+            "the refusal names the remedy: {text}"
+        );
+        assert_eq!(
+            read(&state, "fabro").await.unwrap(),
+            StatusCode::OK,
+            "nothing moved"
+        );
+    }
+
+    /// No live claim: the door removes the record and its view, and the
+    /// next read answers not-found. A second delete answers not-found too.
+    #[tokio::test]
+    async fn a_project_without_live_claims_is_deleted_and_reads_not_found() {
+        let state = state();
+        seed_project(&state).await;
+        let store = state.work_store();
+        let views = fabro_work::WorkItemViewStore::new(state.db_pool.clone());
+        views
+            .record_universe("fabro", &["denkhaus/work#1".to_string()])
+            .await
+            .unwrap();
+        assert!(!views.universe("fabro").await.unwrap().is_empty());
+        assert_eq!(
+            read(&state, "fabro").await.unwrap(),
+            StatusCode::OK,
+            "the fixture project reads before the delete"
+        );
+
+        assert_eq!(
+            delete(&state, "fabro").await.unwrap(),
+            StatusCode::NO_CONTENT
+        );
+
+        assert_eq!(
+            read(&state, "fabro")
+                .await
+                .expect_err("the record is gone")
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(views.universe("fabro").await.unwrap().is_empty());
+        assert!(store.projects().await.unwrap().is_empty());
+        assert_eq!(
+            delete(&state, "fabro")
+                .await
+                .expect_err("a second delete finds nothing")
+                .status(),
+            StatusCode::NOT_FOUND
         );
     }
 }

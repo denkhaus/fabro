@@ -9,6 +9,13 @@ use serde_json::Value;
 use super::common;
 use super::common::{FabroToolBackend, ToolError, ToolResult};
 
+/// The page bounds: what one call reads unless the caller says otherwise,
+/// and the most it may ask for.
+pub(crate) const DEFAULT_EVENTS_FIRST: usize = 50;
+pub(crate) const MAX_EVENTS_FIRST: usize = 200;
+/// Longest event payload kept in the result; longer ones are truncated.
+pub(crate) const DEFAULT_EVENTS_MAX_CONTENT_LENGTH: usize = 20_000;
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunEventsAction {
@@ -54,9 +61,12 @@ impl TryFrom<FabroRunEventsParams> for ValidatedRunEvents {
         if params.run_id.trim().is_empty() {
             return Err(ToolError::message("run_id is required"));
         }
-        let first = params.first.or(params.limit).unwrap_or(50);
-        if first > 200 {
-            return Err(ToolError::message("first must be <= 200"));
+        let first = params
+            .first
+            .or(params.limit)
+            .unwrap_or(DEFAULT_EVENTS_FIRST);
+        if first > MAX_EVENTS_FIRST {
+            return Err(ToolError::message("first must be <= {MAX_EVENTS_FIRST}"));
         }
         let descending = match params.direction.as_deref() {
             None | Some("asc") => false,
@@ -154,7 +164,9 @@ pub async fn run_events(
         .skip(offset)
         .take(first)
         .collect::<Vec<_>>();
-    let max_content_length = raw.max_content_length.unwrap_or(20_000);
+    let max_content_length = raw
+        .max_content_length
+        .unwrap_or(DEFAULT_EVENTS_MAX_CONTENT_LENGTH);
     let results = page
         .iter()
         .map(|item| run_event_result(item, max_content_length))

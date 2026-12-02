@@ -38,7 +38,10 @@
 #      planner's own since the tracker guard retired. The already-landed
 #      verdict PARKS instead (work#1419): planner -> already_landed_park
 #      ("Already landed"), and the park node's sole unconditional
-#      x.kind="deadlock" exit — see 6b.
+#      x.kind="deadlock" exit — see 6b. The failed-planner route ends
+#      RED through its own hop (work#1865): planner ->
+#      planner_failed_exit (outcome=failed) with the sole unconditional
+#      x.kind="soft" exit — see 6c.
 #   7. The work-item tool grants: the planner's x.fabro_tools names
 #      fabro_work_next (the atomic claim), the reporter node names
 #      fabro_work_close, and the evidence node runs --work-item with the
@@ -247,6 +250,31 @@ def main [] {
         fail 'the park -> exit edge must stay UNCONDITIONAL — the park stage always succeeds, and a plain fallback beside the kind edge would break the sole-exit-route classification (fabro-843d)'
     }
 
+    # 6c. the failed-planner exit (denkhaus/work#1865): the planner's
+    # `outcome=failed` route must leave the run RED. The old plain
+    # `planner -> exit` edge let the exit stage's success fold the run
+    # SUCCEEDED — red gate plus failed planner read green, and a pull
+    # request was requested from that verdict (PR #769). The route hops
+    # through the planner_failed_exit node (the blocked_park contract,
+    # work#1586): EXACTLY one exit edge, it carries x.kind="soft" (a
+    # planner failure is the soft-exit class — work preserved, the next
+    # run re-enters, run_publish refuses any non-Succeeded run), and it
+    # stays UNCONDITIONAL.
+    if not ($lines | any {|l| ($l | str contains 'planner -> planner_failed_exit') and ($l | str contains 'outcome=failed')}) {
+        fail 'planner -> planner_failed_exit (outcome=failed) edge missing: the failed-planner route must reach the hop node (work#1865)'
+    }
+    let failed_exits = ($lines | where {|l| ($l | str contains 'planner_failed_exit -> exit')})
+    if (($failed_exits | length) != 1) {
+        fail $"the planner_failed_exit node must have exactly ONE edge to exit, found ($failed_exits | length) — a second plain route breaks the sole-exit-route classification \(fabro-843d\) and the failed-planner exit would not fire \(work#1865\)"
+    }
+    let failed_exit_line = ($failed_exits | first)
+    if not ($failed_exit_line | str contains 'x.kind="soft"') {
+        fail 'the planner_failed_exit -> exit edge must carry x.kind="soft" — without it the planner-failed finish exits unclassified and folds plain-succeeded over a red gate (work#1865)'
+    }
+    if ($failed_exit_line | str contains 'condition=') {
+        fail 'the planner_failed_exit -> exit edge must stay UNCONDITIONAL — the hop stage always succeeds, and a plain fallback beside the kind edge would break the sole-exit-route classification (fabro-843d)'
+    }
+
     # 7. the reporter records facts through the capability channel; the
     # evidence node runs --work-item with the packet on stdin
     if not ($code | any {|l| ($l | str contains 'evidence.nu --work-item')}) {
@@ -362,5 +390,5 @@ def main [] {
         fail 'planner prompt names no release tool — the release-before-failed-exit rule is unexecutable without fabro_work_release'
     }
 
-    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
+    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the failed-planner route ends red through its hop (work#1865), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
 }

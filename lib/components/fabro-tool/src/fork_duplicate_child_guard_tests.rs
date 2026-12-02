@@ -155,11 +155,13 @@ impl FabroToolBackend for GuardBackend {
         bails(&run_id.to_string())
     }
 
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
-        bails("list_store_runs")
-    }
-
-    async fn list_store_runs_by_parent(&self, _parent_id: RunId) -> anyhow::Result<Vec<Run>> {
+    async fn list_store_runs(
+        &self,
+        filter: fabro_client::StoreRunFilter,
+    ) -> anyhow::Result<Vec<Run>> {
+        let Some(_parent_id) = filter.parent_id else {
+            return bails("list_store_runs");
+        };
         Ok(self
             .children
             .lock()

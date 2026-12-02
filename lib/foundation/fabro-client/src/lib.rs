@@ -12,8 +12,9 @@ pub use auth_store::{
     AuthEntry, AuthStore, AuthStoreError, DevTokenEntry, LockError, OAuthEntry, StoredSubject,
 };
 pub use client::{
-    Client, RewindRunResult, RunListing, RunStreamItemStream, RunStreamPage, SessionEventStream,
-    TransportConnector, UndecodableRunRow, apply_bearer_token_auth,
+    Client, RewindRunResult, RunListing, RunListingPage, RunListingPager, RunStreamItemStream,
+    RunStreamPage, SessionEventStream, StoreRunFilter, TransportConnector, UndecodableRunRow,
+    apply_bearer_token_auth,
 };
 pub use credential::{Credential, CredentialFallback};
 pub use error::{

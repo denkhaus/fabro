@@ -250,14 +250,10 @@ pub struct ServerSchedulerSettings {
     pub max_concurrent_runs: usize,
 }
 
-/// `[server.retention]` — periodic pruning of terminal run history and
-/// sandbox reaping (fabro-b1a4, fabro-3377; fork).
-///
-/// `max_run_age_days` is the age after which a terminal run is pruned by
-/// the run-retention supervisor — the INFORMATION clock (records and
-/// artifacts): a run carrying any untriaged observation (a record with
-/// no work-item link) is NOT reapable until a consumer links it
-/// (work#1299, the triage gate); `0` disables the pass entirely.
+/// `[server.retention]` — the periodic sandbox reap (fabro-3377; fork).
+/// Run retention as a scheduled deletion of old runs retired with
+/// ADR-0057: deleting a run is an operator action on a deletable run,
+/// and no setting deletes a run because of its age.
 ///
 /// `terminal_sandbox_age_hours` is the age after a run's terminal
 /// transition at which the sandbox-reap arm may remove the run's sandbox
@@ -270,11 +266,10 @@ pub struct ServerSchedulerSettings {
 /// disables the brake. Protections (HumanNeeded, resumable park,
 /// `preserve`) hold under the brake.
 ///
-/// The resolver fills all values from `defaults.toml` (14, 48, 85); user
+/// The resolver fills all values from `defaults.toml` (48, 85); user
 /// settings override them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerRetentionSettings {
-    pub max_run_age_days:           u64,
     pub terminal_sandbox_age_hours: u64,
     pub disk_brake_percent:         u64,
 }

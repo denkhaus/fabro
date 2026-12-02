@@ -180,6 +180,7 @@ impl RunView {
                         started_at: at,
                     });
                 apply_status(
+                    &mut self.state,
                     projection,
                     RunStatus::Blocked {
                         blocked_reason: BlockedReason::HumanInputRequired,
@@ -226,7 +227,7 @@ impl RunView {
         if projection.pending_interviews.is_empty()
             && matches!(projection.status, RunStatus::Blocked { .. })
         {
-            apply_status(projection, RunStatus::Running, at);
+            apply_status(&mut self.state, projection, RunStatus::Running, at);
         }
     }
 

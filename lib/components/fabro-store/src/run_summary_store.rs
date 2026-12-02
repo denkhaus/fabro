@@ -7,7 +7,8 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 use fabro_types::{
-    OrchestrationField, OrchestrationVerdict, Run, RunId, RunSize, RunStatusKind, RunTiming, timing,
+    OrchestrationField, OrchestrationVerdict, PullRequestState, Run, RunId, RunSize, RunStatusKind,
+    RunTiming, timing,
 };
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
@@ -70,13 +71,10 @@ pub enum RunSummarySort {
     Size,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RunSummarySortDirection {
-    Asc,
-    #[default]
-    Desc,
-}
+/// The direction of a runs-list sort: the shared list-sort direction
+/// (denkhaus/work#1853 lifted it to `fabro-types`), re-exported under
+/// the name the runs list always used.
+pub use fabro_types::SortDirection as RunSummarySortDirection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunSummaryVisibility {
@@ -100,25 +98,39 @@ impl Default for RunSummaryVisibility {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSummaryListQuery {
-    pub parent_id:     Option<RunId>,
-    pub automation_id: Option<String>,
-    pub visibility:    RunSummaryVisibility,
-    pub sort:          RunSummarySort,
-    pub direction:     RunSummarySortDirection,
-    pub limit:         u32,
-    pub offset:        u32,
+    pub parent_id:          Option<RunId>,
+    pub automation_id:      Option<String>,
+    pub visibility:         RunSummaryVisibility,
+    /// denkhaus/work#227: only runs still in flight
+    /// ([`fabro_types::RunStatusKind::IN_FLIGHT_KINDS`]).
+    pub in_flight:          bool,
+    /// denkhaus/work#227: exact `owner/repository` match on the run's
+    /// durable repository ref; a run recorded without a repository never
+    /// matches.
+    pub repository:         Option<String>,
+    /// denkhaus/work#227: match the run's recorded pull request outcome;
+    /// a run with no pull request, or whose link carries no recorded
+    /// outcome, never matches.
+    pub pull_request_state: Option<PullRequestState>,
+    pub sort:               RunSummarySort,
+    pub direction:          RunSummarySortDirection,
+    pub limit:              u32,
+    pub offset:             u32,
 }
 
 impl Default for RunSummaryListQuery {
     fn default() -> Self {
         Self {
-            parent_id:     None,
-            automation_id: None,
-            visibility:    RunSummaryVisibility::default(),
-            sort:          RunSummarySort::default(),
-            direction:     RunSummarySortDirection::default(),
-            limit:         100,
-            offset:        0,
+            parent_id:          None,
+            automation_id:      None,
+            visibility:         RunSummaryVisibility::default(),
+            in_flight:          false,
+            repository:         None,
+            pull_request_state: None,
+            sort:               RunSummarySort::default(),
+            direction:          RunSummarySortDirection::default(),
+            limit:              100,
+            offset:             0,
         }
     }
 }
@@ -328,6 +340,51 @@ impl RunSummaryStore {
             }
         }
         Ok(ids)
+    }
+
+    /// Runs whose folded view refused a lifecycle transition out of an
+    /// immutable status (denkhaus/work#1194), with the refusal sitting in
+    /// the crossing window `[older_than, younger_than)`: the divergence
+    /// watchdog arm's candidates, a divergence surfacing once as it
+    /// crosses the threshold. The refusal lives on the fold JSON
+    /// (`status_refused`), the same place the projector writes it when a
+    /// stream record asks a frozen run for another verdict.
+    pub async fn status_divergences_aged_between(
+        &self,
+        older_than: DateTime<Utc>,
+        younger_than: DateTime<Utc>,
+    ) -> Result<Vec<StatusDivergence>> {
+        type RefusalRow = (String, Option<i64>, Option<String>, Option<String>);
+        let rows: Vec<RefusalRow> = sqlx::query_as(
+            "SELECT run_id, \
+             json_extract(fold_json, '$.status_refused.at'), \
+             json_extract(fold_json, '$.status_refused.from.kind'), \
+             json_extract(fold_json, '$.status_refused.to.kind') \
+             FROM petri_projection \
+             WHERE json_extract(fold_json, '$.status_refused.at') IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut divergences = Vec::new();
+        for (run_id, refused_at_ms, from_kind, to_kind) in rows {
+            let Some(refused_at_ms) = refused_at_ms else {
+                continue;
+            };
+            let Some(refused_at) = DateTime::from_timestamp_millis(refused_at_ms) else {
+                continue;
+            };
+            if refused_at >= older_than && refused_at < younger_than {
+                if let Ok(id) = parse_stored_run_id(run_id) {
+                    divergences.push(StatusDivergence {
+                        run_id: id,
+                        from_kind: from_kind.unwrap_or_else(|| "unknown".to_string()),
+                        to_kind: to_kind.unwrap_or_else(|| "unknown".to_string()),
+                        refused_at_ms,
+                    });
+                }
+            }
+        }
+        Ok(divergences)
     }
 
     pub async fn get(&self, run_id: &RunId, now: DateTime<Utc>) -> Result<Option<Run>> {
@@ -775,6 +832,20 @@ pub struct RunSummaryIdentity {
     pub repository_origin_url: Option<String>,
 }
 
+/// One folded refusal of a lifecycle transition (denkhaus/work#1194): the
+/// stream's tail carries a terminal verdict the frozen summary does not.
+/// What the divergence watchdog arm warns about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusDivergence {
+    pub run_id:        RunId,
+    /// The frozen status kind the summary keeps.
+    pub from_kind:     String,
+    /// The refused record's status kind the stream carries.
+    pub to_kind:       String,
+    /// When the refused record was recorded, in epoch milliseconds.
+    pub refused_at_ms: i64,
+}
+
 #[derive(Debug)]
 struct PreparedRunSummary {
     run:              Run,
@@ -872,26 +943,44 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
             .push(" AND automation_id = ")
             .push_bind(automation_id.clone());
     }
+    // denkhaus/work#227: the in-flight slice derives from the enum's own
+    // slice, never a hand-typed list — the store's sanctioned dynamic path.
+    if query.in_flight {
+        builder.push(" AND status IN (");
+        let mut separated = builder.separated(", ");
+        for kind in RunStatusKind::IN_FLIGHT_KINDS {
+            separated.push_bind(kind.to_string());
+        }
+        separated.push_unseparated(")");
+    }
+    if let Some(repository) = &query.repository {
+        builder
+            .push(" AND repository_name = ")
+            .push_bind(repository.clone());
+    }
+    if let Some(state) = query.pull_request_state {
+        // The recorded outcome lives in the summary JSON (the link is
+        // absent, or carries no recorded outcome, on every non-matching
+        // row — json_extract answers NULL there and NULL never equals).
+        builder
+            .push(" AND json_extract(summary_json, '$.pull_request.state') = ")
+            .push_bind(state.to_string());
+    }
 
     match &query.visibility {
         RunSummaryVisibility::All => {}
         RunSummaryVisibility::Default { include_archived } => {
-            // A needs-human park is an open operator attention item
-            // (ADR-0045: the waiting state is first-class — the
-            // operator's disposition, not the archive, ends it), so the
-            // default listing carries parks of ANY archive state
-            // (work#1508: an archived park was invisible in the UI while
-            // `fabro ps -a` showed it plainly).
-            let parks = format!("status = '{}'", RunStatusKind::HumanNeeded);
+            // Archiving hides a run whatever its status (ADR-0057,
+            // decision 6): the default listing carries no archived row,
+            // a needs-human park included. The park keeps its status; it
+            // is reached through the archive overlay.
             let not_removing = format!("status <> '{}'", RunStatusKind::Removing);
             if *include_archived {
                 builder.push(format!(
                     " AND (archived_at_ms IS NOT NULL OR {not_removing})"
                 ));
             } else {
-                builder.push(format!(
-                    " AND ((archived_at_ms IS NULL AND {not_removing}) OR {parks})"
-                ));
+                builder.push(format!(" AND (archived_at_ms IS NULL AND {not_removing})"));
             }
         }
         RunSummaryVisibility::Selected { statuses, archived } => {
@@ -905,18 +994,10 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
                 if has_condition {
                     builder.push(" OR ");
                 }
-                // The Needs human column answers parks of any archive
-                // state — the waiting state is the column's subject
-                // (ADR-0045, work#1508); every other status keeps the
-                // overlay guard.
-                if statuses.contains(&RunStatusKind::HumanNeeded) {
-                    builder.push(format!(
-                        "((archived_at_ms IS NULL OR status = '{}') AND status IN (",
-                        RunStatusKind::HumanNeeded
-                    ));
-                } else {
-                    builder.push("(archived_at_ms IS NULL AND status IN (");
-                }
+                // The archive overlay guard holds for every status alike
+                // (ADR-0057, decision 6): a needs-human park is hidden
+                // by the archive like any other run.
+                builder.push("(archived_at_ms IS NULL AND status IN (");
                 let mut separated = builder.separated(", ");
                 for status in statuses {
                     separated.push_bind(status.to_string());
@@ -1062,10 +1143,10 @@ mod tests {
 
     use chrono::{DateTime, Utc};
     use fabro_types::{
-        AutomationRef, BlockedReason, Conclusion, DiffSummary, FailureReason, PendingReason,
-        PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId, RunProjection, RunSize,
-        RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome, SuccessReason,
-        WorkflowSettings, test_support,
+        AutomationRef, BlockedReason, Conclusion, DiffSummary, DirtyStatus, FailureReason,
+        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, PullRequestLink,
+        PullRequestState, RunDiff, RunGraph, RunId, RunProjection, RunSize, RunSpec, RunStatus,
+        RunStatusKind, RunTiming, StageOutcome, SuccessReason, WorkflowSettings, test_support,
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
@@ -1135,6 +1216,75 @@ mod tests {
         store_test_support::sqlite_run_summary_store().await
     }
 
+    /// Seed a petri_projection row whose fold carries the work#1194
+    /// refusal marker at `refused_at` — the way the projector leaves a
+    /// refused lifecycle transition on the fold state.
+    async fn seed_status_refusal(store: &RunSummaryStore, run_id: &RunId, refused_at_ms: i64) {
+        let fold_json = format!(
+            r#"{{"status_refused":{{"from":{{"kind":"human_needed"}},"to":{{"kind":"succeeded","reason":"completed"}},"at":{refused_at_ms}}}}}"#,
+        );
+        let mut tx = store.pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, '{}', ?, '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET fold_json = excluded.fold_json",
+        )
+        .bind(run_id.to_string())
+        .bind(&fold_json)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// denkhaus/work#1194: the divergence query finds a folded refusal in
+    /// its crossing window, names both sides, and skips refusals outside
+    /// the window.
+    #[tokio::test]
+    async fn status_divergences_are_found_in_their_crossing_window() {
+        let (_dir, store) = store().await;
+        let crossing = RunId::new();
+        let fresh = RunId::new();
+        let ancient = RunId::new();
+        let now = Utc::now();
+        seed_status_refusal(
+            &store,
+            &crossing,
+            (now - chrono::Duration::minutes(35)).timestamp_millis(),
+        )
+        .await;
+        seed_status_refusal(
+            &store,
+            &fresh,
+            (now - chrono::Duration::minutes(5)).timestamp_millis(),
+        )
+        .await;
+        seed_status_refusal(
+            &store,
+            &ancient,
+            (now - chrono::Duration::hours(2)).timestamp_millis(),
+        )
+        .await;
+
+        let divergences = store
+            .status_divergences_aged_between(
+                now - chrono::Duration::minutes(45),
+                now - chrono::Duration::minutes(30),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            divergences.len(),
+            1,
+            "only the crossing refusal is selected"
+        );
+        let divergence = &divergences[0];
+        assert_eq!(divergence.run_id, crossing);
+        assert_eq!(divergence.from_kind, "human_needed");
+        assert_eq!(divergence.to_kind, "succeeded");
+    }
+
     /// Write the run's row as its projector does.
     async fn write(store: &RunSummaryStore, projection: &RunProjection) {
         let mut transaction = store.pool.begin().await.unwrap();
@@ -1170,6 +1320,220 @@ mod tests {
                 reason: FailureReason::WorkflowError,
             },
             RunStatusKind::Dead => RunStatus::Dead,
+        }
+    }
+
+    /// denkhaus/work#227: the in-flight, repository and pull-request-state
+    /// filters apply SERVER-SIDE, before pagination — the develop planner's
+    /// IN-FLIGHT EXCLUSION step reads exactly its slice off the listing
+    /// instead of pulling an unfiltered inventory and post-filtering it.
+    /// Each filter pins its own semantics: `removing` never counts as in
+    /// flight, a foreign repo never comes back, and a pull request with no
+    /// recorded outcome matches no state.
+    #[tokio::test]
+    async fn in_flight_repository_and_pull_request_state_filter_before_pagination() {
+        async fn seeded(
+            store: &RunSummaryStore,
+            seed: u64,
+            title: &str,
+            created_at: DateTime<Utc>,
+            origin: &str,
+            pull_request: Option<PullRequestLink>,
+            status: RunStatus,
+        ) -> RunId {
+            let mut projection = projection(run_id(seed, u128::from(seed)), title, created_at);
+            projection.status = status;
+            projection.spec.git = Some(GitContext {
+                origin_url: origin.to_string(),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      DirtyStatus::Clean,
+            });
+            projection.pull_request = pull_request;
+            let id = projection.spec.run_id;
+            write(store, &projection).await;
+            id
+        }
+
+        let (_dir, store) = store().await;
+        let created_at = dt("2026-12-01T12:00:00Z");
+        let seeds = "https://github.com/denkhaus/seeds.git";
+        let fabro = "https://github.com/denkhaus/fabro.git";
+        let open_pr = |number: u64, state: Option<PullRequestState>| {
+            Some(PullRequestLink {
+                owner: "denkhaus".to_string(),
+                repo: "seeds".to_string(),
+                number,
+                state,
+            })
+        };
+
+        let matched = seeded(
+            &store,
+            1,
+            "the in-flight slice",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Running,
+        )
+        .await;
+        let succeeded = seeded(
+            &store,
+            2,
+            "already succeeded",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            },
+        )
+        .await;
+        let removing = seeded(
+            &store,
+            3,
+            "removing ghost",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Removing,
+        )
+        .await;
+        let foreign = seeded(
+            &store,
+            4,
+            "foreign repo",
+            created_at,
+            fabro,
+            open_pr(787, Some(PullRequestState::Open)),
+            RunStatus::Running,
+        )
+        .await;
+        let merged = seeded(
+            &store,
+            5,
+            "pr already merged",
+            created_at,
+            seeds,
+            open_pr(52, Some(PullRequestState::Merged)),
+            RunStatus::Running,
+        )
+        .await;
+        let unobserved = seeded(
+            &store,
+            6,
+            "pr outcome unobserved",
+            created_at,
+            seeds,
+            open_pr(51, None),
+            RunStatus::Running,
+        )
+        .await;
+        let prless = seeded(
+            &store,
+            7,
+            "no pull request",
+            created_at,
+            seeds,
+            None,
+            RunStatus::Running,
+        )
+        .await;
+
+        let listed = |store: &RunSummaryStore, query: RunSummaryListQuery| {
+            let store = store.clone();
+            async move {
+                store
+                    .list(&query, created_at)
+                    .await
+                    .unwrap()
+                    .data
+                    .into_iter()
+                    .map(|run| run.id)
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // The develop planner's slice: in flight, this repo, PR open.
+        let slice = listed(&store, RunSummaryListQuery {
+            in_flight: true,
+            repository: Some("denkhaus/seeds".to_string()),
+            pull_request_state: Some(PullRequestState::Open),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(slice, vec![matched]);
+
+        // repository alone: the repo's runs the default overlay shows
+        // (the removing ghost stays hidden there), the foreign repo's
+        // never.
+        let repository = listed(&store, RunSummaryListQuery {
+            repository: Some("denkhaus/seeds".to_string()),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(repository.len(), 5);
+        assert!(!repository.contains(&foreign));
+        assert!(!repository.contains(&removing));
+
+        // The repository filter matches the removing row too, through the
+        // removing column's own visibility.
+        let removing_by_repo = listed(&store, RunSummaryListQuery {
+            repository: Some("denkhaus/seeds".to_string()),
+            visibility: RunSummaryVisibility::Selected {
+                statuses: vec![RunStatusKind::Removing],
+                archived: false,
+            },
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(removing_by_repo, vec![removing]);
+
+        // in_flight alone: every non-terminal run the overlay shows, the
+        // succeeded verdict gone.
+        let mut in_flight = listed(&store, RunSummaryListQuery {
+            in_flight: true,
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        in_flight.sort();
+        let mut in_flight_expected = [matched, foreign, merged, unobserved, prless];
+        in_flight_expected.sort();
+        assert_eq!(in_flight, in_flight_expected);
+
+        // `removing` NEVER counts as in flight, terminal neither — pinned
+        // through the one visibility that shows those rows at all.
+        for status in [RunStatusKind::Removing, RunStatusKind::Succeeded] {
+            let in_flight_of = listed(&store, RunSummaryListQuery {
+                in_flight: true,
+                visibility: RunSummaryVisibility::Selected {
+                    statuses: vec![status],
+                    archived: false,
+                },
+                ..RunSummaryListQuery::default()
+            })
+            .await;
+            assert!(
+                in_flight_of.is_empty(),
+                "status {status} must never answer in_flight"
+            );
+        }
+
+        // pull_request_state alone: exactly the runs whose recorded outcome
+        // is open — merged and outcome-unobserved links answer nothing, a
+        // run without a pull request neither.
+        let mut open = listed(&store, RunSummaryListQuery {
+            pull_request_state: Some(PullRequestState::Open),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        open.sort();
+        let mut open_expected = [matched, succeeded, foreign];
+        open_expected.sort();
+        assert_eq!(open, open_expected);
+        for id in [merged, unobserved, prless] {
+            assert!(!open.contains(&id), "id {id} must not answer open");
         }
     }
 
@@ -1742,12 +2106,12 @@ mod tests {
         assert_eq!(archived.data[0].id, archived_id);
     }
 
-    /// Parks of any archive state stay first-class board citizens
-    /// (ADR-0045, work#1508): the default listing and the Needs human
-    /// column expose them; the archive overlay keeps hiding everything
-    /// else.
+    /// Archiving hides a run whatever its status (ADR-0057, decision
+    /// 6, superseding the work#1508 exception of ADR-0045): the default
+    /// listing and the Needs human column hide an archived park; the
+    /// archive overlay is the only way to see it.
     #[tokio::test]
-    async fn the_default_listing_and_the_needs_human_column_expose_archived_parks() {
+    async fn the_default_listing_and_the_needs_human_column_hide_archived_parks() {
         async fn listed(
             store: &RunSummaryStore,
             visibility: RunSummaryVisibility,
@@ -1787,8 +2151,8 @@ mod tests {
             write(&store, &projected).await;
         }
 
-        // The default listing carries parks of any archive state and
-        // still hides the plain archived run (newest first).
+        // The default listing hides the archived park beside the plain
+        // archived run.
         let default_ids = listed(
             &store,
             RunSummaryVisibility::Default {
@@ -1797,9 +2161,24 @@ mod tests {
             created_at,
         )
         .await;
-        assert_eq!(default_ids, vec![archived_park_id, live_park_id]);
+        assert_eq!(default_ids, vec![live_park_id]);
 
-        // The Needs human column answers parks of any archive state.
+        // The archive overlay answers every archived row, parks included.
+        let overlay_ids = listed(
+            &store,
+            RunSummaryVisibility::Default {
+                include_archived: true,
+            },
+            created_at,
+        )
+        .await;
+        assert_eq!(overlay_ids, vec![
+            archived_plain_id,
+            archived_park_id,
+            live_park_id
+        ]);
+
+        // The Needs human column hides the archived park too.
         let column_ids = listed(
             &store,
             RunSummaryVisibility::Selected {
@@ -1809,7 +2188,7 @@ mod tests {
             created_at,
         )
         .await;
-        assert_eq!(column_ids, vec![archived_park_id, live_park_id]);
+        assert_eq!(column_ids, vec![live_park_id]);
 
         // A non-park status selection keeps the overlay guard.
         let succeeded_ids = listed(

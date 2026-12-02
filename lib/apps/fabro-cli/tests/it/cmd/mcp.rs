@@ -2712,11 +2712,24 @@ async fn call_tool_parameter_error(
     name: &str,
     arguments: serde_json::Value,
 ) -> String {
-    let error = client
+    // rmcp 3.x answers a failed parameter deserialization with a tool-level
+    // `isError` result where 1.x raised an MCP protocol error
+    // (denkhaus/work#1877); both shapes carry the same message, so this
+    // helper normalizes them.
+    match client
         .call_tool(name, arguments, std::time::Duration::from_secs(30))
         .await
-        .expect_err("invalid parameters should produce an MCP protocol error");
-    error.to_string()
+    {
+        Err(error) => error.to_string(),
+        Ok(result) if result.is_error == Some(true) => result
+            .content
+            .first()
+            .and_then(|content| content.as_text().map(|text| text.text.clone()))
+            .unwrap_or_else(|| format!("tool error without text content: {result:?}")),
+        Ok(result) => {
+            panic!("expected a parameter error for '{name}', got a success result: {result:?}")
+        }
+    }
 }
 
 async fn call_tool_error_text(

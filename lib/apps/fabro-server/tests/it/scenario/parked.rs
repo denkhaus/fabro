@@ -170,14 +170,12 @@ async fn archive_park(app: axum::Router, run_id: &RunId) {
     );
 }
 
-/// The archived park stays a board citizen (work#1508): archiving a
-/// needs-human park is bookkeeping — the disposition (the item close,
-/// the verdict release) is still the operator's, so the park remains
-/// exposed through the default listing under the archival overlay.
-/// The fork.43 incident: an archived park invisible in the UI while
-/// `fabro ps -a` showed it plainly.
+/// Archiving hides a needs-human park like any other run (ADR-0057,
+/// decision 6, superseding the work#1508 exception of ADR-0045): the
+/// park keeps its status and its archived flag, the default listing
+/// hides it, and the archive overlay is the way back to it.
 #[tokio::test]
-async fn an_archived_needs_human_park_still_appears_in_the_default_runs_listing() {
+async fn an_archived_needs_human_park_is_hidden_by_the_default_runs_listing() {
     let (app, store) = parked_app();
     let parked_run = RunId::new();
     seed_run(&store, parked_run, RunStatus::HumanNeeded).await;
@@ -188,14 +186,33 @@ async fn an_archived_needs_human_park_still_appears_in_the_default_runs_listing(
         .uri(api("/runs"))
         .body(Body::empty())
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
     let body = response_json(resp, StatusCode::OK, "GET /api/v1/runs (archived park)").await;
     let ids = listed_ids(&body);
     assert!(
-        ids.contains(&parked_run.to_string()),
-        "the archived park must stay exposed in the default listing, got {ids:?}"
+        !ids.contains(&parked_run.to_string()),
+        "the archived park must be hidden by the default listing, got {ids:?}"
     );
-    // And it is honestly marked archived.
+
+    // The archive overlay is the way back, and the row is honestly
+    // marked archived.
+    let req = Request::builder()
+        .method("GET")
+        .uri(api("/runs?include_archived=true"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let body = response_json(
+        resp,
+        StatusCode::OK,
+        "GET /api/v1/runs?include_archived=true (archived park)",
+    )
+    .await;
+    let ids = listed_ids(&body);
+    assert!(
+        ids.contains(&parked_run.to_string()),
+        "the archived park answers the archive overlay, got {ids:?}"
+    );
     let row = body["data"]
         .as_array()
         .unwrap()
@@ -209,10 +226,10 @@ async fn an_archived_needs_human_park_still_appears_in_the_default_runs_listing(
     );
 }
 
-/// The Needs human column answers parks of ANY archive state — the
-/// waiting state is the column's subject (ADR-0045), not the overlay.
+/// The Needs human column hides an archived park too: the archive
+/// overlay holds for every status alike (ADR-0057, decision 6).
 #[tokio::test]
-async fn an_archived_needs_human_park_still_appears_through_the_needs_human_column_query() {
+async fn an_archived_needs_human_park_is_hidden_through_the_needs_human_column_query() {
     let (app, store) = parked_app();
     let parked_run = RunId::new();
     seed_run(&store, parked_run, RunStatus::HumanNeeded).await;
@@ -232,8 +249,8 @@ async fn an_archived_needs_human_park_still_appears_through_the_needs_human_colu
     .await;
     let ids = listed_ids(&body);
     assert!(
-        ids.contains(&parked_run.to_string()),
-        "the archived park must answer the Needs human column query, got {ids:?}"
+        !ids.contains(&parked_run.to_string()),
+        "the archived park must not answer the Needs human column query, got {ids:?}"
     );
 }
 

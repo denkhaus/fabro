@@ -22,6 +22,9 @@ fn describe(reference: &GraphReference<'_>) -> String {
         GraphReferenceKind::FileInline { key, reference } => format!("file:{key}:{reference}"),
         GraphReferenceKind::InlinePrompt { content } => format!("inline:{content}"),
         GraphReferenceKind::Script { reference } => format!("script:{reference}"),
+        GraphReferenceKind::ScriptArgument { reference } => {
+            format!("script-argument:{reference}")
+        }
     };
     format!("{what}{where_}")
 }
@@ -116,8 +119,103 @@ fn script_tokens_become_file_references() {
     );
 
     assert_eq!(describe_all(&graph, GraphPosition::Entrypoint), [
-        "script:.fabro/scripts/guard.sh@guarded",
-        "script:scripts/run.nu@templated",
+        "script-argument:.fabro/scripts/guard.sh@guarded",
+        "script-argument:scripts/run.nu@templated",
+    ]);
+}
+
+#[test]
+fn runtime_paths_in_argument_position_are_not_references() {
+    let graph = parse(
+        r#"digraph Runtime {
+            mkdir [script="mkdir -p assets/shared && printf one > assets/shared/report.txt"]
+            test [script="test -f assets/report.txt"]
+            nested [script="mkdir -p sandbox_dir/download_me/nested && printf keep > sandbox_dir/download_me/nested/child.txt"]
+            quoted [script="echo 'writes to dup-run-check/prompt-lint'"]
+            redirect [script="cat README.md > docs/out/summary.txt"]
+        }"#,
+    );
+
+    // The walker hands every one of these on as a conditional reference:
+    // whether it names a package file is the collector's question.
+    assert_eq!(describe_all(&graph, GraphPosition::Entrypoint), [
+        "script-argument:assets/shared@mkdir",
+        "script-argument:assets/shared/report.txt@mkdir",
+        "script-argument:assets/report.txt@test",
+        "script-argument:sandbox_dir/download_me/nested@nested",
+        "script-argument:sandbox_dir/download_me/nested/child.txt@nested",
+        "script-argument:dup-run-check/prompt-lint@quoted",
+        "script-argument:docs/out/summary.txt@redirect",
+    ]);
+}
+
+#[test]
+fn a_command_position_token_is_a_reference_even_when_missing() {
+    let graph = parse(
+        r#"digraph Commands {
+            leading [script="scripts/run.sh --fast"]
+            chained [script="true && scripts/after.sh; | scripts/piped.sh"]
+            second_line [script="true
+                scripts/next-line.sh"]
+            quoted [script="\"scripts/quoted-command.sh\""]
+            subshell [script="( scripts/in-subshell.sh )"]
+            wrapped [script="env FLAG=1 scripts/wrapped.sh"]
+            background [script="scripts/first.sh & scripts/second.sh"]
+        }"#,
+    );
+
+    let scripts = describe_all(&graph, GraphPosition::Entrypoint);
+    assert!(
+        scripts.iter().all(|found| found.starts_with("script:")),
+        "{scripts:?}"
+    );
+    assert_eq!(scripts, [
+        "script:scripts/run.sh@leading",
+        "script:scripts/after.sh@chained",
+        "script:scripts/piped.sh@chained",
+        "script:scripts/next-line.sh@second_line",
+        "script:scripts/quoted-command.sh@quoted",
+        "script:scripts/in-subshell.sh@subshell",
+        "script:scripts/wrapped.sh@wrapped",
+        "script:scripts/first.sh@background",
+        "script:scripts/second.sh@background",
+    ]);
+}
+
+#[test]
+fn argument_position_tokens_are_conditional_references() {
+    let graph = parse(
+        r#"digraph Arguments {
+            script [script="nu scripts/check.nu --work-item"]
+            quoted [script="echo \"a/b c/d\" 'dup-run-check/prompt-lint'"]
+            templated [script="nu scripts/run.nu {{ inputs.mode }}"]
+            absolute [script="cat /tmp/flag.txt"]
+        }"#,
+    );
+
+    assert_eq!(describe_all(&graph, GraphPosition::Entrypoint), [
+        "script-argument:scripts/check.nu@script",
+        "script-argument:a/b@quoted",
+        "script-argument:c/d@quoted",
+        "script-argument:dup-run-check/prompt-lint@quoted",
+        "script-argument:scripts/run.nu@templated",
+    ]);
+}
+
+#[test]
+fn script_references_carry_the_line_of_their_token() {
+    let graph = parse(
+        "digraph L {\n  a [script=\"true\n    scripts/second-line.sh && echo out/a.txt\"]\n}",
+    );
+
+    let references = graph.references(GraphPosition::Entrypoint).unwrap();
+    let lines = references
+        .iter()
+        .map(|found| (found.line, describe(found)))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [
+        (3, "script:scripts/second-line.sh@a".to_owned()),
+        (3, "script-argument:out/a.txt@a".to_owned()),
     ]);
 }
 

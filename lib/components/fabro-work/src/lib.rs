@@ -16,16 +16,20 @@ mod tracker;
 mod tracker_error;
 
 pub use acceptance::{AcceptanceState, ClaimFold, acceptance_fold};
-pub use forge_pr::{ForgeMergeMethod, ForgePullRequest, ForgePullRequestError, PullRequestForge};
+pub use forge_pr::{
+    ForgeMergeMethod, ForgePullRequest, ForgePullRequestDetail, ForgePullRequestError,
+    LABEL_DOOR_LABEL, PullRequestForge, RUN_BRANCH_PREFIX,
+};
 pub use hold::{HoldReason, hold_reason};
 pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
 pub use store::{
     ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest, LinkOutcome,
-    ObservationLink, WorkClaim, WorkClaimEvent, WorkOutboxEntry, WorkProject, WorkStore,
+    ObservationLink, ProjectDeletion, ProjectionMarker, TransferOutcome, TransferRefusal,
+    TransferRequest, WorkClaim, WorkClaimEvent, WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,
-    WorkItemPage, WorkItemStateFilter,
+    WorkItemPage, WorkItemSort, WorkItemStateFilter,
 };
 pub use tracker_error::TrackerError;
 
@@ -41,6 +45,14 @@ pub enum Error {
     WorkProjectNotFound(String),
     #[error("work claim not found: {0}")]
     WorkClaimNotFound(String),
+    #[error(
+        "work project {project_id} holds {count} live claim(s) — a project with a live claim \
+         cannot be deleted"
+    )]
+    WorkProjectHasLiveClaims {
+        project_id: String,
+        count:      usize,
+    },
     #[error("work claim conflict: {0}")]
     WorkClaimConflict(String),
     #[error("work item is locked: {0}")]

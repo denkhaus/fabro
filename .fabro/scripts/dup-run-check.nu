@@ -14,8 +14,10 @@
 #     closed -> duplicate, UNLESS the closing evidence classifies as a
 #     self-closure (--self).
 #   - history: commits on the base ref referencing the seed id, restricted
-#     to LANDED-PR commits — true merge commits (2-parent) OR squash-merge
-#     subjects ending in `(#<n>)`.
+#     to LANDED commits — true merge commits (2-parent), squash-merge
+#     subjects ending in `(#<n>)`, and (work#191) direct single-parent
+#     commits naming the id in their subject or on a non-bullet body
+#     line (the mention-only rule below gates the body form).
 #   - a landed-PR commit whose subject names a revisor pass only FILED the
 #     seed -> filed-only, NOT a duplicate.
 #   - fabro-4401 mention-only: a landed commit whose ONLY seed-id
@@ -27,8 +29,9 @@
 #     never an implementation match. A real implementation names the seed
 #     in its subject or a narrative body line ("Root cause (fabro-x):"),
 #     so it still matches.
-#   - non-PR commits referencing the id (tracker churn) are
-#     reported as `other` — informational, never a duplicate.
+#   - single-parent commits whose ONLY id reference sits on bullet body
+#     lines (mention-only, fabro-4401) stay outside the landed set and
+#     are reported as `other` — informational, never a duplicate.
 #
 # Closure identity (fabro-e6a0): every implementation match carries a
 # `closure` field derived from the commit's `Fabro-Run:` trailer —
@@ -233,11 +236,28 @@ def main [...ids: string, --base: string = "origin/denkhaus", --self: string] {
         let merges = (git-log-matching $base $id [--merges]).rows
         let all_no_merge = (git-log-matching $base $id [--no-merges]).rows
         let squashes = ($all_no_merge | where {|r| ($r.subject =~ '\(#\d+\)$')})
-        let landed = (classify-filed ($merges | append $squashes) $id)
+        # work#191 (fabro-679a): a DIRECT single-parent fix commit on the
+        # base branch whose subject names the seed id — e.g. real 47eedbe
+        # 'Enforce the routing context contract in agent-stage outputs
+        # (fabro-c42f)' — is a landed implementation even without a `(#n)`
+        # PR suffix: it changed the merge-target branch itself, which is
+        # what "landed" means for the duplicate check. Such commits fold
+        # into the landed set ROUTED THROUGH classify-filed, so
+        # filing-only subjects (reopen/verify/move-seed/file-seeds,
+        # fabro-395b/fabro-0d48/fabro-a32f) keep their filed-only class
+        # and bullet-only body mentions (fabro-4401) stay in `other`.
+        # Conservative direction unchanged: a false negative routes the
+        # planner normally; a false positive would mechanically close
+        # live work in the pre-planner preflight.
+        let directs = ($all_no_merge | where {|r|
+            (not ($r.subject =~ '\(#\d+\)$')) and (not (mention-only? $r.sha $id $r.subject))})
+        let landed_rows = ($merges | append $squashes | append $directs)
+        let landed = (classify-filed $landed_rows $id)
         let implementations = ($landed | where {|r| (not $r.filed_only) and (not $r.mention_only)})
         let filed_only = ($landed | where {|r| $r.filed_only})
         let mention_only = ($landed | where {|r| $r.mention_only})
-        let other = ($all_no_merge | where {|r| not ($r.subject =~ '\(#\d+\)$')})
+        let landed_shas = ($landed_rows | each {|r| $r.sha})
+        let other = ($all_no_merge | where {|r| $r.sha not-in $landed_shas})
 
         let impl = (with-closure $implementations $self_id)
         let foreign_impl = ($impl | where {|r| $r.closure == "foreign"})

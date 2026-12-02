@@ -23,24 +23,44 @@ pub struct ValidatedGatherRuns {
     pub poll_interval_seconds: u64,
 }
 
+/// The fan-in bounds: how many runs one call waits on, the ceiling of the
+/// wait, and the floor of the poll interval. The description names them
+/// from here, so prose and refusal cannot drift apart.
+pub(crate) const MAX_GATHER_RUNS: usize = 50;
+pub(crate) const MAX_GATHER_TIMEOUT_SECONDS: u64 = 600;
+pub(crate) const MIN_GATHER_POLL_INTERVAL_SECONDS: u64 = 5;
+pub(crate) const DEFAULT_GATHER_TIMEOUT_SECONDS: u64 = 300;
+pub(crate) const DEFAULT_GATHER_POLL_INTERVAL_SECONDS: u64 = 15;
+
 impl TryFrom<FabroRunGatherParams> for ValidatedGatherRuns {
     type Error = ToolError;
 
     fn try_from(params: FabroRunGatherParams) -> Result<Self, Self::Error> {
-        common::validate_len("run_ids", params.run_ids.len(), 1, 50)?;
-        if params.timeout_seconds.is_some_and(|timeout| timeout > 600) {
-            return Err(ToolError::message("timeout_seconds must be <= 600"));
+        common::validate_len("run_ids", params.run_ids.len(), 1, MAX_GATHER_RUNS)?;
+        if params
+            .timeout_seconds
+            .is_some_and(|timeout| timeout > MAX_GATHER_TIMEOUT_SECONDS)
+        {
+            return Err(ToolError::message(
+                "timeout_seconds must be <= {MAX_GATHER_TIMEOUT_SECONDS}",
+            ));
         }
         if params
             .poll_interval_seconds
-            .is_some_and(|interval| interval < 5)
+            .is_some_and(|interval| interval < MIN_GATHER_POLL_INTERVAL_SECONDS)
         {
-            return Err(ToolError::message("poll_interval_seconds must be >= 5"));
+            return Err(ToolError::message(
+                "poll_interval_seconds must be >= {MIN_GATHER_POLL_INTERVAL_SECONDS}",
+            ));
         }
         Ok(Self {
             run_ids:               params.run_ids,
-            timeout_seconds:       params.timeout_seconds.unwrap_or(300),
-            poll_interval_seconds: params.poll_interval_seconds.unwrap_or(15),
+            timeout_seconds:       params
+                .timeout_seconds
+                .unwrap_or(DEFAULT_GATHER_TIMEOUT_SECONDS),
+            poll_interval_seconds: params
+                .poll_interval_seconds
+                .unwrap_or(DEFAULT_GATHER_POLL_INTERVAL_SECONDS),
         })
     }
 }

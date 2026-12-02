@@ -8,7 +8,7 @@
 # the worker — a host-side hook has no workspace cwd on the Docker
 # provider, so the inline-heredoc workaround is gone.
 #
-# Battery (pure logic + two sh -c simulations; no network, no cargo):
+# Battery (pure logic + sh -c simulations; no network, no cargo):
 #   1. every lane's judgment-shadow hook is exactly one, stays host-side
 #      (sandbox = false), declares the script file, and carries the path
 #      form of the transport (no embedded payload anywhere);
@@ -17,7 +17,13 @@
 #   3. the path form RUNS under the engine's host-hook shape: staged
 #      assets via FABRO_HOOK_ASSETS with cwd outside the repo (worker
 #      case), and unset with the repo as cwd (local CLI case) — both write
-#      one fabro-judgment-v1 line.
+#      one fabro-judgment-v1 line; both run the FALLBACK road (a CLI
+#      without the verb, denkhaus/work#1858);
+#   4. the VERB road: with a CLI that knows the verb, the hook hands it
+#      the call — run id, node, visit, stream anchor and the endpoint
+#      override ride as flags, and the hook's status line reports the
+#      verb's record (the verb's own line is pinned by
+#      lib/apps/fabro-cli/tests/it/cmd/judgment_shadow.rs).
 #
 # Exit 0 = green; any red prints and exits 1.
 
@@ -69,7 +75,73 @@ def main []: nothing -> nothing {
     rm -rf $tmp2
     if not $local_ok.0 { fail $"local-shape simulation failed — ($local_ok.1)" }
 
-    print 'judgment-shadow-sync: GREEN (4 lanes on the closure transport, worker + local shapes simulated green)'
+    # 4. the verb pin (denkhaus/work#1858): the hook hands the call to
+    #    `fabro judgment`. A recording stand-in proves the flags.
+    let tmp3 = (mktemp -d -t 'jssyncverb.XXXXXX')
+    let forwarded = forward_shape $tmp3 'sync-verb'
+    rm -rf $tmp3
+    if not $forwarded.0 { fail $"verb forwarding failed — ($forwarded.1)" }
+
+    print 'judgment-shadow-sync: GREEN (develop lane on the closure transport, worker + local shapes + verb forwarding simulated green)'
+}
+
+# Runs the hook with a stand-in `fabro` that records its arguments and
+# answers like the verb; the endpoint override must ride through as a
+# flag. Returns [ok, detail].
+def forward_shape [tmp: string, run_id: string] {
+    let bin = ($tmp | path join 'bin')
+    mkdir $bin
+    let calls = ($tmp | path join 'calls.txt')
+    let stand_in = [
+        '#!/bin/sh'
+        $"printf '%s\\n' \"$@\" >> '($calls)'"
+        "printf '%s' '{\"answers\":{\"verdict_pre_screen\":{\"type\":\"choice\",\"choice\":\"approved\"}},\"latency_ms\":1,\"cost_usd\":null,\"degraded\":false}'"
+    ] | str join (char nl)
+    $stand_in | save --raw ($bin | path join 'fabro')
+    chmod +x ($bin | path join 'fabro')
+    mkdir ($tmp | path join 'ws/.fabro/scripts')
+    open --raw $SOURCE | save --raw ($tmp | path join 'ws/.fabro/scripts/judgment-shadow.nu')
+    let cwd = ($tmp | path join 'ws')
+    let stream = ($cwd | path join $".fabro/judgments/($run_id).jsonl")
+    {event: stage_complete, run_id: $run_id, node_id: reviewer, context_updates: {anomaly_files: [a.rs]}} | to json | save --raw $"($tmp)/ctx.json"
+    let script = (open ./.fabro/workflows/develop/workflow.toml | get run.hooks | where name == 'judgment-shadow' | get 0.script)
+    let path = ($env.PATH | prepend $bin)
+    let hook_env = {
+        PATH: $path
+        FABRO_HOOK_CONTEXT: $"($tmp)/ctx.json"
+        OPENROUTER_API_KEY: 'twin-key'
+        JUDGMENT_SHADOW_ENDPOINT: 'http://127.0.0.1:9/twin'
+    }
+    let res = (
+        with-env $hook_env {
+            hide-env FABRO_HOOK_ASSETS --ignore-errors
+            hide-env FABRO_STORAGE_DIR --ignore-errors
+            # The hook resolves FABRO_BIN before PATH; the stand-in IS
+            # the binary under test here.
+            hide-env FABRO_BIN --ignore-errors
+            cd $cwd
+            do { ^sh -c $"($script)\n__fabro_status=\$?\nexit \$__fabro_status" } | complete
+        }
+    )
+    if not ($calls | path exists) {
+        return [false, $"the hook never called fabro — stdout: ($res.stdout | str substring 0..200)"]
+    }
+    let args = (open --raw $calls | lines | str trim)
+    # The local shape anchors on the workspace-relative stream path.
+    let anchor = $".fabro/judgments/($run_id).jsonl"
+    let want = ['judgment' '--run-id' $run_id '--node' 'reviewer' '--visit' '1' '--log-file' $anchor '--endpoint' 'http://127.0.0.1:9/twin']
+    for flag in $want {
+        if not ($args | any {|a| $a == $flag }) {
+            return [false, $"verb call lacks ($flag)"]
+        }
+    }
+    # The stand-in writes no line (the real verb's write is pinned by
+    # lib/apps/fabro-cli/tests/it/cmd/judgment_shadow.rs); the hook's
+    # status line still reports the record it got back.
+    if not ($res.stdout | str contains 'reviewer recorded') {
+        return [false, $"no status line from the verb road — stdout: ($res.stdout | str substring 0..200)"]
+    }
+    [true, '']
 }
 
 # Runs the workflow's exact script string under `sh -c` with a context
@@ -83,17 +155,26 @@ def simulate [tmp: string, run_id: string, assets?, workspace?] {
     let stream = (if ($workspace | default false) { $"($cwd)/.fabro/judgments/($run_id).jsonl" } else { $"($tmp)/storage/judgments/($run_id).jsonl" })
     mkdir $"($tmp)/assets/.fabro/scripts"
     open --raw $SOURCE | save --raw $"($tmp)/assets/.fabro/scripts/judgment-shadow.nu"
+    # The fallback road, by design: a `fabro` that knows no verb (the
+    # pinned CLI until the release carries it), so the shapes below pin
+    # the hook's own HTTP path and not whatever CLI is installed.
+    let bin = ($tmp | path join 'bin')
+    mkdir $bin
+    '#!/bin/sh\nexit 1\n' | save --raw ($bin | path join 'fabro')
+    chmod +x ($bin | path join 'fabro')
+    let path = ($env.PATH | prepend $bin)
     if ($workspace | default false) {
         mkdir $"($cwd)/.fabro/scripts"
         open --raw $SOURCE | save --raw $"($cwd)/.fabro/scripts/judgment-shadow.nu"
     }
     {event: stage_complete, run_id: $run_id, node_id: reviewer, context_updates: {anomaly_files: [a.rs]}} | to json | save --raw $"($tmp)/ctx.json"
     let script = (open ./.fabro/workflows/develop/workflow.toml | get run.hooks | where name == 'judgment-shadow' | get 0.script)
-    let env_base = {FABRO_HOOK_CONTEXT: $"($tmp)/ctx.json", FABRO_STORAGE_DIR: $"($tmp)/storage", OPENROUTER_API_KEY: ''}
+    let env_base = {PATH: $path, FABRO_HOOK_CONTEXT: $"($tmp)/ctx.json", FABRO_STORAGE_DIR: $"($tmp)/storage", OPENROUTER_API_KEY: ''}
     let hook_env = (if $assets == null { $env_base } else { $env_base | insert FABRO_HOOK_ASSETS $assets })
     let res = (
         with-env $hook_env {
             if $assets == null { hide-env FABRO_HOOK_ASSETS --ignore-errors }
+            hide-env FABRO_BIN --ignore-errors
             cd $cwd
             do { ^sh -c $"($script)\n__fabro_status=\$?\nexit \$__fabro_status" } | complete
         }

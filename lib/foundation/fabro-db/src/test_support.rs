@@ -28,3 +28,25 @@ pub async fn fully_migrated_in_memory_pool() -> anyhow::Result<DbPool> {
     MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
+
+/// An in-memory pool carrying the work-item read view in its PRE-#1853
+/// shape: the `work_item_views` and `work_item_universe` tables WITHOUT
+/// the `filed_at_ms` column — the database an upgraded server starts
+/// from. A test inserts rows here, then applies
+/// [`WORK_ITEM_FILED_MIGRATION_SQL`](crate::WORK_ITEM_FILED_MIGRATION_SQL)
+/// to prove the backfill.
+pub async fn pre_filed_work_item_views_pool() -> anyhow::Result<DbPool> {
+    let options = SqliteConnectOptions::new()
+        .filename(":memory:")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .connect_with(options)
+        .await?;
+    sqlx::raw_sql(crate::WORK_ITEM_VIEWS_MIGRATION_SQL)
+        .execute(&pool)
+        .await?;
+    Ok(pool)
+}

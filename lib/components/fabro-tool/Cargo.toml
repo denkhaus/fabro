@@ -21,6 +21,7 @@ fabro-client = { path = "../../foundation/fabro-client" }
 fabro-store = { path = "../fabro-store" }
 fabro-types = { path = "../../foundation/fabro-types" }
 fabro-util = { path = "../../foundation/fabro-util" }
+fabro-work = { path = "../fabro-work" }
 fabro-workflow-version = { path = "../fabro-workflow-version" }
 futures.workspace = true
 schemars = "1.2.1"

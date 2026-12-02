@@ -29,4 +29,8 @@ export interface RepositoryPullRequest {
     'state': string;
     'url': string;
     'labels': Array<string>;
+    /**
+     * The head branch name (the session branch the pull request integrates from), when the listing could name it. The merger\'s conflict packet hands it to the resolve pass (denkhaus/work#1869).
+     */
+    'head_branch'?: string;
 }

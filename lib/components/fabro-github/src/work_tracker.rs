@@ -15,6 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fabro_http::{HeaderMap, HttpClient, HttpError, Method, RequestBuilder, StatusCode, header};
+use fabro_types::SortDirection;
 use fabro_work::{
     TrackerError, TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemStateFilter,
     WorkProject,
@@ -28,11 +29,17 @@ use tokio::time::sleep;
 /// retries, then the call fails as [`TrackerApiError::RateLimitExhausted`].
 const RATE_LIMIT_MAX_ATTEMPTS: u32 = 3;
 
-/// The longest single wait between rate-limit retries. A `Retry-After`
-/// above this cap fails fast instead of parking the caller for the
-/// quota window — the feed prefers an explicit stale state over a
-/// multi-minute hang.
-const RATE_LIMIT_MAX_WAIT: Duration = Duration::from_secs(20);
+/// The TOTAL time one API call may spend in rate-limit backoff. A wait
+/// that does not fit the budget fails fast as
+/// [`TrackerApiError::RateLimitExhausted`] with the announced window
+/// instead of parking the caller (denkhaus/work#1656): the earlier
+/// per-wait cap let one call sleep 2 x 20s, longer than the clients'
+/// 30s control-plane budget, so every door against a limited forge
+/// answered an opaque client timeout instead of the structured
+/// rate-limited error a caller can wait on. The budget leaves room for
+/// a door's second forge call (the comments door's existence read)
+/// inside that client budget. Brief blips still retry.
+const RATE_LIMIT_BACKOFF_BUDGET: Duration = Duration::from_secs(8);
 
 /// Typed GitHub API failure so callers can tell an exhausted rate-limit
 /// budget from any other GitHub answer (denkhaus/work#1364): the
@@ -100,6 +107,16 @@ impl GitHubTracker {
         format!("{}/repos/{}/{}", self.base_url, self.repo, path)
     }
 
+    /// The request's path below the API base, without its query: the
+    /// caller-naming part of a request URL for the accounting event.
+    fn request_path<'a>(url: &'a str, base_url: &str) -> &'a str {
+        url.strip_prefix(base_url)
+            .unwrap_or(url)
+            .split('?')
+            .next()
+            .unwrap_or_default()
+    }
+
     fn request(&self, method: Method, url: &str) -> RequestBuilder {
         self.client
             .request(method, url)
@@ -162,11 +179,12 @@ impl GitHubTracker {
 
     /// One GitHub API call with rate-limit hygiene (denkhaus/work#1364):
     /// a 403/429 rate-limit answer is retried with a backoff that
-    /// honors `Retry-After` (capped at [`RATE_LIMIT_MAX_WAIT`]), and a
-    /// budget that stays exhausted fails as
+    /// honors `Retry-After` while the waits fit
+    /// [`RATE_LIMIT_BACKOFF_BUDGET`]; an announced window beyond the
+    /// budget or a budget that stays exhausted fails as
     /// [`TrackerApiError::RateLimitExhausted`] instead of a generic
     /// 403 — callers can distinguish "cannot ask" from "asked and got
-    /// an answer".
+    /// an answer", and get the answer within their own request budget.
     async fn issue_json(
         &self,
         method: Method,
@@ -174,6 +192,7 @@ impl GitHubTracker {
         body: Option<Value>,
     ) -> Result<Value, TrackerApiError> {
         let mut attempt = 1;
+        let mut waited = Duration::ZERO;
         loop {
             let mut request = self.request(method.clone(), url);
             if let Some(body) = &body {
@@ -183,6 +202,22 @@ impl GitHubTracker {
             let status = response.status();
             let headers = response.headers().clone();
             let text = response.text().await.map_err(TrackerApiError::Transport)?;
+            // The per-request accounting line (denkhaus/work#1838,
+            // denkhaus/work#1857): one DEBUG event per forge request, the
+            // request's path naming its caller (a label list is the label
+            // GC, an issue read a projection, a search the worklist).
+            // DEBUG is off in production; turn it on for an hour and
+            // count by path to attribute the quota. No host, no query,
+            // no token rides this event.
+            tracing::debug!(
+                method = %method,
+                path = %Self::request_path(url, &self.base_url),
+                status = status.as_u16(),
+                rate_limit_remaining = headers
+                    .get("x-ratelimit-remaining")
+                    .and_then(|value| value.to_str().ok()),
+                "github tracker request"
+            );
             if status.is_success() {
                 return if text.trim().is_empty() {
                     Ok(Value::Null)
@@ -204,10 +239,24 @@ impl GitHubTracker {
                     window_secs,
                 });
             }
-            let backoff = Duration::from_secs(1 << (attempt - 1));
-            let wait = window_secs
-                .map_or(backoff, Duration::from_secs)
-                .min(RATE_LIMIT_MAX_WAIT);
+            let wait = window_secs.map_or(Duration::from_secs(1 << (attempt - 1)), |secs| {
+                Duration::from_secs(secs)
+            });
+            // A wait the budget cannot cover is never slept: the forge
+            // said when it reopens, and a truncated wait would only
+            // re-ask a still-limited forge. Fail with the window now.
+            if wait > RATE_LIMIT_BACKOFF_BUDGET.saturating_sub(waited) {
+                tracing::warn!(
+                    attempt,
+                    wait_secs = wait.as_secs(),
+                    window_secs = ?window_secs,
+                    "github tracker rate limited; the wait exceeds the backoff budget"
+                );
+                return Err(TrackerApiError::RateLimitExhausted {
+                    status: status.as_u16(),
+                    window_secs,
+                });
+            }
             tracing::warn!(
                 attempt,
                 wait_secs = wait.as_secs(),
@@ -215,6 +264,7 @@ impl GitHubTracker {
                 "github tracker rate limited, backing off"
             );
             sleep(wait).await;
+            waited += wait;
             attempt += 1;
         }
     }
@@ -346,16 +396,18 @@ impl GitHubTracker {
             .search_items(
                 project,
                 &WorkItemFilter {
-                    lane:     None,
-                    limit:    5,
-                    query:    None,
-                    label:    None,
-                    priority: None,
-                    page:     1,
+                    lane:      None,
+                    limit:     5,
+                    query:     None,
+                    label:     None,
+                    priority:  None,
+                    page:      1,
                     // Legacy ids resolve in ANY state (closed migrated
                     // items stay resolvable); the search arm ignores
                     // the state filter — `All` states the intent.
-                    state:    WorkItemStateFilter::All,
+                    state:     WorkItemStateFilter::All,
+                    sort:      None,
+                    direction: SortDirection::default(),
                 },
                 &format!("label:\"{label}\""),
             )
@@ -622,6 +674,7 @@ impl TrackerProvider for GitHubTracker {
             Ok(fabro_work::WorkItemPage {
                 items,
                 total: Some(total),
+                view_fetched_at: None,
             })
         } else {
             let items = self.list_open_items(project, &filter).await?;
@@ -629,6 +682,7 @@ impl TrackerProvider for GitHubTracker {
             Ok(fabro_work::WorkItemPage {
                 items,
                 total: Some(total),
+                view_fetched_at: None,
             })
         }
     }
@@ -928,6 +982,7 @@ mod tests {
     use std::time::Duration;
 
     use fabro_http::{HeaderMap, HttpClientBuilder, header};
+    use fabro_types::SortDirection;
     use fabro_work::{
         TrackerError, TrackerProvider as _, WorkItemFilter, WorkItemStateFilter, WorkProject,
     };
@@ -1027,6 +1082,49 @@ mod tests {
                 window: Some(Duration::from_secs(1)),
             },
             "the announced window rides the classification"
+        );
+    }
+
+    /// THE BUDGET PIN (denkhaus/work#1656): a rate-limit wall that
+    /// announces a window longer than the backoff budget — the
+    /// installation quota's minutes — fails AT ONCE as the port's
+    /// `RateLimited` class with the announced window. No backoff: the
+    /// earlier two capped waits (2 x 20s per call) outran the clients'
+    /// 30s control-plane budget, so every door against a limited forge
+    /// answered an opaque "server request timed out" instead of the
+    /// structured rate-limited error the caller can wait on.
+    #[tokio::test]
+    async fn a_rate_limit_wall_fails_fast_with_its_window_instead_of_backing_off() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/repos/denkhaus/work/issues/1");
+            then.respond_with(|_req| {
+                HttpMockResponse::builder()
+                    .status(403)
+                    .header("Retry-After", "600")
+                    .body("API rate limit exceeded for installation ID 161242007")
+                    .build()
+            });
+        });
+
+        let started = std::time::Instant::now();
+        let error = tracker(&server.base_url())
+            .get(&project(), "denkhaus/work#1")
+            .await
+            .expect_err("the quota stays exhausted");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a wall outlasting the budget fails without backing off; took {elapsed:?}"
+        );
+        mock.assert_calls(1);
+        assert_eq!(
+            error.downcast_ref::<TrackerError>(),
+            Some(&TrackerError::RateLimited {
+                window: Some(Duration::from_mins(10)),
+            }),
+            "the announced window rides the classification: {error}"
         );
     }
 
@@ -1241,13 +1339,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    25,
-                query:    Some("watchdog".to_string()),
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     25,
+                query:     Some("watchdog".to_string()),
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the search arm resolves");
@@ -1284,13 +1384,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let page = tracker
             .list_with_total(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    10,
-                query:    Some("watchdog".to_string()),
-                label:    None,
-                priority: None,
-                page:     2,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     10,
+                query:     Some("watchdog".to_string()),
+                label:     None,
+                priority:  None,
+                page:      2,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the counting search resolves");
@@ -1339,13 +1441,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let page = tracker
             .list_with_total(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    10,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     10,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the counting list resolves");
@@ -1361,13 +1465,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let error = tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    50,
-                query:    Some("   ".to_string()),
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     50,
+                query:     Some("   ".to_string()),
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect_err("a blank query must fail");
@@ -1393,13 +1499,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    50,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     50,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the open-list arm resolves");
@@ -1427,13 +1535,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    None,
-                label:    Some("arch".to_string()),
-                priority: None,
-                page:     3,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     100,
+                query:     None,
+                label:     Some("arch".to_string()),
+                priority:  None,
+                page:      3,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the labeled paged list resolves");
@@ -1460,13 +1570,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     Some("loop".to_string()),
-                limit:    50,
-                query:    None,
-                label:    None,
-                priority: Some("p1".to_string()),
-                page:     1,
-                state:    WorkItemStateFilter::Open,
+                lane:      Some("loop".to_string()),
+                limit:     50,
+                query:     None,
+                label:     None,
+                priority:  Some("p1".to_string()),
+                page:      1,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the priority-filtered list resolves");
@@ -1499,13 +1611,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         let items = tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    None,
-                label:    None,
-                priority: None,
-                page:     1,
-                state:    WorkItemStateFilter::All,
+                lane:      None,
+                limit:     100,
+                query:     None,
+                label:     None,
+                priority:  None,
+                page:      1,
+                state:     WorkItemStateFilter::All,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the all-state list resolves");
@@ -1540,13 +1654,15 @@ mod tests {
         let tracker = tracker(&server.base_url());
         tracker
             .list(&project(), WorkItemFilter {
-                lane:     None,
-                limit:    100,
-                query:    Some("census".to_string()),
-                label:    Some("prio:p0".to_string()),
-                priority: None,
-                page:     2,
-                state:    WorkItemStateFilter::Open,
+                lane:      None,
+                limit:     100,
+                query:     Some("census".to_string()),
+                label:     Some("prio:p0".to_string()),
+                priority:  None,
+                page:      2,
+                state:     WorkItemStateFilter::Open,
+                sort:      None,
+                direction: SortDirection::default(),
             })
             .await
             .expect("the labeled paged search resolves");

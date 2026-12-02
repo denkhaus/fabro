@@ -307,7 +307,7 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -443,7 +443,7 @@ export const SystemApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -530,7 +530,7 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.getSystemStats(options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -619,7 +619,7 @@ export class SystemApi extends BaseAPI {
     }
 
     /**
-     * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+     * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
      * @summary Prune Runs
      * @param {PruneRunsRequest} pruneRunsRequest
      * @param {*} [options] Override http request option.

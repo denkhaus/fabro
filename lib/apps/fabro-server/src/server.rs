@@ -176,9 +176,13 @@ use crate::{
 pub(crate) mod acceptance;
 pub(crate) mod automation_breaker;
 mod automation_scheduler;
+#[cfg(test)]
+mod deletion_blockers_tests;
 pub(crate) mod fork_env_build_reaper;
 #[cfg(test)]
 mod fork_env_build_reaper_tests;
+#[cfg(test)]
+mod fork_frozen_resume_tests;
 #[cfg(test)]
 mod fork_graphviz_env_guard_tests;
 #[cfg(test)]
@@ -208,6 +212,8 @@ pub(crate) mod fork_work_registry;
 mod fork_work_registry_tests;
 #[cfg(test)]
 mod fork_worker_exit_park_tests;
+#[cfg(test)]
+mod label_door_tests;
 #[cfg(test)]
 mod merge_door_tests;
 #[cfg(test)]
@@ -1236,6 +1242,10 @@ pub struct AppState {
     /// `/system/stats` door (fork_system_stats, denkhaus/work#1326):
     /// "which filesystem is full, and what did the last reap free".
     pub(crate) last_reap_pass: fork_system_stats::LastReapPassCell,
+    /// The work reconciler's per-project label-GC bookkeeping
+    /// (denkhaus/work#1857): when each project last collected its
+    /// orphaned run-id labels, and when the next collection may run.
+    pub(crate) work_label_gc: work_reconciler::LabelGcSchedule,
     max_concurrent_runs: usize,
     pub(crate) worker_control_bus: Arc<dyn WorkerControlBus>,
     /// The auth mode the server resolved at startup (ADR-0035): the
@@ -3199,6 +3209,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         started_at: Instant::now(),
         resource_sampler: resource_sampler::ResourceSampler::new(),
         last_reap_pass: std::sync::RwLock::new(None),
+        work_label_gc: work_reconciler::LabelGcSchedule::default(),
         max_concurrent_runs,
         worker_control_bus,
         auth_mode,
@@ -3265,13 +3276,28 @@ enum SandboxDeleteOutcome {
     Preserved(DeleteRunResponse),
 }
 
+/// The delete door, and the authority on whether a run may go (ADR-0057,
+/// denkhaus/work#1843). EVERY delete path ends here: the single door,
+/// the batch door, the manual prune and the removal reaper. The door
+/// checks every deletion blocker itself before it deletes anything —
+/// a blocked run is refused with its codes, whatever the caller asked
+/// for. There is no operator bypass.
+///
+/// `force` is the SYSTEM path's flag and nothing more: a stuck delete
+/// (a row left in `removing`, a sandbox Petri could not prune) finishes
+/// with it, because that delete was already admitted when it started —
+/// the run's status is `removing`, which is not `run_active`. It never
+/// skips the blocker check. Operators reach this only with `force =
+/// false`: the single and batch doors pass `false` whatever the request
+/// said (the wire keeps the parameter so older clients still parse).
 async fn delete_run_internal(
     state: &AppState,
     id: RunId,
     force: bool,
 ) -> Result<DeleteRunOutcome, ApiError> {
-    if !force {
-        reject_active_delete_without_force(state, &id).await?;
+    let blockers = handler::deletion::deletion_blockers_of(state, &id).await?;
+    if !blockers.is_empty() {
+        return Err(handler::deletion::not_deletable_error(&id, &blockers));
     }
 
     let mut managed_run = if let Ok(mut runs) = state.runs.lock() {
@@ -3364,6 +3390,10 @@ async fn delete_run_internal(
         .delete_for_run(id)
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    // The chain state dies with the records it names (ADR-0057): links,
+    // decisions and the materialized triage state. Claim rows stay as
+    // released history; the tombstone stays.
+    handler::deletion::delete_run_chain_state(state, &id).await?;
     match delete_outcome {
         SandboxDeleteOutcome::Preserved(response) => Ok(DeleteRunOutcome::Preserved(response)),
         SandboxDeleteOutcome::Cleaned => Ok(DeleteRunOutcome::Deleted),
@@ -3534,48 +3564,6 @@ async fn delete_run_sandbox_resource(
             }
         }
     }
-}
-
-async fn reject_active_delete_without_force(
-    state: &AppState,
-    run_id: &RunId,
-) -> Result<(), ApiError> {
-    let managed_status = state
-        .runs
-        .lock()
-        .ok()
-        .and_then(|runs| runs.get(run_id).map(|managed_run| managed_run.status));
-    if let Some(status) = managed_status {
-        if status.requires_force_to_delete() {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                active_run_delete_message(*run_id, status),
-            ));
-        }
-        return Ok(());
-    }
-
-    match state.stores.run_summaries.get(run_id, Utc::now()).await {
-        Ok(Some(summary)) if summary.lifecycle.status.requires_force_to_delete() => {
-            Err(ApiError::new(
-                StatusCode::CONFLICT,
-                active_run_delete_message(*run_id, summary.lifecycle.status),
-            ))
-        }
-        Ok(_) => Ok(()),
-        Err(err) => Err(ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            err.to_string(),
-        )),
-    }
-}
-
-fn active_run_delete_message(run_id: RunId, status: impl std::fmt::Display) -> String {
-    let run_id = run_id.to_string();
-    let short_run_id = &run_id[..12.min(run_id.len())];
-    format!(
-        "cannot remove active run {short_run_id} (status: {status}, use force=true or --force to force)"
-    )
 }
 
 async fn terminate_worker_for_deletion(

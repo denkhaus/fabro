@@ -591,10 +591,58 @@ impl RunWorkspaces {
         if !patch.is_empty() {
             patch.push('\n');
         }
+        let patch = self
+            .textualize_binary_sections(&repository, base, head, patch)
+            .await?;
         Ok(WorkspaceDiff {
             summary: numstat_summary(&numstat),
             patch,
         })
+    }
+
+    /// The plain diff's binary-classified sections re-rendered as text
+    /// (denkhaus/work#190): git classifies a file binary on a NUL byte,
+    /// and the section then reads "Binary files … differ" — hunks the
+    /// reviewer cannot see. A deliberate NUL in a text fixture made every
+    /// patch reader shell-read the file by hand; the fallback here makes
+    /// the stored patch carry the forced-text hunks instead, so every
+    /// consumer of the checkpoint and whole-run patches (the reviewer's
+    /// `fabro_run_diffs` + `fabro_blob` pulls, the run files view) sees
+    /// the change as text. Size stays governed by the one existing
+    /// mechanism — the patch rides one blob the reader pages — no second
+    /// cap.
+    ///
+    /// The pass is fail-open end to end: a range without a binary marker
+    /// skips it, a failed `--text` render keeps the plain patch (the
+    /// enrichment must not fail a checkpoint the plain diff already
+    /// served), and a section whose forced-text bytes are not readable
+    /// (a true binary) keeps its `Binary files differ` line.
+    async fn textualize_binary_sections(
+        &self,
+        repository: &Site,
+        base: &str,
+        head: &str,
+        patch: String,
+    ) -> Result<String, CheckpointError> {
+        if !patch.lines().any(is_binary_marker) {
+            return Ok(patch);
+        }
+        let raw = self
+            .run(repository, "diff --text", &[
+                "diff",
+                "--no-color",
+                "--text",
+                base,
+                head,
+            ])
+            .await?;
+        if !raw.success {
+            return Ok(patch);
+        }
+        Ok(splice_binary_sections(
+            &patch,
+            &readable_textual_sections(&raw.stdout),
+        ))
     }
 
     /// The commit of `key`, from the snapshot repository first, else from
@@ -1367,6 +1415,88 @@ fn numstat_summary(numstat: &str) -> DiffSummary {
     summary
 }
 
+/// git's binary classification line inside a diff section body — the
+/// same predicate the run files view keys its binary placeholder on.
+fn is_binary_marker(line: &str) -> bool {
+    line.starts_with("Binary files ") && line.trim_end().ends_with(" differ")
+}
+
+/// Where a patch's per-file sections start: every line-start
+/// `diff --git ` header. The indices are char boundaries (the marker is
+/// ASCII and follows a newline or the string start), so callers slice a
+/// `&str` at them.
+fn section_starts(raw: &[u8]) -> Vec<usize> {
+    const MARKER: &[u8] = b"diff --git ";
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(found) = raw[from..]
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .map(|position| position + from)
+    {
+        if found == 0 || raw[found - 1] == b'\n' {
+            starts.push(found);
+        }
+        from = found + 1;
+    }
+    starts
+}
+
+/// The `--text` re-diff's READABLE sections as `(header, section)`: the
+/// raw bytes split at their section headers, each kept only when it
+/// decodes as UTF-8 and normalized to one trailing newline. A true
+/// binary's forced-text section is invalid UTF-8 and drops out here — an
+/// escaped dump of garbage bytes renders noise a reviewer cannot judge,
+/// so its `Binary files differ` line stays.
+fn readable_textual_sections(raw: &[u8]) -> Vec<(String, String)> {
+    let starts = section_starts(raw);
+    let mut sections = Vec::new();
+    for (idx, start) in starts.iter().enumerate() {
+        let end = starts.get(idx + 1).copied().unwrap_or(raw.len());
+        let Ok(section) = std::str::from_utf8(&raw[*start..end]) else {
+            continue;
+        };
+        let Some(header) = section.lines().next() else {
+            continue;
+        };
+        sections.push((header.to_owned(), format!("{}\n", section.trim_end())));
+    }
+    sections
+}
+
+/// Overwrite every binary-marked section of `patch` whose header the
+/// `--text` render answers with that render's section. The join key is
+/// the `diff --git` header line, which both renders emit identically —
+/// `--text` changes section bodies, never headers. Sections without a
+/// binary marker, with a header the `--text` render does not carry, or
+/// whose replacement was unreadable stay byte-identical: the splice
+/// never loses data it cannot replace.
+fn splice_binary_sections(patch: &str, replacements: &[(String, String)]) -> String {
+    if replacements.is_empty() {
+        return patch.to_owned();
+    }
+    let starts = section_starts(patch.as_bytes());
+    let mut out = String::with_capacity(patch.len());
+    out.push_str(&patch[..starts.first().copied().unwrap_or(patch.len())]);
+    for (idx, start) in starts.iter().enumerate() {
+        let end = starts.get(idx + 1).copied().unwrap_or(patch.len());
+        let section = &patch[*start..end];
+        if !section.lines().any(is_binary_marker) {
+            out.push_str(section);
+            continue;
+        }
+        let header = section.lines().next().unwrap_or("");
+        match replacements
+            .iter()
+            .find(|(candidate, _)| candidate == header)
+        {
+            Some((_, textual)) => out.push_str(textual),
+            None => out.push_str(section),
+        }
+    }
+    out
+}
+
 /// The tail of git's stderr for an error message: what the run's record
 /// carries about the failure, bounded.
 fn detail(stderr: &[u8]) -> String {
@@ -1717,6 +1847,97 @@ mod tests {
         assert_eq!(unchanged.summary, DiffSummary::default());
     }
 
+    #[tokio::test]
+    async fn a_binary_classified_text_file_diffs_as_text_and_a_true_binary_stays() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let workspaces = workspaces(dir.path());
+        let workspace = "invocation-0-scope-0";
+        let path = workspaces.workspace_path(workspace);
+        fs::create_dir_all(&path).await.expect("the workspace");
+        // The work#190 shape: a text fixture whose DELIBERATE NUL byte
+        // makes git classify the whole file binary (the same test data
+        // .fabro/scripts/planner-preflight-anchor-fixtures.nu carries),
+        // beside a true binary whose bytes are not even valid UTF-8.
+        fs::write(path.join("anchor.txt"), "line one\nline two\n\0marker\n")
+            .await
+            .expect("the NUL fixture");
+        fs::write(path.join("blob.bin"), [0xFFu8, 0x0A, 0x00, 0xFF, 0x0A])
+            .await
+            .expect("the true binary");
+        let first_key = CheckpointKey {
+            execution: 0,
+            firing:    1,
+            attempt:   1,
+        };
+        let first = workspaces
+            .commit(
+                &workspaces.host(workspace),
+                workspace,
+                first_key,
+                "start",
+                "success",
+                &[],
+            )
+            .await
+            .expect("the first commit");
+        fs::write(
+            path.join("anchor.txt"),
+            "line one\nline two changed\n\0marker\n",
+        )
+        .await
+        .expect("the fixture change");
+        fs::write(path.join("blob.bin"), [
+            0xFEu8, 0x0A, 0x00, 0xFF, 0x0A, 0xFF, 0x0A,
+        ])
+        .await
+        .expect("the binary change");
+        let second_key = CheckpointKey {
+            execution: 0,
+            firing:    2,
+            attempt:   1,
+        };
+        let second = workspaces
+            .commit(
+                &workspaces.host(workspace),
+                workspace,
+                second_key,
+                "write",
+                "success",
+                &[],
+            )
+            .await
+            .expect("the second commit");
+        let diff = workspaces
+            .diff(workspace, Some(&first.sha), &second.sha)
+            .await
+            .expect("the stage diff");
+        assert_eq!(
+            diff.summary,
+            DiffSummary {
+                files_changed: 2,
+                additions:     0,
+                deletions:     0,
+            },
+            "numstat still classifies both files binary: the summary counts files, not lines"
+        );
+        assert!(
+            !diff.patch.contains("Binary files a/anchor.txt"),
+            "the NUL fixture's section renders as text: {}",
+            diff.patch
+        );
+        assert!(
+            diff.patch.contains("+line two changed"),
+            "the forced-text hunks are in the patch: {}",
+            diff.patch
+        );
+        assert!(
+            diff.patch
+                .contains("Binary files a/blob.bin and b/blob.bin differ"),
+            "a true binary keeps its binary line: {}",
+            diff.patch
+        );
+    }
+
     #[test]
     fn numstat_lines_add_up_and_binary_files_count_as_changed() {
         assert_eq!(
@@ -1728,6 +1949,85 @@ mod tests {
             }
         );
         assert_eq!(numstat_summary(""), DiffSummary::default());
+    }
+
+    #[test]
+    fn binary_sections_splice_the_readable_text_render() {
+        let plain = concat!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n",
+            "index 111..222 100644\n",
+            "--- a/src/lib.rs\n",
+            "+++ b/src/lib.rs\n",
+            "@@ -1 +1 @@\n",
+            "-old\n",
+            "+new\n",
+            "diff --git a/data/anchor.txt b/data/anchor.txt\n",
+            "index 333..444 100644\n",
+            "Binary files a/data/anchor.txt and b/data/anchor.txt differ\n",
+            "diff --git a/img.png b/img.png\n",
+            "index 555..666 100644\n",
+            "Binary files a/img.png and b/img.png differ\n",
+        );
+        // Only the anchor section has a replacement: the img render was
+        // invalid UTF-8 and dropped out before the splice.
+        let replacements = [(
+            "diff --git a/data/anchor.txt b/data/anchor.txt".to_owned(),
+            concat!(
+                "diff --git a/data/anchor.txt b/data/anchor.txt\n",
+                "index 333..444 100644\n",
+                "--- a/data/anchor.txt\n",
+                "+++ b/data/anchor.txt\n",
+                "@@ -1 +1 @@\n",
+                "-\u{0}anchor\n",
+                "+\u{0}anchor changed\n",
+            )
+            .to_owned(),
+        )];
+        let spliced = splice_binary_sections(plain, &replacements);
+        assert!(spliced.contains("+new"), "text sections survive: {spliced}");
+        assert!(
+            spliced.contains("+\u{0}anchor changed"),
+            "the readable replacement lands: {spliced}"
+        );
+        assert!(
+            !spliced.contains("Binary files a/data/anchor.txt"),
+            "the replaced binary line is gone: {spliced}"
+        );
+        assert!(
+            spliced.contains("Binary files a/img.png and b/img.png differ"),
+            "a header the --text render does not answer keeps its section: {spliced}"
+        );
+        assert_eq!(
+            splice_binary_sections(plain, &[]),
+            plain,
+            "no replacements is the identity"
+        );
+    }
+
+    #[test]
+    fn readable_text_sections_keep_utf8_and_drop_true_binaries() {
+        let mut raw =
+            b"diff --git a/data/anchor.txt b/data/anchor.txt\n@@ -1 +1 @@\n-\0anchor\n+\0changed\n"
+                .to_vec();
+        raw.extend_from_slice(
+            b"diff --git a/img.png b/img.png\n@@ -1 +1 @@\n-\xff\x00\n+\xff\xfe\n",
+        );
+        assert_eq!(section_starts(&raw).len(), 2, "both headers found");
+        let sections = readable_textual_sections(&raw);
+        assert_eq!(
+            sections.len(),
+            1,
+            "the invalid-UTF-8 section drops out: {sections:?}"
+        );
+        assert_eq!(
+            sections[0].0, "diff --git a/data/anchor.txt b/data/anchor.txt",
+            "the header is the splice key"
+        );
+        assert!(
+            sections[0].1.ends_with("+\0changed\n"),
+            "the section normalizes to one trailing newline: {:?}",
+            sections[0].1
+        );
     }
 
     #[test]
