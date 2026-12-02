@@ -52,7 +52,7 @@ use petri_execution::{CoordinatorEvent, CoordinatorRecord, ExecutionId};
 use petri_store::Record;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
-use tracing::debug;
+use tracing::warn;
 
 /// One item the projector hands the fold, with its delivery sequence.
 pub enum Item<'a> {
@@ -87,6 +87,22 @@ pub struct InvocationRef {
     pub failure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output:  Option<Value>,
+}
+
+/// A lifecycle transition the fold refused out of an immutable status
+/// (denkhaus/work#1194): the run stood frozen, the record asked for
+/// another terminal verdict, and the summary keeps the frozen one while
+/// the stream carries the refused record. The 2026-11-08 incident left
+/// this divergence invisible — the refusal was a debug line — so the
+/// fold records it here for the divergence watchdog to surface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusRefusal {
+    /// The immutable status the run stood in.
+    pub from: RunStatus,
+    /// The status the refused record asked for.
+    pub to:   RunStatus,
+    /// When the refused record was recorded, in epoch milliseconds.
+    pub at:   u64,
 }
 
 /// Whether the run's durable record is whole, as the projector last read it.
@@ -145,6 +161,12 @@ pub struct FoldState {
     /// fact as `RunSandboxInstance.retained`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_retained: Option<bool>,
+    /// The last lifecycle transition the fold refused out of an immutable
+    /// status (denkhaus/work#1194): the stream's tail carries a verdict the
+    /// frozen summary does not. Cleared when a later transition applies,
+    /// so the marker names the CURRENT divergence, not a healed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_refused:   Option<StatusRefusal>,
 }
 
 impl FoldState {
@@ -226,11 +248,40 @@ impl Default for RunView {
 
 // ── Shared by the folds ─────────────────────────────────────────────────
 
-/// Apply a status transition; one the lifecycle refuses is logged and
-/// skipped, since the view never fails the run.
-fn apply_status(projection: &mut RunProjection, status: RunStatus, at: DateTime<Utc>) {
-    if let Err(error) = projection.try_apply_status(status, at) {
-        debug!(error = %error, "status transition not applied to the Petri projection");
+/// Apply a status transition; one the lifecycle refuses is logged as the
+/// divergence it is and recorded on the fold state (denkhaus/work#1194).
+/// The record still lands in the stream — the stream is the log — but the
+/// summary keeps the frozen verdict: FREEZE IS TRUTH. What the refusal
+/// must never be again is silent: the recorded marker is what the
+/// divergence watchdog warns about, and an applied transition clears it.
+fn apply_status(
+    state: &mut FoldState,
+    projection: &mut RunProjection,
+    status: RunStatus,
+    at: DateTime<Utc>,
+) {
+    let status_before = projection.status;
+    match projection.try_apply_status(status, at) {
+        Ok(()) => {
+            // Only a move out of the frozen status clears the marker: a
+            // same-status record the fold accepts changes nothing about
+            // the divergence.
+            if projection.status != status_before {
+                state.status_refused = None;
+            }
+        }
+        Err(error) => {
+            warn!(
+                error = %error,
+                "lifecycle record refused: the run stands immutable, the stream carries a \
+                 verdict the summary does not (work#1194)"
+            );
+            state.status_refused = Some(StatusRefusal {
+                from: projection.status,
+                to:   status,
+                at:   u64::try_from(at.timestamp_millis()).unwrap_or(0),
+            });
+        }
     }
 }
 

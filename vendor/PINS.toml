@@ -25,11 +25,11 @@
 vendor = "vendor/petri"
 fork = "denkhaus/petri"
 branch = "fabro"
-fork_sha = "d0cc6e746f269b35c530c562906e8347ce553cf7"
+fork_sha = "45a4cf13b4b1776c65eb2e94ff3aa56d6ee7d628"
 upstream = "lithoscomputer/petri"
 upstream_sha = "e46845bd0139dd04e9e795d3201b5b9b4b8b1026"
-tree_sha = "75c503403672fd6abadb943d52909a28399816e9"
-content_sha256 = "7e619470e02892c27d96a378687bba3a6ec07fd3569bf62c84b16e582d17fe71"
+tree_sha = "eeba646ae2358a6edff4f0829a9e6a9183e97027"
+content_sha256 = "385a4960516258c320a06e1e1ae1edac8b423abe402b879cc6b4fd62cc55aaa8"
 files = 941
 crates = [
     "petri-attractor-steps",
@@ -48,32 +48,32 @@ crates = [
     "petri-store",
     "petri-testkit",
 ]
-imported = "2026-11-29"
+imported = "2026-12-01"
 [pebble]
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
-fork_sha = "381d9d0a7398349d09493b3454d310d86e0539ef"
+fork_sha = "15d7d09273ccd8b79d21572db76e4cddcc532190"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
-tree_sha = "91c8c565ebad1cb4c533c1c91f1b295ae90d4e86"
-content_sha256 = "8fed5f5e6fe3715da8e2ef00422cd367b83a1b8f63151f310fee1c67abb42946"
+tree_sha = "3dedfbf97fab53b577b8dd3a6b8b8c80256f2f19"
+content_sha256 = "da84f3158fa49a371721b6c9e386a812891f5446ba0d320a345ada608216cb5d"
 files = 527
 crates = [
     "pebble-agent",
     "pebble-cli-core",
     "pebble-coding-agent",
 ]
-imported = "2026-11-25"
+imported = "2026-12-02"
 [sandbox-driver]
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"
 branch = "fabro"
-fork_sha = "e59fb3d766a78e847b9f75d9aa244c61ebae7bc6"
+fork_sha = "b576b765f51d7931d7c306a42ec9609885479fc0"
 upstream = "lithoscomputer/sandbox-driver"
 upstream_sha = "90b0d825767105d4b42e59fdbd116c4d66b87d83"
-tree_sha = "cb6b3808db4736b93411d4e445f83784ff89e507"
-content_sha256 = "bf5cc482495668f52ffadb66de45c204f63dd07ea4f19519c690914c2ff01412"
+tree_sha = "33edf11a4470c29700f5779163317468cb038af5"
+content_sha256 = "ae7fc44220d07ded6fbc7a308b3204830486bf460261b6c862ccb50cba6e96ed"
 files = 249
 crates = [
     "sandbox-driver",
@@ -85,4 +85,4 @@ crates = [
     "sandbox-driver-protocol",
     "sandbox-driver-testing",
 ]
-imported = "2026-11-21"
+imported = "2026-12-01"

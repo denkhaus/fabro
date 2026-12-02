@@ -448,6 +448,58 @@ async fn create_run_can_set_parent_and_list_children() {
     assert_eq!(list["data"][0]["id"], child_id);
 }
 
+/// denkhaus/work#227: the server-side in-flight slice filters parse and
+/// apply. A freshly created run is in flight, but recorded with no
+/// repository and no pull request, so the repository and
+/// pull_request_state filters exclude it — the params are parsed, not
+/// silently dropped, while the default listing and the in_flight fold
+/// include the run.
+#[tokio::test]
+async fn the_in_flight_slice_filters_apply_server_side() {
+    let workspace = tempfile::tempdir().expect("run target workspace should be created");
+    let app = fabro_server::test_support::build_test_router(crate::helpers::test_app_state());
+    let run = create_run(
+        &app,
+        minimal_intent_json(&app, MINIMAL_DOT, workspace.path()).await,
+    )
+    .await;
+    let run_id = run["id"].as_str().unwrap().to_string();
+
+    async fn lists_run(app: &axum::Router, run_id: &str, query: &str) -> bool {
+        let request = Request::builder()
+            .method("GET")
+            .uri(api(&format!("/runs?{query}")))
+            .body(Body::empty())
+            .unwrap();
+        let list = response_json(
+            app.clone().oneshot(request).await.unwrap(),
+            StatusCode::OK,
+            "GET /api/v1/runs",
+        )
+        .await;
+        list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == run_id)
+    }
+
+    // The fresh run is in flight and answers the fold.
+    assert!(
+        lists_run(&app, &run_id, "in_flight=true").await,
+        "the fresh run must answer in_flight=true"
+    );
+    // No recorded repository and no pull request: both filters exclude it.
+    assert!(
+        !lists_run(&app, &run_id, "in_flight=true&repository=denkhaus/seeds").await,
+        "a run without a recorded repository must not answer the repository scope"
+    );
+    assert!(
+        !lists_run(&app, &run_id, "in_flight=true&pull_request_state=open").await,
+        "a run without a recorded pull request must not answer pull_request_state=open"
+    );
+}
+
 #[tokio::test]
 async fn link_relink_and_unlink_parent_are_idempotent() {
     let workspace = tempfile::tempdir().expect("run target workspace should be created");

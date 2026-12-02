@@ -9,6 +9,7 @@ pub(crate) mod env;
 pub(crate) mod exec;
 pub(crate) mod graph;
 pub(crate) mod install;
+pub(crate) mod judgment;
 pub(crate) mod mcp;
 pub(crate) mod model;
 pub(crate) mod observation;

@@ -14,10 +14,12 @@ use serde::Serialize;
 use super::common::{FabroToolBackend, ToolError, ToolResult};
 
 /// How many lines one page returns when the caller does not say.
-const DEFAULT_PAGE_LINES: u32 = 200;
+pub(crate) const DEFAULT_PAGE_LINES: u32 = 200;
+/// The most lines one page returns; a larger request is clamped to it.
+pub(crate) const MAX_PAGE_LINES: u32 = 1000;
 /// The page ceiling regardless of the line budget, so one call cannot
 /// drag a whole multi-megabyte blob into a tool result.
-const PAGE_MAX_BYTES: usize = 64 * 1024;
+pub(crate) const PAGE_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 pub struct FabroBlobParams {
@@ -25,7 +27,8 @@ pub struct FabroBlobParams {
     pub r#ref:  String,
     /// First line to return, 0-based (default 0).
     pub offset: Option<u32>,
-    /// How many lines to return (default 200, at most 1000).
+    /// How many lines to return (default 200, at most 1000; a larger value
+    /// is clamped to 1000).
     pub limit:  Option<u32>,
     /// The run whose blob store to read — a run id. Defaults to the
     /// calling run; required on a runless session (no anchor).
@@ -49,7 +52,10 @@ impl TryFrom<FabroBlobParams> for ValidatedBlob {
             )
         })?;
         let offset = params.offset.unwrap_or(0);
-        let limit = params.limit.unwrap_or(DEFAULT_PAGE_LINES).clamp(1, 1000);
+        let limit = params
+            .limit
+            .unwrap_or(DEFAULT_PAGE_LINES)
+            .clamp(1, MAX_PAGE_LINES);
         Ok(Self {
             hash,
             offset,

@@ -18,7 +18,7 @@ use fabro_types::{
 use tracing::debug;
 
 use super::sandbox::sandbox_plan;
-use super::{FiringKey, RunView, apply_status, millis, settle_control, touch};
+use super::{FiringKey, FoldState, RunView, apply_status, millis, settle_control, touch};
 
 impl RunView {
     pub(super) fn fold_platform(&mut self, stored: &StoredPlatformRecord, stream_seq: u64) {
@@ -48,7 +48,9 @@ impl RunView {
         };
         touch(projection, at);
         match &stored.record {
-            PlatformRecord::RunLifecycle(record) => fold_lifecycle(projection, record, at),
+            PlatformRecord::RunLifecycle(record) => {
+                fold_lifecycle(&mut self.state, projection, record, at);
+            }
             PlatformRecord::RunTitle(record) => projection.title.clone_from(&record.title),
             PlatformRecord::RunParent(record) => projection.parent_id = record.parent_id,
             PlatformRecord::RunArchived => projection.archived_at = Some(at),
@@ -277,18 +279,23 @@ impl RunView {
     }
 }
 
-fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, at: DateTime<Utc>) {
+fn fold_lifecycle(
+    state: &mut FoldState,
+    projection: &mut RunProjection,
+    record: &RunLifecycleRecord,
+    at: DateTime<Utc>,
+) {
     use RunLifecycleKind as Kind;
     match record.transition {
-        Kind::Submitted => apply_status(projection, RunStatus::Submitted, at),
+        Kind::Submitted => apply_status(state, projection, RunStatus::Submitted, at),
         Kind::StartRequested => {}
         Kind::Unpaused => {
-            apply_status(projection, projection.status.unpaused(), at);
+            apply_status(state, projection, projection.status.unpaused(), at);
             settle_control(projection, RunControlAction::Unpause);
         }
         Kind::Pending => {
             if let Some(status) = record.status {
-                apply_status(projection, status, at);
+                apply_status(state, projection, status, at);
             }
             projection.approval = Some(RunApproval {
                 state:         RunApprovalState::Pending,
@@ -310,6 +317,7 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
                 approval.denial_reason.clone_from(&record.reason);
             }
             apply_status(
+                state,
                 projection,
                 RunStatus::Failed {
                     reason: FailureReason::ApprovalDenied,
@@ -331,7 +339,7 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
                 projection.status = RunStatus::Runnable;
                 projection.status_updated_at = at;
             } else if let Some(status) = record.status {
-                apply_status(projection, status, at);
+                apply_status(state, projection, status, at);
             }
         }
         Kind::Blocked => {
@@ -340,6 +348,7 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
             match (projection.status, record.status) {
                 (RunStatus::Paused { .. }, Some(RunStatus::Blocked { blocked_reason })) => {
                     apply_status(
+                        state,
                         projection,
                         RunStatus::Paused {
                             prior_block: Some(blocked_reason),
@@ -347,7 +356,7 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
                         at,
                     );
                 }
-                (_, Some(status)) => apply_status(projection, status, at),
+                (_, Some(status)) => apply_status(state, projection, status, at),
                 (_, None) => {}
             }
         }
@@ -356,20 +365,20 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
                 RunStatus::Paused { .. } => RunStatus::Paused { prior_block: None },
                 _ => record.status.unwrap_or(RunStatus::Running),
             };
-            apply_status(projection, status, at);
+            apply_status(state, projection, status, at);
         }
         Kind::Starting | Kind::Running | Kind::Removing | Kind::Dead => {
             if let Some(status) = record.status {
-                apply_status(projection, status, at);
+                apply_status(state, projection, status, at);
             }
         }
         Kind::Paused => {
-            apply_status(projection, projection.status.paused(), at);
+            apply_status(state, projection, projection.status.paused(), at);
             settle_control(projection, RunControlAction::Pause);
         }
         Kind::Succeeded | Kind::Failed => {
             if let Some(status) = record.status {
-                apply_status(projection, status, at);
+                apply_status(state, projection, status, at);
             }
             projection.pending_control = None;
             if projection.conclusion.is_none() {
@@ -593,5 +602,183 @@ mod tests {
         let link = view.projection().unwrap().pull_request.as_ref().unwrap();
         assert_eq!(link.number, 8);
         assert_eq!(link.state, None);
+    }
+
+    /// THE DIVERGENCE PIN (denkhaus/work#1194): the platform froze the run
+    /// at `human_needed` (the incident's 08:32Z park), and the engine's
+    /// worker later appended its terminal `run.lifecycle succeeded` (the
+    /// incident's seq-774 record). The fold keeps the frozen verdict — and
+    /// the refusal is ON THE RECORD on the fold state, not a debug line:
+    /// the stream's tail and the summary disagree, and that fact must be
+    /// visible to the divergence watchdog.
+    #[test]
+    fn a_terminal_record_after_an_immutable_park_is_refused_and_recorded() {
+        use fabro_types::{BlockedReason, SuccessReason};
+
+        let lifecycle = |kind: RunLifecycleKind, status: RunStatus| {
+            PlatformRecord::RunLifecycle(RunLifecycleRecord::new(kind).with_status(status))
+        };
+        let mut view = RunView::new();
+        view.fold_platform(
+            &stored(
+                1,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         types_support::test_run_spec(),
+                    title:        None,
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            ),
+            1,
+        );
+        // The queue ladder the real run walks: runnable, then starting.
+        view.fold_platform(
+            &stored(
+                2,
+                lifecycle(RunLifecycleKind::Runnable, RunStatus::Runnable),
+            ),
+            2,
+        );
+        view.fold_platform(
+            &stored(
+                3,
+                lifecycle(RunLifecycleKind::Starting, RunStatus::Starting),
+            ),
+            3,
+        );
+        // The park: the platform freezes the run at human_needed.
+        view.fold_platform(
+            &stored(
+                4,
+                lifecycle(RunLifecycleKind::Blocked, RunStatus::HumanNeeded),
+            ),
+            4,
+        );
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            RunStatus::HumanNeeded,
+            "the park holds before the late record"
+        );
+
+        // The engine's late terminal verdict arrives for the frozen run.
+        view.fold_platform(
+            &stored(
+                5,
+                lifecycle(RunLifecycleKind::Succeeded, RunStatus::Succeeded {
+                    reason: SuccessReason::Completed,
+                }),
+            ),
+            5,
+        );
+
+        // FREEZE IS TRUTH: the summary keeps the park …
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            RunStatus::HumanNeeded,
+            "the frozen verdict must not move"
+        );
+        // … and the refusal is recorded, naming both sides of the
+        // divergence.
+        let refused = view
+            .state
+            .status_refused
+            .as_ref()
+            .expect("the refused transition is on the fold state");
+        assert_eq!(refused.from, RunStatus::HumanNeeded);
+        assert_eq!(refused.to, RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        });
+        assert_eq!(refused.at, 5_000, "the refusal names when it happened");
+
+        // A disposition the run legitimately crosses clears the marker
+        // (work#1345): the owner park is the frozen run's explicit way
+        // out, so the marker names the CURRENT divergence, never a
+        // healed one.
+        view.fold_platform(
+            &stored(
+                6,
+                lifecycle(RunLifecycleKind::Blocked, RunStatus::Blocked {
+                    blocked_reason: BlockedReason::OwnerPending,
+                }),
+            ),
+            6,
+        );
+        assert!(
+            view.state.status_refused.is_none(),
+            "an applied transition clears the divergence marker"
+        );
+    }
+
+    /// A blocked record carrying the human-input block keeps the fold
+    /// quiet: nothing was refused, so no divergence marker appears.
+    #[test]
+    fn an_applied_block_records_no_refusal() {
+        use fabro_types::BlockedReason;
+
+        let mut view = RunView::new();
+        view.fold_platform(
+            &stored(
+                1,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         types_support::test_run_spec(),
+                    title:        None,
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            ),
+            1,
+        );
+        view.fold_platform(
+            &stored(
+                2,
+                PlatformRecord::RunLifecycle(
+                    RunLifecycleRecord::new(RunLifecycleKind::Runnable)
+                        .with_status(RunStatus::Runnable),
+                ),
+            ),
+            2,
+        );
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::RunLifecycle(
+                    RunLifecycleRecord::new(RunLifecycleKind::Starting)
+                        .with_status(RunStatus::Starting),
+                ),
+            ),
+            3,
+        );
+        view.fold_platform(
+            &stored(
+                4,
+                PlatformRecord::RunLifecycle(
+                    RunLifecycleRecord::new(RunLifecycleKind::Running)
+                        .with_status(RunStatus::Running),
+                ),
+            ),
+            4,
+        );
+        view.fold_platform(
+            &stored(
+                5,
+                PlatformRecord::RunLifecycle(
+                    RunLifecycleRecord::new(RunLifecycleKind::Blocked).with_status(
+                        RunStatus::Blocked {
+                            blocked_reason: BlockedReason::HumanInputRequired,
+                        },
+                    ),
+                ),
+            ),
+            5,
+        );
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::HumanInputRequired,
+            }
+        );
+        assert!(view.state.status_refused.is_none());
     }
 }

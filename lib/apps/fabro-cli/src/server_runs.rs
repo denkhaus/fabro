@@ -1,11 +1,9 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use fabro_types::{Run, RunId, RunStatus};
 
-use crate::server_client::{Client, RunListing, UndecodableRunRow};
+use crate::server_client::{RunListing, UndecodableRunRow};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ServerRunInfo {
@@ -130,20 +128,7 @@ pub(crate) struct ServerRunLookup {
 }
 
 impl ServerRunLookup {
-    pub(crate) async fn from_client(client: Arc<Client>) -> Result<Self> {
-        let listing = client.list_store_runs_lenient().await?;
-        Ok(Self::from_listing(listing))
-    }
-
-    pub(crate) async fn from_client_by_parent(
-        client: Arc<Client>,
-        parent_id: RunId,
-    ) -> Result<Self> {
-        let listing = client.list_store_runs_lenient_by_parent(parent_id).await?;
-        Ok(Self::from_listing(listing))
-    }
-
-    fn from_listing(listing: RunListing) -> Self {
+    pub(crate) fn from_listing(listing: RunListing) -> Self {
         let mut runs = listing
             .runs
             .into_iter()

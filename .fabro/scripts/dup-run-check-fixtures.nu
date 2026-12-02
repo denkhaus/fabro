@@ -30,6 +30,15 @@
 #       in_progress (#n)", e.g. real f3c12e03) classify filed-only,
 #       NOT landed implementations -> clean (incident runs
 #       01M2WG2Z42N8P2QKX0K7VXT1MC / 01M2WHTHVGK360638W9H9PN2BT)
+#   (t)-(v) denkhaus/work#191 direct single-parent commits: a base-branch
+#       fix commit whose subject names the id WITHOUT a `(#n)` suffix
+#       (the real 47eedbe 'Enforce the routing context contract in
+#       agent-stage outputs (fabro-c42f)' shape) counts as a landed
+#       implementation -> duplicate; a direct filing-only subject
+#       (reopen) classifies filed-only, never an implementation ->
+#       clean; a direct commit whose ONLY id reference sits on bullet
+#       body lines (the fabro-4401 mention-only rule) stays OUTSIDE the
+#       landed set (other_refs, never mention_only_matches) -> clean.
 #   (f)-(h) fabro-a32f pre-planner preflight (planner-preflight.nu):
 #       landed top candidate -> "Already landed"; filed-only top
 #       candidate -> "Preflight done"; empty candidate list -> degraded
@@ -260,6 +269,37 @@ def main [] {
         expect 'r: narrative-body implementation matches' ($rr.implementation_matches | length) 1
         expect 'r: narrative-body not mention-only' $rr.mention_only_matches 0
 
+        # (t)-(v) denkhaus/work#191: DIRECT single-parent base-branch
+        # commits (no `(#n)` PR suffix) fold into the landed set, routed
+        # through classify-filed. (t) a fix commit whose subject names the
+        # id — the real 47eedbe shape — is a landed implementation; (u) a
+        # direct filing-only subject (reopen) classifies filed-only, never
+        # an implementation (the conservative direction: a false negative
+        # routes the planner, a false positive would mechanically close
+        # live work); (v) a direct commit whose only id reference sits on
+        # bullet body lines stays OUTSIDE the landed set.
+        ^git commit -q --allow-empty -m 'Enforce the routing contract in agent-stage outputs (fabro-fix-0030)'
+        ^git commit -q --allow-empty -m 'fabro-fix-0031: reopen gate seed after upstream revert'
+        ^git commit -q --allow-empty -m 'chore: weekly maintenance sweep' -m '* fabro-fix-0032 skeleton noted in the run journal'
+        ^git push -q origin main
+
+        let t = (check $script 'fabro-fix-0030' 'RUN-SELF')
+        expect 't: direct no-suffix fix commit verdict' $t.verdict 'duplicate'
+        expect 't: direct no-suffix fix commit impl matches' ($t.implementation_matches | length) 1
+        expect 't: direct no-suffix fix commit closure' ($t.implementation_matches | first | get closure) 'foreign'
+        expect 't: direct no-suffix fix commit leaves other' $t.other_refs 0
+
+        let u = (check $script 'fabro-fix-0031' 'RUN-SELF')
+        expect 'u: direct filing-only verdict' $u.verdict 'clean'
+        expect 'u: direct filing-only filed_only' $u.filed_only_matches 1
+        expect 'u: direct filing-only impl matches' ($u.implementation_matches | length) 0
+
+        let v = (check $script 'fabro-fix-0032' 'RUN-SELF')
+        expect 'v: mention-only direct commit verdict' $v.verdict 'clean'
+        expect 'v: mention-only direct commit stays outside landed' $v.other_refs 1
+        expect 'v: mention-only direct commit impl matches' ($v.implementation_matches | length) 0
+        expect 'v: mention-only direct commit not mention_only_matches' $v.mention_only_matches 0
+
         # (l)-(n) fabro-ead4 fixture history: foreign landed
         # implementations for fix010 (closes from the live arm, non-top),
         # fix011 (duplicate verdict but deliberately NO tracker row -> its
@@ -400,10 +440,14 @@ echo missing'
         # tracker-closed, NO landed implementation, but a base-ref commit
         # names the id in its BODY — resolve-closing reports that commit
         # as closing_evidence (source "body-grep") with its own trailer's
-        # closure identity. A plain (non-PR) commit never counts as an
-        # implementation, so the arm fires instead of an impl match.
+        # closure identity. work#191 counts direct base-branch commits as
+        # landed when the subject or a narrative body line names the id,
+        # so this fixture's commit keeps its only id reference on a bullet
+        # body line (the fabro-4401 mention-only rule): mention-only
+        # commits stay outside the landed set, and the arm fires instead
+        # of an impl match.
         ('closed' | save ($gh_dir | path join 'fabro-fix-0040'))
-        ^git commit -q --allow-empty -m 'notes: context for fabro-fix-0040' -m 'Root cause (fabro-fix-0040): tracked in the tracker' -m 'Fabro-Run: RUN-OTHER'
+        ^git commit -q --allow-empty -m 'notes: closeout context for the reviewed run' -m '* fabro-fix-0040 tracked in the tracker' -m 'Fabro-Run: RUN-OTHER'
         ^git push -q origin main
         let m2 = (check $script 'fabro-fix-0040' 'RUN-SELF')
         expect 'm2: tracker-closed with body evidence verdict' $m2.verdict 'duplicate'

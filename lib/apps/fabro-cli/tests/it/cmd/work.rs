@@ -82,6 +82,7 @@ fn help() {
       comments  Read a work item's comments, oldest first — the answer channel for parked runs (ADR-0039 stage D part 2)
       claims    List a project's live claims
       refresh   Refresh the materialized work-item view from the forge (ADR-0050): one item with `--item`, the project's whole universe without — the door for foreign edits made directly at the forge
+      project   The project registry's operator verbs
       help      Print this message or the help of the given subcommand(s)
 
     Options:
@@ -1331,4 +1332,93 @@ fn lane_refuses_an_unknown_lane_before_the_move() {
 
     project.assert();
     lane.assert_calls(0);
+}
+
+/// The project delete door's help (denkhaus/work#1832): an operator verb
+/// under the work facade, the project id as the positional.
+#[test]
+fn project_delete_help() {
+    let context = test_context!();
+    let mut cmd = context.command();
+    cmd.args(["work", "project", "delete", "--help"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    Delete a work project: its record, its materialized view and its claim ledger (refused while the project holds live claims; the tracker repository on the forge is not touched)
+
+    Usage: fabro work project delete [OPTIONS] <PROJECT>
+
+    Arguments:
+      <PROJECT>  Work project id
+
+    Options:
+          --json              Output as JSON [env: FABRO_JSON=]
+          --debug             Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
+          --no-upgrade-check  Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
+          --quiet             Suppress non-essential output [env: FABRO_QUIET=]
+          --verbose           Enable verbose output [env: FABRO_VERBOSE=]
+      -h, --help              Print help
+    ----- stderr -----
+    ");
+}
+
+/// DELETE /api/v1/projects/{id} over the work facade: one call, no body,
+/// and the two lines the operator needs — the project is gone, and the
+/// tracker repository was deliberately not touched.
+#[test]
+fn project_delete_sends_the_delete_and_names_the_untouched_tracker() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let delete = server.mock(|when, then| {
+        when.method("DELETE").path("/api/v1/projects/fabro-dryrun");
+        then.status(204);
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args(["work", "project", "delete", "fabro-dryrun"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+    Deleted work project fabro-dryrun — its record, view and claim ledger are gone.
+    The tracker repository on the forge was not touched; archiving it is your call.
+    ");
+
+    delete.assert();
+}
+
+/// The fail-closed refusal travels to the operator as the server's
+/// teaching text: the live count and the release door, verbatim.
+#[test]
+fn project_delete_surfaces_the_live_claim_refusal() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let delete = server.mock(|when, then| {
+        when.method("DELETE").path("/api/v1/projects/fabro");
+        then.status(409)
+            .header("Content-Type", "application/json")
+            .body(
+                super::support::conflict_error_body(
+                    "work project fabro holds 2 live claim(s) and cannot be deleted — release them first (`fabro work release --project fabro <item>`)",
+                )
+                .to_string(),
+            );
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args(["work", "project", "delete", "fabro"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    ----- stderr -----
+      × deleting work project fabro
+      ╰─▶ work project fabro holds 2 live claim(s) and cannot be deleted — release them first (`fabro work release --project fabro <item>`)
+    ");
+
+    delete.assert();
 }

@@ -9,6 +9,10 @@ or a block"): the decision request REMAINS its own status kind — never
 a failure, never a block — but it is no longer terminal. Implementation
 is deliberately NOT in the fork.41 window (frozen, reviewed, benching):
 it lands phased after the window, per the plan below.
+Amended 2026-12-01 (denkhaus/work#1863): the needs-human
+archive-visibility exception of work#1508 is superseded by ADR-0057
+(decision 6) — archiving hides a park like any other run, and the
+archive overlay is the way back to it.
 
 ## Context
 

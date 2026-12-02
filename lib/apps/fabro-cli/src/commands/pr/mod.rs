@@ -4,6 +4,7 @@ mod link;
 mod list;
 mod merge;
 mod merge_by_id;
+mod push_resolution;
 mod unlink;
 mod view;
 
@@ -23,5 +24,8 @@ pub(crate) async fn dispatch(ns: PrNamespace, base_ctx: &CommandContext) -> Resu
         PrCommand::Close(args) => close::close_command(args, base_ctx).await,
         PrCommand::List(args) => list::list_command(args, base_ctx).await,
         PrCommand::MergeById(args) => merge_by_id::merge_by_id_command(args, base_ctx).await,
+        PrCommand::PushResolution(args) => {
+            push_resolution::push_resolution_command(&args, base_ctx).await
+        }
     }
 }

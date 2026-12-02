@@ -14,7 +14,7 @@ use super::common::{FabroToolBackend, ToolError, ToolResult};
 
 /// The budget's bounds: below the floor a transcript carries no usable
 /// context; above the ceiling the result stops being compacted.
-const MIN_MAX_TOKENS: u64 = 200;
+pub(crate) const MIN_MAX_TOKENS: u64 = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroSessionReadParams {

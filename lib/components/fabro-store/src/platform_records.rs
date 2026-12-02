@@ -1372,6 +1372,51 @@ impl PlatformRecordStore {
         Ok(())
     }
 
+    /// Every materialized triage state of one run's records, ordered by
+    /// `seq` (ADR-0057): the delete door's evaluator reads a run's
+    /// records in one round-trip here. A record without a row (it
+    /// predates the read model) is absent from the answer; the caller
+    /// names the records it asked for.
+    pub async fn observation_triage_states_for_run(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Vec<(u64, ObservationTriageState)>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT seq, triage_state FROM observation_triage_state \
+             WHERE run_id = ? ORDER BY seq",
+        )
+        .bind(run_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(seq, raw)| {
+                let state = ObservationTriageState::from_str(&raw).map_err(|_| {
+                    Error::InvalidStoredRecord {
+                        record: "observation triage state",
+                        field:  "triage_state",
+                        value:  raw,
+                    }
+                })?;
+                let seq = u64::try_from(seq).map_err(|_| Error::InvalidStoredRecord {
+                    record: "observation triage state",
+                    field:  "seq",
+                    value:  seq.to_string(),
+                })?;
+                Ok((seq, state))
+            })
+            .collect()
+    }
+
+    /// Remove every materialized triage state of a run's records
+    /// (ADR-0057): the chain state dies with the records it describes.
+    pub async fn delete_observation_triage_states_for_run(&self, run_id: &RunId) -> Result<()> {
+        sqlx::query("DELETE FROM observation_triage_state WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// One record's MATERIALIZED triage state, `None` before the record's
     /// first write door ran (a record that predates the read model and a
     /// backfill that has not covered it). The pins read this door to

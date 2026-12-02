@@ -199,11 +199,14 @@ pub struct ServerSchedulerLayer {
     pub max_concurrent_runs: Option<usize>,
 }
 
-/// `[server.retention]` — periodic pruning of terminal run history and
-/// sandbox reaping (fabro-b1a4, fabro-3377; fork).
+/// `[server.retention]` — the periodic sandbox reap (fabro-3377; fork).
+/// The retired `max_run_age_days` key is tolerated and ignored so a
+/// settings file written before ADR-0057 still loads (the migration
+/// removes it with a backup; this keeps a hand-restored copy readable).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
 #[serde(deny_unknown_fields)]
 pub struct ServerRetentionLayer {
+    /// Retired with ADR-0057: read, ignored, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_run_age_days:           Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
