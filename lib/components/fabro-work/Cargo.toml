@@ -28,6 +28,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-fabro-db = { path = "../../foundation/fabro-db" }
+fabro-db = { path = "../../foundation/fabro-db", features = ["test-support"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util", "macros"] }

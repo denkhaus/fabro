@@ -4,6 +4,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::SandboxProviderKind;
 
+/// The byte ceiling of ONE supervisor read from a run's sandbox: the
+/// `fabro_run_file` door refuses a larger file instead of truncating it.
+pub const RUN_FILE_READ_MAX_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunSandboxKind {

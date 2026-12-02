@@ -30,4 +30,8 @@ export interface WorkItemListResponse {
      * The opaque next-page token (work#1476): pass it back as the `cursor` parameter for the following page. Null on the last page — a page that returned fewer items than `limit` is the last one, so a walker stops at the null cursor.
      */
     'nextCursor'?: string;
+    /**
+     * The freshness line of a list served from the materialized view (denkhaus/work#1853): the fetch time of the OLDEST row of the project\'s view, as an ISO 8601 timestamp. The view is write-invalidation only — a foreign edit younger than this is not in the list until the refresh door runs. Null when the provider serves no view.
+     */
+    'viewFetchedAt': string | null;
 }

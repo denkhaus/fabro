@@ -125,14 +125,10 @@ export function buildBoardColumns(
     grouped.set(id, []);
   }
   for (const apiRun of response.data) {
-    // The archive overlay off: archived runs stay off the board — except
-    // a needs-human park, which awaits the operator's disposition
-    // whatever its bookkeeping says (work#1508).
-    if (
-      apiRun.lifecycle.archived
-      && !includeArchived
-      && columnForRun(apiRun) !== "human_needed"
-    ) {
+    // The archive overlay off: archived runs stay off the board, a
+    // needs-human park included (ADR-0057, decision 6, superseding the
+    // work#1508 exception): archiving hides a run whatever its status.
+    if (apiRun.lifecycle.archived && !includeArchived) {
       continue;
     }
     const column = columnForRun(apiRun);

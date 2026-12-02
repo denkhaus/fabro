@@ -21,9 +21,18 @@
 //! Scoping fixed by ADR-0047: the door serves runs whose workflow
 //! declares the `resolve_push` grant (ADR-0052), the branch is always
 //! `fabro/run/<target>` (never caller-supplied), and the door refuses main, any
-//! other ref, and every force push. The sandbox never receives a forge
-//! credential — the weaker token-in-sandbox posture is the ADR's rejected
-//! alternative.
+//! other ref, and every force push.
+//!
+//! The session half (`POST /pull-requests/{id}/resolution`,
+//! denkhaus/work#1869) is the same landing over a SESSION pull request's
+//! head branch: the branch is the forge's (read off the pull request),
+//! the admission is the `merge:enabled` label (ADR-0040's session half),
+//! and a head equal to the base (line) branch or under `fabro/run/` is
+//! refused — those belong to the run door. The operator decision of
+//! 2026-12-01 cleared the ADR-0019 gate for it: the resolve agent may
+//! resolve conflicts on session pull request branches and merge them. The
+//! sandbox never receives a forge credential — the weaker token-in-sandbox
+//! posture is the ADR's rejected alternative.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,12 +43,16 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use fabro_api::types::{RunPushResolutionRequest, RunPushResolutionResponse};
+use fabro_api::types::{
+    PullRequestPushResolutionRequest, PullRequestPushResolutionResponse, RunPushResolutionRequest,
+    RunPushResolutionResponse,
+};
 use fabro_config::Storage;
 use fabro_redact::SecretRedactor;
 use fabro_store::platform_records::{PlatformRecord, RunBranchPushedRecord};
 use fabro_types::{OrchestrationField, OrchestrationVerdict, Principal, RunId};
 use fabro_util::shell;
+use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 use pebble_coding_agent::sandbox_driver::{SandboxExec, display_for_log};
 use sandbox_driver::Sandbox;
 use tokio::fs;
@@ -48,6 +61,7 @@ use tokio::sync::OwnedMutexGuard;
 use tracing::{info, warn};
 
 use super::handler::orchestration::grants_for_writer;
+use super::handler::pull_requests::label_door_forge;
 use super::run_publish::{TokenMint, mint_push_token, push_snapshot_commit};
 use super::{AppState, run_records};
 use crate::error::ApiError;
@@ -151,7 +165,7 @@ pub(super) async fn push_run_resolution(
     // The branch scope is the ADR's fixed shape: the run's OWN branch,
     // derived server-side from the projection and refused for anything
     // else — main, a foreign ref, or a run without a branch record.
-    let expected_branch = format!("fabro/run/{target}");
+    let expected_branch = format!("{RUN_BRANCH_PREFIX}{target}");
     let run_branch = projection
         .start
         .as_ref()
@@ -175,17 +189,217 @@ pub(super) async fn push_run_resolution(
             "resolution_push_no_origin",
         ));
     };
-    let trimmed_commit = request.commit.trim().to_string();
-    if trimmed_commit.is_empty() {
+    let (branch, full_sha) = land_resolution_for(
+        state.as_ref(),
+        &writer,
+        &run_branch,
+        &origin_url,
+        &request.commit,
+    )
+    .await?;
+
+    info!(
+        target_run_id = %target,
+        writer_run_id = %writer,
+        pr_number = record.number,
+        run_branch = %branch,
+        head_sha = %full_sha,
+        "resolution pushed to the run branch (resolve door)"
+    );
+    // The audit record — one per push, on the target run's stream.
+    record_resolution_push(
+        &state,
+        target,
+        writer,
+        &branch,
+        &full_sha,
+        "recording the resolution push failed",
+    )
+    .await;
+    Ok(Json(RunPushResolutionResponse {
+        run_id:     target.to_string(),
+        pushed:     true,
+        run_branch: branch,
+        head_sha:   full_sha,
+    })
+    .into_response())
+}
+
+/// The session pull request half of the resolve push door
+/// (`POST /pull-requests/{id}/resolution`, denkhaus/work#1869): land a
+/// conflict-resolution commit on the head branch of a SESSION pull
+/// request — one the label arm admitted (the `merge:enabled` label) and
+/// the label merge door declined with `merge_conflict`. The capability
+/// change is the operator decision of 2026-12-01 (the resolve agent may
+/// resolve conflicts on session pull request branches and merge them);
+/// it clears the ADR-0019 gate this door would otherwise trip. The
+/// authorization chain is the run door's; the scope is the pull
+/// request's own head branch, and the audit record lands on the WRITER
+/// run's stream (a session pull request has no run stream of its own).
+pub(super) async fn push_pull_request_resolution(
+    RequiredRunManagementActor(principal): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(request): Json<PullRequestPushResolutionRequest>,
+) -> Result<Response, ApiError> {
+    let id = id.trim().to_string();
+    if id.is_empty() {
+        return Err(ApiError::bad_request("id must not be empty".to_string()));
+    }
+    let Principal::Worker { run_id: writer } = principal else {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Only workflow runs push resolutions. Users push through the forge.",
+            "resolution_push_not_allowed",
+        ));
+    };
+    if !grants_for_writer(&state, &writer).await?.resolve_push {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Only workflow runs whose workflow declares `resolve_push = true` under \
+             `[run.grants]` push resolutions (ADR-0052)."
+                .to_string(),
+            "resolution_push_not_allowed",
+        ));
+    }
+    let commit = request.commit.trim().to_string();
+    if commit.is_empty() {
         return Err(ApiError::with_code(
             StatusCode::BAD_REQUEST,
-            "commit must name the resolution commit's sha as committed on the run branch.",
+            "commit must name the resolution commit's sha as committed on the pull request's \
+             head branch.",
             "resolution_push_commit_missing",
         ));
     }
+    let repo = request.repo.trim().to_string();
+    // The forge the label door reads (its own refusal already carries
+    // its status and teaching code); the handler answers `Response`, so
+    // the refusal passes through unchanged.
+    let forge = match label_door_forge(state.as_ref()).await {
+        Ok(forge) => forge,
+        Err(refusal) => return Ok(refusal),
+    };
 
+    // The admission: the SAME worklist the label arm integrates — open
+    // pull requests carrying merge:enabled. A closed or merged pull
+    // request is a conflict (nothing to resolve); an open one without
+    // the label was never admitted to the merger.
+    let admitted = forge
+        .list_pull_requests(&repo, "open", Some(LABEL_DOOR_LABEL))
+        .await
+        .map_err(|err| forge_read_failure("reading the session admission", err))?;
+    if !admitted.iter().any(|item| item.id == id) {
+        let detail = forge
+            .pull_request_detail(&repo, &id)
+            .await
+            .map_err(|err| forge_read_failure("reading the pull request", err))?;
+        if detail.merged || detail.state != "open" {
+            return Err(ApiError::with_code(
+                StatusCode::CONFLICT,
+                format!("Pull request #{id} is closed or merged — there is no branch to resolve."),
+                "resolution_push_pull_request_closed",
+            ));
+        }
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            format!(
+                "Pull request #{id} carries no `{LABEL_DOOR_LABEL}` label — the session resolve \
+                 door serves only label-admitted pull requests (ADR-0040)."
+            ),
+            "resolution_push_not_enabled",
+        ));
+    }
+
+    // The branch scope: the forge names the head and the base. A head
+    // equal to the base is the line branch itself — never the door's to
+    // write; a `fabro/run/` head belongs to the run door.
+    let detail = forge
+        .pull_request_detail(&repo, &id)
+        .await
+        .map_err(|err| forge_read_failure("reading the pull request", err))?;
+    if detail.head == detail.base || detail.head.starts_with(RUN_BRANCH_PREFIX) {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            format!(
+                "The door refuses head branch `{}`: a head equal to the base branch or a \
+                 `{RUN_BRANCH_PREFIX}` branch is the line's or the run door's to write \
+                 (ADR-0047).",
+                detail.head
+            ),
+            "resolution_push_branch_scope",
+        ));
+    }
+    let (branch, full_sha) = land_resolution_for(
+        state.as_ref(),
+        &writer,
+        &detail.head,
+        &format!("https://github.com/{repo}"),
+        &commit,
+    )
+    .await?;
+
+    info!(
+        pull_request = %id,
+        repo = %repo,
+        writer_run_id = %writer,
+        branch = %branch,
+        head_sha = %full_sha,
+        "resolution pushed to the session pull request's branch (resolve door)"
+    );
+    // The audit record — one per push, on the WRITER's stream: a
+    // session pull request has no run stream of its own.
+    record_resolution_push(
+        &state,
+        writer,
+        writer,
+        &branch,
+        &full_sha,
+        "recording the session resolution push failed",
+    )
+    .await;
+    Ok(Json(PullRequestPushResolutionResponse {
+        pull_request: id,
+        pushed: true,
+        branch,
+        head_sha: full_sha,
+    })
+    .into_response())
+}
+
+/// A forge read the door depends on failed: a 502 naming the operation.
+fn forge_read_failure(op: &str, err: fabro_work::ForgePullRequestError) -> ApiError {
+    match err {
+        fabro_work::ForgePullRequestError::NotFound => ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            "The forge has no such pull request in this repository.",
+            "not_found",
+        ),
+        fabro_work::ForgePullRequestError::Conflict(detail)
+        | fabro_work::ForgePullRequestError::Failed(detail) => {
+            warn!(error = %detail, op, "the session resolve door's forge read failed");
+            ApiError::with_code(
+                StatusCode::BAD_GATEWAY,
+                format!("The forge read failed ({op}): {detail}"),
+                "resolution_push_failed",
+            )
+        }
+    }
+}
+
+/// The landing both doors share: mint the server credentials, resolve
+/// the named commit against the caller's own checkout, answer an
+/// already-landed commit idempotently, bundle the branch out of the
+/// sandbox and push it through the scratch repository. Returns the
+/// branch and the full sha the forge now names.
+async fn land_resolution_for(
+    state: &AppState,
+    writer: &RunId,
+    branch: &str,
+    origin_url: &str,
+    commit: &str,
+) -> Result<(String, String), ApiError> {
     // The server-side credentials: the same mint run_publish performs.
-    let (https_origin, token) = match mint_push_token(&state, &origin_url).await {
+    let (https_origin, token) = match mint_push_token(state, origin_url).await {
         Ok(minted) => minted,
         Err(TokenMint::Unavailable) => {
             return Err(ApiError::with_code(
@@ -205,40 +419,32 @@ pub(super) async fn push_run_resolution(
     };
 
     // The named commit, resolved against the caller's own checkout.
-    let full_sha = resolve_commit(&state, &writer, &trimmed_commit).await?;
+    let full_sha = resolve_commit(state, writer, commit).await?;
 
     // Idempotence pre-flight: the branch head on the forge is already
     // the named commit — a re-drive answers 200 without touching
     // anything (and without a second audit record; the first push
     // carries the record).
-    if remote_branch_head(&https_origin, &token, &run_branch)
+    if remote_branch_head(&https_origin, &token, branch)
         .await?
         .as_deref()
         == Some(full_sha.as_str())
     {
         info!(
-            target_run_id = %target,
             writer_run_id = %writer,
-            run_branch = %run_branch,
+            branch = %branch,
             head_sha = %full_sha,
-            "resolution already on the run branch (resolve door, idempotent re-drive)"
+            "resolution already on the branch (resolve door, idempotent re-drive)"
         );
-        return Ok(Json(RunPushResolutionResponse {
-            run_id:     target.to_string(),
-            pushed:     true,
-            run_branch: run_branch.clone(),
-            head_sha:   full_sha,
-        })
-        .into_response());
+        return Ok((branch.to_string(), full_sha));
     }
 
     // The objects: bundle the resolved branch out of the caller's own
     // sandbox checkout, then land it through the scratch repository.
     // Each sandbox window holds the run's serialization gate so a
     // deferred inspection stop waits it out (fabro-2c17).
-    let bundle = extract_resolution_bundle(&state, &writer, &run_branch, &full_sha).await?;
-    let push_outcome =
-        land_resolution(&https_origin, &token, &run_branch, &full_sha, &bundle).await;
+    let bundle = extract_resolution_bundle(state, writer, branch, &full_sha).await?;
+    let push_outcome = land_resolution(&https_origin, &token, branch, &full_sha, &bundle).await;
     if let Err(error) = fs::remove_dir_all(&bundle.scratch_dir).await {
         warn!(
             error = %display_for_log(&error, &SecretRedactor),
@@ -247,24 +453,29 @@ pub(super) async fn push_run_resolution(
         );
     }
     push_outcome?;
+    Ok((branch.to_string(), full_sha))
+}
 
-    info!(
-        target_run_id = %target,
-        writer_run_id = %writer,
-        pr_number = record.number,
-        run_branch = %run_branch,
-        head_sha = %full_sha,
-        "resolution pushed to the run branch (resolve door)"
-    );
-    // The audit record — one per push, on the target run's stream. A
-    // store failure is logged, never a failed response: the push is a
-    // fact on the forge either way (the merge door's record posture).
+/// The audit tail both doors share: one `run.branch_pushed` record per
+/// push, on `stream_run`'s stream — the target run's for the run door,
+/// the writer's for the session door (a session pull request has no
+/// run stream of its own). A store failure is logged, never a failed
+/// response: the push is a fact on the forge either way (the merge
+/// door's record posture).
+async fn record_resolution_push(
+    state: &AppState,
+    stream_run: RunId,
+    writer: RunId,
+    branch: &str,
+    full_sha: &str,
+    recording_failed: &'static str,
+) {
     if let Err(err) = run_records::append(
-        &state,
-        target,
+        state,
+        stream_run,
         PlatformRecord::RunBranchPushed(RunBranchPushedRecord {
-            run_branch: run_branch.clone(),
-            head_sha:   full_sha.clone(),
+            run_branch: branch.to_string(),
+            head_sha:   full_sha.to_string(),
             by_run:     writer,
         }),
     )
@@ -272,18 +483,11 @@ pub(super) async fn push_run_resolution(
     {
         tracing::error!(
             error = ?err,
-            target_run_id = %target,
+            target_run_id = %stream_run,
             writer_run_id = %writer,
-            "recording the resolution push failed"
+            message = %recording_failed
         );
     }
-    Ok(Json(RunPushResolutionResponse {
-        run_id: target.to_string(),
-        pushed: true,
-        run_branch,
-        head_sha: full_sha,
-    })
-    .into_response())
 }
 
 /// The bundle side of the door: the bytes read out of the caller's
@@ -810,5 +1014,166 @@ mod tests {
         assert_eq!(expected, format!("fabro/run/{target}"));
         assert_ne!(expected, format!("fabro/run/{}", RunId::new()));
         assert_ne!(expected, "main");
+    }
+
+    /// One host-side git invocation for the landing fixtures: runs in
+    /// `dir`, returns trimmed stdout, panics on failure.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git spawns");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// The landing fixture: a bare origin, a work clone whose branch
+    /// `fix/x` sits one commit past the origin (the resolution), and a
+    /// bundle of exactly that delta — the bytes the sandbox side hands
+    /// the landing. Returns the origin path, the resolution sha, and
+    /// the bundle bytes.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn landing_fixture(dir: &std::path::Path) -> (String, String, Vec<u8>, std::path::PathBuf) {
+        let origin = dir.join("origin.git");
+        git(dir, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).expect("work dir");
+        let origin_url = origin.to_string_lossy().into_owned();
+        git(&work, &["init", "-q", "-b", "fix/x"]);
+        git(&work, &["remote", "add", "origin", &origin_url]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "user.name", "test"]);
+        std::fs::write(work.join("base.txt"), "base").expect("base file");
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "base"]);
+        git(&work, &["push", "-q", "-u", "origin", "fix/x"]);
+        std::fs::write(work.join("resolution.txt"), "resolved").expect("resolution file");
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "resolution"]);
+        let sha = git(&work, &["rev-parse", "HEAD"]);
+        let bundle_path = dir.join("resolution.bundle");
+        git(&work, &[
+            "bundle",
+            "create",
+            "-q",
+            &bundle_path.to_string_lossy(),
+            "origin/fix/x..fix/x",
+        ]);
+        let bytes = std::fs::read(&bundle_path).expect("bundle bytes");
+        (origin_url, sha, bytes, work)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn head_of(origin: &str, branch: &str) -> String {
+        let output = std::process::Command::new("git")
+            .args([
+                "--git-dir",
+                origin,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .expect("git spawns");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// The happy path of the forge-facing landing (both doors share
+    /// it): the scratch repository fetches the origin branch, the
+    /// bundle's delta on top, verifies the named commit sits on the
+    /// branch, and pushes — the origin's head is the resolution.
+    #[tokio::test]
+    async fn the_landing_pushes_the_resolution_as_the_branch_head() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (origin, sha, bytes, _work) = landing_fixture(dir.path());
+        let scratch_dir = dir.path().join("scratch.git");
+        let bundle = ResolutionBundle {
+            bytes:       bytes.clone(),
+            scratch_dir: scratch_dir.clone(),
+        };
+        land_resolution(&origin, "a-test-token", "fix/x", &sha, &bundle)
+            .await
+            .expect("the landing pushes the resolution");
+        assert_eq!(
+            head_of(&origin, "fix/x"),
+            sha,
+            "the origin names the resolution"
+        );
+        assert!(
+            scratch_dir.exists(),
+            "the scratch repository is the caller's to remove (the door removes it after)"
+        );
+    }
+
+    /// A branch that moved on the forge refuses the landing: the bundle's
+    /// prerequisite no longer sits on the origin's branch, so the bundle
+    /// fetch fails before any push — the door's typed stale-basis refusal
+    /// (409, re-fetch and re-resolve). The push itself is a plain
+    /// refspec too: should the bundle fetch succeed against a moved
+    /// branch, git refuses the non-fast-forward with the door's
+    /// not-fast-forward code.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    #[tokio::test]
+    async fn the_landing_refuses_a_branch_that_moved_on_the_forge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (origin, sha, bytes, _work) = landing_fixture(dir.path());
+        // The branch moves on the origin: a second clone lands a
+        // different commit on `fix/x`.
+        let other = dir.path().join("other");
+        git(dir.path(), &[
+            "clone",
+            "-q",
+            "--branch",
+            "fix/x",
+            &origin,
+            &other.to_string_lossy(),
+        ]);
+        git(&other, &["config", "user.email", "other@example.com"]);
+        git(&other, &["config", "user.name", "other"]);
+        std::fs::write(other.join("other.txt"), "other").expect("other file");
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "other"]);
+        let moved = git(&other, &["rev-parse", "HEAD"]);
+        git(&other, &["push", "-q", &origin, "fix/x"]);
+        assert_ne!(moved, sha, "the fixture's branch moved");
+
+        let bundle = ResolutionBundle {
+            bytes,
+            scratch_dir: dir.path().join("scratch.git"),
+        };
+        let error = land_resolution(&origin, "a-test-token", "fix/x", &sha, &bundle)
+            .await
+            .expect_err("a non-fast-forward push refuses");
+        assert_eq!(
+            error.status(),
+            StatusCode::CONFLICT,
+            "the refusal is the caller's: {error:?}"
+        );
+        let rendered = format!("{error:?}");
+        assert!(
+            rendered.contains("resolution_push_stale_basis")
+                || rendered.contains("resolution_push_not_fast_forward"),
+            "the refusal carries a branch-moved code: {rendered}"
+        );
+        assert_eq!(head_of(&origin, "fix/x"), moved, "the origin is untouched");
     }
 }

@@ -181,25 +181,20 @@ describe("runs route board mapping", () => {
     expect(columns.flatMap((column) => column.items.map((item) => item.id))).toEqual([]);
   });
 
-  test("an archived needs-human park stays in the Needs human column (work#1508)", () => {
-    // The fork.43 incident: the operator looked under Needs human and
-    // found nothing while `fabro ps -a` showed the park plainly.
+  test("an archived needs-human park is hidden from the board (ADR-0057)", () => {
+    // Archiving hides a run whatever its status; the archive overlay is
+    // the only way back to a parked run.
     const archivedPark = archivedBoardRun("archived-park", "human_needed");
 
-    // Without the archive overlay (the board's default), the park must
-    // still surface under Needs human; the plain archived run drops.
+    // Without the archive overlay (the board's default), the park drops
+    // like the plain archived run.
     const columns = buildBoardColumns(
       { data: [archivedPark, archivedBoardRun("archived-success", "succeeded")] },
       false,
     );
-    expect(
-      columns.find((column) => column.id === "human_needed")?.items.map((item) => item.id),
-    ).toEqual(["archived-park"]);
-    expect(columns.flatMap((column) => column.items.map((item) => item.id))).toEqual([
-      "archived-park",
-    ]);
+    expect(columns.flatMap((column) => column.items.map((item) => item.id))).toEqual([]);
 
-    // With the overlay on, the park stays a Needs-human citizen.
+    // With the overlay on, the park is a Needs-human citizen again.
     const withArchived = buildBoardColumns(
       { data: [archivedPark, archivedBoardRun("archived-success", "succeeded")] },
       true,

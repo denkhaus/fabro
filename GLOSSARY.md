@@ -88,9 +88,12 @@ project/run/stage through the `fabro_observation_record` agent tool.
 The genus is the observation (user decision 2026-10-30: an observation
 can contain painpoints, never the reverse); its categories are
 `painpoint` (friction worth acting on), `note` (context worth
-keeping, including the explicit "nothing durable to record" entry),
-and `deferred` (follow-on work deliberately postponed —
-"nachgezogene Arbeiten"; SUPERSEDES the 2026-10-30 two-category
+keeping, including the explicit "nothing durable to record" entry;
+a note never triggers an agent step: no workflow sweeps notes, so a
+follow-on demand is a deferred, never a note, and a note is supplementary
+information for a reader who is already acting, ADR-0057),
+and `deferred` (follow-on work deliberately postponed;
+SUPERSEDES the 2026-10-30 two-category
 decision, denkhaus/work#1775: a deferred is a tracked demand, not run
 friction — soft in the closure radius like a painpoint, never a
 fast-path trigger, triager-disposed). Calling the tool at least once
@@ -101,22 +104,33 @@ schema). Work items link to observation records; the bird's-eye
 run-end hook files them, deduping at the link. [The filing sentence is
 superseded by ADR-0039: the adjudicator workflow files and closes; the
 run-end hook strips.] A record lives and dies with its run (ADR-0048):
-deleting the run deletes its records — no tombstone history; the
-durable value of a triage decision is the work-item link.
+deleting the run deletes its records together with their work-item
+links, triage decisions and materialized triage state (ADR-0057); a run
+tombstone row remains. The durable value of a triage decision is what
+the linked work item carries.
+
+## Deletable
+
+A run is deletable when no deletion blocker stands on it (ADR-0057).
+The blockers are fixed codes: the run is not terminal, the run waits for
+an answer, the run holds a live claim, a record is untriaged or its
+filing is blocked, a directly linked item is open or being worked, the
+run's pull request is open or unknown, or the run published a branch
+without a pull request. Only directly linked items count: every run
+protects its own records while a directly linked item is open, and a
+later run that works that item protects its reasons in turn. Deleting is
+an explicit operator action on a deletable run; the delete door checks
+every blocker itself and refuses a blocked run with its codes.
 
 ## Run retention
 
-The scheduled deletion of ARCHIVED runs older than the configured age
-(ADR-0048): archiving is the operator-controlled drain — a reviewed
-run is deletable, a non-archived terminal run keeps its metadata
-forever. The triage clock (work#1299) spares any run carrying an
-untriaged observation indefinitely — but not an ARCHIVED one (the
-work#1372 freeze settles those records as reviewed, so the clock stops
-sparing them). Distinct from the **sandbox reap**,
-which removes a terminal run's sandbox/storage after a much shorter
-age (hours) while the run's metadata survives.
+Retired (ADR-0057): runs are no longer deleted because of their age.
+Archiving takes a run out of view and changes nothing else; it is
+independent of whether the run is deletable. Distinct from the **sandbox
+reap**, which removes a terminal run's sandbox/storage after a much
+shorter age (hours) while the run's metadata survives.
 
-What exactly dies when retention reaps a run (work#1372's rider,
+What exactly dies when a run is deleted (work#1372's rider,
 specified 2026-11-30): the run's **feed rows** — its platform records
 (observations and every other record kind) plus the runs row itself —
 die with the run, deleted by the prune flow; the
@@ -144,17 +158,18 @@ and, since work#1372, EVERY linkless record of an ARCHIVED run — the
 operator archive IS a review decision, so archiving a run freezes its
 observations' triage at read time: untriaged records of archived runs
 never enter the sweep, while filings written before the archive stay
-visible with their live item states). Never stored — every reader
-re-derives it from the links, the decisions, the run's archive stamp,
-and the linked items' live states.
+visible with their live item states), `filing_blocked` (a decision
+exists that could not be filed; after six hours without a retry the
+record reads as untriaged again). Materialized since work#1385: a side
+table holds the derived state for the feed's filter, and every write
+to the record re-derives it — the archive freeze (work#1372) rides the
+write doors too, materializing the terminal state for archived runs; a
+reader of a page re-resolves the live states of that page.
 
 - Not a **decision recorded on the observation**: the states project
   the linked items' tracker states and the decision row; `closed`
   means the chain ran to its end (a wontfix close closes the painpoint
   too), never that the friction was verified resolved.
-- Not the **followup marker** (`unfinished | exempt | minor`): the
-  marker is a data field on the record naming what survives the run;
-  the triage state says what the platform did about it.
 
 ## Orchestration fields
 

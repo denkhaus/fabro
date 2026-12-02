@@ -17,6 +17,16 @@ pub(crate) fn run(
     base_ctx: &CommandContext,
 ) -> anyhow::Result<()> {
     let printer = base_ctx.printer();
+    // The reference check create runs, through the same function: collect the
+    // local package once, so a refusal (a missing command-position script
+    // token, an absent import) shows here exactly as at create, before a
+    // run is created (denkhaus/work#1791).
+    let user_workflows_root = fabro_util::Home::from_env().workflows_dir();
+    fabro_manifest::resolve_local_workflow_package(
+        &args.workflow,
+        base_ctx.cwd(),
+        Some(&user_workflows_root),
+    )?;
     let built = build_run_manifest(ManifestBuildInput {
         workflow: args.workflow.clone(),
         cwd: base_ctx.cwd().to_path_buf(),

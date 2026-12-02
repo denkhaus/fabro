@@ -149,12 +149,11 @@ impl FabroToolBackend for OneRunBackend {
         bails("unarchive_run")
     }
 
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
+    async fn list_store_runs(
+        &self,
+        _filter: fabro_client::StoreRunFilter,
+    ) -> anyhow::Result<Vec<Run>> {
         bails("list_store_runs")
-    }
-
-    async fn list_store_runs_by_parent(&self, _parent_id: RunId) -> anyhow::Result<Vec<Run>> {
-        bails("list_store_runs_by_parent")
     }
 
     async fn link_run_parent(&self, _child: &RunId, _parent: &RunId) -> anyhow::Result<Run> {
@@ -194,16 +193,8 @@ impl FabroToolBackend for OneRunBackend {
 
 fn search_params(run_ids: Vec<String>) -> ValidatedSearchRuns {
     ValidatedSearchRuns::try_from(FabroRunSearchParams {
-        run_ids:        Some(run_ids),
-        workflow:       None,
-        labels:         None,
-        status:         None,
-        archived:       None,
-        created_after:  None,
-        created_before: None,
-        first:          None,
-        after:          None,
-        parent_id:      None,
+        run_ids: Some(run_ids),
+        ..FabroRunSearchParams::default()
     })
     .expect("search params should validate")
 }

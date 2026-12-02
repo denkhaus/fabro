@@ -1500,6 +1500,9 @@ paths:
         - $ref: "#/components/parameters/IncludeArchived"
         - $ref: "#/components/parameters/ParentRunId"
         - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/InFlightFilter"
+        - $ref: "#/components/parameters/RepositoryFilter"
+        - $ref: "#/components/parameters/PullRequestStateFilter"
         - $ref: "#/components/parameters/RunsSort"
         - $ref: "#/components/parameters/RunsSortDirection"
       responses:
@@ -1619,6 +1622,9 @@ paths:
         Each run is processed independently. A valid batch returns `200` even
         when some items fail; inspect `results` and `summary` for per-run
         outcomes. Invalid request bodies are rejected before mutating any run.
+        Every run goes through the delete door (ADR-0057): a blocked run reports
+        `outcome: conflict` with error code `run_not_deletable` and the codes in
+        `meta.deletion_blockers`. `force` is accepted and ignored.
       requestBody:
         required: true
         content:
@@ -2154,7 +2160,13 @@ paths:
       operationId: deleteRun
       tags: [Runs]
       summary: Delete Run
-      description: Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+      description: >
+        Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled.
+        The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`,
+        and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored.
+        Archive and deletion are separate: an archived deletable run is deleted without unarchiving.
+        The observation links, triage decisions and materialized triage state of the run's records go with it;
+        claim rows stay as released history; the run tombstone stays.
       parameters:
         - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/ForceRunDelete"
@@ -2177,7 +2189,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Run is active and requires `force=true`
+          description: >
+            Run not deletable: at least one deletion blocker stands on the run
+            (`run_active`, `human_needed`, `live_claim`, `untriaged_observations`,
+            `filing_blocked`, `open_linked_items`, `in_progress_linked_items`,
+            `pr_open`, `publish_without_pr`). Code `run_not_deletable`;
+            `meta.deletable` is `false` and `meta.deletion_blockers` lists the codes.
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -3725,6 +3742,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            The pull request cannot merge — a real conflict or a
+            forge-side mergeability refusal, answered with the
+            `merge_conflict` code (the same typed signal the run merge
+            door carries): the merger's label arm routes the pull
+            request to the resolve pass as a conflict packet on exactly
+            this code (denkhaus/work#1869).
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Not authenticated
           headers:
@@ -3763,6 +3795,123 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: GitHub integration unavailable
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/pull-requests/{id}/resolution:
+    post:
+      operationId: pushPullRequestResolution
+      tags: [Runs]
+      summary: Push a Resolution Commit to a Session Pull Request's Branch
+      description: |
+        The session pull request half of the resolve push door
+        (denkhaus/work#1869; the run half is ADR-0047's
+        `POST /runs/{id}/resolution`): land a conflict-resolution commit
+        on the head branch of a SESSION pull request server-side. The
+        operator decision of 2026-12-01 cleared the ADR-0019 gate: the
+        resolve agent may resolve conflicts on session pull request
+        branches and merge them. Authorization mirrors the run door: the
+        caller's worker token names the WRITER run and the writer's
+        workflow must declare the `resolve_push` grant
+        (`[run.grants]`, ADR-0052). The pull request must be OPEN,
+        carry the `merge:enabled` label (the ADR-0040 session admission —
+        exactly what the label arm integrates), and its head branch
+        must be neither the base (line) branch nor a `fabro/run/` branch
+        (those belong to the run door). The commit's objects travel from
+        the calling merger run's own sandbox checkout as a git bundle;
+        the server pushes with its own credentials and refuses a
+        non-fast-forward push. One `run.branch_pushed` audit record
+        lands in the WRITER run's stream per push, naming the branch.
+        The door is idempotent: a re-drive of an already-pushed commit
+        answers 200.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: >-
+            The pull request's opaque provider-stable id (GitHub and
+            Forgejo spell it the pull-request number).
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PullRequestPushResolutionRequest"
+      responses:
+        "200":
+          description: The branch head on the forge is the resolution commit (pushed now or already)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequestPushResolutionResponse"
+        "400":
+          description: Malformed request body or a blank commit
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Not authenticated
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            Not a run with the resolve_push grant, the pull request
+            carries no merge:enabled label, or its head branch is the
+            base branch or a fabro/run/ branch
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pull request not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            The pull request is closed or merged, the commit does not
+            resolve in the checkout, or the push is not a fast-forward
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: The forge push failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: GitHub integration or sandbox unavailable
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -6921,7 +7070,10 @@ paths:
       operationId: pruneRuns
       tags: [System]
       summary: Prune Runs
-      description: Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+      description: >
+        Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
+        Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan,
+        so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
       requestBody:
         required: true
         content:
@@ -7572,6 +7724,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteWorkProject
+      tags: [Work Items]
+      summary: Delete a work project
+      description: |
+        Operator-only door (a user principal; a worker principal is
+        refused). Removes the project record and everything scoped to it
+        in fabro's own database: the materialized work-item view, the
+        operator item locks, the observation links, and the project's
+        claim ledger rows (terminal history included, with their events
+        and pending outbox entries). The runs' own claim platform records
+        stay as run history; observation triage decisions are keyed on the
+        observation alone and stay as well.
+
+        Fail-closed on live claims: while the project holds a claim in
+        `granted`, `active` or `awaiting_merge`, the door refuses with
+        `409`, names the live count, and nothing moves — release the
+        claims first (`fabro work release`).
+
+        The tracker repository on the forge is NOT touched: its issues and
+        labels stay, and archiving the repository remains an operator
+        decision.
+      responses:
+        "204":
+          description: Work project deleted
+        "404":
+          description: Work project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The project holds live claims; the deletion was refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Work store operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/projects/{projectId}/claims:
     parameters:
@@ -8069,13 +8264,50 @@ paths:
           in: query
           required: false
           description: >-
-            Server-side sort key: `priority` or `updated`; a `-` prefix
-            inverts (e.g. `-updated` = newest first). Without it the
-            listing keeps the tracker's own order (priority, then
-            recency). Sorting applies before paging.
+            Server-side sort column (denkhaus/work#1853; the list-sort
+            convention every list door follows — the runs list's
+            `sort` + `direction` pair): `sort=<column>` ascending,
+            `sort=-<column>` descending, with `direction` as the
+            explicit form of the same thing. Without it the listing
+            keeps the tracker's own order (priority, then recency). The
+            sort applies over the WHOLE project before paging — the
+            materialized view orders every row, then cuts the page.
+            Columns: `filed` (creation date, or the Original-Created
+            trailer of an item migrated from the retired seeds
+            tracker), `updated`, `priority`, `title`, `state`, `key`.
+            A missing value sorts last in both directions; equal values
+            tie by item key. An unknown column is refused with the
+            column list.
           schema:
             type: string
-            enum: [priority, -priority, updated, -updated]
+            enum:
+              [
+                filed,
+                -filed,
+                updated,
+                -updated,
+                priority,
+                -priority,
+                title,
+                -title,
+                state,
+                -state,
+                key,
+                -key,
+              ]
+        - name: direction
+          in: query
+          required: false
+          description: >-
+            Which way `sort` runs (the runs list's `direction`
+            parameter, shared): `asc` or `desc`. Unset means `asc` on
+            this door — the pre-#1853 meaning of a bare `updated` or
+            `priority` (oldest / lowest first); a `-` prefix on `sort`
+            is the same as `direction=desc` and wins over an explicit
+            `asc`. Ignored without a `sort`.
+          schema:
+            type: string
+            enum: [asc, desc]
         - name: state
           in: query
           required: false
@@ -9132,6 +9364,43 @@ components:
           $ref: "#/components/schemas/BoardColumn"
       example: [running, blocked]
 
+    InFlightFilter:
+      name: in_flight
+      in: query
+      required: false
+      description: |
+        When `true`, answer only with runs still in flight: the non-terminal
+        statuses (submitted, pending, runnable, starting, running, blocked,
+        paused) — `removing` never counts. Composes with `status` (AND).
+        Defaults to `false` (no in-flight constraint).
+      schema:
+        type: boolean
+        default: false
+      example: true
+
+    RepositoryFilter:
+      name: repository
+      in: query
+      required: false
+      description: |
+        Exact `owner/repository` match against the run's durable repository
+        ref; a run recorded without a repository never matches.
+      schema:
+        type: string
+      example: denkhaus/fabro
+
+    PullRequestStateFilter:
+      name: pull_request_state
+      in: query
+      required: false
+      description: |
+        Match against the run's recorded pull request outcome
+        (denkhaus/work#1173). A run with no pull request, or whose link
+        carries no recorded outcome, never matches.
+      schema:
+        $ref: "#/components/schemas/PullRequestState"
+      example: open
+
     RunsSort:
       name: sort
       in: query
@@ -9158,7 +9427,9 @@ components:
       name: force
       in: query
       required: false
-      description: Whether to force deletion of an active run. Defaults to `false`.
+      description: >
+        Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass.
+        The door checks every deletion blocker whatever this says. Defaults to `false`.
       schema:
         type: boolean
         default: false
@@ -10917,7 +11188,9 @@ components:
             example: 01HZX6M29F1CD5YYMHT1F5D7WQ
         force:
           type: boolean
-          description: Whether to force deletion of active runs. Defaults to `false`.
+          description: >
+            Accepted for older clients and ignored (ADR-0057): the operator
+            surface has no bypass. Defaults to `false`.
           default: false
 
     BatchDeleteRunsResponse:
@@ -17538,6 +17811,20 @@ components:
           description: Error message.
           example: "Stage 'apply-changes' exceeded maximum retries."
 
+    PullRequestState:
+      description: >-
+        The pull request's outcome as the platform recorded it
+        (denkhaus/work#1173): merged by the merge door or observed by
+        the merged-wait, closed by the close door or observed
+        closed-unmerged. Absent when the platform has not observed a
+        terminal outcome.
+      type: string
+      enum:
+        - open
+        - merged
+        - closed
+      example: merged
+
     PullRequestLink:
       description: Minimal GitHub pull request link associated with a run.
       type: object
@@ -17562,18 +17849,7 @@ components:
           description: Computed GitHub web URL for the pull request.
           example: https://github.com/fabro-sh/fabro/pull/123
         state:
-          type: string
-          enum:
-            - open
-            - merged
-            - closed
-          description: >-
-            The pull request's outcome as the platform recorded it
-            (denkhaus/work#1173): merged by the merge door or observed by
-            the merged-wait, closed by the close door or observed
-            closed-unmerged. Absent when the platform has not observed a
-            terminal outcome.
-          example: merged
+          $ref: "#/components/schemas/PullRequestState"
 
     PullRequest:
       description: Stored pull request link plus optional live GitHub details.
@@ -17673,6 +17949,14 @@ components:
           items:
             type: string
           example: ["merge:enabled"]
+        head_branch:
+          type: string
+          description: >-
+            The head branch name (the session branch the pull request
+            integrates from), when the listing could name it. The
+            merger's conflict packet hands it to the resolve pass
+            (denkhaus/work#1869).
+          example: fix/1869-merger-session-conflict-packets
 
     MergeRepositoryPullRequestRequest:
       description: >-
@@ -17719,6 +18003,56 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RepositoryPullRequest"
+
+    PullRequestPushResolutionRequest:
+      description: >-
+        One resolve push through the session pull request door
+        (denkhaus/work#1869): the commit to land on the pull request's
+        head branch. The branch is the forge's — read from the pull
+        request itself; there is no branch parameter to pass.
+      type: object
+      required:
+        - repo
+        - commit
+      properties:
+        repo:
+          type: string
+          description: The repository the pull request lives in (`owner/name`).
+          example: denkhaus/fabro
+        commit:
+          type: string
+          description: >-
+            The resolution commit's sha (short or full), as committed on
+            the pull request's head branch in the calling merger run's
+            checkout. The server resolves and verifies it.
+
+    PullRequestPushResolutionResponse:
+      description: |
+        The session pull request resolve door's result
+        (denkhaus/work#1869): the branch head on the forge is the
+        resolution commit — pushed by this call or by an earlier one
+        (the door is idempotent).
+      type: object
+      required:
+        - pull_request
+        - pushed
+        - branch
+        - head_sha
+      properties:
+        pull_request:
+          type: string
+          description: The opaque pull request id the path named.
+          example: "777"
+        pushed:
+          type: boolean
+          description: True when this call (or a previous one) landed
+            the commit as the branch head on the forge.
+        branch:
+          type: string
+          description: The head branch the door pushed.
+        head_sha:
+          type: string
+          description: The resolution commit the branch now names.
 
     PullRequestRef:
       description: Git reference summary for a pull request.
@@ -19404,15 +19738,14 @@ components:
 
     ServerRetentionSettings:
       description: |
-        `[server.retention]` — periodic run-history retention (fabro-b1a4,
-        fork). Zero disables a protection; the resolver fills the values
-        from `defaults.toml` (14, 48, 85) and user settings override them.
+        `[server.retention]` — the periodic sandbox reap (fork). Zero
+        disables a protection; the resolver fills the values from
+        `defaults.toml` (48, 85) and user settings override them. Run
+        retention as a scheduled deletion of old runs retired with
+        ADR-0057: deleting a run is an operator action on a deletable run.
       type: object
-      required: [max_run_age_days, terminal_sandbox_age_hours, disk_brake_percent]
+      required: [terminal_sandbox_age_hours, disk_brake_percent]
       properties:
-        max_run_age_days:
-          type: integer
-          minimum: 0
         terminal_sandbox_age_hours:
           type: integer
           minimum: 0
@@ -21118,9 +21451,9 @@ components:
         archived_only:
           type: boolean
           description: >-
-            Include only archived runs. The scheduled retention pass sets
-            this to true — the operator's archive gesture is the drain;
-            manual CLI requests default to false and keep full power.
+            Include only archived runs. Archive and deletion are separate
+            (ADR-0057): the flag narrows the plan, it never gates the delete.
+            Defaults to false.
           default: false
 
     PruneRunsResponse:
@@ -21917,6 +22250,7 @@ components:
       required:
         - data
         - total
+        - viewFetchedAt
       properties:
         data:
           type: array
@@ -21940,6 +22274,18 @@ components:
             `cursor` parameter for the following page. Null on the last
             page — a page that returned fewer items than `limit` is
             the last one, so a walker stops at the null cursor.
+        viewFetchedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: >-
+            The freshness line of a list served from the materialized
+            view (denkhaus/work#1853): the fetch time of the OLDEST row
+            of the project's view, as an ISO 8601 timestamp. The view is
+            write-invalidation only — a foreign edit younger than this
+            is not in the list until the refresh door runs. Null when
+            the provider serves no view.
 
     WorkItemCreateRequest:
       description: File a work item in the project's tracker.

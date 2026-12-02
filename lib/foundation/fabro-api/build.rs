@@ -668,6 +668,7 @@ fn main() {
         ("RunGraphEdge", "fabro_types::RunGraphEdge", &[]),
         ("PullRequest", "fabro_types::PullRequest", &[]),
         ("PullRequestLink", "fabro_types::PullRequestLink", &[]),
+        ("PullRequestState", "fabro_types::PullRequestState", &[]),
         (
             "PullRequestCreationId",
             "fabro_types::PullRequestCreationId",

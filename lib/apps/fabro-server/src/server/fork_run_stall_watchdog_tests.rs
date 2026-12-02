@@ -242,3 +242,52 @@ async fn owner_park_watchdog_warns_aged_parks_once() {
         .expect("second owner park pass");
     assert_eq!(second, 0, "the aged park left the crossing window");
 }
+
+/// Seed a petri_projection row whose fold carries the work#1194 refusal
+/// marker at `refused_at_offset` — the way the projector leaves a refused
+/// lifecycle transition on the fold state.
+async fn seed_diverged_run(state: &AppState, run_id: &RunId, refused_at_offset: ChronoDuration) {
+    let now = Utc::now();
+    let refused_at_ms = (now + refused_at_offset).timestamp_millis();
+    let fold_json = format!(
+        r#"{{"status_refused":{{"from":{{"kind":"human_needed"}},"to":{{"kind":"succeeded","reason":"completed"}},"at":{refused_at_ms}}}}}"#,
+    );
+    let pool = state.stores.run_summaries.pool();
+    let mut tx = pool.begin().await.expect("seed tx");
+    sqlx::query(
+        "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+         positions_json, stream_seq, updated_at_ms) VALUES (?, '{}', ?, '{}', 0, 0) \
+         ON CONFLICT(run_id) DO UPDATE SET fold_json = excluded.fold_json",
+    )
+    .bind(run_id.to_string())
+    .bind(&fold_json)
+    .execute(&mut *tx)
+    .await
+    .expect("seed projection fold");
+    tx.commit().await.expect("seed commit");
+}
+
+/// THE DIVERGENCE DETECTOR PIN (denkhaus/work#1194): a folded refusal —
+/// the stream's tail carrying a verdict the frozen summary does not —
+/// surfaces once as it crosses the threshold, then stays silent.
+#[tokio::test]
+async fn status_divergence_watchdog_warns_refusals_crossing_the_threshold() {
+    let state = test_app_state_with_isolated_storage();
+    let diverged = RunId::new();
+    seed_diverged_run(&state, &diverged, ChronoDuration::minutes(-35)).await;
+    let fresh = RunId::new();
+    seed_diverged_run(&state, &fresh, ChronoDuration::minutes(-5)).await;
+
+    let t0 = Utc::now();
+    let warned = fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t0)
+        .await
+        .expect("divergence pass must not fail");
+    assert_eq!(warned, 1, "only the crossing refusal is selected");
+
+    // Once per episode: the next interval's pass re-warns nothing.
+    let t1 = t0 + ChronoDuration::minutes(15);
+    let second = fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t1)
+        .await
+        .expect("second divergence pass");
+    assert_eq!(second, 0, "the refusal left the crossing window");
+}

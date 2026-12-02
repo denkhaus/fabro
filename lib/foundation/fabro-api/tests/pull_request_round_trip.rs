@@ -126,6 +126,17 @@ fn pull_request_link_state_json_matches_openapi_shape() {
         serde_json::to_value(PullRequestState::Open).unwrap(),
         "open"
     );
+    // denkhaus/work#227: the spec names the enum (`PullRequestState`) and
+    // the generation reuses the hand-written type for it — one vocabulary,
+    // no parallel API enum.
+    assert_eq!(
+        TypeId::of::<fabro_api::types::PullRequestState>(),
+        TypeId::of::<PullRequestState>()
+    );
+    assert_eq!(
+        serde_json::to_value(PullRequestState::Merged).unwrap(),
+        "merged"
+    );
 }
 
 #[test]

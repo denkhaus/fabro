@@ -37,7 +37,12 @@ const STALL_AFTER: Duration = Duration::from_mins(90);
 /// owns its shutdown through `AppState::shutdown_token()`.
 pub(crate) fn spawn_run_stall_watchdog(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(run_stall_watchdog(state.clone()).instrument(info_span!("run_stall_watchdog")));
-    tokio::spawn(run_owner_park_watchdog(state).instrument(info_span!("owner_park_watchdog")))
+    tokio::spawn(
+        run_owner_park_watchdog(state.clone()).instrument(info_span!("owner_park_watchdog")),
+    );
+    tokio::spawn(
+        run_status_divergence_watchdog(state).instrument(info_span!("status_divergence_watchdog")),
+    )
 }
 
 async fn run_stall_watchdog(state: Arc<AppState>) {
@@ -162,4 +167,71 @@ pub(super) async fn stall_watchdog_pass(
         );
     }
     Ok(stalled.len())
+}
+
+/// The divergence arm (denkhaus/work#1194): a lifecycle record the fold
+/// refused out of an immutable status — the stream's tail carries a
+/// verdict the frozen summary does not, which is the shape that hid the
+/// 2026-11-08 wedge (run_publish never fired, claims stayed granted).
+/// WARN once per episode as the refusal crosses the threshold; WARN only,
+/// never an action: the freeze owns the run, and the disposition (retry,
+/// rewind, owner park) is a human's to choose.
+const STATUS_DIVERGENCE_WARN_AFTER: Duration = Duration::from_mins(30);
+
+async fn run_status_divergence_watchdog(state: Arc<AppState>) {
+    let shutdown = state.shutdown_token();
+    info!(
+        warn_after_mins = STATUS_DIVERGENCE_WARN_AFTER.as_secs() / 60,
+        "status divergence watchdog started"
+    );
+
+    tokio::select! {
+        () = shutdown.cancelled() => return,
+        () = time::sleep(STALL_WATCHDOG_STARTUP_DELAY) => {
+            status_divergence_watchdog_pass_logged(&state).await;
+        }
+    }
+
+    let mut ticker = time::interval(STALL_WATCHDOG_INTERVAL);
+    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => break,
+            _ = ticker.tick() => {
+                status_divergence_watchdog_pass_logged(&state).await;
+            }
+        }
+    }
+}
+
+async fn status_divergence_watchdog_pass_logged(state: &AppState) {
+    if let Err(error) = status_divergence_watchdog_pass(state, Utc::now()).await {
+        warn!(%error, "status divergence watchdog pass failed");
+    }
+}
+
+/// One watchdog pass over the crossing window: every run whose folded
+/// refusal just crossed the [`STATUS_DIVERGENCE_WARN_AFTER`] threshold
+/// WARNs once. `Ok(count)` = divergences warned this pass.
+pub(super) async fn status_divergence_watchdog_pass(
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> anyhow::Result<usize> {
+    let threshold = chrono::Duration::from_std(STATUS_DIVERGENCE_WARN_AFTER)?;
+    let window = threshold + chrono::Duration::from_std(STALL_WATCHDOG_INTERVAL)?;
+    let divergences = state
+        .stores
+        .run_summaries
+        .status_divergences_aged_between(now - window, now - threshold)
+        .await?;
+    for divergence in &divergences {
+        warn!(
+            run_id = %divergence.run_id,
+            from = %divergence.from_kind,
+            refused_record = %divergence.to_kind,
+            "run diverged: the stream carries a verdict the frozen summary does not; \
+             run_publish and the claims read the summary (work#1194 watchdog)"
+        );
+    }
+    Ok(divergences.len())
 }

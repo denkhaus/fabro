@@ -15,7 +15,8 @@ use serde::Serialize;
 
 use super::common::{FabroToolBackend, ToolError, ToolResult};
 
-const MAX_QUESTION_CHARS: usize = 8000;
+/// The most characters one question may carry.
+pub(crate) const MAX_QUESTION_CHARS: usize = 8000;
 
 /// Outcome of an Ask-Fabro turn, derived from the turn's terminal event.
 #[derive(

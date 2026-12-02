@@ -56,6 +56,21 @@ To record such a fact:
 Do not add a platform record that restates a Petri record. The projection
 already carries what the engine knows; read it there.
 
+## The status fold and an immutable run
+
+The projection's status is the summary's verdict. `RunStatus::is_immutable`
+marks the verdicts a lifecycle record cannot move outbound: a settled
+`succeeded`/`failed`/`dead` run and a parked `human_needed` decision
+request stay what they are. When a record arrives for a run standing
+immutable — the engine's worker reporting a terminal verdict for a run the
+platform already froze — the fold keeps the frozen verdict and records the
+refusal on the fold state (`status_refused`), where the run-stall
+watchdog's divergence arm surfaces it as a WARN. FREEZE IS TRUTH
+(denkhaus/work#1194): the stream keeps the refused record as history, the
+summary keeps the verdict, and the divergence is never silent. Continuing
+a frozen run is the start/resume door's refusal, not the fold's problem:
+an explicit disposition (retry, rewind, owner park) is the way out.
+
 ## Reading the stream
 
 Servers and workers hold the stream through the projector: `stream_after`

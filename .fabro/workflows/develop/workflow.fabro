@@ -534,10 +534,12 @@ digraph Develop {
     // classifier (fork_exit_kinds::classify, fabro-843d) fires a
     // deadlock exit on a green finish only when that edge is the routing
     // node's SOLE route to exit, and the planner keeps plain exit
-    // siblings ("Tracker empty", "Stale basis", "Planner failed") — a
-    // deadlock kind on a planner edge could never fire (the planner's
-    // "Blocked" edge was inert the same way until work#1586 routed it
-    // through the blocked_park node). One extra hop is the whole
+    // siblings ("Tracker empty", "Stale basis") — a deadlock kind on a
+    // planner edge could never fire (the planner's "Blocked" edge was
+    // inert the same way until work#1586 routed it through the
+    // blocked_park node, and the plain "Planner failed" edge stayed
+    // green the same way until work#1865 routed it through
+    // planner_failed_exit). One extra hop is the whole
     // mechanism: the already-landed route concludes through this node
     // and the projection folds the run needs-human; the adjudicator
     // parks a human_needed run LLM-free (no refused verdict), so the
@@ -557,8 +559,8 @@ digraph Develop {
     // planner's cycle-guard "Blocked" route. The old shape was a
     // deadlock kind edge on the planner's own exit, which
     // sole_exit_route (fabro-843d) could never fire — the planner keeps
-    // plain exit siblings ("Tracker empty", "Stale basis", "Planner
-    // failed") — so a planner-Blocked finish classified PLAIN-SUCCEEDED
+    // plain exit siblings ("Tracker empty", "Stale basis") — so a
+    // planner-Blocked finish classified PLAIN-SUCCEEDED
     // and the board showed green for a run that did nothing. Routing
     // "Blocked" through this node makes the deadlock edge the routing
     // node's sole exit route: the projection folds the finish
@@ -570,6 +572,31 @@ digraph Develop {
         // Pure topology, the already_landed_park contract: the stage's
         // only job is to be the run's last stage. `true` is the POSIX
         // no-op.
+        script="true",
+        timeout="30s",
+        max_retries=0
+    ]
+
+    // Failed-planner exit (denkhaus/work#1865): the same pass-through
+    // shape for the planner's `outcome=failed` route. The old shape was
+    // a PLAIN edge straight to exit beside the planner's plain exit
+    // siblings ("Tracker empty", "Stale basis") — the exit stage
+    // succeeded, the terminal fold took the exit stage's outcome, and a
+    // run whose gate was red and whose planner failed after five
+    // attempts concluded SUCCEEDED, with a pull request requested from
+    // that green verdict (PR #769). Routing "Planner failed" through
+    // this node makes the soft edge the routing node's sole exit route:
+    // the projection folds the finish `failed(soft_stop)` — red on the
+    // board, the publish and pull-request doors refuse it (run_publish
+    // admits only a Succeeded run), and the next lap re-enters: a
+    // planner failure is the soft-exit class (reviewer/reporter
+    // failures), work preserved, the seed stays open.
+    planner_failed_exit [
+        label="Planner failed exit (next run re-enters)",
+        shape=parallelogram,
+        // Pure topology, the blocked_park contract (work#1586): the
+        // stage's only job is to be the run's last stage. `true` is the
+        // POSIX no-op.
         script="true",
         timeout="30s",
         max_retries=0
@@ -660,7 +687,22 @@ digraph Develop {
     // never reads it (the park is a command node and routes by
     // outcome).
     blocked_park -> exit [x.kind="deadlock", label="Blocked"]
-    planner -> exit        [label="Planner failed", condition="outcome=failed"]
+    // Failed-planner route (denkhaus/work#1865): hops through the
+    // planner_failed_exit node (see its declaration above) instead of a
+    // plain edge to exit — a plain failure edge beside the planner's
+    // plain exit siblings ("Tracker empty", "Stale basis") folded the
+    // finish plain-succeeded, and a kind edge directly on the planner
+    // could never fire (fabro-843d sole_exit_route). A planner-FAILED
+    // finish must read failed, never green.
+    planner -> planner_failed_exit [label="Planner failed", condition="outcome=failed"]
+    // The hop is UNCONDITIONAL and the node's ONLY exit edge — the
+    // blocked_park contract (work#1586): the kind fires only as the
+    // routing node's sole exit route (fabro-843d). The label is the
+    // terminal fold's reason prose (work#1418): it names the failed
+    // stage. SOFT kind, not deadlock: a planner failure preserves work
+    // and the next run re-enters (the reviewer/reporter soft-exit
+    // class), so the run ends `failed(soft_stop)`, not parked.
+    planner_failed_exit -> exit [x.kind="soft", label="Planner failed (next run re-enters)"]
     // Verification-only fast path (fabro-9d26; basis run
     // 01M2N1G834RTCSZNX7EK40G3SE re-verified already-satisfied criteria
     // through implementer + tester three times, ~60s / ~30% per run): a
