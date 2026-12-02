@@ -1320,7 +1320,8 @@ ORDER BY item_key, seq
         }
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT claim_id, project_id, item_key, run_id, lane, state, \
-             granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url \
+             granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url, \
+             label_projected_at_ms, label_cleared_at_ms \
              FROM work_claims WHERE state IN ('granted', 'active', 'awaiting_merge') AND (",
         );
         for (index, (project_id, item_key)) in items.iter().enumerate() {
