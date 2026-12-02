@@ -15,6 +15,7 @@ use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
 use fabro_types::{
     MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
     MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
+    RunStatusKind,
 };
 
 use crate::ask::MAX_QUESTION_CHARS;
@@ -79,6 +80,20 @@ fn pins() -> Pins {
             ("page", format!("at most {MAX_SEARCH_FIRST}")),
             ("selectors", format!("1 to {MAX_SEARCH_RUN_IDS}")),
             ("date format", "RFC3339".to_string()),
+            (
+                "in_flight set",
+                RunStatusKind::IN_FLIGHT_KINDS
+                    .iter()
+                    .map(RunStatusKind::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            ("repository", "exact owner/repository match".to_string()),
+            ("pull_request_state", "open, merged, or closed".to_string()),
+            (
+                "server-side",
+                "apply server-side, before pagination".to_string(),
+            ),
         ]),
         (FABRO_RUN_GET_TOOL_NAME, vec![(
             "run_id",

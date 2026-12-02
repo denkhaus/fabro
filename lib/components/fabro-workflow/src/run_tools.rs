@@ -623,6 +623,47 @@ mod tests {
         }
     }
 
+    /// denkhaus/work#227: `fabro_run_search` forwards the in-flight slice
+    /// filters to the server listing — the request pins `in_flight`,
+    /// `repository` and `pull_request_state`, so the server answers with
+    /// the caller's slice instead of an unfiltered inventory.
+    #[tokio::test]
+    async fn run_search_forwards_the_in_flight_slice_filters_to_the_server() {
+        let server = httpmock::MockServer::start_async().await;
+        let listing = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/api/v1/runs")
+                    .query_param("in_flight", "true")
+                    .query_param("repository", "denkhaus/seeds")
+                    .query_param("pull_request_state", "open");
+                then.status(200).json_body(json!({
+                    "data": [],
+                    "meta": { "total": 0, "has_more": false }
+                }));
+            })
+            .await;
+        let client = fabro_client::Client::new_no_proxy(&server.url("")).unwrap();
+        let services = FabroRunToolServices {
+            backend:        Arc::new(ClientBackend::new(Arc::new(client))),
+            current_run_id: None,
+            stage:          None,
+        };
+        let output = execute_fabro_run_tool(
+            fabro_tool::FABRO_RUN_SEARCH_TOOL_NAME,
+            json!({
+                "in_flight": true,
+                "repository": "denkhaus/seeds",
+                "pull_request_state": "open",
+            }),
+            &services,
+        )
+        .await
+        .expect("the tool dispatches");
+        listing.assert_calls_async(1).await;
+        assert!(output.contains("found 0 Fabro run(s)"), "{output}");
+    }
+
     /// `fabro_run_set_title` (fabro-9711/ADR-0030): the dispatcher routes
     /// the call to the backend with the session's own run when no
     /// selector is given, the title arrives normalized, and the result
@@ -708,12 +749,9 @@ mod tests {
             async fn unarchive_run(&self, _run_id: &RunId) -> anyhow::Result<fabro_types::Run> {
                 unimplemented!("the pin only exercises the title arm")
             }
-            async fn list_store_runs(&self) -> anyhow::Result<Vec<fabro_types::Run>> {
-                unimplemented!("the pin only exercises the title arm")
-            }
-            async fn list_store_runs_by_parent(
+            async fn list_store_runs(
                 &self,
-                _parent_id: RunId,
+                _filter: fabro_client::StoreRunFilter,
             ) -> anyhow::Result<Vec<fabro_types::Run>> {
                 unimplemented!("the pin only exercises the title arm")
             }
@@ -1876,14 +1914,11 @@ mod tests {
         async fn unarchive_run(&self, _run_id: &RunId) -> anyhow::Result<fabro_types::Run> {
             unreachable!("the ask test never unarchives runs")
         }
-        async fn list_store_runs(&self) -> anyhow::Result<Vec<fabro_types::Run>> {
-            unreachable!("the ask test never lists runs")
-        }
-        async fn list_store_runs_by_parent(
+        async fn list_store_runs(
             &self,
-            _parent_id: RunId,
+            _filter: fabro_client::StoreRunFilter,
         ) -> anyhow::Result<Vec<fabro_types::Run>> {
-            unreachable!("the ask test never lists child runs")
+            unreachable!("the ask test never lists runs")
         }
         async fn link_run_parent(
             &self,
@@ -2030,12 +2065,9 @@ mod tests {
             async fn unarchive_run(&self, _run_id: &RunId) -> anyhow::Result<fabro_types::Run> {
                 unreachable!()
             }
-            async fn list_store_runs(&self) -> anyhow::Result<Vec<fabro_types::Run>> {
-                unreachable!()
-            }
-            async fn list_store_runs_by_parent(
+            async fn list_store_runs(
                 &self,
-                _parent_id: RunId,
+                _filter: fabro_client::StoreRunFilter,
             ) -> anyhow::Result<Vec<fabro_types::Run>> {
                 unreachable!()
             }
@@ -2180,14 +2212,11 @@ mod tests {
             async fn unarchive_run(&self, _run_id: &RunId) -> anyhow::Result<fabro_types::Run> {
                 unreachable!("the gather test never unarchives runs")
             }
-            async fn list_store_runs(&self) -> anyhow::Result<Vec<fabro_types::Run>> {
-                unreachable!("the gather test never lists runs")
-            }
-            async fn list_store_runs_by_parent(
+            async fn list_store_runs(
                 &self,
-                _parent_id: RunId,
+                _filter: fabro_client::StoreRunFilter,
             ) -> anyhow::Result<Vec<fabro_types::Run>> {
-                unreachable!("the gather test never lists child runs")
+                unreachable!("the gather test never lists runs")
             }
             async fn link_run_parent(
                 &self,
@@ -2354,13 +2383,9 @@ mod tests {
             anyhow::bail!("refusing backend")
         }
 
-        async fn list_store_runs(&self) -> anyhow::Result<Vec<fabro_types::Run>> {
-            anyhow::bail!("refusing backend")
-        }
-
-        async fn list_store_runs_by_parent(
+        async fn list_store_runs(
             &self,
-            _parent_id: RunId,
+            _filter: fabro_client::StoreRunFilter,
         ) -> anyhow::Result<Vec<fabro_types::Run>> {
             anyhow::bail!("refusing backend")
         }

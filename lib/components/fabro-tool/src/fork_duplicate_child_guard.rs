@@ -20,6 +20,7 @@
 //! `fork_duplicate_child_guard_tests.rs` — merges
 //! cannot conflict it away, and a dropped seam call reds the gate.
 
+use fabro_client::StoreRunFilter;
 use fabro_types::{RunId, WorkflowVersionId};
 
 use crate::common::{FabroToolBackend, ToolError, ToolResult};
@@ -33,7 +34,10 @@ pub(crate) async fn reject_duplicate_active_child(
     workflow_version_id: WorkflowVersionId,
 ) -> ToolResult<()> {
     let children = backend
-        .list_store_runs_by_parent(parent_run_id)
+        .list_store_runs(StoreRunFilter {
+            parent_id: Some(parent_run_id),
+            ..StoreRunFilter::none()
+        })
         .await
         .map_err(|err| ToolError::from_anyhow(&err))?;
     for child in &children {

@@ -1500,6 +1500,9 @@ paths:
         - $ref: "#/components/parameters/IncludeArchived"
         - $ref: "#/components/parameters/ParentRunId"
         - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/InFlightFilter"
+        - $ref: "#/components/parameters/RepositoryFilter"
+        - $ref: "#/components/parameters/PullRequestStateFilter"
         - $ref: "#/components/parameters/RunsSort"
         - $ref: "#/components/parameters/RunsSortDirection"
       responses:
@@ -9228,6 +9231,43 @@ components:
         items:
           $ref: "#/components/schemas/BoardColumn"
       example: [running, blocked]
+
+    InFlightFilter:
+      name: in_flight
+      in: query
+      required: false
+      description: |
+        When `true`, answer only with runs still in flight: the non-terminal
+        statuses (submitted, pending, runnable, starting, running, blocked,
+        paused) — `removing` never counts. Composes with `status` (AND).
+        Defaults to `false` (no in-flight constraint).
+      schema:
+        type: boolean
+        default: false
+      example: true
+
+    RepositoryFilter:
+      name: repository
+      in: query
+      required: false
+      description: |
+        Exact `owner/repository` match against the run's durable repository
+        ref; a run recorded without a repository never matches.
+      schema:
+        type: string
+      example: denkhaus/fabro
+
+    PullRequestStateFilter:
+      name: pull_request_state
+      in: query
+      required: false
+      description: |
+        Match against the run's recorded pull request outcome
+        (denkhaus/work#1173). A run with no pull request, or whose link
+        carries no recorded outcome, never matches.
+      schema:
+        $ref: "#/components/schemas/PullRequestState"
+      example: open
 
     RunsSort:
       name: sort
@@ -17639,6 +17679,20 @@ components:
           description: Error message.
           example: "Stage 'apply-changes' exceeded maximum retries."
 
+    PullRequestState:
+      description: >-
+        The pull request's outcome as the platform recorded it
+        (denkhaus/work#1173): merged by the merge door or observed by
+        the merged-wait, closed by the close door or observed
+        closed-unmerged. Absent when the platform has not observed a
+        terminal outcome.
+      type: string
+      enum:
+        - open
+        - merged
+        - closed
+      example: merged
+
     PullRequestLink:
       description: Minimal GitHub pull request link associated with a run.
       type: object
@@ -17663,18 +17717,7 @@ components:
           description: Computed GitHub web URL for the pull request.
           example: https://github.com/fabro-sh/fabro/pull/123
         state:
-          type: string
-          enum:
-            - open
-            - merged
-            - closed
-          description: >-
-            The pull request's outcome as the platform recorded it
-            (denkhaus/work#1173): merged by the merge door or observed by
-            the merged-wait, closed by the close door or observed
-            closed-unmerged. Absent when the platform has not observed a
-            terminal outcome.
-          example: merged
+          $ref: "#/components/schemas/PullRequestState"
 
     PullRequest:
       description: Stored pull request link plus optional live GitHub details.

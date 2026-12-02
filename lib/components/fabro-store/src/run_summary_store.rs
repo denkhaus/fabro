@@ -7,7 +7,8 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 use fabro_types::{
-    OrchestrationField, OrchestrationVerdict, Run, RunId, RunSize, RunStatusKind, RunTiming, timing,
+    OrchestrationField, OrchestrationVerdict, PullRequestState, Run, RunId, RunSize, RunStatusKind,
+    RunTiming, timing,
 };
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
@@ -97,25 +98,39 @@ impl Default for RunSummaryVisibility {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSummaryListQuery {
-    pub parent_id:     Option<RunId>,
-    pub automation_id: Option<String>,
-    pub visibility:    RunSummaryVisibility,
-    pub sort:          RunSummarySort,
-    pub direction:     RunSummarySortDirection,
-    pub limit:         u32,
-    pub offset:        u32,
+    pub parent_id:          Option<RunId>,
+    pub automation_id:      Option<String>,
+    pub visibility:         RunSummaryVisibility,
+    /// denkhaus/work#227: only runs still in flight
+    /// ([`fabro_types::RunStatusKind::IN_FLIGHT_KINDS`]).
+    pub in_flight:          bool,
+    /// denkhaus/work#227: exact `owner/repository` match on the run's
+    /// durable repository ref; a run recorded without a repository never
+    /// matches.
+    pub repository:         Option<String>,
+    /// denkhaus/work#227: match the run's recorded pull request outcome;
+    /// a run with no pull request, or whose link carries no recorded
+    /// outcome, never matches.
+    pub pull_request_state: Option<PullRequestState>,
+    pub sort:               RunSummarySort,
+    pub direction:          RunSummarySortDirection,
+    pub limit:              u32,
+    pub offset:             u32,
 }
 
 impl Default for RunSummaryListQuery {
     fn default() -> Self {
         Self {
-            parent_id:     None,
-            automation_id: None,
-            visibility:    RunSummaryVisibility::default(),
-            sort:          RunSummarySort::default(),
-            direction:     RunSummarySortDirection::default(),
-            limit:         100,
-            offset:        0,
+            parent_id:          None,
+            automation_id:      None,
+            visibility:         RunSummaryVisibility::default(),
+            in_flight:          false,
+            repository:         None,
+            pull_request_state: None,
+            sort:               RunSummarySort::default(),
+            direction:          RunSummarySortDirection::default(),
+            limit:              100,
+            offset:             0,
         }
     }
 }
@@ -869,6 +884,29 @@ fn push_filters(builder: &mut QueryBuilder<Sqlite>, query: &RunSummaryListQuery)
             .push(" AND automation_id = ")
             .push_bind(automation_id.clone());
     }
+    // denkhaus/work#227: the in-flight slice derives from the enum's own
+    // slice, never a hand-typed list — the store's sanctioned dynamic path.
+    if query.in_flight {
+        builder.push(" AND status IN (");
+        let mut separated = builder.separated(", ");
+        for kind in RunStatusKind::IN_FLIGHT_KINDS {
+            separated.push_bind(kind.to_string());
+        }
+        separated.push_unseparated(")");
+    }
+    if let Some(repository) = &query.repository {
+        builder
+            .push(" AND repository_name = ")
+            .push_bind(repository.clone());
+    }
+    if let Some(state) = query.pull_request_state {
+        // The recorded outcome lives in the summary JSON (the link is
+        // absent, or carries no recorded outcome, on every non-matching
+        // row — json_extract answers NULL there and NULL never equals).
+        builder
+            .push(" AND json_extract(summary_json, '$.pull_request.state') = ")
+            .push_bind(state.to_string());
+    }
 
     match &query.visibility {
         RunSummaryVisibility::All => {}
@@ -1046,10 +1084,10 @@ mod tests {
 
     use chrono::{DateTime, Utc};
     use fabro_types::{
-        AutomationRef, BlockedReason, Conclusion, DiffSummary, FailureReason, PendingReason,
-        PetriAdmission, PullRequestCreationId, RunDiff, RunGraph, RunId, RunProjection, RunSize,
-        RunSpec, RunStatus, RunStatusKind, RunTiming, StageOutcome, SuccessReason,
-        WorkflowSettings, test_support,
+        AutomationRef, BlockedReason, Conclusion, DiffSummary, DirtyStatus, FailureReason,
+        GitContext, PendingReason, PetriAdmission, PullRequestCreationId, PullRequestLink,
+        PullRequestState, RunDiff, RunGraph, RunId, RunProjection, RunSize, RunSpec, RunStatus,
+        RunStatusKind, RunTiming, StageOutcome, SuccessReason, WorkflowSettings, test_support,
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
@@ -1154,6 +1192,220 @@ mod tests {
                 reason: FailureReason::WorkflowError,
             },
             RunStatusKind::Dead => RunStatus::Dead,
+        }
+    }
+
+    /// denkhaus/work#227: the in-flight, repository and pull-request-state
+    /// filters apply SERVER-SIDE, before pagination — the develop planner's
+    /// IN-FLIGHT EXCLUSION step reads exactly its slice off the listing
+    /// instead of pulling an unfiltered inventory and post-filtering it.
+    /// Each filter pins its own semantics: `removing` never counts as in
+    /// flight, a foreign repo never comes back, and a pull request with no
+    /// recorded outcome matches no state.
+    #[tokio::test]
+    async fn in_flight_repository_and_pull_request_state_filter_before_pagination() {
+        async fn seeded(
+            store: &RunSummaryStore,
+            seed: u64,
+            title: &str,
+            created_at: DateTime<Utc>,
+            origin: &str,
+            pull_request: Option<PullRequestLink>,
+            status: RunStatus,
+        ) -> RunId {
+            let mut projection = projection(run_id(seed, u128::from(seed)), title, created_at);
+            projection.status = status;
+            projection.spec.git = Some(GitContext {
+                origin_url: origin.to_string(),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      DirtyStatus::Clean,
+            });
+            projection.pull_request = pull_request;
+            let id = projection.spec.run_id;
+            write(store, &projection).await;
+            id
+        }
+
+        let (_dir, store) = store().await;
+        let created_at = dt("2026-12-01T12:00:00Z");
+        let seeds = "https://github.com/denkhaus/seeds.git";
+        let fabro = "https://github.com/denkhaus/fabro.git";
+        let open_pr = |number: u64, state: Option<PullRequestState>| {
+            Some(PullRequestLink {
+                owner: "denkhaus".to_string(),
+                repo: "seeds".to_string(),
+                number,
+                state,
+            })
+        };
+
+        let matched = seeded(
+            &store,
+            1,
+            "the in-flight slice",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Running,
+        )
+        .await;
+        let succeeded = seeded(
+            &store,
+            2,
+            "already succeeded",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            },
+        )
+        .await;
+        let removing = seeded(
+            &store,
+            3,
+            "removing ghost",
+            created_at,
+            seeds,
+            open_pr(53, Some(PullRequestState::Open)),
+            RunStatus::Removing,
+        )
+        .await;
+        let foreign = seeded(
+            &store,
+            4,
+            "foreign repo",
+            created_at,
+            fabro,
+            open_pr(787, Some(PullRequestState::Open)),
+            RunStatus::Running,
+        )
+        .await;
+        let merged = seeded(
+            &store,
+            5,
+            "pr already merged",
+            created_at,
+            seeds,
+            open_pr(52, Some(PullRequestState::Merged)),
+            RunStatus::Running,
+        )
+        .await;
+        let unobserved = seeded(
+            &store,
+            6,
+            "pr outcome unobserved",
+            created_at,
+            seeds,
+            open_pr(51, None),
+            RunStatus::Running,
+        )
+        .await;
+        let prless = seeded(
+            &store,
+            7,
+            "no pull request",
+            created_at,
+            seeds,
+            None,
+            RunStatus::Running,
+        )
+        .await;
+
+        let listed = |store: &RunSummaryStore, query: RunSummaryListQuery| {
+            let store = store.clone();
+            async move {
+                store
+                    .list(&query, created_at)
+                    .await
+                    .unwrap()
+                    .data
+                    .into_iter()
+                    .map(|run| run.id)
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // The develop planner's slice: in flight, this repo, PR open.
+        let slice = listed(&store, RunSummaryListQuery {
+            in_flight: true,
+            repository: Some("denkhaus/seeds".to_string()),
+            pull_request_state: Some(PullRequestState::Open),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(slice, vec![matched]);
+
+        // repository alone: the repo's runs the default overlay shows
+        // (the removing ghost stays hidden there), the foreign repo's
+        // never.
+        let repository = listed(&store, RunSummaryListQuery {
+            repository: Some("denkhaus/seeds".to_string()),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(repository.len(), 5);
+        assert!(!repository.contains(&foreign));
+        assert!(!repository.contains(&removing));
+
+        // The repository filter matches the removing row too, through the
+        // removing column's own visibility.
+        let removing_by_repo = listed(&store, RunSummaryListQuery {
+            repository: Some("denkhaus/seeds".to_string()),
+            visibility: RunSummaryVisibility::Selected {
+                statuses: vec![RunStatusKind::Removing],
+                archived: false,
+            },
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        assert_eq!(removing_by_repo, vec![removing]);
+
+        // in_flight alone: every non-terminal run the overlay shows, the
+        // succeeded verdict gone.
+        let mut in_flight = listed(&store, RunSummaryListQuery {
+            in_flight: true,
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        in_flight.sort();
+        let mut in_flight_expected = [matched, foreign, merged, unobserved, prless];
+        in_flight_expected.sort();
+        assert_eq!(in_flight, in_flight_expected);
+
+        // `removing` NEVER counts as in flight, terminal neither — pinned
+        // through the one visibility that shows those rows at all.
+        for status in [RunStatusKind::Removing, RunStatusKind::Succeeded] {
+            let in_flight_of = listed(&store, RunSummaryListQuery {
+                in_flight: true,
+                visibility: RunSummaryVisibility::Selected {
+                    statuses: vec![status],
+                    archived: false,
+                },
+                ..RunSummaryListQuery::default()
+            })
+            .await;
+            assert!(
+                in_flight_of.is_empty(),
+                "status {status} must never answer in_flight"
+            );
+        }
+
+        // pull_request_state alone: exactly the runs whose recorded outcome
+        // is open — merged and outcome-unobserved links answer nothing, a
+        // run without a pull request neither.
+        let mut open = listed(&store, RunSummaryListQuery {
+            pull_request_state: Some(PullRequestState::Open),
+            ..RunSummaryListQuery::default()
+        })
+        .await;
+        open.sort();
+        let mut open_expected = [matched, succeeded, foreign];
+        open_expected.sort();
+        assert_eq!(open, open_expected);
+        for id in [merged, unobserved, prless] {
+            assert!(!open.contains(&id), "id {id} must not answer open");
         }
     }
 

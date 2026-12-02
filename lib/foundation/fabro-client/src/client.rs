@@ -12,9 +12,9 @@ use fabro_http::header::{ACCEPT, AUTHORIZATION, RANGE};
 use fabro_types::settings::run::MergeStrategy;
 use fabro_types::{
     BlobHash, Model, ModelTestMode, PairId, PairMessageRecord, PairMessageRequest, PairRecord,
-    PairStartRequest, PairTranscriptResponse, Run, RunId, RunPairStatusResponse, RunProjection,
-    RunSessionMetadata, RunStreamItem, SessionEvent, SessionId, StageId, WorkflowVersion,
-    WorkflowVersionId,
+    PairStartRequest, PairTranscriptResponse, PullRequestState, Run, RunId, RunPairStatusResponse,
+    RunProjection, RunSessionMetadata, RunStreamItem, SessionEvent, SessionId, StageId,
+    WorkflowVersion, WorkflowVersionId,
 };
 use fabro_util::exit::{ErrorExt, ExitClass};
 use futures::future::BoxFuture;
@@ -97,9 +97,29 @@ pub struct RunSnapshotDownload {
     pub stream: HttpByteStream,
 }
 
-#[derive(Default)]
-struct ListStoreRunsOptions {
-    parent_id: Option<RunId>,
+/// Filters the server applies to a strict run-store listing BEFORE
+/// pagination (denkhaus/work#227): the caller reads exactly its slice off
+/// the listing instead of pulling an unfiltered inventory and
+/// post-filtering it. `in_flight` folds the non-terminal status set
+/// (`RunStatusKind::IN_FLIGHT_KINDS`), `repository` is an exact
+/// `owner/repository` match on the run's durable repository ref, and
+/// `pull_request_state` matches the run's recorded pull request outcome (a
+/// run with no pull request, or whose link carries no recorded outcome,
+/// never matches).
+#[derive(Debug, Clone, Default)]
+pub struct StoreRunFilter {
+    pub parent_id:          Option<RunId>,
+    pub in_flight:          bool,
+    pub repository:         Option<String>,
+    pub pull_request_state: Option<PullRequestState>,
+}
+
+impl StoreRunFilter {
+    /// No filtering beyond the archive overlay the listing itself applies.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
 }
 
 /// Rows per `GET /api/v1/runs` page — the server's page ceiling
@@ -1928,15 +1948,72 @@ impl Client {
     }
 
     pub async fn list_store_runs(&self) -> Result<Vec<Run>> {
-        self.list_store_runs_with_options(ListStoreRunsOptions::default())
-            .await
+        self.list_store_runs_filtered(StoreRunFilter::none()).await
     }
 
     pub async fn list_store_runs_by_parent(&self, parent_id: RunId) -> Result<Vec<Run>> {
-        self.list_store_runs_with_options(ListStoreRunsOptions {
+        self.list_store_runs_filtered(StoreRunFilter {
             parent_id: Some(parent_id),
+            ..StoreRunFilter::none()
         })
         .await
+    }
+
+    /// The strict run-store listing with server-side filters
+    /// (denkhaus/work#227): the filters ride the request, so the server
+    /// answers with the caller's slice instead of the whole inventory.
+    pub async fn list_store_runs_filtered(&self, filter: StoreRunFilter) -> Result<Vec<Run>> {
+        let mut all_runs = Vec::new();
+        let mut offset = 0_u64;
+        let limit = 100_u64;
+        let parent_id = filter.parent_id.map(|run_id| run_id.to_string());
+        let in_flight = filter.in_flight;
+        let repository = filter.repository;
+        let pull_request_state = filter.pull_request_state;
+
+        loop {
+            let response = self
+                .send_api(|client| {
+                    let parent_id = parent_id.clone();
+                    let repository = repository.clone();
+                    async move {
+                        let mut request = client
+                            .list_runs()
+                            .page_limit(limit)
+                            .page_offset(offset)
+                            .include_archived(true);
+                        if let Some(parent_id) = parent_id {
+                            request = request.parent_id(parent_id);
+                        }
+                        if in_flight {
+                            request = request.in_flight(true);
+                        }
+                        if let Some(repository) = repository {
+                            request = request.repository(repository);
+                        }
+                        if let Some(state) = pull_request_state {
+                            request = request.pull_request_state(state);
+                        }
+                        request.send().await
+                    }
+                })
+                .await?;
+            let parsed = response.into_inner();
+            let batch = parsed
+                .data
+                .into_iter()
+                .map(convert_type)
+                .collect::<Result<Vec<_>>>()?;
+            let batch_len = batch.len() as u64;
+            all_runs.extend(batch);
+
+            if !parsed.meta.has_more || batch_len == 0 {
+                break;
+            }
+            offset += batch_len;
+        }
+
+        Ok(all_runs)
     }
 
     /// Enumerate runs of one workflow slug, newest first, including
@@ -1998,50 +2075,6 @@ impl Client {
         Ok(all_runs)
     }
 
-    async fn list_store_runs_with_options(
-        &self,
-        options: ListStoreRunsOptions,
-    ) -> Result<Vec<Run>> {
-        let mut all_runs = Vec::new();
-        let mut offset = 0_u64;
-        let limit = 100_u64;
-        let parent_id = options.parent_id.map(|run_id| run_id.to_string());
-
-        loop {
-            let response = self
-                .send_api(|client| {
-                    let parent_id = parent_id.clone();
-                    async move {
-                        let mut request = client
-                            .list_runs()
-                            .page_limit(limit)
-                            .page_offset(offset)
-                            .include_archived(true);
-                        if let Some(parent_id) = parent_id {
-                            request = request.parent_id(parent_id);
-                        }
-                        request.send().await
-                    }
-                })
-                .await?;
-            let parsed = response.into_inner();
-            let batch = parsed
-                .data
-                .into_iter()
-                .map(convert_type)
-                .collect::<Result<Vec<_>>>()?;
-            let batch_len = batch.len() as u64;
-            all_runs.extend(batch);
-
-            if !parsed.meta.has_more || batch_len == 0 {
-                break;
-            }
-            offset += batch_len;
-        }
-
-        Ok(all_runs)
-    }
-
     /// The run listing the `ps` surfaces, fetched leniently (work#1437):
     /// pages arrive as raw JSON and decode per row, so one server-side
     /// drift — a status kind or field this build does not know —
@@ -2049,25 +2082,22 @@ impl Client {
     /// failing the whole listing. The strict [`Client::list_store_runs`]
     /// stays for callers that must have every row typed.
     pub async fn list_store_runs_lenient(&self) -> Result<RunListing> {
-        self.list_store_runs_lenient_with_options(ListStoreRunsOptions::default())
-            .await
+        let mut listing = RunListing::default();
+        let mut pager = self.run_listing_pager(None);
+
+        while let Some(page) = pager.next_page(usize::MAX).await? {
+            listing.runs.extend(page.listing.runs);
+            listing.undecodable.extend(page.listing.undecodable);
+        }
+
+        Ok(listing)
     }
 
     /// The child-run listing for one parent, fetched leniently — the
     /// per-row degradation of [`Client::list_store_runs_lenient`].
     pub async fn list_store_runs_lenient_by_parent(&self, parent_id: RunId) -> Result<RunListing> {
-        self.list_store_runs_lenient_with_options(ListStoreRunsOptions {
-            parent_id: Some(parent_id),
-        })
-        .await
-    }
-
-    async fn list_store_runs_lenient_with_options(
-        &self,
-        options: ListStoreRunsOptions,
-    ) -> Result<RunListing> {
         let mut listing = RunListing::default();
-        let mut pager = self.run_listing_pager(options.parent_id);
+        let mut pager = self.run_listing_pager(Some(parent_id));
 
         while let Some(page) = pager.next_page(usize::MAX).await? {
             listing.runs.extend(page.listing.runs);
@@ -4230,6 +4260,46 @@ mod tests {
             lines[0]
         );
         assert!(lines[1].contains("page%5Boffset%5D=1&"), "{}", lines[1]);
+    }
+
+    /// The strict listing's server-side filters ride the wire
+    /// (denkhaus/work#227): `list_store_runs_filtered` asks for exactly
+    /// the caller's slice — in flight, one repository, one recorded pull
+    /// request outcome — instead of pulling an unfiltered inventory.
+    #[tokio::test]
+    async fn list_store_runs_filtered_pins_the_in_flight_slice_on_the_wire() {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base_url = spawn_run_listing_server(Arc::clone(&requests), vec![], vec![]).await;
+        let client = Client::new_no_proxy(&base_url).unwrap();
+
+        let runs = client
+            .list_store_runs_filtered(StoreRunFilter {
+                in_flight: true,
+                repository: Some("denkhaus/seeds".to_string()),
+                pull_request_state: Some(PullRequestState::Open),
+                ..StoreRunFilter::none()
+            })
+            .await
+            .unwrap();
+
+        assert!(runs.is_empty());
+        let lines = requests.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("in_flight=true&"),
+            "the in-flight fold must ride the wire: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("repository=denkhaus%2Fseeds"),
+            "the repository scope must ride the wire: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("pull_request_state=open"),
+            "the pull request state must ride the wire: {}",
+            lines[0]
+        );
     }
 
     /// Mocks `POST /api/v1/workflow-versions` for exactly this version body.

@@ -13,7 +13,7 @@ pub use auth_store::{
 };
 pub use client::{
     Client, RewindRunResult, RunListing, RunListingPage, RunListingPager, RunStreamItemStream,
-    RunStreamPage, SessionEventStream, TransportConnector, UndecodableRunRow,
+    RunStreamPage, SessionEventStream, StoreRunFilter, TransportConnector, UndecodableRunRow,
     apply_bearer_token_auth,
 };
 pub use credential::{Credential, CredentialFallback};

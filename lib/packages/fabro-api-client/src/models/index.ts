@@ -340,6 +340,7 @@ export * from './pull-request-meta';
 export * from './pull-request-ref';
 export * from './pull-request-response';
 export * from './pull-request-settings';
+export * from './pull-request-state';
 export * from './pull-request-user';
 export * from './question-type';
 export * from './reasoning-effort';
