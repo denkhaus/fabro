@@ -1655,8 +1655,8 @@ async fn an_expired_question_is_pending_while_the_gate_waits_and_closes_on_the_e
     );
     assert_eq!(record.question.timeout_seconds, Some(1.5));
     assert!(
-        matches!(pending.status, RunStatus::Blocked { .. }),
-        "{:?}",
+        matches!(pending.status, RunStatus::HumanNeeded),
+        "the question freezes the run as the decision request (work#1908): {:?}",
         pending.status
     );
 
@@ -1887,12 +1887,12 @@ const SOLE_DEADLOCK_EXIT_WORKFLOW: &str = r#"digraph SoleDeadlock {
     select -> exit [x.kind="deadlock", label="Needs a human decision"]
 }"#;
 
-/// A sole `x.kind="deadlock"` exit on a green finish parks the run as a
-/// HUMAN DECISION request (#1072): the projection concludes
-/// `HumanNeeded`, never `Failed { Deadlock }` — the deadlock-exit family
-/// is a decision inbox, not a failure column.
+/// A sole `x.kind="deadlock"` exit on a green finish parks the run in the
+/// blocked column (work#1908): the projection concludes
+/// `Blocked { Parked }`, never `Failed { Deadlock }` — the deadlock-exit
+/// family is the park signal, not a failure column.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sole_deadlock_kind_edge_projects_human_needed() {
+async fn a_sole_deadlock_kind_edge_parks_blocked_parked() {
     let scenario = scenario(
         "deadlock-sole",
         &[
@@ -1909,8 +1909,10 @@ async fn a_sole_deadlock_kind_edge_projects_human_needed() {
         .expect("stored");
     assert_eq!(
         stored.status,
-        RunStatus::HumanNeeded,
-        "the sole deadlock route parks the green finish as a decision request"
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        },
+        "the sole deadlock route parks the green finish in the blocked column"
     );
     assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
 }

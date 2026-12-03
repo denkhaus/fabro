@@ -130,10 +130,15 @@ async fn control_run(
                 match (&control, &managed_run.status) {
                     // A blocked run may still have an agent stage running a
                     // turn beside the question; the worker judges the
-                    // interrupt per stage and refuses the gate itself.
+                    // interrupt per stage and refuses the gate itself. The
+                    // same holds for the interview-frozen run (work#1908):
+                    // a question pending does not make the run
+                    // uncontrollable — the operator can stop it.
                     (RunControlRequest::Interrupt { .. }, RunStatus::Blocked { .. })
+                    | (RunControlRequest::Interrupt { .. }, RunStatus::HumanNeeded)
                     | (_, RunStatus::Running) => {}
-                    (RunControlRequest::Steer { .. }, RunStatus::Blocked { .. }) => {
+                    (RunControlRequest::Steer { .. }, RunStatus::Blocked { .. })
+                    | (RunControlRequest::Steer { .. }, RunStatus::HumanNeeded) => {
                         return ApiError::with_code(
                             StatusCode::CONFLICT,
                             "Run is blocked on a question; use the interview-answer endpoint \
@@ -161,7 +166,10 @@ async fn control_run(
                         _,
                         RunStatus::Failed { .. }
                         | RunStatus::Succeeded { .. }
-                        | RunStatus::HumanNeeded
+                        // HumanNeeded is fully consumed above (work#1908):
+                        // the interview run answers through the question
+                        // door — Interrupt passes, Steer refuses with the
+                        // answer hint — so no control reaches here.
                         | RunStatus::Removing
                         | RunStatus::Dead,
                     ) => {

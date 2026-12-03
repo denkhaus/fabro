@@ -10,15 +10,16 @@
 //! - `x.kind="boundary"` + a failed finish → `Succeeded { Boundary }`
 //!   (fabro-08b4: the failure parked the loop at a boundary; green with an
 //!   attached failure).
-//! - `x.kind="deadlock"` + a success-shaped finish → `HumanNeeded`
-//!   (fabro-b907/#1072: the guard routed green work to a deadlock exit; work is
-//!   preserved, a human decides — the decision inbox, never a failure).
+//! - `x.kind="deadlock"` + a success-shaped finish → `Blocked { Parked }`
+//!   (fabro-b907/#1072 heritage, work#1908 flip: the guard routed green work to
+//!   a deadlock exit; work is preserved, a human decides — the park lands in
+//!   the blocked column, the "not in order" signal).
 //! - `x.kind="soft"` + a success-shaped finish → `Failed { SoftStop }`
 //!   (infrastructure could not finish; the next run re-enters).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fabro_types::{FailureReason, RunStatus, SuccessReason};
+use fabro_types::{BlockedReason, FailureReason, RunStatus, SuccessReason};
 
 use crate::fork_dot_edges;
 
@@ -149,7 +150,9 @@ impl ExitKinds {
             ("boundary", _) => Some(RunStatus::Succeeded {
                 reason: SuccessReason::Boundary,
             }),
-            ("deadlock", "success") if sole_exit_route => Some(RunStatus::HumanNeeded),
+            ("deadlock", "success") if sole_exit_route => Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
             ("soft", "success") if sole_exit_route => Some(RunStatus::Failed {
                 reason: FailureReason::SoftStop,
             }),
@@ -381,14 +384,17 @@ digraph Develop {
     #[test]
     fn a_sole_kind_exit_still_fires_on_success() {
         // probe-06's shape: the deadlock edge is the only exit route.
-        // #1072: the deadlock exit is a HUMAN DECISION request — the run
-        // parks as `human_needed`, never as a failure.
+        // work#1908: the deadlock exit is the PARK — the run lands as
+        // `blocked(parked)`, the blocked column's "not in order" signal,
+        // never as a failure.
         let source =
             "flaky -> exit [x.kind=\"deadlock\", condition=\"nodes.flaky.generation >= 2\"]";
         let kinds = ExitKinds::parse(source);
         assert_eq!(
             kinds.classify("success", Some("flaky"), "exit"),
-            Some(RunStatus::HumanNeeded)
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            })
         );
     }
 
@@ -408,7 +414,9 @@ digraph Develop {
         let kinds = ExitKinds::parse(source);
         assert_eq!(
             kinds.classify("success", Some("reviewer"), "exit"),
-            Some(RunStatus::HumanNeeded),
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
             "the guard edge fired; the soft sibling's outcome gate was false"
         );
         assert_eq!(
@@ -459,11 +467,13 @@ digraph Develop {
     }
 
     #[test]
-    fn deadlock_success_parks_human_needed_and_soft_stays_soft() {
+    fn deadlock_success_parks_blocked_parked_and_soft_stays_soft() {
         let kinds = ExitKinds::parse(SOURCE);
         assert_eq!(
             kinds.classify("success", Some("reviewer"), "exit"),
-            Some(RunStatus::HumanNeeded)
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            })
         );
         assert!(matches!(
             kinds.classify("success", Some("planner"), "exit"),
@@ -498,7 +508,7 @@ digraph Develop {
         reason = "the regression test reads the checked-in develop graph synchronously"
     )]
     #[test]
-    fn the_develop_already_landed_route_parks_human_needed() {
+    fn the_develop_already_landed_route_parks_blocked_parked() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.fabro/workflows/develop/workflow.fabro");
         let source = std::fs::read_to_string(&path)
@@ -516,8 +526,10 @@ digraph Develop {
         );
         assert_eq!(
             kinds.classify("success", Some("already_landed_park"), "exit"),
-            Some(RunStatus::HumanNeeded),
-            "the already-landed route parks a green finish as a decision request (work#1419)"
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "the already-landed route parks a green finish in the blocked column (work#1419, work#1908)"
         );
         // The finding that forced the pass-through shape: the planner's
         // own exit pair keeps plain siblings, so a kind edge there — the
@@ -548,7 +560,7 @@ digraph Develop {
         reason = "the regression test reads the checked-in develop graph synchronously"
     )]
     #[test]
-    fn the_planner_blocked_route_parks_human_needed() {
+    fn the_planner_blocked_route_parks_blocked_parked() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.fabro/workflows/develop/workflow.fabro");
         let source = std::fs::read_to_string(&path)
@@ -573,8 +585,10 @@ digraph Develop {
         );
         assert_eq!(
             kinds.classify("success", Some("blocked_park"), "exit"),
-            Some(RunStatus::HumanNeeded),
-            "a planner-Blocked finish parks human_needed, never plain-succeeded (work#1586)"
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "a planner-Blocked finish parks blocked(parked), never plain-succeeded (work#1586, work#1908)"
         );
     }
 

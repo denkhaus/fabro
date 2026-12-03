@@ -537,7 +537,9 @@ mod tests {
         in_flight.lifecycle = RunLifecycle::new(RunStatus::Running);
         let mut parked = run("01KRBZW5B00000000000000002", "keep", 25);
         parked.lifecycle = RunLifecycle::new(RunStatus::Blocked {
-            blocked_reason: fabro_types::BlockedReason::HumanInputRequired,
+            // The post-flip park shape (work#1908): blocked(parked) is the
+            // non-terminal park the retain keeps.
+            blocked_reason: fabro_types::BlockedReason::Parked,
         });
         let mut removing = run("01KRBZW5A00000000000000003", "skip", 20);
         removing.lifecycle = RunLifecycle::new(RunStatus::Removing);

@@ -13,6 +13,23 @@ Amended 2026-12-01 (denkhaus/work#1863): the needs-human
 archive-visibility exception of work#1508 is superseded by ADR-0057
 (decision 6) — archiving hides a park like any other run, and the
 archive overlay is the way back to it.
+Amended 2026-12-03 (denkhaus/work#1908, the operator-surface grill):
+the flip supersedes the P2 mechanism while delivering its goal. The
+decision request STAYS terminal (`human_needed` remains in
+`is_terminal`); what changes is the population and the resume. The
+interview — a formulated question with options — freezes the run at
+`human_needed`, and the question's close resumes the SAME run through
+an explicit matrix arm (`HumanNeeded → Running`, work#1908): steering
+is first-class, answer-in-place, exactly commitment 2. The park
+population (deadlock exits, escalations) moves to
+`Blocked { Parked }` — a non-terminal waiting shape whose claim holds
+through ordinary uniqueness, the state P2 sought to reach for parks.
+P2's de-terminalization (removing `human_needed` from `is_terminal`)
+is NOT pursued: the terminal freeze plus the explicit resume arm
+keeps the work#1194 divergence machinery armed against late verdicts,
+which a non-terminal kind would silently lose. P3's consumer split
+lands through the same flip (the hold seam, the breaker, the board
+columns all read the new shapes).
 
 ## Context
 

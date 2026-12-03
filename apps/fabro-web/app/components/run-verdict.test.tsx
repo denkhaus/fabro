@@ -4,10 +4,11 @@ import { MemoryRouter, Route, Routes } from "react-router";
 
 import { setupReactTestEnv } from "../lib/test-utils";
 
-// denkhaus/work#1312: a guard-parked run (`human_needed` with NO pending
-// question — the deadlock-exit park) must still get the verdict bar's full
-// steering: retry, retry on latest, fork, archive. The park carries no
-// answer door by design; the verdict actions are the answer door.
+// denkhaus/work#1312 heritage, work#1908 flip: a guard-parked run
+// (`blocked(parked)` — the deadlock-exit park in the blocked column) still
+// gets the verdict bar's steering: retry, retry on latest, archive. The
+// park carries no answer door by design; the dispositions are the way
+// out. The interview run (`human_needed`) shows the question pane.
 
 let currentRun: Record<string, unknown> | undefined;
 
@@ -35,12 +36,12 @@ const { RunVerdict } = await import("./run-verdict");
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 let teardownReactEnv: (() => void) | undefined;
 
-/** A guard-parked run: human_needed, no question, no failure conclusion. */
+/** A guard-parked run: blocked(parked), no question, no failure conclusion. */
 function guardParkedRun(): Record<string, unknown> {
   return {
     id: "run-1",
     lifecycle: {
-      status: { kind: "human_needed" },
+      status: { kind: "blocked", blocked_reason: "parked" },
       error: null,
     },
     current_question: null,
@@ -83,40 +84,63 @@ afterEach(() => {
 });
 
 describe("RunVerdict", () => {
-  test("a guard-parked run (no question, no recorded failure) still offers all four verdict actions", () => {
+  test("a guard-parked run (no question, no recorded failure) offers the three park dispositions", () => {
     currentRun = guardParkedRun();
     const renderer = renderVerdict();
     const rendered = textOf(renderer);
 
-    expect(rendered).toContain("needs a human decision");
+    expect(rendered).toContain("verdict — parked");
     expect(rendered).toContain("No reason was recorded.");
-    for (const action of ["Retry", "Retry on latest", "Fork", "Archive"]) {
+    for (const action of ["Retry", "Retry on latest", "Archive"]) {
       expect(rendered).toContain(action);
     }
+    // Fork and delete are not park dispositions: the run is
+    // non-terminal, only the three dispositions clear the park.
+    expect(rendered).not.toContain("Fork");
+    expect(rendered).not.toContain("Delete");
   });
 
   // denkhaus/work#1337: a guard-parked run WITH a recorded stop reason
   // (`lifecycle.error.message` — the schema shape) must render that
-  // reason string AND the full four-action steering. The old fixture
+  // reason string AND the three park dispositions. The old fixture
   // only pinned the null-reason fallback, so the ghost
   // `conclusionFailure` read never failed a test.
-  test("a guard-parked run with a recorded lifecycle.error.message renders the reason and all four actions", () => {
+  test("a guard-parked run with a recorded lifecycle.error.message renders the reason and the dispositions", () => {
     currentRun = {
       ...guardParkedRun(),
       lifecycle: {
-        status: { kind: "human_needed" },
+        status: { kind: "blocked", blocked_reason: "parked" },
         error: { message: "parked by guard: budget exhausted" },
       },
     };
     const renderer = renderVerdict();
     const rendered = textOf(renderer);
 
-    expect(rendered).toContain("needs a human decision");
+    expect(rendered).toContain("verdict — parked");
     expect(rendered).toContain("parked by guard: budget exhausted");
     expect(rendered).not.toContain("No reason was recorded.");
-    for (const action of ["Retry", "Retry on latest", "Fork", "Archive"]) {
+    for (const action of ["Retry", "Retry on latest", "Archive"]) {
       expect(rendered).toContain(action);
     }
+  });
+
+  // work#1908: the interview run is the human_needed population — the
+  // pane names the question flow, not the disposition flow.
+  test("an interview run's pane names the question flow", () => {
+    currentRun = {
+      ...guardParkedRun(),
+      lifecycle: {
+        status: { kind: "human_needed" },
+        error: null,
+      },
+    };
+    const renderer = renderVerdict();
+    const rendered = textOf(renderer);
+
+    expect(rendered).toContain("waiting on a question");
+    expect(rendered).toContain(
+      "The run stopped on a question. Answer it here or on the board card",
+    );
   });
 
   test("the parked shape records no answer door: no interview submit wiring is reached", () => {

@@ -71,8 +71,13 @@ const columnStyles: Record<BoardColumn, ColumnStyle> = {
   runnable:     { actions: [] },
   initializing: { actions: [] },
   running:      { actions: [] },
-  blocked:      { actions: ["Answer Question"] },
-  human_needed: { actions: [] },
+  // work#1908 flip: human_needed is the interview column — the runs
+  // waiting on a formulated question, the column the operator reads to
+  // answer. blocked is the park column — deadlock exits and escalations,
+  // the "not in order" signal; its disposition surface is the run
+  // detail's verdict bar, so the card offers the way there.
+  blocked:      { actions: ["Review"] },
+  human_needed: { actions: ["Answer Question"] },
   succeeded:    { actions: [] },
   failed:       { actions: [] },
   archived:     { actions: [] },
@@ -441,7 +446,7 @@ export function PrCard({
             to={`/runs/${pr.id}`}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber/40 px-2.5 py-1 text-[11px] font-medium text-amber transition-colors hover:border-amber hover:text-fg"
           >
-            {pr.question != null ? "Answer" : "Needs decision"}
+            Answer
           </Link>
         </div>
       )}
@@ -510,7 +515,11 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
               key={label}
               type="button"
               disabled={pr.actionDisabled}
-              onClick={label === "Answer Question" ? () => navigate(`/runs/${pr.id}`) : undefined}
+              onClick={
+                label === "Answer Question" || label === "Review"
+                  ? () => navigate(`/runs/${pr.id}`)
+                  : undefined
+              }
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:text-fg-muted disabled:border-line ${
                 label === "Merge"
                   ? "border-mint/20 text-mint hover:border-mint/50 hover:text-fg"

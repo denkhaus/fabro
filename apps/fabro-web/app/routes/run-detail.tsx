@@ -98,8 +98,10 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const summary = runQuery.data;
   const run = summary ? buildRunDetailRun(summary) : null;
   const statusKind = runQuery.data?.lifecycle.status.kind;
-  const isBlocked = statusKind === "blocked";
-  const questionsQuery = useRunQuestions(params.id, isBlocked);
+  // work#1908 flip: the interview lives on the human_needed run — the
+  // question door fetches and opens there; a blocked run is a park.
+  const isInterview = statusKind === "human_needed";
+  const questionsQuery = useRunQuestions(params.id, isInterview);
   const pendingQuestions = questionsQuery.data ?? [];
   const { pathname } = useLocation();
   const askFabro = summary?.ask_fabro ?? null;
@@ -245,7 +247,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
       setDeleteDialogOpen(false);
     }
   };
-  const hasPendingQuestions = isBlocked && pendingQuestions.length > 0;
+  const hasPendingQuestions = isInterview && pendingQuestions.length > 0;
   const automationId = summary.automation?.id ?? null;
   const automationAction = automationId
     ? {

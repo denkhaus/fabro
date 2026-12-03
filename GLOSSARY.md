@@ -25,9 +25,10 @@ is why it never travels through the tracker.
 
 - Unique per `(project, item)` and per run while the claim holds — and
   what holds is `fabro_work::hold_reason`'s answer, not bare
-  non-terminality (denkhaus/work#1457): a parked `human_needed` run is a
-  waiting state (ADR-0045), so its claim holds too; a refused merge
-  verdict releases.
+  non-terminality (denkhaus/work#1457): an interview-frozen
+  `human_needed` run holds through the park pin, a `blocked(parked)`
+  park through ordinary uniqueness (ADR-0045, work#1908); a refused
+  merge verdict releases.
 - States: `granted` → `active` → `awaiting_merge` → `landed`, plus
   `released` when a run gives the item back.
 - Carries the run id, the lane, and the PR url of the run that holds it.
@@ -245,14 +246,38 @@ ride painpoint observation records to the adjudicator's agent pass
 
 ## human_needed
 
-A terminal run status (work#1072): the deadlock-exit family parks a
-run as a DECISION REQUEST — work is preserved, a human decides. The
-run boards in the decision column (ahead of the outcome columns),
-never in the failure column; the claimed work item's claim holds
-until the adjudicator's verdict. Not a **failure**: a human ask is not
-a fault (the breaker never counts it; the watchdog owns stall
-visibility). Not **blocked**: a block waits for an answer mid-run;
-human_needed is terminal.
+A terminal run status (work#1072) that since the work#1908 flip names
+THE INTERVIEW: the run stopped on a formulated question with options
+(the interview door froze it here) and waits for the operator's
+answer. The answer resumes the SAME run — the question's close is the
+one outbound transition the freeze allows (`HumanNeeded → Running`,
+the work#1908 matrix arm); every late verdict stays refused
+(work#1194's divergence machinery). The run boards in the human_needed
+column — the column the operator reads to answer, with "Answer
+Question" on the card. Not a **failure**: a question is not a fault
+(the breaker never counts it). Not a **park**: a park is the
+"not in order" signal (see Park).
+
+## Park
+
+The "something is not in order" park (work#1908 flip, ADR-0045's
+population): a deadlock exit or escalation lands the run as
+`Blocked { Parked }` in the blocked column — non-terminal, its
+work-item claim holds through ordinary uniqueness, the dispositions
+(retry, retry on latest, archive) are the way out, and the retry is a
+fresh lap (the worker has finished). The verdict bar and the card's
+cause (the exit edge's label, work#1418) carry the why. Before the
+flip the park froze the run terminal at `human_needed`; wire history
+keeps those old shapes (accepted, work#1908).
+
+## Interview
+
+The question flow: a run's stage asks the operator a formulated
+question with options (Petri's question machinery), the projection
+freezes the run at `human_needed`, the answer travels through the
+interview-answer endpoint to the engine, and the question's close
+resumes the run where it stopped. The board card carries the question
+text and "Answer Question"; the detail pane renders the options.
 
 ## Watchdog
 
@@ -386,6 +411,6 @@ notification say success; the UI and the queue say failure.
 
 - Not a **reviewer rejection**: in the naming incident the reviewer
   approved; the fold carried the label of an edge that never fired.
-- Not **human_needed**: the run is terminal-failed, not parked as a
-  decision request.
+- Not **human_needed**: the run is terminal-failed, not frozen on a
+  question.
 
