@@ -46,6 +46,13 @@ pre-commit:
       # make-style `$$` escape.
       glob: "justfile"
       run: mise exec -- nu scripts/lint-justfile.nu
+    trunk-branch:
+      tags: [quality]
+      # Retro sprint 106 (K2): the twice-repeated direct trunk commit
+      # gets a mechanical guard — the branch door is the path; the
+      # trunk-gated artifacts (ledger, releases, tofu pins) set
+      # FABRO_ALLOW_TRUNK_COMMIT=1 explicitly.
+      run: mise exec -- nu scripts/guards/trunk-branch.nu
 
 pre-push:
   commands:
