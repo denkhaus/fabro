@@ -100,7 +100,7 @@ use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
     ModelRef, ModelTestMode, ObservationCategory, PendingReason, Principal, PullRequestLink,
     QuestionType, RunControlAction, RunId, RunObservationCategoryCounts, RunObservationCounts,
-    RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem, RunStreamItemKind,
+    RunProjection, RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem, RunStreamItemKind,
     SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
@@ -4329,6 +4329,29 @@ async fn fail_worker_launch(state: &Arc<AppState>, run_id: RunId, err: anyhow::E
 
 /// A worker that exited without recording the run's end left it failed.
 async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit: &WorkerExit) {
+    /// How long the exit watcher warms the projection for the fold to
+    /// drain the conclusion before judging it a termination.
+    const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+    /// The settle poll's tick.
+    const SETTLE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
+    async fn settled_projection(
+        state: &AppState,
+        run_id: &RunId,
+    ) -> anyhow::Result<Option<Arc<RunProjection>>> {
+        let settle_deadline = std::time::Instant::now() + SETTLE_WAIT;
+        let mut warm = run_records::projection(state, *run_id).await?;
+        while warm
+            .as_ref()
+            .is_some_and(|run| run.status.kind() == RunStatusKind::Running)
+            && std::time::Instant::now() < settle_deadline
+        {
+            sleep(SETTLE_TICK).await;
+            warm = run_records::projection(state, *run_id).await?;
+        }
+        Ok(warm)
+    }
+
     // The fold may lag the worker's exit: the conclusion record sits in
     // the stream while the projector drains it a beat after the process
     // is gone (the exit path signals the projector above). A stale
@@ -4338,28 +4361,21 @@ async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit
     // Warm the projection until it settles off `running`, bounded: a
     // worker that died WITHOUT a conclusion stays running and earns its
     // termination after the wait (the honest fallback, not a guess).
-    let mut run_state = match run_records::projection(state, run_id).await {
-        Ok(Some(run_state)) => run_state,
+    let run_state = match settled_projection(state, &run_id).await {
+        Ok(Some(run_state)) => {
+            tracing::debug!(
+                run_id = %run_id,
+                settled_status = %run_state.status,
+                "worker exit: the projection settled"
+            );
+            run_state
+        }
         Ok(None) => return,
         Err(err) => {
             tracing::warn!(run_id = %run_id, error = %err, "Failed to load run state after worker exit");
             return;
         }
     };
-    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while run_state.status.kind() == RunStatusKind::Running
-        && std::time::Instant::now() < settle_deadline
-    {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        match run_records::projection(state, run_id).await {
-            Ok(Some(warm)) => run_state = warm,
-            Ok(None) => return,
-            Err(err) => {
-                tracing::warn!(run_id = %run_id, error = %err, "Failed to re-read run state after worker exit");
-                return;
-            }
-        }
-    }
     // A terminal verdict is the run's end. A resumable park is ALSO the
     // end of the worker's story (the worker concluded; the park's exit is
     // a disposition, not a process): the fabro-2c4a lesson, now on the

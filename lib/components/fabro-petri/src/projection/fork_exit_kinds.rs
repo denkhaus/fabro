@@ -491,7 +491,8 @@ digraph Develop {
     }
 
     /// work#1419 bench row (operator decision 2026-11-17): the develop
-    /// graph's already-landed route parks needs-human. The planner routes
+    /// graph's already-landed route parks — post-flip (work#1908) as the
+    /// blocked-parked shape. The planner routes
     /// "Already landed" to the `already_landed_park` pass-through node,
     /// whose SOLE exit edge carries `x.kind="deadlock"` — the tester
     /// fallback shape — so the classifier folds that route's green finish

@@ -249,17 +249,13 @@ impl RunStatus {
         // exit watcher's stale read must never write through the park
         // while the fold lags. Every other failure reason stays writable
         // (an operator cancel is Failed{Cancelled}, not a termination).
-        if matches!(
-            (self, to),
-            (
-                Self::Blocked {
-                    blocked_reason: BlockedReason::QuotaRateLimit | BlockedReason::Parked,
-                },
-                Self::Failed {
-                    reason: FailureReason::Terminated,
-                }
-            )
-        ) {
+        // The park set reads off is_resumable_park — one home, so the
+        // next park variant cannot drift the refusal.
+        if self.is_resumable_park()
+            && matches!(to, Self::Failed {
+                reason: FailureReason::Terminated,
+            })
+        {
             return false;
         }
         if self.is_immutable() {

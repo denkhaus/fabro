@@ -141,7 +141,7 @@ async fn control_run(
                     | (RunControlRequest::Steer { .. }, RunStatus::HumanNeeded) => {
                         return ApiError::with_code(
                             StatusCode::CONFLICT,
-                            "Run is blocked on a question; use the interview-answer endpoint \
+                            "Run is waiting on a question; use the interview-answer endpoint \
                              instead.",
                             "use_answer_endpoint",
                         )

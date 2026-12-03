@@ -10509,12 +10509,9 @@ async fn a_blocked_parked_run_archives_and_unarchives() {
     step(RunLifecycleKind::Running, RunStatus::Running)
         .await
         .expect("running");
-    step(
-        RunLifecycleKind::Blocked,
-        RunStatus::Blocked {
-            blocked_reason: fabro_types::BlockedReason::Parked,
-        },
-    )
+    step(RunLifecycleKind::Blocked, RunStatus::Blocked {
+        blocked_reason: fabro_types::BlockedReason::Parked,
+    })
     .await
     .expect("the park");
 
