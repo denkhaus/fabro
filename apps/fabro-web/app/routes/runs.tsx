@@ -438,17 +438,13 @@ export function PrCard({
       {pr.checks != null && <ChecksStatus checks={pr.checks} />}
 
       {(pr.question != null || pr.lifecycleStatus === "human_needed") && !quotaPark && !ownerParked && (
-        <div className="mt-3 flex items-center gap-2">
-          {pr.question != null && (
-            <p className="min-w-0 flex-1 truncate text-xs italic text-amber/70">{pr.question}</p>
-          )}
-          <Link
-            to={`/runs/${pr.id}`}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber/40 px-2.5 py-1 text-[11px] font-medium text-amber transition-colors hover:border-amber hover:text-fg"
-          >
-            Answer
-          </Link>
-        </div>
+        // The question preview is information, not an affordance: the
+        // card's "Answer Question" button is the one way onto the run
+        // (operator feedback 2026-12-03 — two buttons, one destination,
+        // one too many).
+        pr.question != null && (
+          <p className="mt-3 truncate text-xs italic text-amber/70">{pr.question}</p>
+        )
       )}
 
       <PrCardFooter pr={pr} actions={cardActions} />
