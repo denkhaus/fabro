@@ -242,6 +242,26 @@ impl RunStatus {
         if matches!((self, to), (Self::HumanNeeded, Self::Running)) {
             return true;
         }
+        // A resumable park is never "terminated" (fabro-2c4a, re-learned
+        // by the probe-06 drive race on the blocked-parked shape,
+        // 2026-12-03): the park means the worker CONCLUDED its run — a
+        // worker-died-mid-run verdict is a category error on it, and the
+        // exit watcher's stale read must never write through the park
+        // while the fold lags. Every other failure reason stays writable
+        // (an operator cancel is Failed{Cancelled}, not a termination).
+        if matches!(
+            (self, to),
+            (
+                Self::Blocked {
+                    blocked_reason: BlockedReason::QuotaRateLimit | BlockedReason::Parked,
+                },
+                Self::Failed {
+                    reason: FailureReason::Terminated,
+                }
+            )
+        ) {
+            return false;
+        }
         if self.is_immutable() {
             return false;
         }
@@ -693,6 +713,17 @@ mod tests {
         assert!(parked.can_transition_to(RunStatus::Running));
         assert!(!parked.can_transition_to(RunStatus::Succeeded {
             reason: SuccessReason::Completed,
+        }));
+        // The worker-exit race never clobbers a park: a parked run's
+        // worker CONCLUDED — a termination (the worker died mid-run
+        // verdict) is a category error on it. The quota park learned this
+        // the hard way (fabro-2c4a: the exit path clobbered the park with
+        // Failed{Terminated}); the blocked-parked shape inherits the
+        // refusal (the probe-06 drive race, 2026-12-03: the watcher's
+        // stale read wrote terminated through the fresh park while the
+        // fold lagged).
+        assert!(!parked.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::Terminated,
         }));
     }
 

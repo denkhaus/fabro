@@ -4329,7 +4329,16 @@ async fn fail_worker_launch(state: &Arc<AppState>, run_id: RunId, err: anyhow::E
 
 /// A worker that exited without recording the run's end left it failed.
 async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit: &WorkerExit) {
-    let run_state = match run_records::projection(state, run_id).await {
+    // The fold may lag the worker's exit: the conclusion record sits in
+    // the stream while the projector drains it a beat after the process
+    // is gone (the exit path signals the projector above). A stale
+    // `Running` read must not become a termination verdict on a run that
+    // concluded — the probe-06 drive race, 2026-12-03, watched the
+    // watcher's terminated write land through the fold's fresh park.
+    // Warm the projection until it settles off `running`, bounded: a
+    // worker that died WITHOUT a conclusion stays running and earns its
+    // termination after the wait (the honest fallback, not a guess).
+    let mut run_state = match run_records::projection(state, run_id).await {
         Ok(Some(run_state)) => run_state,
         Ok(None) => return,
         Err(err) => {
@@ -4337,7 +4346,25 @@ async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit
             return;
         }
     };
-    if run_state.status.is_terminal() {
+    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while run_state.status.kind() == RunStatusKind::Running
+        && std::time::Instant::now() < settle_deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        match run_records::projection(state, run_id).await {
+            Ok(Some(warm)) => run_state = warm,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(run_id = %run_id, error = %err, "Failed to re-read run state after worker exit");
+                return;
+            }
+        }
+    }
+    // A terminal verdict is the run's end. A resumable park is ALSO the
+    // end of the worker's story (the worker concluded; the park's exit is
+    // a disposition, not a process): the fabro-2c4a lesson, now on the
+    // append path too — a blocked-parked run earns no termination.
+    if run_state.status.is_terminal() || run_state.status.is_resumable_park() {
         return;
     }
 
