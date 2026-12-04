@@ -324,6 +324,17 @@ export def loop-asset-path? [p: string]: nothing -> bool {
     ($p | str starts-with '.fabro/workflows/') or ($p | str starts-with '.fabro/skills/')
 }
 
+# Root `scripts/**` (retro sprint 107, K1): the checked-in loop
+# infrastructure OUTSIDE .fabro — verification_commons.nu, its fixture
+# battery, the guards. A diff here selects the battery tier (not the
+# fabro-dot shape pins): the sprint-106 K3 fold edited
+# scripts/lib/verification_commons.nu, verify stayed green, and the
+# fixture battery rotted for a day — the same net-hole type #1701 filled
+# for the workflow assets.
+export def root-scripts-path? [p: string]: nothing -> bool {
+    $p | str starts-with 'scripts/'
+}
+
 # The vendored snapshot files (work#1610): vendor/ paths MINUS the PINS
 # provenance record itself — exactly the files whose blob hashes feed
 # content_sha256. Formatting churn here is BY DESIGN never an editable

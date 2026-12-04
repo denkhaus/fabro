@@ -29,6 +29,17 @@ deploy windows, toolchain pins, fork releases, and bench landing.
   data is the named exemption. A sibling repo with its own landing
   dance (fabro-test: `just land <subject>`) needs the same look at its
   docs, not only at its scripts.
+- BENCH-REPO LANDINGS GO THROUGH `land.nu`, NEVER a hand-rolled merge
+  (retro sprint 107, K3): the dance carries two disciplines a manual
+  `gh pr merge --admin` silently skips — it commits exactly its
+  `--paths` list (foreign working-tree edits, a sibling's WIP or a
+  stray lefthook.yml change, stay OUT of the landing) and it waits for
+  every check to REPORT before merging (a red prestate is read, never
+  merged blind). `nu scripts/land.nu '<subject>' --paths ['FACETS.md']`
+  narrows the staging. When a hand-rolled landing is unavoidable, read
+  `gh pr checks <n>` BEFORE the merge — `--admin` included: an unread
+  red merged behind the admin flag is the finding class (2026-12-04,
+  fabro-test PR #246).
 
 ## Shared-checkout and tracker-write traps
 
