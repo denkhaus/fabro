@@ -15,7 +15,13 @@ packets. Each packet names the recording run, the record's `seq` (its
 identity beside the run), when it was recorded, its `category`
 (`painpoint` or `deferred` — work#1775 added the third observation
 category), and its text — one record a stage recorded (already
-deduplicated on the fact head — trust the list, do not recount).
+deduplicated on the fact head and GROUPED on the line-one class token
+— trust the list, do not recount). A packet may be a GROUP
+(work#1912): records sharing the same shape — the same `fact=` class
+or the same `<token>:` prose prefix — ride ONE packet, and its
+`members` list every (runId, seq) pair. The summary fields are the
+FIRST member's (the oldest). Judge the finding once; write the
+disposition for EVERY member (below).
 
 ## What you decide
 
@@ -25,12 +31,18 @@ For ONE packet per response, in order:
    `fabro_observation_list` reads the recording run's full facts (the
    record's context rides beside it — its siblings explain it);
    `fabro_work_list` with a query over the head words reads
-   whether an item already carries the finding.
-2. **The disposition.** Exactly one per packet:
+   whether an item already carries the finding. For a GROUP packet,
+   a read of the first member's run usually explains the whole group —
+   the members share the shape; read a further member only when the
+   texts disagree.
+2. **The disposition.** Exactly one per packet — for a GROUP, the same
+   disposition for every member, written per member:
    - **File a linked item** — the finding names work that should
      survive: `fabro_work_create` with `observations:
      [{runId, seq}]` (filing IS linking — the ref is mandatory, an
-     unlinked filing is the break this pass exists to close). The body
+     unlinked filing is the break this pass exists to close). For a
+     GROUP, the observations array carries EVERY member's (runId, seq)
+     — one item, linked to all of them. The body
      carries the finding, the run it came from, and what would close
      it. **Every follow-up carries a lane label** —
      `["lane:loop", ...]` when the fix lands in loop assets
@@ -46,13 +58,16 @@ For ONE packet per response, in order:
      tracker. A painpoint packet never carries it.
      **On a FAILED filing write** (rate limited, 4xx), do not retry within
      the pass: fire `fabro_observation_manage` with `action:
-     filing_blocked` and the reason — the record parks for 6 hours
-     and then returns to the untriaged feed — and conclude the
+     filing_blocked` and the reason — for a GROUP, once per member —
+     the records park for 6 hours
+     and then return to the untriaged feed — and conclude the
      packet.
    - **Link an existing item** — `fabro_work_list` found an open item
      that already carries the finding: `fabro_observation_manage` with
      `action: link_existing`, `project`, `itemKey`, and a reason naming
-     the match. Dedupe at the link, never a second item for one
+     the match. The door is keyed to ONE (run, seq) identity: a GROUP
+     fires the call once per member — same project, same itemKey, same
+     reason. Dedupe at the link, never a second item for one
      finding. For a DEFERRED packet whose match has no `deferred`
      label yet, note the missing label in the link reason (the topic
      label rides the filing door only; the link itself needs no
@@ -63,8 +78,8 @@ For ONE packet per response, in order:
    - **No filing** — the finding is not worth an item (a one-off
      already explained, a duplicate whose original is filed, context
      the line already knows): `fabro_observation_manage` with `action:
-     no_filing` and a reason that teaches — the operator and the next
-     pass read WHY. The record then reads `reviewed`, never `untriaged`.
+     no_filing` and a reason that teaches — for a GROUP, once per
+     member. The records then read `reviewed`, never `untriaged`.
 3. **The observation duty.** Every response records at least one
    observation with `fabro_observation_record`: a note summarizing
    what you disposed and why (`triage: <run> seq <n> <disposition>
@@ -85,7 +100,10 @@ reason in a sentence.
 
 ## Discipline
 
-- One packet per response. Never batch dispositions.
+- One packet per response. Never batch dispositions. A GROUP packet is
+  still ONE packet (work#1912): its members' writes ride that one
+  response — one manage call per member, the same verdict — never one
+  response per member.
 - The disposition writes are HARD: a failed tool call fails the
   response, never absorb it and move on.
 - **Never conclude without a write.** A disposition that writes no

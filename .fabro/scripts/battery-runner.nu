@@ -106,6 +106,12 @@ const SMOKES = [
     # (enabled/parked/refused), a pending packet names the hole and
     # routes the soft exit, one truth note per pass — through the shim.
     '.fabro/workflows/adjudicator/scripts/reconcile-smoke.nu'
+    # The settle stage (work#1906): the LLM-free filter between the
+    # agent pass's visits — verdict/parked-fork notes settle their
+    # packets, the filtered record re-serves in the feed's order, the
+    # drained and batch-end routes carry no re-serve, unqualified notes
+    # settle nothing — through the shim.
+    '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
     # The merger fast path (ADR-0039 stage E): clean merge + enabled
     # mark through the door, the merge_conflict packet, the malformed
     # PR-less park, parked re-entry, workflow filter — through the shim.
