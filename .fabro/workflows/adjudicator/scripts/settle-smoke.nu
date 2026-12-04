@@ -19,7 +19,8 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, refuses-missing-server
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive,
+    drive-envelope, refuses-missing-server
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-settle-smoke')}
 
@@ -54,29 +55,28 @@ def packet [run: string]: nothing -> any {
 # discipline's outermost half).
 refuses-missing-server ($SCRIPTS_DIR | path join "settle.nu") $state [] $"{}\n"
 
-# --- Arm 6 (driven here first for the fixture): a missing FABRO_RUN_ID
-# fails the stage — the stage reads its own lap's notes.
+# --- Arm 1: a missing FABRO_RUN_ID fails the stage — the stage reads
+# its own lap's notes, so the engine must bind the stage identity.
 let no_run = (drive ($SCRIPTS_DIR | path join "settle.nu") $state [] '' $"{}\n")
 if $no_run.exit_code == 0 {
     fail "the settle stage must fail loudly without FABRO_RUN_ID — it reads its own lap's notes"
 }
 
-# --- Arm 1: the mixed lap — A settled by its verdict note, B by its
+# --- Arm 2: the mixed lap — A settled by its verdict note, B by its
 # parked-fork note, C and D unsettled. The filter re-serves [C, D] in
 # the feed's order and carries the record's other fields through.
 let stdin_mixed = ({packets: [(packet $RUN_A), (packet $RUN_B), (packet $RUN_C), (packet $RUN_D)], batch_size: 25, remaining_in_queue: 4} | to json --raw)
-let mixed = (drive ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_mixed)\n")
+let mixed = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_mixed)\n")
 if $mixed.exit_code != 0 {
     fail $"the settle stage must exit green over the mixed lap: ($mixed.stderr | str substring 0..300)"
 }
-let mixed_env = (try { $mixed.stdout | lines | compact | where {|l| $l | str starts-with '{'} | default [] | last | from json } catch { null })
-if $mixed_env == null {
-    fail $"the settle stage must print its routing envelope JSON: ($mixed.stdout | str substring 0..300)"
+if $mixed.envelope == null {
+    fail $"the settle stage must print its routing envelope JSON: ($mixed.stderr | str substring 0..300)"
 }
-if ($mixed_env | get -o preferred_next_label) != "Settled, next" {
-    fail $"an unsettled remainder must route back to the agent pass: ($mixed_env | get -o preferred_next_label)"
+if ($mixed.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"an unsettled remainder must route back to the agent pass: ($mixed.envelope | get -o preferred_next_label)"
 }
-let served = ($mixed_env | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+let served = ($mixed.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
 if $served == null {
     fail "the settled-next route must re-serve the filtered adjudication record"
 }
@@ -88,34 +88,32 @@ if ($served | get -o remaining_in_queue) != 4 {
     fail $"the re-served record must carry the queue counters through: ($served | to json -r | str substring 0..300)"
 }
 
-# --- Arm 2: every packet settled AND the queue drained — the stage
+# --- Arm 3: every packet settled AND the queue drained — the stage
 # routes onward and re-serves NOTHING (no reader of an empty list).
 let stdin_drained = ({packets: [(packet $RUN_A), (packet $RUN_B)], batch_size: 25, remaining_in_queue: 0} | to json --raw)
-let drained = (drive ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_drained)\n")
+let drained = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_drained)\n")
 if $drained.exit_code != 0 {
     fail $"the settle stage must exit green over a drained batch: ($drained.stderr | str substring 0..300)"
 }
-let drained_env = (try { $drained.stdout | lines | compact | where {|l| $l | str starts-with '{'} | default [] | last | from json } catch { null })
-if ($drained_env | get -o preferred_next_label) != "Queue settled" {
-    fail $"a fully settled drained batch must route to the reconcile byte-for-byte: ($drained_env | get -o preferred_next_label)"
+if ($drained.envelope | get -o preferred_next_label) != "Queue settled" {
+    fail $"a fully settled drained batch must route to the reconcile byte-for-byte: ($drained.envelope | get -o preferred_next_label)"
 }
-if (($drained_env | get -o context_updates | default {}) != {}) {
-    fail $"the onward route must re-serve no adjudication record: ($drained_env | to json -r | str substring 0..300)"
+if (($drained.envelope | get -o context_updates | default {}) != {}) {
+    fail $"the onward route must re-serve no adjudication record: ($drained.envelope | to json -r | str substring 0..300)"
 }
 
-# --- Arm 3: every packet settled AND the queue keeps runs — the batch
+# --- Arm 4: every packet settled AND the queue keeps runs — the batch
 # end, also onward without a re-serve.
 let stdin_batch = ({packets: [(packet $RUN_A), (packet $RUN_B)], batch_size: 25, remaining_in_queue: 5} | to json --raw)
-let batch = (drive ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_batch)\n")
+let batch = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $state [] $SETTLE_RUN $"($stdin_batch)\n")
 if ($batch.exit_code != 0) {
     fail $"the settle stage must exit green over a settled batch end: ($batch.stderr | str substring 0..300)"
 }
-let batch_env = (try { $batch.stdout | lines | compact | where {|l| $l | str starts-with '{'} | default [] | last | from json } catch { null })
-if ($batch_env | get -o preferred_next_label) != "Batch done, queue not empty" {
-    fail $"a settled batch with queue remainder must route the batch-end label byte-for-byte: ($batch_env | get -o preferred_next_label)"
+if ($batch.envelope | get -o preferred_next_label) != "Batch done, queue not empty" {
+    fail $"a settled batch with queue remainder must route the batch-end label byte-for-byte: ($batch.envelope | get -o preferred_next_label)"
 }
 
-# --- Arm 4: nothing qualifying — the non-note head and the non-packet
+# --- Arm 5: nothing qualifying — the non-note head and the non-packet
 # verdict settle nothing, every packet re-serves.
 let no_state = (mktemp -t adjudicator-settle-none.XXXXXX.json)
 write-shim-state $no_state {
@@ -127,15 +125,14 @@ write-shim-state $no_state {
     ],
 }
 let stdin_none = ({packets: [(packet $RUN_A), (packet $RUN_C)], batch_size: 25, remaining_in_queue: 7} | to json --raw)
-let none = (drive ($SCRIPTS_DIR | path join "settle.nu") $no_state [] $SETTLE_RUN $"($stdin_none)\n")
+let none = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $no_state [] $SETTLE_RUN $"($stdin_none)\n")
 if $none.exit_code != 0 {
     fail $"the settle stage must exit green when nothing settles: ($none.stderr | str substring 0..300)"
 }
-let none_env = (try { $none.stdout | lines | compact | where {|l| $l | str starts-with '{'} | default [] | last | from json } catch { null })
-if ($none_env | get -o preferred_next_label) != "Settled, next" {
-    fail $"unqualified notes must settle nothing — the lap continues: ($none_env | get -o preferred_next_label)"
+if ($none.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"unqualified notes must settle nothing — the lap continues: ($none.envelope | get -o preferred_next_label)"
 }
-let none_runs = ($none_env | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [] | each {|p| $p.run_id})
+let none_runs = ($none.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [] | each {|p| $p.run_id})
 if $none_runs != [$RUN_A, $RUN_C] {
     fail $"with no qualifying note every packet must re-serve: ($none_runs | to json -r)"
 }
