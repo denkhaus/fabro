@@ -265,6 +265,11 @@ pub(in crate::server) async fn deletion_facts_of(
         .read_kind(run_id, PlatformRecordKind::ObservationRecorded)
         .await
         .map_err(|err| read_failed(run_id, "observation records", &err))?;
+    // The archive freeze (work#1372): the operator archive IS a review
+    // decision, so the derivation the door runs reads the run's archive
+    // stamp too — an archived run's linkless records are reviewed, not
+    // untriaged, and do not block the delete.
+    let run_archived = super::observation_triage::run_is_archived(state, run_id).await;
     let mut triage: HashMap<u64, ObservationTriageState> = state
         .stores
         .run_summaries
@@ -314,6 +319,7 @@ pub(in crate::server) async fn deletion_facts_of(
                         .get(&record.seq)
                         .map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms)),
                     chrono::Utc::now().timestamp_millis(),
+                    run_archived,
                 )
             })
         })
