@@ -408,11 +408,14 @@ fn git_checkout_refusal(
     if credentials_absent {
         return RunCompilerError::GitCheckoutUnauthenticated {
             repo:   repo.to_string(),
-            detail: source.to_string(),
+            detail: error_util::collect_chain(source).join(": "),
         };
     }
+    // The variant is a rendered string: this wrap is the last place the
+    // git error's source chain exists, so it is rendered whole.
     RunCompilerError::GitCheckout(format!(
-        "the worktree of {repo} at the requested ref could not be prepared: {source}"
+        "the worktree of {repo} at the requested ref could not be prepared: {}",
+        error_util::collect_chain(source).join(": ")
     ))
 }
 
@@ -1443,6 +1446,13 @@ mod tests {
         assert!(
             message.contains("the worktree of denkhaus/fabro-test"),
             "{message}"
+        );
+        // The git error stays in the message: the variant is a rendered
+        // string, so this wrap is the last place the source chain exists
+        // (denkhaus/work#259).
+        assert!(
+            message.contains("git fetch: Authentication failed"),
+            "the git error must survive the wrap: {message}"
         );
     }
 }

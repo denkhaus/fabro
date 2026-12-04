@@ -28,7 +28,7 @@ fn help() {
           --json              Output as JSON [env: FABRO_JSON=]
           --server <SERVER>   Fabro server target: http(s) URL or absolute Unix socket path [env: FABRO_SERVER=]
           --debug             Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
-      -f, --force             Force removal of active runs
+      -f, --force             Accept a raw run ID without resolving it first. The server's delete door checks every deletion blocker regardless (ADR-0057): a blocked run is refused whatever this says
           --no-upgrade-check  Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
           --quiet             Suppress non-essential output [env: FABRO_QUIET=]
           --verbose           Enable verbose output [env: FABRO_VERBOSE=]
@@ -69,13 +69,15 @@ fn rm_deletes_completed_run() {
     "###);
 }
 
+/// ADR-0057: an active run is refused under `run_active`; the refusal
+/// names the code.
 #[test]
-fn rm_rejects_submitted_run_without_force() {
+fn rm_rejects_a_submitted_run_under_run_active() {
     let context = test_context!();
     let run = setup_seeded_created_dry_run(&context);
     let mut filters = context.filters();
     filters.push((
-        r"\b[0-9A-HJKMNP-TV-Z]{12}\b".to_string(),
+        r"\b[0-9A-HJKMNP-TV-Z]{26}\b".to_string(),
         "[ULID]".to_string(),
     ));
     let mut cmd = context.command();
@@ -85,13 +87,16 @@ fn rm_rejects_submitted_run_without_force() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
-    cannot remove active run [ULID] (status: submitted, use force=true or --force to force)
+    error: [ULID]: run [ULID] is not deletable: run_active [run_not_deletable]
       × some runs could not be removed
     ");
 }
 
+/// ADR-0057: the operator surface has no bypass. A submitted run is
+/// refused under `run_active`, with `--force` as without it, and the
+/// refusal names the code.
 #[test]
-fn rm_force_deletes_submitted_run() {
+fn rm_force_does_not_bypass_the_delete_door_on_a_submitted_run() {
     let context = test_context!();
     let run = setup_seeded_created_dry_run(&context);
     let mut filters = context.filters();
@@ -103,23 +108,14 @@ fn rm_force_deletes_submitted_run() {
     let mut cmd = context.command();
     cmd.args(["rm", "--force", &run.run_id]);
     fabro_snapshot!(filters, cmd, @"
-    success: true
-    exit_code: 0
+    success: false
+    exit_code: 1
     ----- stdout -----
     ----- stderr -----
-    [ULID]
+    error: [ULID]: run [ULID] is not deletable: run_active [run_not_deletable]
+      × some runs could not be removed
     ");
-    assert!(!run.run_dir.exists(), "run directory should be deleted");
-
-    let mut ps = context.ps();
-    ps.args(["-a", "--json", "--label", &context.test_case_label()]);
-    fabro_snapshot!(context.filters(), ps, @r###"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    []
-    ----- stderr -----
-    "###);
+    assert!(run.run_dir.exists(), "the refused run stays");
 }
 
 #[test]
@@ -149,7 +145,7 @@ fn rm_force_deletes_run_without_sandbox_json_when_store_has_sandbox() {
 }
 
 #[test]
-fn rm_force_removes_active_run() {
+fn rm_force_sends_force_and_reports_the_doors_verdict() {
     let context = test_context!();
     let run_id = unique_run_id();
     let server = MockServer::start();

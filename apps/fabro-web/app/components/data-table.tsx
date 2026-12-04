@@ -31,14 +31,17 @@ export interface DataTableFilter {
 
 /**
  * The fetcher contract: server-paged rows plus the total that pages the
- * pager. `sort` is `<key>` or `-<key>` for descending.
+ * pager. `sort` is `<key>` or `-<key>` for descending. `note` is an
+ * optional line the header shows beside the item count — a list's own
+ * honesty line (the work items name when their view was refreshed,
+ * denkhaus/work#1853); absent renders nothing.
  */
 export type DataTableFetcher<Row> = (args: {
   page: number;
   limit: number;
   sort: string | null;
   filters: Record<string, string>;
-}) => Promise<{ rows: Row[]; total: number }>;
+}) => Promise<{ rows: Row[]; total: number; note?: React.ReactNode }>;
 
 /**
  * The page-window total estimate a fetcher falls back to when the
@@ -162,8 +165,11 @@ export function DataTable<Row extends { id: string }>({
             </select>
           ),
         )}
-        <span className="ml-auto font-mono text-xs text-fg-muted">
-          {total} item{total === 1 ? "" : "s"}
+        <span className="ml-auto flex items-baseline gap-3 font-mono text-xs text-fg-muted">
+          {data?.note}
+          <span>
+            {total} item{total === 1 ? "" : "s"}
+          </span>
         </span>
       </div>
 

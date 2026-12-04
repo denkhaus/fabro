@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fabro_types::{Run, RunId, RunStatusKind};
+use fabro_client::StoreRunFilter;
+use fabro_types::{PullRequestState, Run, RunId, RunStatusKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,36 +10,54 @@ use super::common;
 use super::common::{FabroToolBackend, RunSummaryResult, ToolError, ToolResult};
 
 const SEARCH_GOAL_PREVIEW_CHARS: usize = 240;
+/// The page ceiling and the most selectors one call may name.
+pub(crate) const MAX_SEARCH_FIRST: usize = 100;
+pub(crate) const MAX_SEARCH_RUN_IDS: usize = 100;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct FabroRunSearchParams {
-    pub run_ids:        Option<Vec<String>>,
-    pub workflow:       Option<String>,
-    pub labels:         Option<HashMap<String, String>>,
-    pub status:         Option<Vec<String>>,
-    pub archived:       Option<bool>,
-    pub created_after:  Option<String>,
-    pub created_before: Option<String>,
-    pub first:          Option<usize>,
-    pub after:          Option<String>,
-    pub parent_id:      Option<String>,
+    pub run_ids:            Option<Vec<String>>,
+    pub workflow:           Option<String>,
+    pub labels:             Option<HashMap<String, String>>,
+    pub status:             Option<Vec<String>>,
+    pub archived:           Option<bool>,
+    pub created_after:      Option<String>,
+    pub created_before:     Option<String>,
+    pub first:              Option<usize>,
+    pub after:              Option<String>,
+    pub parent_id:          Option<String>,
+    /// denkhaus/work#227: `true` answers only with runs still in flight —
+    /// the non-terminal statuses (submitted, pending, runnable, starting,
+    /// running, blocked, paused), `removing` never among them. The filter
+    /// applies server-side, before pagination.
+    pub in_flight:          Option<bool>,
+    /// denkhaus/work#227: exact `owner/repository` match on the run's
+    /// durable repository ref, so another repository's runs never come
+    /// back. The filter applies server-side, before pagination.
+    pub repository:         Option<String>,
+    /// denkhaus/work#227: match the run's recorded pull request outcome —
+    /// `open`, `merged`, or `closed`. A run with no pull request, or whose
+    /// link carries no recorded outcome, matches none. The filter applies
+    /// server-side, before pagination.
+    pub pull_request_state: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct ValidatedSearchRuns {
-    pub raw:    FabroRunSearchParams,
-    pub status: Option<Vec<RunStatusKind>>,
+    pub raw:                FabroRunSearchParams,
+    pub status:             Option<Vec<RunStatusKind>>,
+    pub pull_request_state: Option<PullRequestState>,
 }
 
 impl TryFrom<FabroRunSearchParams> for ValidatedSearchRuns {
     type Error = ToolError;
 
     fn try_from(mut params: FabroRunSearchParams) -> Result<Self, Self::Error> {
-        if params.first.is_some_and(|first| first > 100) {
-            return Err(ToolError::message("first must be <= 100"));
+        if params.first.is_some_and(|first| first > MAX_SEARCH_FIRST) {
+            return Err(ToolError::message("first must be <= {MAX_SEARCH_FIRST}"));
         }
         if let Some(run_ids) = params.run_ids.as_ref() {
-            common::validate_len("run_ids", run_ids.len(), 1, 100)?;
+            common::validate_len("run_ids", run_ids.len(), 1, MAX_SEARCH_RUN_IDS)?;
         }
         let status = params
             .status
@@ -67,9 +86,28 @@ impl TryFrom<FabroRunSearchParams> for ValidatedSearchRuns {
             }
             params.parent_id = Some(parent_id);
         }
+        if let Some(repository) = params.repository.take() {
+            let repository = repository.trim().to_string();
+            if repository.is_empty() {
+                return Err(ToolError::message("repository must not be blank"));
+            }
+            params.repository = Some(repository);
+        }
+        let pull_request_state = params
+            .pull_request_state
+            .as_deref()
+            .map(|state| {
+                state.trim().parse::<PullRequestState>().map_err(|_| {
+                    ToolError::message(format!(
+                        "unknown pull request state `{state}`: use open, merged, or closed"
+                    ))
+                })
+            })
+            .transpose()?;
         Ok(Self {
             raw: params,
             status,
+            pull_request_state,
         })
     }
 }
@@ -111,8 +149,11 @@ pub async fn search_runs(
     backend: Arc<dyn FabroToolBackend>,
     params: ValidatedSearchRuns,
 ) -> ToolResult<SearchRunsResult> {
-    let status = params.status;
-    let raw = params.raw;
+    let ValidatedSearchRuns {
+        raw,
+        status,
+        pull_request_state,
+    } = params;
     let parent_id = if let Some(parent_selector) = raw.parent_id.as_deref() {
         Some(
             backend
@@ -125,22 +166,27 @@ pub async fn search_runs(
         None
     };
     let mut missing_run_ids = None;
+    // The filters ride the request server-side (denkhaus/work#227): the
+    // server answers with the caller's slice, the retain below is the
+    // defense net, not the mechanism.
+    let filter = StoreRunFilter {
+        parent_id,
+        in_flight: raw.in_flight.unwrap_or(false),
+        repository: raw.repository.clone(),
+        pull_request_state,
+    };
     let runs = if let Some(run_ids) = raw.run_ids.as_ref() {
         let (runs, missing) = common::resolve_runs_partially(&backend, run_ids).await?;
         missing_run_ids = (!missing.is_empty()).then_some(missing);
         runs
-    } else if let Some(parent_id) = parent_id {
-        backend
-            .list_store_runs_by_parent(parent_id)
-            .await
-            .map_err(|err| ToolError::from_anyhow(&err))?
     } else {
         backend
-            .list_store_runs()
+            .list_store_runs(filter)
             .await
             .map_err(|err| ToolError::from_anyhow(&err))?
     };
-    let page = filter_sort_and_page_runs(runs, &raw, status.as_deref(), parent_id)?;
+    let page =
+        filter_sort_and_page_runs(runs, &raw, status.as_deref(), pull_request_state, parent_id)?;
 
     Ok(SearchRunsResult {
         runs: page.runs.iter().map(search_run_summary_result).collect(),
@@ -215,6 +261,7 @@ fn filter_sort_and_page_runs(
     mut runs: Vec<Run>,
     raw: &FabroRunSearchParams,
     status: Option<&[RunStatusKind]>,
+    pull_request_state: Option<PullRequestState>,
     parent_id: Option<RunId>,
 ) -> ToolResult<RunSearchPage> {
     if let Some(parent_id) = parent_id {
@@ -239,6 +286,25 @@ fn filter_sort_and_page_runs(
             status
                 .iter()
                 .any(|status| *status == run.lifecycle.status.kind())
+        });
+    }
+    if raw.in_flight.unwrap_or(false) {
+        // denkhaus/work#227: the defense net over the server-side fold —
+        // the taxonomy's own predicate, never a hand-typed list.
+        runs.retain(|run| run.lifecycle.status.kind().is_in_flight());
+    }
+    if let Some(repository) = raw.repository.as_deref() {
+        runs.retain(|run| {
+            run.repository
+                .as_ref()
+                .is_some_and(|recorded| recorded.name == repository)
+        });
+    }
+    if let Some(state) = pull_request_state {
+        runs.retain(|run| {
+            run.pull_request
+                .as_ref()
+                .is_some_and(|link| link.state == Some(state))
         });
     }
     let archived = raw.archived.unwrap_or(false);
@@ -313,17 +379,12 @@ mod tests {
                 matching_newer.clone(),
             ],
             &FabroRunSearchParams {
-                run_ids:        None,
-                workflow:       None,
-                labels:         Some(HashMap::from([("group".to_string(), "keep".to_string())])),
-                status:         None,
-                archived:       None,
-                created_after:  None,
-                created_before: None,
-                first:          Some(10),
-                after:          Some(unrelated_cursor.id.to_string()),
-                parent_id:      None,
+                labels: Some(HashMap::from([("group".to_string(), "keep".to_string())])),
+                first: Some(10),
+                after: Some(unrelated_cursor.id.to_string()),
+                ..FabroRunSearchParams::default()
             },
+            None,
             None,
             None,
         )
@@ -341,17 +402,10 @@ mod tests {
         let result = filter_sort_and_page_runs(
             vec![archived.clone(), active.clone()],
             &FabroRunSearchParams {
-                run_ids:        None,
-                workflow:       None,
-                labels:         None,
-                status:         None,
-                archived:       None,
-                created_after:  None,
-                created_before: None,
-                first:          Some(10),
-                after:          None,
-                parent_id:      None,
+                first: Some(10),
+                ..FabroRunSearchParams::default()
             },
+            None,
             None,
             None,
         )
@@ -398,17 +452,11 @@ mod tests {
                 active_child.clone(),
             ],
             &FabroRunSearchParams {
-                run_ids:        None,
-                workflow:       None,
-                labels:         None,
-                status:         None,
-                archived:       None,
-                created_after:  None,
-                created_before: None,
-                first:          Some(10),
-                after:          None,
-                parent_id:      Some("nightly-parent".to_string()),
+                first: Some(10),
+                parent_id: Some("nightly-parent".to_string()),
+                ..FabroRunSearchParams::default()
             },
+            None,
             None,
             Some(parent_id),
         )
@@ -479,5 +527,156 @@ mod tests {
             retried_from:        None,
             links:               RunLinks { web: None },
         }
+    }
+
+    /// denkhaus/work#227: the in-flight retain keeps exactly the
+    /// non-terminal kinds — the defense net over the server-side fold.
+    #[test]
+    fn in_flight_retain_keeps_exactly_the_non_terminal_kinds() {
+        let mut in_flight = run("01KRBZW5C00000000000000001", "keep", 30);
+        in_flight.lifecycle = RunLifecycle::new(RunStatus::Running);
+        let mut parked = run("01KRBZW5B00000000000000002", "keep", 25);
+        parked.lifecycle = RunLifecycle::new(RunStatus::Blocked {
+            // The post-flip park shape (work#1908): blocked(parked) is the
+            // non-terminal park the retain keeps.
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        });
+        let mut removing = run("01KRBZW5A00000000000000003", "skip", 20);
+        removing.lifecycle = RunLifecycle::new(RunStatus::Removing);
+        let mut succeeded = run("01KRBZW4900000000000000004", "skip", 15);
+        succeeded.lifecycle = RunLifecycle::new(RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        });
+
+        let result = filter_sort_and_page_runs(
+            vec![succeeded, removing, parked.clone(), in_flight.clone()],
+            &FabroRunSearchParams {
+                in_flight: Some(true),
+                ..FabroRunSearchParams::default()
+            },
+            None,
+            None,
+            None,
+        )
+        .expect("filtering should succeed");
+
+        let ids = result
+            .runs
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![in_flight.id, parked.id]);
+    }
+
+    /// denkhaus/work#227: the repository retain keeps only the calling
+    /// repo's runs — foreign repositories and runs recorded without a
+    /// repository never come back.
+    #[test]
+    fn repository_retain_keeps_only_the_calling_repo() {
+        let mut ours = run("01KRBZW5C00000000000000001", "keep", 30);
+        ours.repository = Some(fabro_types::RepositoryRef::from_origin_and_source(
+            Some("https://github.com/denkhaus/seeds.git".to_string()),
+            None,
+        ));
+        let mut foreign = run("01KRBZW5B00000000000000002", "skip", 25);
+        foreign.repository = Some(fabro_types::RepositoryRef::from_origin_and_source(
+            Some("https://github.com/denkhaus/fabro.git".to_string()),
+            None,
+        ));
+        let unrecorded = run("01KRBZW5A00000000000000003", "skip", 20);
+
+        let result = filter_sort_and_page_runs(
+            vec![foreign, unrecorded, ours.clone()],
+            &FabroRunSearchParams {
+                repository: Some("denkhaus/seeds".to_string()),
+                ..FabroRunSearchParams::default()
+            },
+            None,
+            None,
+            None,
+        )
+        .expect("filtering should succeed");
+
+        let ids = result
+            .runs
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![ours.id]);
+    }
+
+    /// denkhaus/work#227: the pull-request-state retain keeps only runs
+    /// whose link carries the recorded outcome — merged, outcome-unobserved
+    /// and pull-request-less runs match no state.
+    #[test]
+    fn pull_request_state_retain_keeps_only_recorded_matches() {
+        let mut open = run("01KRBZW5C00000000000000001", "keep", 30);
+        open.pull_request = Some(fabro_types::PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "seeds".to_string(),
+            number: 53,
+            state:  Some(fabro_types::PullRequestState::Open),
+        });
+        let mut merged = run("01KRBZW5B00000000000000002", "skip", 25);
+        merged.pull_request = Some(fabro_types::PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "seeds".to_string(),
+            number: 52,
+            state:  Some(fabro_types::PullRequestState::Merged),
+        });
+        let mut unobserved = run("01KRBZW5A00000000000000003", "skip", 20);
+        unobserved.pull_request = Some(fabro_types::PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "seeds".to_string(),
+            number: 51,
+            state:  None,
+        });
+        let prless = run("01KRBZW4900000000000000004", "skip", 15);
+
+        let result = filter_sort_and_page_runs(
+            vec![prless, unobserved, merged, open.clone()],
+            &FabroRunSearchParams {
+                pull_request_state: Some("open".to_string()),
+                ..FabroRunSearchParams::default()
+            },
+            None,
+            Some(fabro_types::PullRequestState::Open),
+            None,
+        )
+        .expect("filtering should succeed");
+
+        let ids = result
+            .runs
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![open.id]);
+    }
+
+    /// denkhaus/work#227: an unknown pull request state is refused by
+    /// naming the accepted states.
+    #[test]
+    fn unknown_pull_request_state_is_refused_with_the_accepted_states() {
+        let error = ValidatedSearchRuns::try_from(FabroRunSearchParams {
+            pull_request_state: Some("reopened".to_string()),
+            ..FabroRunSearchParams::default()
+        })
+        .expect_err("an unknown pull request state must be refused");
+
+        assert!(
+            error.to_string().contains("open, merged, or closed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn blank_repository_is_refused() {
+        let error = ValidatedSearchRuns::try_from(FabroRunSearchParams {
+            repository: Some("   ".to_string()),
+            ..FabroRunSearchParams::default()
+        })
+        .expect_err("a blank repository must be refused");
+
+        assert!(error.to_string().contains("repository"), "{error}");
     }
 }

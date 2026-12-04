@@ -797,11 +797,10 @@ mod tests {
             unreachable!()
         }
 
-        async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
-            unreachable!()
-        }
-
-        async fn list_store_runs_by_parent(&self, _parent_id: RunId) -> anyhow::Result<Vec<Run>> {
+        async fn list_store_runs(
+            &self,
+            _filter: fabro_client::StoreRunFilter,
+        ) -> anyhow::Result<Vec<Run>> {
             unreachable!()
         }
 

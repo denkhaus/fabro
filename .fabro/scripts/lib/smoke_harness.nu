@@ -81,6 +81,22 @@ export def drive [script: string, state: string, args: list<string> = [], run_id
     } | complete
 }
 
+# The routing-envelope extraction a command-stage smoke needs after a
+# drive: the last stdout line that parses as JSON. The 4th re-grown
+# copy (work#1906's settle smoke, after fast-path/reconcile/closing-pass)
+# triggered the extraction — a new smoke uses this instead of restating
+# the try/lines/compact/where/last/from json chain; the older smokes
+# migrate opportunistically when they next change.
+export def drive-envelope [script: string, state: string, args: list<string> = [], run_id: string = '', stdin_text: string = '']: nothing -> any {
+    let res = (drive $script $state $args $run_id $stdin_text)
+    let envelope = (if $res.exit_code == 0 {
+        try { $res.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null }
+    } else {
+        null
+    })
+    {exit_code: $res.exit_code, stderr: $res.stderr, envelope: $envelope}
+}
+
 # The negative arm five smokes re-state verbatim: with FABRO_SERVER
 # hidden (the ambient shell may carry it — the arm must test the
 # ABSENCE), the script must refuse at the channel guard, exit 1.

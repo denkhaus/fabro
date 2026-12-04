@@ -1,0 +1,1 @@
+{"schema":"fabro-judgment-v1","ts":"2026-11-30T22:48:07.000366906+01:00","skill":"iterate","phase":"x","subject":"","model":"typesafe/jev-1.13","questions_hash":"","answers":null,"latency_ms":3.446029,"cost_usd":null,"degraded":true,"error":"endpoint error: boom from upstream"}

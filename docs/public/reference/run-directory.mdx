@@ -50,8 +50,11 @@ Metadata branch snapshots and `fabro dump` exports now use the same core layout:
 
 Use `fabro ps` to scan the scratch directory and display a table of all runs with their status, workflow name, and timestamps. Pass `--json` for machine-readable output.
 
+The table lists the newest runs first. Pass `--limit <N>` (1–500) to show at most N runs; the CLI stops paging the server once it holds N matching rows. Pass `--oldest` to print the table oldest first (`--json` and `--quiet` stay newest first).
+
 ```bash
 fabro ps
+fabro ps --limit 20
 fabro ps --json
 fabro ps --filter workflow=my-workflow
 ```

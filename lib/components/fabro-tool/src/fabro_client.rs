@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use fabro_api::types;
+use fabro_client::StoreRunFilter;
 use fabro_store::platform_records::StagePosition;
 use fabro_types::{
     PairId, PairMessageRecord, PairMessageRequest, PairRecord, PairTranscriptResponse, Run, RunId,
@@ -11,7 +12,10 @@ use fabro_types::{
 };
 use tokio::time::sleep;
 
-use crate::{FabroToolBackend, RunMarkOutcome, RunMergeResult, RunPushResolutionResult, common};
+use crate::{
+    FabroToolBackend, PrPushResolutionResult, RunMarkOutcome, RunMergeResult,
+    RunPushResolutionResult, common,
+};
 
 /// Transient title-update failures absorbed inside ONE tool call
 /// (denkhaus/work#1545): retries beyond the first attempt.
@@ -303,6 +307,28 @@ impl FabroToolBackend for ClientBackend {
             pushed:     pushed.pushed,
             run_branch: pushed.run_branch,
             head_sha:   pushed.head_sha,
+        })
+    }
+
+    /// `fabro_pr_push_resolution` (denkhaus/work#1869): the session pull
+    /// request resolve door — the server transfers the resolution objects
+    /// itself and pushes the pull request's head branch with its own
+    /// credentials.
+    async fn push_pull_request_resolution(
+        &self,
+        pull_request: &str,
+        repo: &str,
+        commit: &str,
+    ) -> anyhow::Result<PrPushResolutionResult> {
+        let pushed = self
+            .client
+            .push_pull_request_resolution(pull_request, repo, commit)
+            .await?;
+        Ok(PrPushResolutionResult {
+            pull_request: pushed.pull_request,
+            pushed:       pushed.pushed,
+            branch:       pushed.branch,
+            head_sha:     pushed.head_sha,
         })
     }
 
@@ -616,16 +642,17 @@ impl FabroToolBackend for ClientBackend {
         self.client.unarchive_run(run_id).await
     }
 
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
+    async fn list_store_runs(&self, filter: StoreRunFilter) -> anyhow::Result<Vec<Run>> {
+        if let Some(parent_id) = filter.parent_id {
+            // A scoped worker may list its own children; any other parent
+            // selector is out of its view.
+            self.ensure_run_scope(&parent_id)?;
+            return self.client.list_store_runs_filtered(filter).await;
+        }
         if let Some(run_id) = self.run_scope {
             return Ok(vec![self.retrieve_run(&run_id).await?]);
         }
-        self.client.list_store_runs().await
-    }
-
-    async fn list_store_runs_by_parent(&self, parent_id: RunId) -> anyhow::Result<Vec<Run>> {
-        self.ensure_run_scope(&parent_id)?;
-        self.client.list_store_runs_by_parent(parent_id).await
+        self.client.list_store_runs_filtered(filter).await
     }
 
     async fn link_run_parent(&self, child_id: &RunId, parent_id: &RunId) -> anyhow::Result<Run> {

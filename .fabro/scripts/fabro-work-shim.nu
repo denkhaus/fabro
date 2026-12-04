@@ -29,6 +29,14 @@
 #    observations?: [{runId,seq,category,text,triage?,recorded_at?}],
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
 #    radius?: {"<itemKey>": [{itemKey,title,state}...]}}
+#    pullRequests?: [{id,title,state,url,labels,headBranch?,conflicted?,failed?}],
+#    sessionMerges?: [{id,at}]}
+#
+# The label door (ADR-0040's session half, work#1205; the conflict
+# route is denkhaus/work#1869): `pr list` serves state.pullRequests by
+# state and label (open ones only once merged), `pr merge-by-id` either
+# lands the pull request in state.sessionMerges and closes it, answers
+# the typed conflict signal, or fails on `failed`.
 #
 # The adjudicator columns (#1107 stage D part 2): `run queue` renders
 # RunQueueList over state.runs minus the runs state.marks settled
@@ -106,6 +114,8 @@ const ARMS = [
     ["run" "merge" [server json] [server json]]
     ["run" "mark" [server json] [server json]]
     ["run" "set-title" [server run json] [server run json]]
+    ["pr" "list" [server repo state label json] [server repo state label json]]
+    ["pr" "merge-by-id" [server repo method json] [server repo method json]]
     ["observation" "record" [server run_id category text execution firing json] [server run_id category text]]
     ["observation" "list" [server run_id json] [server run_id json]]
     ["observation" "feed" [server category triage run_id sort limit page json] [server category triage sort limit page]]
@@ -159,6 +169,8 @@ def main [
     --verdict: string,            # run queue (the settled filter, stage E)
     --requires: string,           # run queue (the other-field requirement, work#1126)
     --run: string,                # run set-title (the target run; own run by default)
+    --repo: string,               # pr list / pr merge-by-id (the owner/name repository)
+    --method: string,             # pr merge-by-id (how the merge lands)
     --all,                        # ps (the dead-man watch's pass read, stage F)
     # observation
     --run-id: string,             # binds $run_id (observation list/record/feed)
@@ -185,7 +197,7 @@ def main [
     # parse at the top level, so the second slot is ''.
     let sub = ($argv | get -o 1 | default '')
     let positional = ($argv | skip 2)
-    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, json: $json, all: $all}
+    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, repo: $repo, method: $method, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, json: $json, all: $all}
 
     match [$facade $sub] {
         ["work" "show"] => {
@@ -344,6 +356,44 @@ def main [
             let pr = ($run | get -o pullRequest | default null)
             let url = (if $pr == null { '' } else { $"https://github.com/($pr.owner)/($pr.repo)/pull/($pr.number)" })
             print $"run ($run_id) merged — ($url)"
+        }
+        ["pr" "list"] => {
+            let logged = (enter (arm-spec "pr" "list") $p $s $argv $stdin_text $provided)
+            let hits = ($logged | get -o pullRequests | default [] | where {|pr|
+                ((($state | is-empty) or $state == "all" or $pr.state == $state)
+                    and (($label | is-empty) or ($pr.labels | any {|l| $l == $label})))
+            })
+            let data = ($hits | each {|pr|
+                {id: $pr.id, title: $pr.title, state: $pr.state, url: $pr.url, labels: $pr.labels, head_branch: ($pr | get -o headBranch | default null)}
+            })
+            {data: $data} | to json --raw | print
+        }
+        ["pr" "merge-by-id"] => {
+            let logged = (enter (arm-spec "pr" "merge-by-id") $p $s $argv $stdin_text $provided)
+            let id = ($positional | get -o 0 | default '')
+            let pr = ($logged | get -o pullRequests | default [] | where {|x| $x.id == $id} | get -o 0 | default null)
+            if $pr == null {
+                print -e $"fabro-work-shim: no fixture pull request '($id)'"
+                exit 2
+            }
+            if ($pr | get -o conflicted | default false) {
+                # The door's typed conflict signal: the stable code rides
+                # the rendered detail's end, bracketed — the same format
+                # the real CLI prints (fabro #1118).
+                print -e $"the pull request cannot merge: conflict [merge_conflict]"
+                exit 1
+            }
+            if ($pr | get -o failed | default false) {
+                print -e $"the GitHub merge call failed: [merge_failed]"
+                exit 1
+            }
+            # Landed: the pull request leaves the open worklist (the
+            # anti-join) and the merge lands in the audit list.
+            let landed = ($logged
+                | update sessionMerges (($logged | get -o sessionMerges | default []) | append {id: $id, at: (date now)})
+                | update pullRequests ($logged.pullRequests | each {|x| if $x.id == $id { $x | update state "closed" } else { $x }}))
+            save-state $p $landed
+            print ({id: $id, url: $pr.url, method: $method} | to json --raw)
         }
         ["run" "mark"] => {
             let logged = (enter (arm-spec "run" "mark") $p $s $argv $stdin_text $provided)

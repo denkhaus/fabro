@@ -240,7 +240,8 @@ function makeRunSummary({
         : status === "dead"
           ? { kind: "dead" }
           : status === "blocked"
-            ? { kind: "blocked", blocked_reason: "human_input_required" }
+            ? // work#1908: the blocked fixture is the post-flip park.
+              { kind: "blocked", blocked_reason: "parked" }
             : { kind: status };
   const archived = status === "archived";
   return {
@@ -651,14 +652,14 @@ describe("RunDetail full-height child routes", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  test("Answer Question on a blocked board card opens that run's pending interview", async () => {
+  test("Answer Question on an interview board card opens that run's pending interview", async () => {
     currentBoardRuns = [
       { ...makeRunSummary(), id: "other-run" },
-      makeRunSummary({ status: "blocked" }),
+      makeRunSummary({ status: "human_needed" }),
     ];
     const { renderer, router } = await renderRunDetailHarness({
       initialEntry: "/runs?view=columns",
-      status: "blocked",
+      status: "human_needed",
       questions: [makeQuestion()],
     });
 
@@ -694,8 +695,8 @@ describe("RunDetail full-height child routes", () => {
   });
 
   for (const status of ["blocked", "running"]) {
-    test(`a stale blocked card opens the ${status} run without an already answered question`, async () => {
-      currentBoardRuns = [makeRunSummary({ status: "blocked" })];
+    test(`a stale interview card opens the ${status} run without an already answered question`, async () => {
+      currentBoardRuns = [makeRunSummary({ status: "human_needed" })];
       const { renderer, router } = await renderRunDetailHarness({
         initialEntry: "/runs?view=columns",
         status,
@@ -707,7 +708,9 @@ describe("RunDetail full-height child routes", () => {
       });
 
       expect(router.state.location.pathname).toBe("/runs/run_1");
-      expect(questionQueryMock).toHaveBeenCalledWith("run_1", status === "blocked");
+      // The stale card claims an interview; the live run answers none
+      // (a parked or running run has no question door).
+      expect(questionQueryMock).toHaveBeenCalledWith("run_1", false);
       expect(textFromNode(renderer.toJSON())).toContain("Overview");
       expect(renderer.root.findAllByProps({ "aria-label": "Interview question" })).toHaveLength(0);
       expect(submitAnswerMock).not.toHaveBeenCalled();
@@ -1074,10 +1077,10 @@ describe("RunDetail full-height child routes", () => {
     ).toBe("#123");
   });
 
-  test("keeps blocked full-height children clear of the interview dock without an h-72 sibling", async () => {
+  test("keeps the pending interview clear of the interview dock without an h-72 sibling", async () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1/files",
-      status:       "blocked",
+      status:       "human_needed",
       questions:    [makeQuestion()],
     });
 

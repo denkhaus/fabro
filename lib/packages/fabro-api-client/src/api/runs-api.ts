@@ -70,7 +70,13 @@ import type { PullRequestLink } from '../models';
 // @ts-ignore
 import type { PullRequestListResponse } from '../models';
 // @ts-ignore
+import type { PullRequestPushResolutionRequest } from '../models';
+// @ts-ignore
+import type { PullRequestPushResolutionResponse } from '../models';
+// @ts-ignore
 import type { PullRequestResponse } from '../models';
+// @ts-ignore
+import type { PullRequestState } from '../models';
 // @ts-ignore
 import type { RenderWorkflowGraphRequest } from '../models';
 // @ts-ignore
@@ -246,7 +252,7 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -494,10 +500,10 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1154,12 +1160,15 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listRuns: async (pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listRuns: async (pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/v1/runs`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -1196,6 +1205,18 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
 
             if (status) {
                 localVarQueryParameter['status'] = status;
+            }
+
+            if (inFlight !== undefined) {
+                localVarQueryParameter['in_flight'] = inFlight;
+            }
+
+            if (repository !== undefined) {
+                localVarQueryParameter['repository'] = repository;
+            }
+
+            if (pullRequestState !== undefined) {
+                localVarQueryParameter['pull_request_state'] = pullRequestState;
             }
 
             if (sort !== undefined) {
@@ -1506,6 +1527,51 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        pushPullRequestResolution: async (id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('pushPullRequestResolution', 'id', id)
+            // verify required parameter 'pullRequestPushResolutionRequest' is not null or undefined
+            assertParamExists('pushPullRequestResolution', 'pullRequestPushResolutionRequest', pullRequestPushResolutionRequest)
+            const localVarPath = `/api/v1/pull-requests/{id}/resolution`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(pullRequestPushResolutionRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -2335,7 +2401,7 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -2414,10 +2480,10 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2621,13 +2687,16 @@ export const RunsApiFp = function(configuration?: Configuration) {
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaginatedRunList>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options);
+        async listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaginatedRunList>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['RunsApi.listRuns']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -2724,6 +2793,20 @@ export const RunsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.pauseRun(id, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['RunsApi.pauseRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PullRequestPushResolutionResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.pushPullRequestResolution(id, pullRequestPushResolutionRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.pushPullRequestResolution']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -3010,7 +3093,7 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.batchArchiveRuns(batchRunLifecycleRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+         * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
          * @summary Delete Runs
          * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
          * @param {*} [options] Override http request option.
@@ -3071,10 +3154,10 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.createRunPullRequest(id, createRunPullRequestRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+         * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
          * @summary Delete Run
          * @param {string} id Unique run identifier (ULID).
-         * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+         * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -3236,13 +3319,16 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
          * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
          * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
          * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+         * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+         * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+         * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
          * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
          * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRunList> {
-            return localVarFp.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options).then((request) => request(axios, basePath));
+        listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig): AxiosPromise<PaginatedRunList> {
+            return localVarFp.listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options).then((request) => request(axios, basePath));
         },
         /**
          * The verdict write door (ADR-0039, denkhaus/work#1107 stage D): appends one `run.orchestration` record to the TARGET run named by the path. The WRITER is the caller\'s own run — a workflow run whose workflow is on the orchestration allowlist, bound to exactly one field: `adjudicator` runs write `merge`, `merger` runs write `closable`. One writer per field, enforced at the door: a call naming a field the caller\'s workflow does not own is refused with `403`, whatever the target. The target run is always an explicit run id — the adjudicator and merger write verdicts about OTHER runs; a run marking itself is the conflict of interest this door exists to end (refused with `403`, code `orchestration_self_mark`).  Failures return `403` (`orchestration_not_allowed` — the caller\'s workflow is not on the allowlist; or the field is not the caller\'s to write; or the caller is not a workflow run at all), `404` (`run not found`), `400` (invalid field or verdict).
@@ -3316,6 +3402,17 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
          */
         pauseRun(id: string, options?: RawAxiosRequestConfig): AxiosPromise<Run> {
             return localVarFp.pauseRun(id, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+         * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+         * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+         * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig): AxiosPromise<PullRequestPushResolutionResponse> {
+            return localVarFp.pushPullRequestResolution(id, pullRequestPushResolutionRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * The merger\'s resolve push door (ADR-0047, denkhaus/work#1471): land a conflict-resolution commit on the target run\'s OWN branch (`fabro/run/<id>`) server-side. Authorization mirrors the merge door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052), and the TARGET must carry a pull request whose latest `merge` verdict is `enabled`. The branch scope is fixed server-side — the door pushes only `fabro/run/<id>` for the run named in the path; main, any other ref, and force pushes are refused. The commit\'s objects travel from the calling merger run\'s own sandbox checkout to the server as a git bundle (the engine-mediated transfer — the sandbox never holds forge credentials), and the server pushes with the same credentials `run_publish` uses, refusing a non-fast-forward push. One `run.branch_pushed` audit record lands in the target run\'s stream per push. The door is idempotent: a re-drive of an already-pushed commit answers 200.
@@ -3548,7 +3645,7 @@ export class RunsApi extends BaseAPI {
     }
 
     /**
-     * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run.
+     * Deletes up to 250 runs in one fail-soft, non-transactional request. Each run is processed independently. A valid batch returns `200` even when some items fail; inspect `results` and `summary` for per-run outcomes. Invalid request bodies are rejected before mutating any run. Every run goes through the delete door (ADR-0057): a blocked run reports `outcome: conflict` with error code `run_not_deletable` and the codes in `meta.deletion_blockers`. `force` is accepted and ignored.
      * @summary Delete Runs
      * @param {BatchDeleteRunsRequest} batchDeleteRunsRequest
      * @param {*} [options] Override http request option.
@@ -3615,10 +3712,10 @@ export class RunsApi extends BaseAPI {
     }
 
     /**
-     * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. Active runs require `force=true`.
+     * Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled. The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`, and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored. Archive and deletion are separate: an archived deletable run is deleted without unarchiving. The observation links, triage decisions and materialized triage state of the run\'s records go with it; claim rows stay as released history; the run tombstone stays.
      * @summary Delete Run
      * @param {string} id Unique run identifier (ULID).
-     * @param {boolean} [force] Whether to force deletion of an active run. Defaults to &#x60;false&#x60;.
+     * @param {boolean} [force] Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. The door checks every deletion blocker whatever this says. Defaults to &#x60;false&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -3794,13 +3891,16 @@ export class RunsApi extends BaseAPI {
      * @param {boolean} [includeArchived] Whether to include archived runs in the response. Defaults to &#x60;false&#x60;.
      * @param {string} [parentId] Return only runs currently linked to this orchestration parent.
      * @param {Array<BoardColumn>} [status] Filter runs by status bucket. Repeatable. When omitted, runs in the &#x60;removing&#x60; bucket are hidden; pass &#x60;status&#x3D;removing&#x60; to include them. Archived runs are hidden unless &#x60;include_archived&#x3D;true&#x60; or &#x60;status&#x3D;archived&#x60; is passed. Needs-human parks answer &#x60;status&#x3D;human_needed&#x60; regardless of archive state (ADR-0045: the waiting state is first-class until dispositioned).
+     * @param {boolean} [inFlight] When &#x60;true&#x60;, answer only with runs still in flight: the non-terminal statuses (submitted, pending, runnable, starting, running, blocked, paused) — &#x60;removing&#x60; never counts. Composes with &#x60;status&#x60; (AND). Defaults to &#x60;false&#x60; (no in-flight constraint).
+     * @param {string} [repository] Exact &#x60;owner/repository&#x60; match against the run\&#39;s durable repository ref; a run recorded without a repository never matches.
+     * @param {PullRequestState} [pullRequestState] Match against the run\&#39;s recorded pull request outcome (denkhaus/work#1173). A run with no pull request, or whose link carries no recorded outcome, never matches.
      * @param {ListRunsSortEnum} [sort] Field to sort by. Defaults to &#x60;created_at&#x60;.
      * @param {ListRunsDirectionEnum} [direction] Sort direction. Defaults to &#x60;desc&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig) {
-        return RunsApiFp(this.configuration).listRuns(pageLimit, pageOffset, includeArchived, parentId, status, sort, direction, options).then((request) => request(this.axios, this.basePath));
+    public listRuns(pageLimit?: number, pageOffset?: number, includeArchived?: boolean, parentId?: string, status?: Array<BoardColumn>, inFlight?: boolean, repository?: string, pullRequestState?: PullRequestState, sort?: ListRunsSortEnum, direction?: ListRunsDirectionEnum, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).listRuns(pageLimit, pageOffset, includeArchived, parentId, status, inFlight, repository, pullRequestState, sort, direction, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -3881,6 +3981,18 @@ export class RunsApi extends BaseAPI {
      */
     public pauseRun(id: string, options?: RawAxiosRequestConfig) {
         return RunsApiFp(this.configuration).pauseRun(id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The session pull request half of the resolve push door (denkhaus/work#1869; the run half is ADR-0047\'s `POST /runs/{id}/resolution`): land a conflict-resolution commit on the head branch of a SESSION pull request server-side. The operator decision of 2026-12-01 cleared the ADR-0019 gate: the resolve agent may resolve conflicts on session pull request branches and merge them. Authorization mirrors the run door: the caller\'s worker token names the WRITER run and the writer\'s workflow must declare the `resolve_push` grant (`[run.grants]`, ADR-0052). The pull request must be OPEN, carry the `merge:enabled` label (the ADR-0040 session admission — exactly what the label arm integrates), and its head branch must be neither the base (line) branch nor a `fabro/run/` branch (those belong to the run door). The commit\'s objects travel from the calling merger run\'s own sandbox checkout as a git bundle; the server pushes with its own credentials and refuses a non-fast-forward push. One `run.branch_pushed` audit record lands in the WRITER run\'s stream per push, naming the branch. The door is idempotent: a re-drive of an already-pushed commit answers 200.
+     * @summary Push a Resolution Commit to a Session Pull Request\'s Branch
+     * @param {string} id The pull request\&#39;s opaque provider-stable id (GitHub and Forgejo spell it the pull-request number).
+     * @param {PullRequestPushResolutionRequest} pullRequestPushResolutionRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public pushPullRequestResolution(id: string, pullRequestPushResolutionRequest: PullRequestPushResolutionRequest, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).pushPullRequestResolution(id, pullRequestPushResolutionRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

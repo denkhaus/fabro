@@ -1,45 +1,37 @@
-//! Fork-only run-retention supervisor (fabro-b1a4, 2026-10-17).
+//! Fork-only run-hygiene supervisors (ADR-0057 retired the scheduled
+//! run retention: deleting a run is an operator action on a deletable
+//! run, never a consequence of its age).
 //!
-//! After a startup grace window and then every 24h, terminal runs older
-//! than `[server.retention].max_run_age_days` (defaults.toml: 14, `0`
-//! disables the pass) are pruned through the SAME plan/execute path the
-//! manual `fabro system prune` uses (`handler::system::plan_prune` /
-//! `execute_prune`), so the age semantics of the CLI and the scheduled
-//! pass cannot drift. Run deletion prunes the run's sandbox through
-//! Petri's lease ledger — that is what actually reclaims the exited run
-//! containers on the host; the run dir and the store row go with it.
+//! Two arms remain, on one supervisor loop:
 //!
-//! User decision (2026-10-17): enforcement from the first tick, no
-//! report-only phase. Failure posture: FAIL-OPEN — a failing pass logs at
-//! ERROR and retries on the next tick; retention is hygiene, never a
-//! reason to disturb the server. Each enabled pass logs its plan (run
-//! count + bytes) at INFO before deleting (logging-strategy: fixed
-//! message, data in fields).
+//! - the removal reaper (every 15 minutes) finishes a delete the door already
+//!   admitted and a crash left in `removing` — through the same
+//!   `delete_run_internal(force)` tail the handler walks, so reaper and handler
+//!   cannot drift;
+//! - the sandbox-reap arm (every 15 minutes, work#1299's disk clock) removes a
+//!   terminal run's SANDBOX and storage through Petri's lease ledger while
+//!   every run record stays.
+//!
+//! Failure posture: FAIL-OPEN — a failing pass logs at WARN and retries
+//! on the next tick; hygiene is never a reason to disturb the server.
+//! Each pass logs its plan at INFO before acting (logging-strategy:
+//! fixed message, data in fields).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use fabro_api::types::PruneRunsRequest;
 use fabro_config::Storage;
 use fabro_petri::prune::{self, PruneRequest};
-use fabro_store::platform_records::{
-    PlatformRecord, PlatformRecordKind, SandboxReapReason, SandboxReapedRecord,
-};
+use fabro_store::platform_records::{PlatformRecord, SandboxReapReason, SandboxReapedRecord};
 use fabro_types::{RunId, RunSandboxInstance};
 use tokio::task::JoinHandle;
 use tokio::time;
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
 use super::fork_system_stats::LastReapPass;
-use super::handler::system::{execute_prune, plan_prune};
-use super::{AppState, delete_run_internal, run_records, spawn_blocking, to_i64};
-
-/// First pass waits out startup reconciliation (projector startup_pass,
-/// scheduler boot) before any deletion.
-const RUN_RETENTION_STARTUP_DELAY: Duration = Duration::from_mins(5);
-const RUN_RETENTION_SCAN_INTERVAL: Duration = Duration::from_hours(24);
+use super::{AppState, delete_run_internal, run_records, spawn_blocking};
 
 /// Removal reaper (fabro-d616 arm b, 2026-10-20): rows the delete flow
 /// left in status=removing — a crash mid-rm, or an error return after the
@@ -126,14 +118,6 @@ pub(super) fn reap_candidates(
     candidates.into_iter().map(|(_, id)| id).collect()
 }
 
-/// What one executed retention pass reclaimed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RetentionPassStats {
-    pub(super) planned:       usize,
-    pub(super) deleted_count: usize,
-    pub(super) freed_bytes:   i64,
-}
-
 /// Fire-and-forget like the sibling supervisors in `serve.rs`: the loop
 /// owns its shutdown through `AppState::shutdown_token()` (cancellation
 /// pattern, not handle ownership).
@@ -143,29 +127,13 @@ pub(crate) fn spawn_run_retention_supervisor(state: Arc<AppState>) -> JoinHandle
 
 async fn run_retention_supervisor(state: Arc<AppState>) {
     let shutdown = state.shutdown_token();
+    info!("run hygiene supervisor started: removal reaper and sandbox reap");
 
-    let retention_days = state.server_settings().server.retention.max_run_age_days;
-    info!(
-        max_run_age_days = retention_days,
-        enabled = retention_days > 0,
-        "run retention supervisor started"
-    );
-
-    tokio::select! {
-        () = shutdown.cancelled() => return,
-        () = time::sleep(RUN_RETENTION_STARTUP_DELAY) => {
-            retention_pass_logged(&state).await;
-        }
-    }
-
-    // Two cadences, one supervisor: the retention pass every 24h, the
-    // removal reaper every REMOVAL_REAPER_INTERVAL, the sandbox-reap arm
-    // every REAP_ARM_INTERVAL (work#1299's disk clock — statvfs is
-    // cheap; the 24h retention cadence is too slow for a disk spike).
-    // Independent `interval_at` timers (a fresh `sleep` per loop
-    // iteration would reset the 24h arm on every 5-minute reaper tick).
-    let next_retention = time::Instant::now() + RUN_RETENTION_SCAN_INTERVAL;
-    let mut retention = time::interval_at(next_retention, RUN_RETENTION_SCAN_INTERVAL);
+    // Two cadences, one supervisor: the removal reaper every
+    // REMOVAL_REAPER_INTERVAL, the sandbox-reap arm every
+    // REAP_ARM_INTERVAL (work#1299's disk clock — statvfs is cheap).
+    // Independent `interval_at` timers, each with its own first tick
+    // after startup reconciliation.
     let next_reaper = time::Instant::now() + REMOVAL_REAPER_INTERVAL;
     let mut reaper = time::interval_at(next_reaper, REMOVAL_REAPER_INTERVAL);
     let next_reap_arm = time::Instant::now() + REAP_ARM_INTERVAL;
@@ -173,9 +141,6 @@ async fn run_retention_supervisor(state: Arc<AppState>) {
     loop {
         tokio::select! {
             () = shutdown.cancelled() => break,
-            _ = retention.tick() => {
-                retention_pass_logged(&state).await;
-            }
             _ = reaper.tick() => {
                 removal_reaper_pass_logged(&state).await;
             }
@@ -184,58 +149,6 @@ async fn run_retention_supervisor(state: Arc<AppState>) {
             }
         }
     }
-}
-
-/// #1299 information clock: does this run carry an observation record
-/// no work item consumed? Untriaged = an `ObservationRecorded` record
-/// whose `(run_id, seq)` has no row in `work_observation_links` (any
-/// project). Run-level gate by decision (grill 2026-11-13); notes count
-/// like painpoints — a note becomes triaged only through a link (the
-/// agent pass may promote one through the category-agnostic link door).
-///
-/// The archive freeze (work#1372): an ARCHIVED run's linkless records
-/// derive `reviewed` at read time — the operator archive IS a review
-/// decision — so an archived run never reads as carrying untriaged
-/// work and the gate stops sparing it.
-///
-/// Fail-closed: when the records or links query fails, the run BLOCKS —
-/// information is never lost to a read error.
-async fn run_has_untriaged_observations(state: &AppState, run_id: &RunId) -> bool {
-    if super::handler::observation_triage::run_is_archived(state, run_id).await {
-        return false;
-    }
-    let records = match state
-        .stores
-        .run_summaries
-        .platform_records()
-        .read_kind(run_id, PlatformRecordKind::ObservationRecorded)
-        .await
-    {
-        Ok(records) => records,
-        Err(error) => {
-            warn!(
-                %error,
-                %run_id,
-                "triage gate could not read observations; blocking the reap"
-            );
-            return true;
-        }
-    };
-    if records.is_empty() {
-        return false;
-    }
-    let linked: HashSet<u64> = match state.work_store().linked_items_for_run(run_id).await {
-        Ok(links) => links.into_iter().map(|link| link.seq).collect(),
-        Err(error) => {
-            warn!(
-                %error,
-                %run_id,
-                "triage gate could not read work-item links; blocking the reap"
-            );
-            return true;
-        }
-    };
-    records.iter().any(|record| !linked.contains(&record.seq))
 }
 
 /// Fail-open wrapper: a failing pass logs and waits for the next tick —
@@ -494,6 +407,11 @@ async fn run_preserved(state: &AppState, run_id: &RunId) -> anyhow::Result<bool>
 /// call of the server's own), then the durable marks — the
 /// `sandbox.reaped` platform record (the stream's truth) and the stored
 /// projection's `retained: false` (the cursor the candidate filter
+/// Fail-open wrapper for the reaper: a failing pass logs and waits
+/// Reaps ONE run's sandbox: the lease-ledger prune (never a provider
+/// call of the server's own), then the durable marks — the
+/// `sandbox.reaped` platform record (the stream's truth) and the stored
+/// projection's `retained: false` (the cursor the candidate filter
 /// reads; the projection fold carries the same state for live reads).
 async fn reap_run_sandbox(
     state: &AppState,
@@ -564,117 +482,8 @@ async fn reap_run_sandbox(
     }
     Ok(())
 }
-async fn retention_pass_logged(state: &AppState) {
-    if let Err(error) = run_retention_pass(state).await {
-        warn!(%error, "run retention pass failed");
-    }
-}
 
-/// The prune request for a configured age; `None` means retention is
-/// disabled (`0`). Kept pure so the fork tests pin the exact request the
-/// scheduled pass sends — same `older_than` grammar as the CLI.
-pub(super) fn retention_request(max_run_age_days: u64) -> Option<PruneRunsRequest> {
-    if max_run_age_days == 0 {
-        return None;
-    }
-    Some(PruneRunsRequest {
-        before:        None,
-        dry_run:       false,
-        labels:        HashMap::default(),
-        older_than:    Some(format!("{max_run_age_days}d")),
-        orphans:       false,
-        workflow:      None,
-        // ADR-0048: the SCHEDULED pass is archive-gated — only archived
-        // runs older than the floor are auto-deleted. The manual CLI
-        // request keeps the flag false (operator explicitness beats
-        // policy).
-        archived_only: true,
-    })
-}
-
-/// One retention pass. `Ok(None)` = disabled configuration (no-op);
-/// `Ok(Some(stats))` = planned and executed; `Err` = the pass failed and
-/// the supervisor logs it (fail-open) until the next tick.
-pub(super) async fn run_retention_pass(
-    state: &AppState,
-) -> anyhow::Result<Option<RetentionPassStats>> {
-    let max_run_age_days = state.server_settings().server.retention.max_run_age_days;
-    let Some(request) = retention_request(max_run_age_days) else {
-        return Ok(None);
-    };
-
-    let mut plan = plan_prune(state, &request)
-        .await
-        .map_err(|error| anyhow::anyhow!("retention plan failed: {error:?}"))?;
-
-    // #1299 information clock: the triage gate. A run with ANY untriaged
-    // observation is not reapable — its records stay until a work item
-    // consumes them. Fail-closed per query (a read error blocks, never
-    // frees).
-    let planned_before_gate = plan.run_ids.len();
-    let mut reapable = Vec::with_capacity(planned_before_gate);
-    for run_id in plan.run_ids {
-        if !run_has_untriaged_observations(state, &run_id).await {
-            reapable.push(run_id);
-        }
-    }
-    plan.run_ids = reapable;
-    if plan.run_ids.len() != planned_before_gate {
-        info!(
-            planned = planned_before_gate,
-            gated = planned_before_gate - plan.run_ids.len(),
-            "retention plan gated runs with untriaged observations (#1299)"
-        );
-    }
-    let retained: HashSet<String> = plan
-        .run_ids
-        .iter()
-        .map(std::string::ToString::to_string)
-        .collect();
-    plan.rows.retain(|row| {
-        row.run_id
-            .as_deref()
-            .is_some_and(|run_id| retained.contains(run_id))
-    });
-    plan.total_size_bytes = plan
-        .rows
-        .iter()
-        .map(|row| row.size_bytes.unwrap_or_default())
-        .sum::<i64>()
-        .max(0)
-        .try_into()
-        .unwrap_or_default();
-
-    info!(
-        max_run_age_days,
-        runs = plan.run_ids.len(),
-        bytes = plan.total_size_bytes,
-        "run retention plan"
-    );
-    if plan.run_ids.is_empty() {
-        return Ok(Some(RetentionPassStats {
-            planned:       0,
-            deleted_count: 0,
-            freed_bytes:   0,
-        }));
-    }
-
-    let deleted_count = execute_prune(state, &plan)
-        .await
-        .map_err(|error| anyhow::anyhow!("retention delete failed: {error:?}"))?;
-    info!(
-        deleted_runs = deleted_count,
-        freed_bytes = plan.total_size_bytes,
-        "run retention pass complete"
-    );
-    Ok(Some(RetentionPassStats {
-        planned: plan.run_ids.len(),
-        deleted_count,
-        freed_bytes: to_i64(plan.total_size_bytes),
-    }))
-}
-
-/// Fail-open wrapper for the reaper, mirroring the retention pass.
+/// for the next tick.
 async fn removal_reaper_pass_logged(state: &AppState) {
     if let Err(error) = removal_reaper_pass(state, Utc::now()).await {
         warn!(%error, "removal reaper pass failed");

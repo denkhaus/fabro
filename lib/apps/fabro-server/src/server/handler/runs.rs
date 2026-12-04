@@ -35,10 +35,11 @@ use fabro_store::{
 };
 use fabro_types::diagnostic::Severity;
 use fabro_types::{
-    AutomationRef, ContextWindowStaleness, ManifestPath, Principal, Run, RunClientProvenance,
-    RunId, RunProvenance, RunServerProvenance, RunStatus, RunTarget, SandboxProviderKind,
-    StageContextWindow, StageContextWindowUnavailableReason, StageHandler, StageModelUsage,
-    StageProjection, ValidatedRunTarget, json_scalar_to_toml_value, parse_blob_ref,
+    AutomationRef, ContextWindowStaleness, ManifestPath, Principal, PullRequestState, Run,
+    RunClientProvenance, RunId, RunProvenance, RunServerProvenance, RunStatus, RunTarget,
+    SandboxProviderKind, StageContextWindow, StageContextWindowUnavailableReason, StageHandler,
+    StageModelUsage, StageProjection, ValidatedRunTarget, json_scalar_to_toml_value,
+    parse_blob_ref,
 };
 use fabro_util::error as error_util;
 use fabro_util::version::FABRO_VERSION;
@@ -109,19 +110,28 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 #[derive(serde::Deserialize)]
 struct ListRunsParams {
     #[serde(rename = "page[limit]", default = "default_page_limit")]
-    limit:            u32,
+    limit:              u32,
     #[serde(rename = "page[offset]", default)]
-    offset:           u32,
+    offset:             u32,
     #[serde(default)]
-    include_archived: bool,
+    include_archived:   bool,
     #[serde(default)]
-    parent_id:        Option<RunId>,
+    parent_id:          Option<RunId>,
     #[serde(default)]
-    status:           Vec<BoardColumn>,
+    status:             Vec<BoardColumn>,
+    /// denkhaus/work#227: only runs still in flight when `true`.
     #[serde(default)]
-    sort:             RunSummarySort,
+    in_flight:          bool,
+    /// denkhaus/work#227: exact `owner/repository` match.
     #[serde(default)]
-    direction:        RunSummarySortDirection,
+    repository:         Option<String>,
+    /// denkhaus/work#227: match the run's recorded pull request outcome.
+    #[serde(default)]
+    pull_request_state: Option<PullRequestState>,
+    #[serde(default)]
+    sort:               RunSummarySort,
+    #[serde(default)]
+    direction:          RunSummarySortDirection,
 }
 
 impl ListRunsParams {
@@ -129,6 +139,9 @@ impl ListRunsParams {
         RunSummaryListQuery {
             parent_id: self.parent_id,
             visibility: summary_visibility(&self.status, self.include_archived),
+            in_flight: self.in_flight,
+            repository: self.repository.clone(),
+            pull_request_state: self.pull_request_state,
             sort: self.sort,
             direction: self.direction,
             limit: clamp_page_limit(self.limit),
@@ -446,7 +459,11 @@ async fn delete_run(
         Err(response) => return response,
     };
 
-    match delete_run_internal(state.as_ref(), id, query.force).await {
+    // The operator surface has no bypass (ADR-0057): the door checks
+    // every blocker whatever the request asked for. `force` stays on the
+    // wire for older clients; here it means nothing.
+    let _ = query.force;
+    match delete_run_internal(state.as_ref(), id, false).await {
         Ok(DeleteRunOutcome::Deleted | DeleteRunOutcome::AlreadyAbsent) => {
             StatusCode::NO_CONTENT.into_response()
         }

@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use fabro_types::{
-    BlockedReason, CodingAgentEvent, CodingEvent, InterviewOption, InterviewQuestionRecord,
+    CodingAgentEvent, CodingEvent, InterviewOption, InterviewQuestionRecord,
     PendingInterviewRecord, ReviewTarget, ReviewTargetKind, RunStatus, StageInferenceProjection,
     StageModelUsage, StageProjection, ToolCategory, ToolSource, ToolSummary, timing,
 };
@@ -179,13 +179,10 @@ impl RunView {
                         },
                         started_at: at,
                     });
-                apply_status(
-                    projection,
-                    RunStatus::Blocked {
-                        blocked_reason: BlockedReason::HumanInputRequired,
-                    },
-                    at,
-                );
+                // work#1908: the question freezes the run as the decision
+                // request (the terminal kind) — the column the operator
+                // reads to answer. The close resumes it (below).
+                apply_status(&mut self.state, projection, RunStatus::HumanNeeded, at);
             }
             Parsed::QuestionExpired { expired } => {
                 self.close_questions(Some(expired.question.as_str()), None, at);
@@ -224,9 +221,12 @@ impl RunView {
             projection.pending_interviews.remove(id);
         }
         if projection.pending_interviews.is_empty()
-            && matches!(projection.status, RunStatus::Blocked { .. })
+            && matches!(
+                projection.status,
+                RunStatus::Blocked { .. } | RunStatus::HumanNeeded
+            )
         {
-            apply_status(projection, RunStatus::Running, at);
+            apply_status(&mut self.state, projection, RunStatus::Running, at);
         }
     }
 

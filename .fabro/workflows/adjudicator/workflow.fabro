@@ -7,7 +7,10 @@ digraph Adjudicator {
         // works packets serially. The 30m ceiling leaves room for a
         // full page without tripping the default watchdog mid-pass.
         stall_timeout="31m",
-        max_node_visits=40,
+        // work#1906: the settle stage doubles the loop's node visits
+        // (one filter visit per agent visit); a full batch page of 25
+        // packets needs 50 visits plus margin.
+        max_node_visits=60,
         x.preamble_budget_kb=24,
     ]
 
@@ -94,6 +97,32 @@ digraph Adjudicator {
         x.observations="required"
     ]
 
+    // The settle stage (work#1906, the 2026-12-03 re-park incident):
+    // the LLM-free filter between the agent pass's visits. The agent
+    // re-parked ONE run 18 times across 20 generations — the prose
+    // advance rule (the work#1615 shape) did not hold for parks. This
+    // stage makes the per-lap settle mechanical: stdin_source feeds the
+    // fast path's adjudication record; the stage reads its own lap's
+    // `verdict:` / `parked-fork:` notes through the door (the settled
+    // run is each note's first ULID token), drops every settled packet,
+    // and re-serves the filtered record. The agent can no longer SEE a
+    // settled packet. When the filter empties the batch, it routes
+    // onward itself (the same labels the agent's list-end routes use).
+    // Queue-level behavior untouched: parked runs re-enter NEXT lap
+    // (the notes live on this run only); the reconcile stage stays the
+    // truth record.
+    settle [
+        label="Settle: drop the packets this lap settled",
+        shape=parallelogram,
+        script="nu .fabro/workflows/adjudicator/scripts/settle.nu",
+        output_schema="routing",
+        stdin_source="context.output.adjudication",
+        x.context_allow_keys="output.adjudication",
+        timeout="2m",
+        max_retries=1,
+        max_visits=30
+    ]
+
     // The closing pass (stage E, pass two's mechanical half): after the
     // merge-queue work, ONE LLM-free command stage reads the
     // verdict-flipped queue (closable = enabled — runs the merger
@@ -142,9 +171,18 @@ digraph Adjudicator {
     fast_path -> adjudicate [label="Runs pending adjudication"]
 
     // The pass works packets serially; a verdict on one run routes the
-    // next visit. The self-edge is bounded by max_visits and the
-    // generation caps below.
-    adjudicate -> adjudicate [label="Next run", condition="preferred_label=\"Next run\""]
+    // next visit THROUGH the settle filter (work#1906) — the filter
+    // drops every packet the lap settled and re-serves the rest.
+    adjudicate -> settle [label="Next run", condition="preferred_label=\"Next run\""]
+    settle -> adjudicate [label="Settled, next", condition="preferred_label=\"Settled, next\""]
+    // The filter emptied the batch: it routes onward itself, the same
+    // labels the agent's list-end routes use.
+    settle -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
+    settle -> reconcile [label="Batch done, queue not empty", condition="preferred_label=\"Batch done, queue not empty\""]
+    // Unconditional safety net (the engine requires one): an unrouted
+    // settle outcome exits softly — the queue stays, the next pass
+    // re-enters (the anti-join is gap-safe).
+    settle -> exit [x.kind="soft", label="Unrouted settle outcome (queue stays)"]
     adjudicate -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
     // The batch end (work#1778): every packet of this batch is
     // adjudicated and the fast path reported more runs in the queue.
@@ -159,12 +197,13 @@ digraph Adjudicator {
     reconcile -> exit [x.kind="soft", label="Holes remain (queue stays, next pass re-enters)", condition="preferred_label=\"Holes remain\""]
     reconcile -> exit [x.kind="soft", label="Reconcile failed (queue stays, next pass re-enters)", condition="outcome=failed"]
     reconcile -> exit [x.kind="soft", label="Unrouted reconcile outcome"]
-    // A policy fork parks the run and CONTINUES: the sweep never waits
-    // on a human. The same edge covers a parked run the operator
-    // resolved through the tracker — the next pass re-adjudicates it.
-    adjudicate -> adjudicate [label="Parked a fork, continue", condition="preferred_label=\"Parked a fork\""]
-    // Structural guards: the worklist self-loop is bounded by
-    // max_visits (a full page of packets) and outcome=failed — a
+    // A policy fork parks the run and CONTINUES through the settle
+    // filter (work#1906): the same "Next run" edge as every verdict —
+    // the park's note settles the packet mechanically. The sweep never
+    // waits on a human. The next pass re-adjudicates a parked run the
+    // operator resolved through the tracker.
+    // Structural guards: the worklist loop (adjudicate + settle) is
+    // bounded by max_visits (a full page of packets) and outcome=failed — a
     // GENERATION guard would cut a healthy long pass mid-worklist
     // (every packet visit increments it), so none sits here. The
     // anti-join keeps every unadjudicated run queued for the next

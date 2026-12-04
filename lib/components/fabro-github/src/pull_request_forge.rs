@@ -15,9 +15,12 @@
 
 use async_trait::async_trait;
 use fabro_types::settings::run::MergeStrategy;
-use fabro_work::{ForgeMergeMethod, ForgePullRequest, ForgePullRequestError, PullRequestForge};
+use fabro_work::{
+    ForgeMergeMethod, ForgePullRequest, ForgePullRequestDetail, ForgePullRequestError,
+    PullRequestForge,
+};
 
-use crate::{GitHubContext, GitHubCredentials, ListedPullRequest};
+use crate::{GitHubContext, GitHubCredentials, ListedPullRequest, PullRequestApiError};
 
 /// The label door over GitHub, owning the server-resolved credentials
 /// and HTTP client.
@@ -68,11 +71,12 @@ fn parse_id(id: &str) -> Result<u64, ForgePullRequestError> {
 
 fn listed_into_port(item: ListedPullRequest) -> ForgePullRequest {
     ForgePullRequest {
-        id:     item.number.to_string(),
-        title:  item.title,
-        state:  item.state,
-        url:    item.html_url,
-        labels: item.labels,
+        id:          item.number.to_string(),
+        title:       item.title,
+        state:       item.state,
+        url:         item.html_url,
+        labels:      item.labels,
+        head_branch: item.head_branch,
     }
 }
 
@@ -108,8 +112,10 @@ async fn merge_pull_request_resolving_race(
             if merge_in_progress_race(&err).is_some() {
                 // One re-read decides: a landed merge is success (the
                 // port contract), an unlanded one keeps the original
-                // refusal. A failed re-read never upgrades the error —
-                // the original 405 stays the answer.
+                // refusal — as `Failed`, never as a conflict: the merge
+                // is landing, nothing for the resolve pass to resolve.
+                // A failed re-read never upgrades the error — the
+                // original 405 stays the answer.
                 if let Ok(detail) =
                     crate::get_pull_request_with_client(client, ctx, owner, repository, number)
                         .await
@@ -118,9 +124,22 @@ async fn merge_pull_request_resolving_race(
                         return Ok(());
                     }
                 }
+                return Err(ForgePullRequestError::Failed(err.to_string()));
             }
-            Err(ForgePullRequestError::Failed(err.to_string()))
+            Err(mapped_merge_refusal(&err))
         }
+    }
+}
+
+/// The typed merge refusal (denkhaus/work#1869): a conflict keeps its
+/// typed meaning across the port — the merger's label arm routes a
+/// session pull request to the resolve pass on exactly this variant,
+/// never on prose. Every other refusal stays `Failed`.
+fn mapped_merge_refusal(err: &PullRequestApiError) -> ForgePullRequestError {
+    match err {
+        PullRequestApiError::Conflict { .. } => ForgePullRequestError::Conflict(err.to_string()),
+        PullRequestApiError::NotFound { .. } => ForgePullRequestError::NotFound,
+        other @ PullRequestApiError::Other(_) => ForgePullRequestError::Failed(other.to_string()),
     }
 }
 
@@ -175,6 +194,25 @@ impl PullRequestForge for GitHubPullRequestForge {
         )
         .await
     }
+
+    async fn pull_request_detail(
+        &self,
+        repo: &str,
+        id: &str,
+    ) -> Result<ForgePullRequestDetail, ForgePullRequestError> {
+        let (owner, repository) = split_repo(repo)?;
+        let number = parse_id(id)?;
+        let ctx = self.context();
+        let detail = crate::get_pull_request(&ctx, owner, repository, number)
+            .await
+            .map_err(|err| mapped_merge_refusal(&err))?;
+        Ok(ForgePullRequestDetail {
+            head:   detail.head.ref_name,
+            base:   detail.base.ref_name,
+            state:  detail.state,
+            merged: detail.merged,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -221,7 +259,7 @@ mod merge_race_tests {
     }
 
     #[tokio::test]
-    async fn a_real_conflict_stays_failed_without_a_reread() {
+    async fn a_real_conflict_keeps_its_typed_signal_without_a_reread() {
         let mock = MockHttpClient::new().on(
             HttpMethod::Put,
             "/pulls/565/merge",
@@ -230,7 +268,8 @@ mod merge_race_tests {
         );
         let err = merge_with(&mock).await.expect_err("a real conflict fails");
         assert!(
-            matches!(err, ForgePullRequestError::Failed(ref detail) if detail.contains("not mergeable"))
+            matches!(err, ForgePullRequestError::Conflict(ref detail) if detail.contains("not mergeable")),
+            "the conflict crosses the port typed (denkhaus/work#1869): {err:?}"
         );
         assert_eq!(mock.request_count(), 1, "no re-read for a real conflict");
     }
@@ -254,5 +293,80 @@ mod merge_race_tests {
         assert!(
             matches!(err, ForgePullRequestError::Failed(ref detail) if detail.contains("Merge already in progress"))
         );
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use crate::tests_mock::MockHttpClient;
+    use crate::{GitHubCredentials, HttpMethod};
+
+    const ISSUE: &str = r#"{"number":777,"title":"session work","state":"open","html_url":"https://github.com/denkhaus/fabro/pull/777","labels":[{"name":"merge:enabled"}],"pull_request":{"url":"https://api.github.com/repos/denkhaus/fabro/pulls/777"}}"#;
+    const PULL: &str = r#"{"number":777,"head":{"ref":"fix/1869-session-branch"}}"#;
+
+    /// The listing names the head branch (denkhaus/work#1869): the
+    /// issues page admits the pull request, the pulls page joins the
+    /// branch by number.
+    #[tokio::test]
+    async fn the_listing_joins_the_head_branch_by_number() {
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/issues?state=open&per_page=100&labels=merge%3Aenabled",
+                200,
+                &format!("[{ISSUE}]"),
+            )
+            .on(
+                HttpMethod::Get,
+                "/pulls?state=open&per_page=100",
+                200,
+                &format!("[{PULL}]"),
+            );
+        let creds = GitHubCredentials::Pat("test-token".to_string());
+        let ctx = crate::GitHubContext::new(&creds, "https://api.github.com");
+        let client = mock;
+        let listed = crate::list_pull_requests_with_client(
+            &client,
+            &ctx,
+            "denkhaus",
+            "fabro",
+            "open",
+            Some("merge:enabled"),
+        )
+        .await
+        .expect("the listing reads");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].head_branch.as_deref(),
+            Some("fix/1869-session-branch")
+        );
+        assert_eq!(client.request_count(), 2, "issues page + pulls page");
+    }
+
+    /// A failed pulls read is not a failed listing: the entry lists
+    /// without its branch — the merge door's conflict still names the PR.
+    #[tokio::test]
+    async fn a_failed_pulls_read_lists_the_entry_without_a_branch() {
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/issues?state=open&per_page=100",
+                200,
+                &format!("[{ISSUE}]"),
+            )
+            .on(
+                HttpMethod::Get,
+                "/pulls?state=open&per_page=100",
+                500,
+                r#"{"message":"boom"}"#,
+            );
+        let creds = GitHubCredentials::Pat("test-token".to_string());
+        let ctx = crate::GitHubContext::new(&creds, "https://api.github.com");
+        let listed =
+            crate::list_pull_requests_with_client(&mock, &ctx, "denkhaus", "fabro", "open", None)
+                .await
+                .expect("the listing reads");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].head_branch, None);
     }
 }

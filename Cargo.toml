@@ -13,7 +13,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 license = "MIT"
 
 [workspace.dependencies]
@@ -54,7 +54,7 @@ unicase = "2"
 unicode-normalization = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tracing-appender = "0.2"
-rmcp = { version = "1.4", default-features = false }
+rmcp = { version = "3.9", default-features = false }
 walkdir = "2"
 regex = "1"
 semver = "1"

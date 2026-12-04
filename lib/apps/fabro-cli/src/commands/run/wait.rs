@@ -100,7 +100,7 @@ fn print_human_output(
     let (style, label) = match status {
         RunStatus::Succeeded { .. } => (&styles.bold_green, "Succeeded"),
         RunStatus::Failed { .. } => (&styles.bold_red, "Failed"),
-        RunStatus::HumanNeeded => (&styles.bold_yellow, "Needs human"),
+        RunStatus::HumanNeeded => (&styles.bold_yellow, "Waiting on a question"),
         RunStatus::Dead => (&styles.bold_red, "Dead"),
         // Poll loop only breaks on is_terminal() — the four arms above.
         _ => unreachable!(

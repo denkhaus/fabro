@@ -37,6 +37,22 @@ pre-commit:
       # Parse-only recipe check (recipes are never executed).
       glob: "justfile"
       run: mise exec -- just --dry-run --list --list-heading '' --list-prefix '' >/dev/null
+    lint-justfile:
+      tags: [quality]
+      # The cannot-start gate (denkhaus/work#1623): `just --list` parses
+      # the JUST syntax only — a recipe whose SHELL is parse-dead (the
+      # PR #201 make-style `$$` escape) passes it and dies when first
+      # invoked. This parses every recipe body line and refuses the
+      # make-style `$$` escape.
+      glob: "justfile"
+      run: mise exec -- nu scripts/lint-justfile.nu
+    trunk-branch:
+      tags: [quality]
+      # Retro sprint 106 (K2): the twice-repeated direct trunk commit
+      # gets a mechanical guard — the branch door is the path; the
+      # trunk-gated artifacts (ledger, releases, tofu pins) set
+      # FABRO_ALLOW_TRUNK_COMMIT=1 explicitly.
+      run: mise exec -- nu scripts/guards/trunk-branch.nu
 
 pre-push:
   commands:

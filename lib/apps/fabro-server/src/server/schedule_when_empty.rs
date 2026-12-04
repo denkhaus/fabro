@@ -24,6 +24,7 @@ use chrono::Utc;
 use fabro_automation::{Automation, AutomationTriggerId, ScheduleSkipReason, ScheduleSkipState};
 use fabro_github::pull_request_forge::GitHubPullRequestForge;
 use fabro_store::platform_records::{ObservationTriageState, PlatformRecordKind};
+use fabro_types::SortDirection;
 use fabro_types::run_projection::{OrchestrationField, OrchestrationVerdict};
 use fabro_types::settings::schedule::{ScheduleNamespace, VerdictRequirement, WhenEmptyCondition};
 use fabro_util::error as error_util;
@@ -415,6 +416,8 @@ async fn read_claim_pool(
                     priority: None,
                     page,
                     state: work_claim_pool::CLAIM_POOL.state,
+                    sort: None,
+                    direction: SortDirection::default(),
                 })
                 .await
                 .map_err(|source| WorklistError::LaneRead {

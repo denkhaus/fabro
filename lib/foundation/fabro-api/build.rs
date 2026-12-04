@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+use heck::ToSnakeCase;
 use progenitor::{GenerationSettings, Generator, InterfaceStyle, TypeImpl};
 
 /// Recursively convert OpenAPI 3.1 `type: "null"` patterns to 3.0 `nullable:
@@ -149,6 +150,39 @@ fn patch_codegen_delete_run_responses(value: &mut serde_json::Value) {
         return;
     };
     responses.remove("200");
+}
+
+/// Every operation the spec declares must survive into the generated
+/// client. A stale fabro-api build-script unit — transplanted across
+/// worktrees by the shared-target warm pool (work#1885) — silently DROPS
+/// operations from the codegen, and the break surfaced only as E0422s in
+/// fabro-client when a downstream crate compiled last. After generation,
+/// assert each operationId appears as its generated snake_case method
+/// and refuse the build naming the missing ones.
+fn assert_generated_operations(spec: &openapiv3::OpenAPI, generated: &str) {
+    let mut missing: Vec<String> = Vec::new();
+    for (path, method, operation) in spec.operations() {
+        let Some(operation_id) = operation.operation_id.as_deref() else {
+            panic!(
+                "{method} {path} declares no operationId; the codegen \
+                 completeness net keys on operationIds — give the operation \
+                 an id in the spec"
+            );
+        };
+        let method_name = operation_id.to_snake_case();
+        if !generated.contains(&format!("fn {method_name}(")) {
+            missing.push(method_name);
+        }
+    }
+    if !missing.is_empty() {
+        panic!(
+            "the generated fabro-api client is missing operation methods the \
+             spec declares: {}; a stale build-script unit silently drops \
+             codegen operations (work#1885) — the build is refused here so \
+             the break never surfaces as missing-client errors downstream",
+            missing.join(", ")
+        );
+    }
 }
 
 fn spec_path_from_manifest_dir(manifest_dir: &Path) -> PathBuf {
@@ -668,6 +702,7 @@ fn main() {
         ("RunGraphEdge", "fabro_types::RunGraphEdge", &[]),
         ("PullRequest", "fabro_types::PullRequest", &[]),
         ("PullRequestLink", "fabro_types::PullRequestLink", &[]),
+        ("PullRequestState", "fabro_types::PullRequestState", &[]),
         (
             "PullRequestCreationId",
             "fabro_types::PullRequestCreationId",
@@ -965,6 +1000,8 @@ fn main() {
         .expect("failed to generate tokens from OpenAPI spec");
     let syntax_tree = syn::parse2::<syn::File>(tokens).expect("failed to parse generated tokens");
     let formatted = prettyplease::unparse(&syntax_tree);
+
+    assert_generated_operations(&spec, &formatted);
 
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR should be set for build scripts");
     let out_path = Path::new(&out_dir).join("codegen.rs");

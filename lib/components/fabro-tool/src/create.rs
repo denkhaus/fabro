@@ -8,6 +8,9 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::common::{self, FabroToolBackend, ToolError, ToolResult};
 use super::manifest;
 
+/// The most runs one call creates.
+pub(crate) const MAX_CREATE_RUNS: usize = 50;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FabroRunCreateParams {
@@ -55,7 +58,7 @@ pub struct CreateRunOptions {
 
 impl FabroRunCreateParams {
     pub fn validate(&self, options: CreateRunOptions) -> ToolResult<()> {
-        common::validate_len("runs", self.runs.len(), 1, 50)?;
+        common::validate_len("runs", self.runs.len(), 1, MAX_CREATE_RUNS)?;
         for spec in &self.runs {
             if let Some(parent) = options.forced_parent_id {
                 if spec.parent_id.is_some_and(|id| id != parent) {

@@ -334,6 +334,10 @@ pub struct FabroObservationFeedParams {
     pub page:     Option<u32>,
 }
 
+/// The feed page size's default and ceiling; a larger request is clamped.
+pub(crate) const DEFAULT_FEED_LIMIT: u32 = 25;
+pub(crate) const MAX_FEED_LIMIT: u32 = 100;
+
 /// Read the global feed through the backend.
 pub async fn observation_feed(
     backend: Arc<dyn FabroToolBackend>,
@@ -349,7 +353,10 @@ pub async fn observation_feed(
             params.run.as_deref(),
             params.q.as_deref(),
             params.sort.as_deref(),
-            params.limit.unwrap_or(25).clamp(1, 100),
+            params
+                .limit
+                .unwrap_or(DEFAULT_FEED_LIMIT)
+                .clamp(1, MAX_FEED_LIMIT),
             params.page.unwrap_or(1).max(1),
         )
         .await

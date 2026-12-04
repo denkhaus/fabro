@@ -45,7 +45,10 @@ export function RunVerdict({ runId }: { runId: string }) {
   // the deferred terminal verdict waits behind the dispositions below.
   const ownerParked =
     status.kind === "blocked" && status.blocked_reason === "owner_pending";
-  if (!humanNeeded && !failed && !ownerParked) return null;
+  // The post-flip park (work#1908): the deadlock-exit/escalation shape in
+  // the blocked column — non-terminal, the dispositions are the way out.
+  const parked = status.kind === "blocked" && status.blocked_reason === "parked";
+  if (!humanNeeded && !failed && !ownerParked && !parked) return null;
   const deletable = canDelete(status.kind);
 
   // Schema shape (RunLifecycle): the recorded stop reason is
@@ -57,9 +60,11 @@ export function RunVerdict({ runId }: { runId: string }) {
   const question = (run as { current_question?: { text?: string } | null }).current_question ?? null;
   const context = ownerParked
     ? "The run is parked in Blocked by the owner: a retry intent — its work-item claim holds while it waits. Retry, retry on latest, or archive clears the park; dragging it back out of Blocked restores the recorded verdict."
-    : humanNeeded
-      ? "The workflow stopped here and waits for a human decision. Read the recorded reason, then retry on the current line tip, continue from the checkpoint as a fork, archive it off the board, or delete it permanently."
-      : "The run ended with a failure. The recorded reason is below; retry re-runs the failed stage on the files before it, retry on latest re-drives it on the current workflow version and line tip with the checkpoint work carried, fork continues from the last checkpoint, archive clears it off the board, delete removes it for good.";
+    : parked
+      ? "The run is parked in Blocked: a deadlock exit or escalation — the not-in-order signal. Read the recorded why, then retry on the current line tip, retry on latest, or archive to clear the park."
+      : humanNeeded
+        ? "The run stopped on a question. Answer it here or on the board card; the run continues where it stopped once the question closes."
+        : "The run ended with a failure. The recorded reason is below; retry re-runs the failed stage on the files before it, retry on latest re-drives it on the current workflow version and line tip with the checkpoint work carried, fork continues from the last checkpoint, archive clears it off the board, delete removes it for good.";
 
   const act = async (kind: "retry" | "retry-latest" | "fork" | "archive" | "delete") => {
     setBusy(kind);
@@ -107,13 +112,21 @@ export function RunVerdict({ runId }: { runId: string }) {
     }
   };
 
+  const verdictLabel = ownerParked
+    ? "owner-parked"
+    : parked
+      ? "parked"
+      : humanNeeded
+        ? "waiting on a question"
+        : "failed";
+
   return (
     <>
       <div
-        className={`rounded-md border px-4 py-3 ${humanNeeded || ownerParked ? "border-amber/40 bg-amber/5" : "border-coral/30 bg-coral/5"}`}
+        className={`rounded-md border px-4 py-3 ${humanNeeded || ownerParked || parked ? "border-amber/40 bg-amber/5" : "border-coral/30 bg-coral/5"}`}
       >
         <p className="font-mono text-[11px] uppercase tracking-wide text-fg-muted">
-          verdict — {ownerParked ? "owner-parked" : humanNeeded ? "needs a human decision" : "failed"}
+          {`verdict — ${verdictLabel}`}
         </p>
         {question?.text != null ? (
           <p className="mt-1.5 text-sm text-fg">{question.text ?? "(the question carries no text)"}</p>
@@ -141,12 +154,13 @@ export function RunVerdict({ runId }: { runId: string }) {
           >
             <SparklesIcon className="size-3.5" /> Retry on latest
           </button>
-          {/* Fork is not a park-clearing disposition: an owner-parked run
-              is non-terminal, so the fork door has nothing to continue
-              from — only the three dispositions clear the park. Delete is
-              terminal-only (canDelete), so the same guard keeps it off
-              an owner-parked pane for the mirror reason. */}
-          {!ownerParked && (
+          {/* Fork is not a park-clearing disposition: a parked run
+              (owner park or blocked-parked) is non-terminal, so the fork
+              door has nothing to continue from — only the three
+              dispositions clear the park. Delete is terminal-only
+              (canDelete), so the same guard keeps it off a parked pane
+              for the mirror reason. */}
+          {!ownerParked && !parked && (
             <button
               type="button"
               disabled={busy != null}

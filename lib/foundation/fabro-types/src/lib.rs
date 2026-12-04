@@ -48,6 +48,7 @@ pub mod session;
 pub mod session_event;
 pub mod session_transcript;
 pub mod settings;
+pub mod sort;
 pub mod stage_completion;
 pub mod stage_handler;
 pub mod stage_id;
@@ -153,8 +154,8 @@ pub use run_projection::{
     StageModelUsage, StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
 };
 pub use run_sandbox::{
-    RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind, RunSandboxPlan,
-    RunSandboxRuntime,
+    RUN_FILE_READ_MAX_BYTES, RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind,
+    RunSandboxPlan, RunSandboxRuntime,
 };
 pub use run_stream::{RunStreamItem, RunStreamItemKind, petri_event_name};
 pub use run_summary::{
@@ -184,6 +185,7 @@ pub use session_transcript::{
     SessionTranscript, SessionTranscriptBudget, SessionTranscriptMessage, SessionTranscriptRole,
     SessionTranscriptToolCalls,
 };
+pub use sort::SortDirection;
 pub use stage_completion::StageCompletion;
 pub use stage_handler::StageHandler;
 pub use stage_id::{InvalidStageVisit, ParallelBranchId, StageId};

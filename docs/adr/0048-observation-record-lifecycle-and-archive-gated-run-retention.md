@@ -5,6 +5,11 @@
 Decided 2026-11-20 (operator grill; amends ADR-0038's append-only
 record semantics and narrows the fork.34-era run retention posture).
 
+Amended 2026-11-30 by ADR-0057: the archive-gated scheduled deletion
+retires. Deleting a run is an explicit operator action on a deletable
+run; the delete door checks the blockers itself. The record lifecycle
+part of this decision stands.
+
 ## Context
 
 ADR-0038 made stage observations platform records: append-only,
