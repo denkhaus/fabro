@@ -125,11 +125,22 @@ every blocker itself and refuses a blocked run with its codes.
 
 ## Run retention
 
-Retired (ADR-0057): runs are no longer deleted because of their age.
-Archiving takes a run out of view and changes nothing else; it is
-independent of whether the run is deletable. Distinct from the **sandbox
-reap**, which removes a terminal run's sandbox/storage after a much
-shorter age (hours) while the run's metadata survives.
+Retired (ADR-0057): runs are no longer deleted because of their age —
+no record ever dies of age, however old. Archiving takes a run out of
+view, settles its observations' triage (the `archived` triage state,
+work#1372) and changes nothing else; it is independent of whether the
+run is deletable. Distinct from the **sandbox reap**, which removes a
+terminal run's sandbox/storage after a much shorter age (hours) while
+every run record survives it. What dies when a run is DELETED (the
+operator delete door, the only reaper of the observation chain): the
+feed rows (the platform records, with the run's whole record set), the
+materialized triage states, and the observation chain in the work
+store — `work_observation_links` and the triage decisions, keyed
+run:seq (the split ADR-0038 names: they live in the work store and die
+only through the delete door, never with the records' age). The basis
+references items carry in their BODIES (an item citing `run:seq` as its
+evidence) are tracker-side text: they survive the delete and can dangle
+by design — the tracker's prose is not the records' keeper.
 
 ## Triage state
 
@@ -140,10 +151,19 @@ links and triage decisions: `untriaged` (no linked item, no decision),
 linked item closed), `reviewed` (a no-filing decision exists and no
 link — the triager judged no item needed; a later filing overrides),
 `filing_blocked` (a decision exists that could not be filed; after six
-hours without a retry the record reads as untriaged again). Materialized
+hours without a retry the record reads as untriaged again), `archived`
+(the recording run is archived — work#1372, Option B: the operator
+archive IS a review decision, so EVERY record of an archived run
+derives this terminal state at read time; filings and links written
+before the archive stay visible beside it). Materialized
 since work#1385: a side table holds the derived state for the feed's
 filter, and every write to the record re-derives it; a reader of a page
-re-resolves the live states of that page.
+re-resolves the live states of that page. The `archived` state is the
+one exception: it never materializes — the feed derives it at read time
+from the run's archive overlay (page, total and served state alike, so
+the triager sweep's untriaged worklist and its convergence metric never
+see a dead run's records), and the side table keeps the record's
+pre-archive state untouched.
 
 - Not a **decision recorded on the observation**: the states project
   the linked items' tracker states and the decision row; `closed`

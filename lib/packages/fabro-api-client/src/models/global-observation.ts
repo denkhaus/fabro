@@ -43,7 +43,7 @@ export interface GlobalObservation {
      */
     'recorded_at'?: string | null;
     /**
-     * The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a triage decision exists and no link — the triager judged no item needed; a later filing overrides it), filing_blocked (a failed filing write parked the record — work#1585; the record re-derives untriaged once the park\'s TTL passes). Filter matching rides the state materialized at write time: an `item_state` change in the tracker outside the write doors keeps the record\'s materialized state until a write touches the record again, while each returned row\'s links still resolve live.
+     * The derived triage state: untriaged (no linked item, no triage decision), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a triage decision exists and no link — the triager judged no item needed; a later filing overrides it), filing_blocked (a failed filing write parked the record — work#1585; the record re-derives untriaged once the park\'s TTL passes), archived (the recording run is archived — the operator archive IS the review decision, work#1372; every record of an archived run derives this terminal state at READ time, with the filings and links written before the archive still visible beside it). Filter matching rides the state materialized at write time for the link- and decision-derived states; the archived state rides the run\'s archive overlay instead. An `item_state` change in the tracker outside the write doors keeps the record\'s materialized state until a write touches the record again, while each returned row\'s links still resolve live.
      */
     'triage_state': GlobalObservationTriageStateEnum;
     /**
@@ -58,7 +58,8 @@ export const GlobalObservationTriageStateEnum = {
     IN_PROGRESS: 'in_progress',
     CLOSED: 'closed',
     REVIEWED: 'reviewed',
-    FILING_BLOCKED: 'filing_blocked'
+    FILING_BLOCKED: 'filing_blocked',
+    ARCHIVED: 'archived'
 } as const;
 
 export type GlobalObservationTriageStateEnum = typeof GlobalObservationTriageStateEnum[keyof typeof GlobalObservationTriageStateEnum];

@@ -14,7 +14,10 @@
 # The feed is the WORKLIST (the ADR-0044 separation): workflow-agnostic
 # and state-driven, never a verdict queue — a settled run's records
 # stay reachable, and a future record-producing workflow needs no
-# verdict semantics to be seen.
+# verdict semantics to be seen. The feed's untriaged filter never
+# matches an ARCHIVED run's records (work#1372: the archive derives a
+# terminal triage state at read time), so this sweep skips dead runs
+# with no sweep-side rule of its own.
 #
 # FACT FAILURE DISCIPLINE (the standing rule): a door call that fails
 # FAILS THE STAGE — exit non-zero, the engine retries; never absorb a

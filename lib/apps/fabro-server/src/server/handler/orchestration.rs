@@ -83,6 +83,11 @@ struct ObservationFeedQuery {
 /// MATERIALIZED triage state (work#1385): the write doors keep the
 /// side table current, so the triage filter — page and exact total
 /// alike — is SQL (the same shape the category filter rides). The
+/// read-time archive rule (work#1372, Option B) rides the same filter
+/// and the served states: a run with `lifecycle.archived_at` set has
+/// EVERY record derive the terminal `archived` state — the untriaged
+/// filter never matches an archived run's records, so the triager
+/// sweep and its convergence metric skip dead runs. The
 /// RETURNED page re-resolves LIVE: links, item states and the
 /// decision rows re-derive per row through the memoized resolver, a
 /// filtered page drops rows whose live-derived state no longer matches,
@@ -124,10 +129,11 @@ async fn list_global_observations(
         Some("closed") => Some(ObservationTriageState::Closed),
         Some("reviewed") => Some(ObservationTriageState::Reviewed),
         Some("filing_blocked") => Some(ObservationTriageState::FilingBlocked),
+        Some("archived") => Some(ObservationTriageState::Archived),
         Some(other) => {
             return Err(ApiError::bad_request(format!(
                 "unknown triage state '{other}' (untriaged | filed | in_progress | closed | \
-                 reviewed | filing_blocked)"
+                 reviewed | filing_blocked | archived)"
             )));
         }
     };
@@ -158,6 +164,35 @@ async fn list_global_observations(
         )
         .await
         .map_err(read_failed)?;
+    // The read-time archive rule (work#1372, Option B): the operator
+    // archive IS a review decision, so every record of an archived run
+    // derives the TERMINAL `archived` state here — a derivation, never a
+    // migration. One subset read for the page's DISTINCT runs; a failed
+    // read degrades to "none archived" (the SQL filter's overlay already
+    // kept the filtered pages and totals honest — only the served state
+    // falls back to the live derivation), and the loss is logged.
+    let page_runs: Vec<RunId> = {
+        let mut runs: Vec<RunId> = entries.iter().map(|(run, _)| *run).collect();
+        runs.sort();
+        runs.dedup();
+        runs
+    };
+    let archived_runs = match state
+        .stores
+        .run_summaries
+        .archived_runs_among(&page_runs)
+        .await
+    {
+        Ok(archived) => archived,
+        Err(error) => {
+            tracing::warn!(
+                error = ?error,
+                runs = page_runs.len(),
+                "feed archive overlay read failed; serving the page with live-derived states"
+            );
+            std::collections::HashSet::new()
+        }
+    };
     // The page resolver (work#1362/#1363): the tracker half resolves
     // once per DISTINCT item for the whole page, the store halves once
     // per run — the only live resolution a request pays is its own
@@ -181,11 +216,19 @@ async fn list_global_observations(
         let decision = decision_of_seq(&state, &mut decisions_by_run, entry_run, stored.seq).await;
         let decision =
             decision.map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms));
-        let triage = observation_triage::derive_triage(
-            &states,
-            decision,
-            chrono::Utc::now().timestamp_millis(),
-        );
+        // The archive outranks the links and the decision (work#1372):
+        // filings and links written BEFORE the archive stay visible —
+        // the wire row still carries them below — while the state reads
+        // terminal.
+        let triage = if archived_runs.contains(entry_run) {
+            ObservationTriageState::Archived
+        } else {
+            observation_triage::derive_triage(
+                &states,
+                decision,
+                chrono::Utc::now().timestamp_millis(),
+            )
+        };
         // The live overlay: a materialized-matching row whose LIVE
         // derivation has drifted (an item closed in the tracker since
         // the last write) falls out of the filtered page. An unfiltered
