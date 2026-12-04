@@ -1133,8 +1133,13 @@ pub(super) async fn run_archive_operation(
     // The platform's own terminal predicate (#1072: human_needed is a
     // terminal kind — a decision request, immutable, board rank 5). The
     // hand-rolled set here predated that kind and refused archived
-    // handling of parked runs (work#1275).
-    let terminal = current.is_terminal();
+    // handling of parked runs (work#1275). The resumable parks join the
+    // accepted set with work#1908: the post-flip park (`blocked(parked)`,
+    // the quota park beside it) is non-terminal, but its worker has
+    // CONCLUDED — archiving hides a park like any other run (ADR-0057
+    // decision 6), and the archive disposition is the way a park leaves
+    // the board column. The same predicate the retry door accepts.
+    let terminal = current.is_terminal() || current.is_resumable_park();
     let archived = projection.archived_at.is_some();
     let record = match action {
         ArchiveAction::Archive if archived => {
@@ -1142,8 +1147,8 @@ pub(super) async fn run_archive_operation(
         }
         ArchiveAction::Archive if !terminal => {
             return Err(WorkflowError::Precondition(format!(
-                "run {id} must be terminal (succeeded, failed, human_needed, or dead) to \
-                 archive; current status is {current}"
+                "run {id} must be terminal (succeeded, failed, human_needed, or dead) or parked \
+                 to archive; current status is {current}"
             )));
         }
         ArchiveAction::Archive => PlatformRecord::RunArchived,

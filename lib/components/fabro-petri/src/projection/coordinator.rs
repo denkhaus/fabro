@@ -331,7 +331,9 @@ impl RunView {
                         FailureCategory::TransientInfra,
                     ),
                 }),
-                RunStatus::HumanNeeded => Some(RunFailure {
+                RunStatus::Blocked {
+                    blocked_reason: fabro_types::BlockedReason::Parked,
+                } => Some(RunFailure {
                     reason: FailureReason::Deadlock,
                     detail: FailureDetail::new(
                         exit_label

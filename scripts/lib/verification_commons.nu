@@ -144,7 +144,25 @@ export def run-base [
             let has_origin = ((do { git rev-parse --verify --quiet $origin } | complete | get exit_code) == 0)
             if $has_origin {
                 let base = (do { git rev-parse $origin } | complete | get stdout | str trim)
-                {base: $base, short: (short-of $base), grounded: true, how: 'origin'}
+                if $base == (do { git rev-parse HEAD } | complete | get stdout | str trim) {
+                    # Retro sprint 106 (K3): the branch's tip is already
+                    # pushed — origin/<branch> IS HEAD, and the diff
+                    # against it is null, which verified nothing on the
+                    # branch-door flow (the session commits to a fix/…
+                    # branch and pushes; the dirty tree is empty by
+                    # then). The branch-door flow's real base is the
+                    # merge-base against the trunk branch: denkhaus in
+                    # the line repos, main in the bench repos.
+                    let trunk = (if ((do { git rev-parse --verify --quiet origin/denkhaus } | complete | get exit_code) == 0) {
+                        'origin/denkhaus'
+                    } else {
+                        'origin/main'
+                    })
+                    let merge = (do { git merge-base HEAD $trunk } | complete | get stdout | str trim)
+                    {base: $merge, short: (short-of $merge), grounded: true, how: 'branch-merge-base'}
+                } else {
+                    {base: $base, short: (short-of $base), grounded: true, how: 'origin'}
+                }
             } else {
                 {base: 'HEAD', short: (short-of 'HEAD'), grounded: false, how: 'origin-missing'}
             }

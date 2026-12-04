@@ -10472,6 +10472,98 @@ async fn a_human_needed_run_archives_and_unarchives() {
     }
 }
 
+/// work#1908: the post-flip park archives. The park is non-terminal
+/// (`blocked(parked)` — the blocked column's "not in order" signal), and
+/// the archive disposition is the way it leaves the board column (the
+/// retry dispositions re-run it; archive files it off the board —
+/// ADR-0057 decision 6: archiving hides a park like any other run). The
+/// worker has concluded, so the terminal precondition extends to the
+/// resumable parks — the same predicate the retry door already accepts.
+/// RED against the pre-fix gate: the door refused the park with the
+/// terminal-set error.
+#[tokio::test]
+async fn a_blocked_parked_run_archives_and_unarchives() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = fixtures::RUN_1;
+
+    let created = PlatformRecord::RunCreated(RunCreatedRecord {
+        spec:         fabro_types::test_support::test_run_spec(),
+        title:        None,
+        parent_id:    None,
+        retried_from: None,
+        web_url:      None,
+    });
+    super::run_records::append(&state, run_id, created)
+        .await
+        .expect("the created record appends");
+    let step = |kind, status| {
+        super::run_records::lifecycle(&state, run_id, super::run_records::transition(kind, status))
+    };
+    step(RunLifecycleKind::Runnable, RunStatus::Runnable)
+        .await
+        .expect("runnable");
+    step(RunLifecycleKind::Starting, RunStatus::Starting)
+        .await
+        .expect("starting");
+    step(RunLifecycleKind::Running, RunStatus::Running)
+        .await
+        .expect("running");
+    step(RunLifecycleKind::Blocked, RunStatus::Blocked {
+        blocked_reason: fabro_types::BlockedReason::Parked,
+    })
+    .await
+    .expect("the park");
+
+    // The park took — asserted first, so a seeding failure cannot pass
+    // the door assertions vacuously.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(api(&format!("/runs/{run_id}")))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(response.into_body()).await;
+    assert_eq!(
+        body["lifecycle"]["status"]["kind"], "blocked",
+        "the seeding must park the run, got {body}"
+    );
+    assert_eq!(
+        body["lifecycle"]["status"]["blocked_reason"], "parked",
+        "the park reason rides the seeded status: {body}"
+    );
+
+    for (path, archived) in [("/archive", true), ("/unarchive", false)] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api(&format!("/runs/{run_id}{path}")))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = body_json(response.into_body()).await;
+        assert_eq!(status, StatusCode::OK, "the door accepts the parked run");
+        assert_eq!(
+            body["lifecycle"]["status"]["blocked_reason"], "parked",
+            "archive keeps the parked status: {body}"
+        );
+        assert_eq!(
+            body["lifecycle"]["archived"], archived,
+            "the archive flag follows the operation: {body}"
+        );
+    }
+}
+
 /// work#1345: the owner-park channel end to end — a failed run parks
 /// owner-pending through the door (a non-parkable run is refused), and
 /// the archive disposition clears the park.

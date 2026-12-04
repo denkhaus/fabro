@@ -14849,6 +14849,7 @@ components:
         - human_input_required
         - quota_rate_limit
         - owner_pending
+        - parked
 
     RunControlAction:
       description: Run control action requested by the API.

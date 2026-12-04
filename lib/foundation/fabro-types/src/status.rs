@@ -124,16 +124,19 @@ impl RunStatus {
 
     /// Whether the run is a parked, resumable park (fabro-2c4a): its worker
     /// finished — nothing writes its records — but its status is not a
-    /// terminal verdict. A quota-class park keeps the run's work and the
-    /// operator resumes it through retry/rewind once the provider window
+    /// terminal verdict. A quota-class park keeps the run's work and
+    /// the operator resumes it through retry/rewind once the provider window
     /// reopens (ADR-0021; the fork's coordinator writes
     /// `Blocked { QuotaRateLimit }` for a window that closed in flight).
-    /// An active block (`HumanInputRequired`) is NOT a park: that run waits
-    /// for an answer, not for a resume.
+    /// The post-flip park (work#1908, `Blocked { Parked }`) is the same
+    /// shape: the worker concluded at a deadlock exit or escalation, and
+    /// the dispositions — retry, retry-on-latest, archive — are the way
+    /// out. An active block (`HumanInputRequired`) is NOT a park: that run
+    /// waits for an answer, not for a resume.
     #[must_use]
     pub fn is_resumable_park(self) -> bool {
         matches!(self, Self::Blocked {
-            blocked_reason: BlockedReason::QuotaRateLimit,
+            blocked_reason: BlockedReason::QuotaRateLimit | BlockedReason::Parked,
         })
     }
 
@@ -231,6 +234,29 @@ impl RunStatus {
             )
         ) {
             return true;
+        }
+        // The interview answer (work#1908): the question's close is the one
+        // outbound transition the frozen decision request allows. The
+        // operator answered, the engine continues — the resume is the
+        // answer, never a late verdict (those stay refused below).
+        if matches!((self, to), (Self::HumanNeeded, Self::Running)) {
+            return true;
+        }
+        // A resumable park is never "terminated" (fabro-2c4a, re-learned
+        // by the probe-06 drive race on the blocked-parked shape,
+        // 2026-12-03): the park means the worker CONCLUDED its run — a
+        // worker-died-mid-run verdict is a category error on it, and the
+        // exit watcher's stale read must never write through the park
+        // while the fold lags. Every other failure reason stays writable
+        // (an operator cancel is Failed{Cancelled}, not a termination).
+        // The park set reads off is_resumable_park — one home, so the
+        // next park variant cannot drift the refusal.
+        if self.is_resumable_park()
+            && matches!(to, Self::Failed {
+                reason: FailureReason::Terminated,
+            })
+        {
+            return false;
         }
         if self.is_immutable() {
             return false;
@@ -506,6 +532,13 @@ pub enum BlockedReason {
     /// holds) and clears when a disposition — retry, retry-on-latest,
     /// archive — restores the terminal verdict the park deferred.
     OwnerPending,
+    /// The post-flip park shape (work#1908): the park policy — deadlock
+    /// exits and escalations, the "something is not in order" signal —
+    /// parks the run here instead of the terminal `HumanNeeded` request.
+    /// The operator reads the blocked column to investigate and exits
+    /// through the dispositions (retry, retry-on-latest, archive); the
+    /// run's worker has finished, so the retry is a fresh lap.
+    Parked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,10 +648,79 @@ mod tests {
         assert!(running.can_transition_to(needed));
         assert!(blocked.can_transition_to(needed));
         assert!(paused.can_transition_to(needed));
-        // Terminal: no outbound transition except the escape hatches.
-        assert!(!needed.can_transition_to(RunStatus::Running));
+        // Terminal: no outbound transition except the escape hatches —
+        // and, since work#1908, the interview answer's resume.
+        assert!(needed.can_transition_to(RunStatus::Running));
         assert!(!needed.can_transition_to(RunStatus::Submitted));
         assert!(needed.can_transition_to(RunStatus::Dead));
+    }
+
+    /// work#1908: the interview answer resumes the frozen decision
+    /// request. Post-flip the interview door parks the run at
+    /// `HumanNeeded` (terminal); the question's close — the operator
+    /// answered, the engine continues — is the one outbound transition
+    /// the freeze allows. Every verdict stays refused: the work#1194
+    /// divergence machinery must keep catching a late terminal record
+    /// under a standing question.
+    #[test]
+    fn the_interview_answer_resumes_the_frozen_decision_request() {
+        let needed = RunStatus::HumanNeeded;
+
+        assert!(
+            needed.can_transition_to(RunStatus::Running),
+            "the interview answer resumes the run"
+        );
+        // The freeze keeps for every verdict: only the question's close
+        // moves the run, never a late engine record.
+        assert!(!needed.can_transition_to(RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        }));
+        assert!(!needed.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::WorkflowError,
+        }));
+        assert!(!needed.can_transition_to(RunStatus::Submitted));
+    }
+
+    /// work#1908: the post-flip park shape. The park policy writes
+    /// `Blocked { parked }` — active, non-terminal, the wire name the
+    /// board's blocked column and the cards read. The worker has
+    /// finished, so the park is a resumable park: the retry door accepts
+    /// it and the retry is a fresh lap (reruns_last stays quota-only).
+    #[test]
+    fn a_parked_block_is_the_post_flip_park_shape() {
+        let parked = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+
+        assert_eq!(parked.to_string(), "blocked(parked)");
+        assert_eq!(
+            serde_json::to_string(&parked).unwrap(),
+            r#"{"kind":"blocked","blocked_reason":"parked"}"#
+        );
+        assert!(parked.is_active());
+        assert!(!parked.is_terminal());
+        assert!(parked.is_resumable_park(), "the park is a resumable park");
+        // The park exits through its dispositions: failed, running, or the
+        // owner-park dance — never straight to succeeded (Running is the
+        // only source the matrix grants success from).
+        assert!(parked.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::WorkflowError,
+        }));
+        assert!(parked.can_transition_to(RunStatus::Running));
+        assert!(!parked.can_transition_to(RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        }));
+        // The worker-exit race never clobbers a park: a parked run's
+        // worker CONCLUDED — a termination (the worker died mid-run
+        // verdict) is a category error on it. The quota park learned this
+        // the hard way (fabro-2c4a: the exit path clobbered the park with
+        // Failed{Terminated}); the blocked-parked shape inherits the
+        // refusal (the probe-06 drive race, 2026-12-03: the watcher's
+        // stale read wrote terminated through the fresh park while the
+        // fold lagged).
+        assert!(!parked.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::Terminated,
+        }));
     }
 
     #[test]

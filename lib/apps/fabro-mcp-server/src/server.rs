@@ -132,7 +132,7 @@ impl FabroMcpServer {
 
     #[tool(
         name = "fabro_run_search",
-        description = "Search Fabro workflow runs by id, parent, workflow, labels, status, archival state, and creation time. `first` returns at most 100 runs (more is refused); `run_ids` takes 1 to 100 selectors (fewer or more is refused); `created_after` and `created_before` are RFC3339 timestamps or YYYY-MM-DD dates."
+        description = "Search Fabro workflow runs by id, parent, workflow, labels, status, archival state, and creation time. `first` returns at most 100 runs (more is refused); `run_ids` takes 1 to 100 selectors (fewer or more is refused); `created_after` and `created_before` are RFC3339 timestamps or YYYY-MM-DD dates. `in_flight=true` answers only with runs whose status is still non-terminal (submitted, pending, runnable, starting, running, blocked, paused — a `removing` run never counts); `repository` is an exact `owner/repository` match, so another repository's runs never come back; `pull_request_state` is `open`, `merged`, or `closed`, matched against the run's recorded pull request outcome — a run with no pull request, or whose link carries no recorded outcome, matches none. These three filters apply server-side, before pagination."
     )]
     async fn fabro_run_search(
         &self,
