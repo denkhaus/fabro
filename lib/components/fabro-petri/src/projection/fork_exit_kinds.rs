@@ -10,15 +10,16 @@
 //! - `x.kind="boundary"` + a failed finish → `Succeeded { Boundary }`
 //!   (fabro-08b4: the failure parked the loop at a boundary; green with an
 //!   attached failure).
-//! - `x.kind="deadlock"` + a success-shaped finish → `HumanNeeded`
-//!   (fabro-b907/#1072: the guard routed green work to a deadlock exit; work is
-//!   preserved, a human decides — the decision inbox, never a failure).
+//! - `x.kind="deadlock"` + a success-shaped finish → `Blocked { Parked }`
+//!   (fabro-b907/#1072 heritage, work#1908 flip: the guard routed green work to
+//!   a deadlock exit; work is preserved, a human decides — the park lands in
+//!   the blocked column, the "not in order" signal).
 //! - `x.kind="soft"` + a success-shaped finish → `Failed { SoftStop }`
 //!   (infrastructure could not finish; the next run re-enters).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fabro_types::{FailureReason, RunStatus, SuccessReason};
+use fabro_types::{BlockedReason, FailureReason, RunStatus, SuccessReason};
 
 use crate::fork_dot_edges;
 
@@ -149,7 +150,9 @@ impl ExitKinds {
             ("boundary", _) => Some(RunStatus::Succeeded {
                 reason: SuccessReason::Boundary,
             }),
-            ("deadlock", "success") if sole_exit_route => Some(RunStatus::HumanNeeded),
+            ("deadlock", "success") if sole_exit_route => Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
             ("soft", "success") if sole_exit_route => Some(RunStatus::Failed {
                 reason: FailureReason::SoftStop,
             }),
@@ -180,10 +183,45 @@ fn parse_x_kind(block: &str) -> Option<&str> {
 /// The value of `name="…"` inside a DOT attribute block, quotes
 /// excluded. Shared by the `x.kind` classifier and the `label` prose the
 /// conclusion carries (work#1418).
+///
+/// An occurrence counts only at an attribute boundary on BOTH sides
+/// (work#1431 left, denkhaus/work#1855 right): a name with an identifier
+/// glued to either end is not this attribute, and the scan skips it to
+/// the next occurrence.
 fn parse_quoted_attr<'a>(block: &'a str, name: &str) -> Option<&'a str> {
-    let marker = name;
-    let start = block.find(marker)?;
-    let rest = block[start + marker.len()..].trim_start();
+    block
+        .match_indices(name)
+        .find(|(start, _)| {
+            is_attr_boundary(block, *start) && is_attr_end(block, *start + name.len())
+        })
+        .and_then(|(start, _)| attr_value_after(block, start + name.len()))
+}
+
+/// Whether the name occurrence at `start` begins at an attribute
+/// boundary: the character before it is whitespace, `[`, or `,` — or it
+/// opens the block (denkhaus/work#1431). Without the anchor, a substring
+/// `label` match inside `xlabel=` / `headlabel=` would read the wrong
+/// attribute's value; the same held latently for `x.kind`.
+fn is_attr_boundary(block: &str, start: usize) -> bool {
+    start == 0
+        || block[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_whitespace() || before == '[' || before == ',')
+}
+
+/// Whether the name occurrence ending at `end` ends at an attribute
+/// boundary: the next non-whitespace character is `=` (denkhaus/work#1855).
+/// Without this anchor, `labelfoo=` passes the left check for `label`
+/// and, because it has no value at that position, shadows a genuine
+/// `label=` declared later in the block.
+fn is_attr_end(block: &str, end: usize) -> bool {
+    block[end..].trim_start().starts_with('=')
+}
+
+/// The value text after the name occurrence at `start` (quotes excluded).
+fn attr_value_after(block: &str, after_name: usize) -> Option<&str> {
+    let rest = block[after_name..].trim_start();
     let rest = rest.strip_prefix('=')?;
     let rest = rest.trim_start();
     let rest = rest.strip_prefix('"')?;
@@ -238,6 +276,83 @@ digraph Develop {
         assert_eq!(kinds.label_of("closeout", "exit", "success"), None);
     }
 
+    /// denkhaus/work#1431: attribute-name matching is boundary-anchored.
+    /// A substring `label` inside `xlabel=` / `headlabel=` — real Graphviz
+    /// edge attributes — must not satisfy the `label` lookup, and a name
+    /// glued to a preceding identifier must not satisfy `x.kind`.
+    #[test]
+    fn attribute_matching_is_boundary_anchored() {
+        let source = r#"
+            node -> exit [headlabel="Head", x.kind="deadlock", label="Body", xlabel="Tail"]
+        "#;
+        let kinds = ExitKinds::parse(source);
+        assert_eq!(
+            kinds.label_of("node", "exit", "success"),
+            Some("Body"),
+            "label must read the label attribute, not x/headlabel"
+        );
+        assert_eq!(
+            parse_quoted_attr(source, "label"),
+            Some("Body"),
+            "a rejected substring match skips to the genuine boundary match"
+        );
+        assert_eq!(
+            parse_quoted_attr(source, "xlabel"),
+            Some("Tail"),
+            "suffixed attributes still resolve through their own name"
+        );
+        // A kind-looking name glued to a preceding identifier is not the
+        // `x.kind` attribute — the edge below is PLAIN.
+        let glued = r#"node -> exit [attrs.x.kind="soft", label="Glued"]"#;
+        let kinds = ExitKinds::parse(glued);
+        assert_eq!(
+            kinds.classify("success", Some("node"), "exit"),
+            None,
+            "x.kind must not match inside attrs.x.kind"
+        );
+        assert!(
+            kinds.has_plain_edge("node", "exit"),
+            "the glued edge is a plain route"
+        );
+    }
+
+    /// denkhaus/work#1855: the anchor holds on BOTH sides. A name with an
+    /// identifier glued on its RIGHT (`labelfoo=`) shares the name's
+    /// prefix and has a boundary character before it, so the left anchor
+    /// alone lets it through — the name must end where `=` begins.
+    #[test]
+    fn attribute_matching_is_anchored_on_the_right() {
+        let right_glued = r#"node -> exit [labelfoo="Glued"]"#;
+        assert_eq!(
+            parse_quoted_attr(right_glued, "label"),
+            None,
+            "labelfoo is not the label attribute"
+        );
+        assert_eq!(
+            ExitKinds::parse(right_glued).label_of("node", "exit", "success"),
+            None,
+            "a right-glued name yields no label prose"
+        );
+        assert_eq!(
+            parse_quoted_attr(r#"node -> exit [labelfoo="Glued", label="Body"]"#, "label"),
+            Some("Body"),
+            "a rejected right-glued occurrence skips to the genuine attribute"
+        );
+        // The `=` may carry whitespace on either side.
+        assert_eq!(
+            parse_quoted_attr(r#"node -> exit [label = "Spaced"]"#, "label"),
+            Some("Spaced"),
+            "whitespace around the equals sign still resolves"
+        );
+        // The same holds for the kind attribute: a right-glued name makes
+        // the edge PLAIN.
+        let kinds = ExitKinds::parse(r#"node -> exit [x.kindfoo="soft"]"#);
+        assert!(
+            kinds.has_plain_edge("node", "exit"),
+            "x.kind must not match inside x.kindfoo"
+        );
+    }
+
     #[test]
     fn boundary_failure_upgrades_to_success_boundary() {
         let kinds = ExitKinds::parse(SOURCE);
@@ -269,14 +384,17 @@ digraph Develop {
     #[test]
     fn a_sole_kind_exit_still_fires_on_success() {
         // probe-06's shape: the deadlock edge is the only exit route.
-        // #1072: the deadlock exit is a HUMAN DECISION request — the run
-        // parks as `human_needed`, never as a failure.
+        // work#1908: the deadlock exit is the PARK — the run lands as
+        // `blocked(parked)`, the blocked column's "not in order" signal,
+        // never as a failure.
         let source =
             "flaky -> exit [x.kind=\"deadlock\", condition=\"nodes.flaky.generation >= 2\"]";
         let kinds = ExitKinds::parse(source);
         assert_eq!(
             kinds.classify("success", Some("flaky"), "exit"),
-            Some(RunStatus::HumanNeeded)
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            })
         );
     }
 
@@ -296,7 +414,9 @@ digraph Develop {
         let kinds = ExitKinds::parse(source);
         assert_eq!(
             kinds.classify("success", Some("reviewer"), "exit"),
-            Some(RunStatus::HumanNeeded),
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
             "the guard edge fired; the soft sibling's outcome gate was false"
         );
         assert_eq!(
@@ -347,11 +467,13 @@ digraph Develop {
     }
 
     #[test]
-    fn deadlock_success_parks_human_needed_and_soft_stays_soft() {
+    fn deadlock_success_parks_blocked_parked_and_soft_stays_soft() {
         let kinds = ExitKinds::parse(SOURCE);
         assert_eq!(
             kinds.classify("success", Some("reviewer"), "exit"),
-            Some(RunStatus::HumanNeeded)
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            })
         );
         assert!(matches!(
             kinds.classify("success", Some("planner"), "exit"),
@@ -369,22 +491,25 @@ digraph Develop {
     }
 
     /// work#1419 bench row (operator decision 2026-11-17): the develop
-    /// graph's already-landed route parks needs-human. The planner routes
+    /// graph's already-landed route parks — post-flip (work#1908) as the
+    /// blocked-parked shape. The planner routes
     /// "Already landed" to the `already_landed_park` pass-through node,
     /// whose SOLE exit edge carries `x.kind="deadlock"` — the tester
     /// fallback shape — so the classifier folds that route's green finish
     /// as `HumanNeeded`. It also pins the finding that forced the park
     /// node: a kind edge on a PLANNER exit can never fire, because
     /// `sole_exit_route` (fabro-843d) refuses to classify when plain exit
-    /// siblings exist — the planner keeps "Tracker empty", "Stale basis"
-    /// and "Planner failed", so its former "Blocked" kind edge was inert
-    /// until work#1586 routed that label through `blocked_park`.
+    /// siblings exist — the planner keeps "Tracker empty" and "Stale
+    /// basis" (and kept "Planner failed" until work#1865 routed that
+    /// label through `planner_failed_exit`), so its former "Blocked"
+    /// kind edge was inert until work#1586 routed that label through
+    /// `blocked_park`.
     #[expect(
         clippy::disallowed_methods,
         reason = "the regression test reads the checked-in develop graph synchronously"
     )]
     #[test]
-    fn the_develop_already_landed_route_parks_human_needed() {
+    fn the_develop_already_landed_route_parks_blocked_parked() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.fabro/workflows/develop/workflow.fabro");
         let source = std::fs::read_to_string(&path)
@@ -402,8 +527,10 @@ digraph Develop {
         );
         assert_eq!(
             kinds.classify("success", Some("already_landed_park"), "exit"),
-            Some(RunStatus::HumanNeeded),
-            "the already-landed route parks a green finish as a decision request (work#1419)"
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "the already-landed route parks a green finish in the blocked column (work#1419, work#1908)"
         );
         // The finding that forced the pass-through shape: the planner's
         // own exit pair keeps plain siblings, so a kind edge there — the
@@ -434,7 +561,7 @@ digraph Develop {
         reason = "the regression test reads the checked-in develop graph synchronously"
     )]
     #[test]
-    fn the_planner_blocked_route_parks_human_needed() {
+    fn the_planner_blocked_route_parks_blocked_parked() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.fabro/workflows/develop/workflow.fabro");
         let source = std::fs::read_to_string(&path)
@@ -459,8 +586,68 @@ digraph Develop {
         );
         assert_eq!(
             kinds.classify("success", Some("blocked_park"), "exit"),
-            Some(RunStatus::HumanNeeded),
-            "a planner-Blocked finish parks human_needed, never plain-succeeded (work#1586)"
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "a planner-Blocked finish parks blocked(parked), never plain-succeeded (work#1586, work#1908)"
+        );
+    }
+
+    /// The regression pin for denkhaus/work#1865: a planner-FAILED
+    /// finish must end the run `failed`, never plain-succeeded. The
+    /// incident route — `planner -> exit [label="Planner failed",
+    /// condition="outcome=failed"]`, a PLAIN edge beside the planner's
+    /// plain exit siblings — consumed the failure as control flow: the
+    /// exit stage succeeded, the terminal fold took the exit stage's
+    /// outcome, and a run whose gate was red and whose last four stage
+    /// attempts were failures concluded SUCCEEDED (PR #769 was then
+    /// requested from that green verdict). The fix routes "Planner
+    /// failed" through the `planner_failed_exit` pass-through node —
+    /// the `blocked_park` contract (work#1586) with the SOFT kind (a
+    /// planner failure is the reviewer/reporter soft-exit class: work
+    /// preserved, the next run re-enters) — whose sole exit edge makes
+    /// `sole_exit_route` (fabro-843d) fire `Failed { SoftStop }`. This
+    /// pin is red against the old graph shape.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the regression test reads the checked-in develop graph synchronously"
+    )]
+    #[test]
+    fn the_planner_failed_route_ends_failed() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.fabro/workflows/develop/workflow.fabro");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let kinds = ExitKinds::parse(&source);
+        // The planner routes its outcome=failed exit into the hop, not
+        // straight to exit.
+        assert!(
+            kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "planner_failed_exit".to_string())),
+            "the planner's outcome=failed exit must route through the planner_failed_exit hop (work#1865)"
+        );
+        // The hop node's exit edge: the sole route, soft-kind.
+        assert_eq!(
+            kinds.kind_of("planner_failed_exit", "exit"),
+            Some("soft"),
+            "the hop must carry the soft kind (work#1865): a planner failure ends failed, the next run re-enters"
+        );
+        assert!(
+            !kinds.has_plain_edge("planner_failed_exit", "exit"),
+            "the hop must keep its exit edge the SOLE route (fabro-843d)"
+        );
+        assert_eq!(
+            kinds.classify("success", Some("planner_failed_exit"), "exit"),
+            Some(RunStatus::Failed {
+                reason: FailureReason::SoftStop,
+            }),
+            "a planner-failed finish ends failed(soft_stop), never plain-succeeded (work#1865)"
+        );
+        assert_eq!(
+            kinds.label_of("planner_failed_exit", "exit", "success"),
+            Some("Planner failed (next run re-enters)"),
+            "the fold's reason names the failed stage (work#1418, work#1865)"
         );
     }
 

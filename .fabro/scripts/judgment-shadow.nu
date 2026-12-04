@@ -18,14 +18,12 @@
 # of truth for it.
 #
 # Fires on stage_complete. On evidence/reviewer/analyze completion it
-# POSTs the stage's context_updates to OpenRouter's System One endpoint
-# (model jev-latest; operator repoint 2026-09-24: there is no
-# TYPESAFE_API_KEY — jev runs through OpenRouter with the
-# OPENROUTER_API_KEY that already sits in the mirtuell server env.
-# OpenRouter maps bare System One model ids like jev-latest onto the
-# typesafe/ namespace; usage reports cost as usage.cost, not cost_usd;
-# see openrouter.ai/docs — Submit a System One request) and appends ONE
-# JSON line per call to a fabro-judgment-v1 stream.
+# asks ONE judgment over the stage's context_updates (ADR-0022) and
+# appends ONE fabro-judgment-v1 line to the run stream. Since
+# denkhaus/work#1858 the call and the log line are the CLI verb's
+# (`fabro judgment`, over fabro_llm::judgment): this script builds the
+# questions and the provenance, hands them to the verb, and carries no
+# endpoint or model of its own — the engine's constants decide.
 #
 # STREAM ANCHOR (fabro-d367): `.fabro/judgments/<run_id>.jsonl` when the
 # cwd is a workspace (the file rides the run branch — host-provider and
@@ -55,10 +53,19 @@
 # `def main`) is kept so the same bytes run identically as a script file
 # (nu auto-calls only `main`) and through `nu -c` (which auto-calls
 # nothing).
+#
+# THE FALLBACK (denkhaus/work#1858): the verb reaches a deployment only
+# with the release that carries it, while this script rides the workflow
+# closure of whatever checkout starts the run. Until the denkhaus line
+# has such a release, a CLI that answers `fabro judgment --help` with a
+# failure sends the hook down its own HTTP path (`legacy_call`), which
+# writes the same line. The sync battery pins both roads; delete the
+# fallback, and this paragraph, once the pinned CLI knows the verb.
 
 const JUDGED_NODES = [evidence reviewer analyze]
-const MODEL = "jev-latest"
 const ENDPOINT_DEFAULT = "https://openrouter.ai/api/v1/systemone"
+# The call budget handed to the verb: under the hook's 15s engine timeout.
+const CALL_BUDGET_SECS = "12"
 
 # Where this call's line lands: the workspace stream when the cwd is a
 # checkout, the server storage volume otherwise. null = stdout only.
@@ -76,6 +83,83 @@ def append_line [path: string, entry: record]: nothing -> nothing {
     let dir = ($path | path dirname)
     if ($dir != '.') { mkdir $dir }
     $"($entry | to json -r)\n" | save --append $path
+}
+
+# The 1-based visit number of this node in the run: the lines already in
+# the stream, plus one.
+def next_visit [file: any, run_id: string] {
+    if ($run_id | is-empty) { return 0 }
+    if $file == null { return 1 }
+    if not ($file | path exists) { return 1 }
+    ((open --raw $file | lines | compact | length) + 1)
+}
+
+# Whether the CLI the hook resolves knows the judgment verb.
+def verb_available [bin: string]: nothing -> bool {
+    # A binary that does not exist is a CLI without the verb, not an error.
+    let probe = (try { run-external $bin 'judgment' '--help' | complete } catch { {exit_code: 1} })
+    $probe.exit_code == 0
+}
+
+# The hand the verb takes: the request on stdin, provenance and the
+# stream anchor as flags, the endpoint override as a flag. Prints the
+# status line from the verb's record. Fail-open.
+def judge_with_verb [bin: string, endpoint: string, file: any, run_id: string, node: string, visit: int, request: string] {
+    let args = (
+        ['judgment' '--run-id' $run_id '--node' $node '--visit' ($visit | into string)
+         '--endpoint' $endpoint '--max-time' $CALL_BUDGET_SECS]
+        | append (if $file == null { ['--log-file' '-'] } else { ['--log-file' $file] })
+    )
+    let res = ($request | run-external $bin ...$args | complete)
+    let record = ($res.stdout | str trim | from json)
+    if $record.degraded {
+        print $"judgment-shadow: degraded \(call: ($record.error | default '' | str substring 0..120))"
+    } else if $file == null {
+        # No anchor reachable: keep the attempt visible on stdout —
+        # never a silent exit, never an unanchored write.
+        print $"judgment-shadow: no stream anchor — ($record | to json -r)"
+    } else {
+        print $"judgment-shadow: ($node) recorded \(degraded: null)"
+    }
+}
+
+# The fallback road for a CLI without the verb (see THE FALLBACK above):
+# today's HTTP call and log line, unchanged in behaviour.
+def legacy_call [endpoint: string, key: string, run_id: string, node: string, updates: any, questions: any] {
+    let started = (date now)
+    if ($key | is-empty) {
+        return {degraded: 'no_key'}
+    }
+    try {
+        let response = (
+            http post
+                --headers {Authorization: $"Bearer ($key)"}
+                --content-type application/json
+                $endpoint
+                {
+                    model: 'jev-latest'
+                    state: {run_id: $run_id, node: $node, context_updates: $updates}
+                    questions: $questions
+                }
+        )
+        # nu hands back a parsed record for JSON responses and a
+        # plain string otherwise; normalize before cell-path access.
+        let response = (
+            if ($response | describe | str starts-with 'string') {
+                $response | from json
+            } else {
+                $response
+            }
+        )
+        let latency = ((date now) - $started)
+        {
+            answers: ($response.answers? | default null)
+            latency_ms: ($latency / 1ms | into int)
+            # OpenRouter's System One response reports usage.cost
+            # (the typesafe.ai surface called it cost_usd).
+            cost_usd: ($response.usage?.cost? | default null)
+        }
+    } catch {|err| {degraded: ($err.msg | str substring 0..120)}}
 }
 
 def judgment_shadow_hook []: nothing -> nothing {
@@ -138,69 +222,43 @@ def judgment_shadow_hook []: nothing -> nothing {
     let questions = ($residue | merge {verdict_pre_screen: $verdict})
 
     # Ops seam: an explicit endpoint override (self-hosted proxies,
-    # scripted twin tests); the production default stays the pinned const.
+    # scripted twin tests); the production default stays the engine's.
     let endpoint = ($env.JUDGMENT_SHADOW_ENDPOINT? | default $ENDPOINT_DEFAULT)
-    let started = (date now)
-    let line = if ($key | is-empty) {
-        {degraded: 'no_key'}
-    } else {
+    let file = (stream_path $run_id)
+    let visit = (next_visit $file $run_id)
+
+    # The verb road: the CLI the hook resolves (FABRO_BIN when a lane
+    # script points at a shim, else `fabro` on PATH) knows the verb.
+    let bin = ($env.FABRO_BIN? | default 'fabro')
+    if (verb_available $bin) {
+        let request = (
+            {state: {run_id: $run_id, node: $node, context_updates: $updates}, questions: $questions}
+            | to json -r
+        )
         try {
-            let response = (
-                http post
-                    --headers {Authorization: $"Bearer ($key)"}
-                    --content-type application/json
-                    $endpoint
-                    {
-                        model: $MODEL
-                        state: {run_id: $run_id, node: $node, context_updates: $updates}
-                        questions: $questions
-                    }
-            )
-            # nu hands back a parsed record for JSON responses and a
-            # plain string otherwise; normalize before cell-path access.
-            let response = (
-                if ($response | describe | str starts-with 'string') {
-                    $response | from json
-                } else {
-                    $response
-                }
-            )
-            let latency = ((date now) - $started)
-            {
-                answers: ($response.answers? | default null)
-                latency_ms: ($latency / 1ms | into int)
-                # OpenRouter's System One response reports usage.cost
-                # (the typesafe.ai surface called it cost_usd).
-                cost_usd: ($response.usage?.cost? | default null)
-            }
-        } catch {|err| {degraded: ($err.msg | str substring 0..120)}}
+            judge_with_verb $bin $endpoint $file $run_id $node $visit $request
+        } catch {|err|
+            print $"judgment-shadow: degraded \(verb: ($err.msg | str substring 0..120))"
+        }
+        return
     }
 
-    let visit = (
-        if ($run_id | is-empty) { 0 } else {
-            let file = (stream_path $run_id)
-            if ($file == null) { 1 } else {
-                if not ($file | path exists) { 1 } else {
-                    ((open --raw $file | lines | compact | length) + 1)
-                }
-            }
-        }
-    )
+    # The fallback road: the line is assembled here, as before.
+    let line = (legacy_call $endpoint $key $run_id $node $updates $questions)
     let entry = {
         schema: 'fabro-judgment-v1'
         run_id: $run_id
         node: $node
         visit: $visit
         ts: (date now | format date '%+')
-        model: $MODEL
+        model: 'jev-latest'
         questions_hash: ($questions | to json -r | hash sha256)
         answers: ($line.answers? | default null)
         latency_ms: ($line.latency_ms? | default null)
         cost_usd: ($line.cost_usd? | default null)
         degraded: ($line.degraded? | default null)
     }
-    let file = (stream_path $run_id)
-    if ($file == null) {
+    if $file == null {
         # No anchor reachable: keep the attempt visible on stdout —
         # never a silent exit, never an unanchored write.
         print $"judgment-shadow: no stream anchor — ($entry | to json -r)"

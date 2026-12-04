@@ -214,6 +214,46 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteWorkProject: async (projectId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('deleteWorkProject', 'projectId', projectId)
+            const localVarPath = `/api/v1/projects/{projectId}`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -484,14 +524,15 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
          * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
-         * @param {ListWorkItemsSortEnum} [sort] Server-side sort key: &#x60;priority&#x60; or &#x60;updated&#x60;; a &#x60;-&#x60; prefix inverts (e.g. &#x60;-updated&#x60; &#x3D; newest first). Without it the listing keeps the tracker\&#39;s own order (priority, then recency). Sorting applies before paging.
+         * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
+         * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'projectId' is not null or undefined
             assertParamExists('listWorkItems', 'projectId', projectId)
             const localVarPath = `/api/v1/projects/{projectId}/work-items`
@@ -535,6 +576,10 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
 
             if (sort !== undefined) {
                 localVarQueryParameter['sort'] = sort;
+            }
+
+            if (direction !== undefined) {
+                localVarQueryParameter['direction'] = direction;
             }
 
             if (state !== undefined) {
@@ -1135,6 +1180,19 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteWorkProject(projectId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.deleteWorkProject']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1225,15 +1283,16 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
          * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
-         * @param {ListWorkItemsSortEnum} [sort] Server-side sort key: &#x60;priority&#x60; or &#x60;updated&#x60;; a &#x60;-&#x60; prefix inverts (e.g. &#x60;-updated&#x60; &#x3D; newest first). Without it the listing keeps the tracker\&#39;s own order (priority, then recency). Sorting applies before paging.
+         * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
+         * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItems(projectId, lane, query, limit, label, priority, sort, state, cursor, page, options);
+        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.listWorkItems']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1445,6 +1504,16 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.createWorkItem(projectId, workItemCreateRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+         * @summary Delete a work project
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteWorkProject(projectId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1517,15 +1586,16 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
          * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
-         * @param {ListWorkItemsSortEnum} [sort] Server-side sort key: &#x60;priority&#x60; or &#x60;updated&#x60;; a &#x60;-&#x60; prefix inverts (e.g. &#x60;-updated&#x60; &#x3D; newest first). Without it the listing keeps the tracker\&#39;s own order (priority, then recency). Sorting applies before paging.
+         * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
+         * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
-            return localVarFp.listWorkItems(projectId, lane, query, limit, label, priority, sort, state, cursor, page, options).then((request) => request(axios, basePath));
+        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
+            return localVarFp.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns every configured work-item project, sorted by project id.
@@ -1699,6 +1769,17 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
+     * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
+     * @summary Delete a work project
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).deleteWorkProject(projectId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
      * @summary Get one work item by key
      * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1777,15 +1858,16 @@ export class WorkItemsApi extends BaseAPI {
      * @param {number} [limit] Maximum items to return (1-100); also the page size.
      * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
      * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
-     * @param {ListWorkItemsSortEnum} [sort] Server-side sort key: &#x60;priority&#x60; or &#x60;updated&#x60;; a &#x60;-&#x60; prefix inverts (e.g. &#x60;-updated&#x60; &#x3D; newest first). Without it the listing keeps the tracker\&#39;s own order (priority, then recency). Sorting applies before paging.
+     * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
+     * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
      * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
      * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
      * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig) {
-        return WorkItemsApiFp(this.configuration).listWorkItems(projectId, lane, query, limit, label, priority, sort, state, cursor, page, options).then((request) => request(this.axios, this.basePath));
+    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1930,12 +2012,25 @@ export class WorkItemsApi extends BaseAPI {
 }
 
 export const ListWorkItemsSortEnum = {
+    FILED: 'filed',
+    FILED2: '-filed',
+    UPDATED: 'updated',
+    UPDATED2: '-updated',
     PRIORITY: 'priority',
     PRIORITY2: '-priority',
-    UPDATED: 'updated',
-    UPDATED2: '-updated'
+    TITLE: 'title',
+    TITLE2: '-title',
+    STATE: 'state',
+    STATE2: '-state',
+    KEY: 'key',
+    KEY2: '-key'
 } as const;
 export type ListWorkItemsSortEnum = typeof ListWorkItemsSortEnum[keyof typeof ListWorkItemsSortEnum];
+export const ListWorkItemsDirectionEnum = {
+    ASC: 'asc',
+    DESC: 'desc'
+} as const;
+export type ListWorkItemsDirectionEnum = typeof ListWorkItemsDirectionEnum[keyof typeof ListWorkItemsDirectionEnum];
 export const ListWorkItemsStateEnum = {
     OPEN: 'open',
     CLOSED: 'closed',

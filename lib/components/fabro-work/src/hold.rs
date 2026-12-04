@@ -18,9 +18,9 @@
 //!    ledger's uniqueness — the ordinary case.
 //! 4. A `granted`/`active` claim on a terminal run: a refused merge verdict
 //!    releases (stage E, verbatim); the park pin (work#1419, work#1448) holds a
-//!    parked (`human_needed`) run's claim against everything but its operator's
-//!    disposition; every other terminal state holds until the adjudicator
-//!    verdicts.
+//!    waiting run's claim against everything but its operator's disposition —
+//!    post-flip (work#1908) the interview-frozen `human_needed` run; every
+//!    other terminal state holds until the adjudicator verdicts.
 //!
 //! The orphan grace is NOT an arm here: a claim whose run record is gone
 //! releases through the reconciler's grace window, which stays where it
@@ -42,8 +42,10 @@ pub enum HoldReason {
     /// The owning run is still live: the ledger's uniqueness holds the
     /// item until the run ends and releases (or hands the claim on).
     RunActive,
-    /// The owning run is parked (`human_needed`, ADR-0045): a waiting
-    /// state, not a terminal one. The claim yields to nothing but the
+    /// The owning run is parked (ADR-0045): a waiting state, not a
+    /// terminal one. Post-flip (work#1908) this is the interview-frozen
+    /// run (`human_needed`); a `blocked(parked)` park holds through the
+    /// non-terminal arm below. The claim yields to nothing but the
     /// operator's disposition — never to a fresh lap's grant (the
     /// production burn on denkhaus/work#1312, runs 01M7NWYS…/01M7QB9Y…).
     ParkPinned,
@@ -122,6 +124,8 @@ mod tests {
             released_at: None,
             release_reason: None,
             pr_url: None,
+            label_projected_at: None,
+            label_cleared_at: None,
         }
     }
 
@@ -129,10 +133,19 @@ mod tests {
         RunStatus::Running
     }
 
-    /// The decision-request park (ADR-0045): terminal today, a WAITING
-    /// state to the hold seam.
+    /// The decision-request freeze (ADR-0045; post-flip work#1908 this is
+    /// the interview-waiting run): terminal, a WAITING state to the hold
+    /// seam.
     fn parked() -> RunStatus {
         RunStatus::HumanNeeded
+    }
+
+    /// The post-flip park (work#1908): non-terminal, holding through the
+    /// ordinary live-run arm.
+    fn blocked_parked() -> RunStatus {
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        }
     }
 
     fn failed() -> RunStatus {
@@ -164,6 +177,19 @@ mod tests {
             hold_reason(&granted, parked(), None),
             Some(HoldReason::ParkPinned),
             "a not-yet-activated claim pins the same way"
+        );
+    }
+
+    /// The post-flip park (work#1908): `blocked(parked)` is non-terminal,
+    /// so its live claim holds through ordinary uniqueness (RunActive) —
+    /// the same protection the owner park (work#1345) rides.
+    #[test]
+    fn a_blocked_parked_runs_live_claim_holds_run_active() {
+        let held = claim(ClaimState::Active);
+        assert_eq!(
+            hold_reason(&held, blocked_parked(), None),
+            Some(HoldReason::RunActive),
+            "the non-terminal park holds through ordinary uniqueness"
         );
     }
 

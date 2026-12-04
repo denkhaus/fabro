@@ -309,6 +309,24 @@ def deprecated-command-check [file: string] {
     $green
 }
 
+def guard-wiring-check [] {
+    # The trunk-branch guard's wiring pin (retro sprint 107, K2): the
+    # guard reads the WORKING-TREE lefthook.yml, so a local edit that
+    # deletes its hook block disarms it silently — the disarmed commit
+    # never runs the guard itself (observed live 2026-12-04 in the bench
+    # repo), so the tamper evidence lives HERE, in the sibling command
+    # lefthook keeps running. Fail closed: a lefthook.yml without the
+    # wired guard blocks every commit until restored or the removal is
+    # made deliberately here too (a two-place change a review sees).
+    let cfg = (open --raw lefthook.yml)
+    if (not ($cfg | str contains 'trunk-branch:')) or (not ($cfg | str contains 'scripts/guards/trunk-branch.nu')) {
+        print -e 'lint-nu: the trunk-branch guard is UNWIRED — lefthook.yml no longer carries the trunk-branch pre-commit block (a working-tree edit disarms the guard silently; retro sprint 107 K2). Restore it: git checkout HEAD -- lefthook.yml. Or remove it deliberately here AND in scripts/guards/trunk-branch.nu, stating the decision.'
+        false
+    } else {
+        true
+    }
+}
+
 def main [] {
     let scripts = (script-paths)
     if ($scripts | is-empty) {
@@ -325,6 +343,7 @@ def main [] {
         if not (deprecated-command-check $s) { $green = false }
     }
     if not (registration-check) { $green = false }
+    if not (guard-wiring-check) { $green = false }
     if $green {
         print 'lint-nu: green'
     } else {

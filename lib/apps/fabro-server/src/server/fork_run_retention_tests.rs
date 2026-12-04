@@ -1,26 +1,20 @@
-//! Fork-only run-retention supervisor tests (fabro-b1a4): the config →
-//! request seam the SCHEDULED pass sends (the manual CLI builds the same
-//! shape through its own args), the enabled/disabled pass behavior over a
-//! real isolated `AppState`, and the full delete chain for a terminal run
-//! older than the configured age.
+//! Fork-only run-hygiene supervisor tests: the sandbox-reap arm's
+//! candidate selection and pass behavior over a real isolated
+//! `AppState`, the removal reaper's stuck-row finish, and the
+//! retirement pin for the scheduled run retention (ADR-0057:
+//! denkhaus/work#1843 — no pass deletes a run because of its age).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{Duration as ChronoDuration, Utc};
-use fabro_config::Storage;
 use fabro_types::RunId;
 
-use super::fork_run_retention::{self, RetentionPassStats};
 use super::tests::test_app_state_with_isolated_storage;
-use super::*;
+use super::{fork_run_retention, *};
 
-fn set_retention(state: &AppState, max_run_age_days: u64) {
-    let mut settings = (*state.server_settings()).clone();
-    settings.server.retention.max_run_age_days = max_run_age_days;
-    *state.server_settings.write().expect("settings lock") = Arc::new(settings);
-}
-
+/// The reap arm's age floor (and the brake off: the HOST disk on a busy
+/// build host would otherwise widen the window under test).
 fn set_sandbox_reap(state: &AppState, floor_hours: u64) {
     let mut settings = (*state.server_settings()).clone();
     settings.server.retention.terminal_sandbox_age_hours = floor_hours;
@@ -41,249 +35,8 @@ fn set_sandbox_reap_with_brake(state: &AppState, floor_hours: u64, brake_percent
     *state.server_settings.write().expect("settings lock") = Arc::new(settings);
 }
 
-/// The scheduled pass asks for exactly this: the configured age in the
-/// CLI's own `older_than` grammar, execution (not dry-run), no other
-/// filter widening the blast radius.
-#[test]
-fn retention_request_names_configured_age_for_execution() {
-    let request = fork_run_retention::retention_request(14).expect("enabled age builds a request");
-
-    assert_eq!(request.older_than.as_deref(), Some("14d"));
-    assert!(!request.dry_run);
-    assert!(request.before.is_none());
-    assert!(request.workflow.is_none());
-    assert!(!request.orphans);
-    assert!(request.labels.is_empty());
-    assert!(
-        request.archived_only,
-        "ADR-0048: the scheduled pass is archive-gated (work#1514)"
-    );
-}
-
-/// `0` disables retention: no request, no plan, no deletion.
-#[test]
-fn retention_request_is_none_when_disabled() {
-    assert!(fork_run_retention::retention_request(0).is_none());
-}
-
-#[tokio::test]
-async fn retention_pass_is_a_noop_when_disabled() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 0);
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("disabled pass must not fail");
-
-    assert!(stats.is_none(), "disabled retention must not plan");
-}
-
-#[tokio::test]
-async fn retention_pass_plans_an_empty_store_with_the_configured_age() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("enabled pass over an empty store must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(
-        stats,
-        RetentionPassStats {
-            planned:       0,
-            deleted_count: 0,
-            freed_bytes:   0,
-        },
-        "an empty store yields an empty plan"
-    );
-}
-
-/// Full chain: an ARCHIVED terminal run older than the configured age is
-/// planned AND executed away — store row and scratch dir gone. Since
-/// work#1514 (ADR-0048) the scheduled pass is archive-gated, so the
-/// fixture run carries the operator's archive gesture.
-#[tokio::test]
-async fn retention_pass_deletes_terminal_runs_older_than_configured_age() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-    let old = Utc::now() - ChronoDuration::days(15);
-    // The age filter keys on the run's own clock: RunInfo.start_time_dt
-    // derives from the RunId's embedded ULID timestamp (run_lookup), so
-    // the fixture id must itself be 15 days old.
-    let run_id = RunId::from(ulid::Ulid::from_parts(
-        u64::try_from(old.timestamp_millis()).expect("post-1970 timestamp"),
-        0,
-    ));
-
-    let mut projection = fabro_types::RunProjection::new(
-        "old terminal run".to_string(),
-        fabro_types::RunSpec {
-            run_id,
-            settings: fabro_types::WorkflowSettings::default(),
-            graph: fabro_types::RunGraph::new("retention"),
-            graph_source: None,
-            workflow_slug: None,
-            workflow_version_id: None,
-            target: None,
-            automation: None,
-            source_directory: None,
-            labels: HashMap::default(),
-            provenance: fabro_types::test_support::test_run_provenance(),
-            definition_blob: None,
-            spec_blob: None,
-            git: None,
-            fork_source_ref: None,
-            admission: fabro_types::PetriAdmission::default(),
-        },
-        old,
-    );
-    projection.status = fabro_types::RunStatus::Succeeded {
-        reason: fabro_types::SuccessReason::Completed,
-    };
-    // ADR-0048 (work#1514): the scheduled pass plans only archived runs.
-    projection.archived_at = Some(Utc::now());
-
-    let pool = state.stores.run_summaries.pool();
-    let mut tx = pool.begin().await.expect("seed tx");
-    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, &run_id, &projection)
-        .await
-        .expect("seed run row");
-    tx.commit().await.expect("seed commit");
-
-    let storage = Storage::new(state.server_storage_dir());
-    let scratch_root = storage.run_scratch(&run_id).root().to_path_buf();
-    tokio::fs::create_dir_all(&scratch_root)
-        .await
-        .expect("scratch dir");
-    tokio::fs::write(scratch_root.join("marker"), b"payload")
-        .await
-        .expect("scratch file");
-
-    let before = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list before");
-    assert_eq!(before.len(), 1, "the old terminal run is stored");
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("pass must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(stats.deleted_count, 1, "the old run is deleted");
-    assert_eq!(stats.planned, 1);
-
-    let after = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list after");
-    assert!(after.is_empty(), "the run row is gone");
-    assert!(!scratch_root.exists(), "the run scratch dir is reclaimed");
-}
-
-//
-// ADR-0048 (work#1514): the archive gate. The SCHEDULED pass deletes
-// only ARCHIVED runs older than the floor — archiving is the
-// operator-controlled drain; non-archived terminal runs keep their
-// metadata forever. The manual CLI request (flag false) stays ungated.
-//
-
-/// Red-first pin (work#1514): a non-archived terminal run older than
-/// the floor is NOT in the retention plan; an archived twin IS. Against
-/// the pre-fix ungated pass both were planned and deleted.
-#[tokio::test]
-async fn retention_pass_is_archive_gated() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-    let unarchived = seed_old_terminal_run(&state, 15).await;
-    let archived = seed_old_terminal_run_with(&state, 15, |projection| {
-        projection.archived_at = Some(Utc::now());
-    })
-    .await;
-
-    let storage = Storage::new(state.server_storage_dir());
-    let unarchived_root = storage.run_scratch(&unarchived).root().to_path_buf();
-    let archived_root = storage.run_scratch(&archived).root().to_path_buf();
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("pass must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(stats.planned, 1, "only the archived run is planned");
-    assert_eq!(stats.deleted_count, 1, "only the archived run is deleted");
-
-    let after = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list after");
-    assert_eq!(
-        after.len(),
-        1,
-        "the non-archived run keeps its metadata forever (ADR-0048)"
-    );
-    assert_eq!(
-        after[0].id, unarchived,
-        "the survivor is the unarchived run"
-    );
-    assert!(
-        unarchived_root.exists(),
-        "the non-archived run's scratch dir is not reclaimed"
-    );
-    assert!(!archived_root.exists(), "the archived run is fully deleted");
-}
-
-/// The manual CLI shape (flag false) keeps its full ungated power: a
-/// non-archived terminal run past the floor IS in that plan.
-#[tokio::test]
-async fn cli_prune_plan_without_the_archive_gate_names_non_archived_runs() {
-    let state = test_app_state_with_isolated_storage();
-    let unarchived = seed_old_terminal_run(&state, 15).await;
-
-    let summaries = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("summaries");
-    let cli_request = fabro_api::types::PruneRunsRequest {
-        before:        None,
-        dry_run:       true,
-        labels:        HashMap::default(),
-        older_than:    Some("14d".to_string()),
-        orphans:       false,
-        workflow:      None,
-        archived_only: false,
-    };
-    let plan = build_prune_plan(&cli_request, &summaries, &state.server_storage_dir())
-        .expect("cli-shaped plan");
-    assert_eq!(
-        plan.run_ids,
-        vec![unarchived],
-        "the manual CLI prune still plans non-archived runs"
-    );
-}
-
-//
-// #1299 information clock: the triage gate on the record reap (user
-// decision, grill 2026-11-13 — a run with ANY untriaged observation is
-// not reapable; the gate is the no-loss guarantee until the sweep
-// consumer lands).
-//
-
 /// Seeds a terminal run whose ULID clock is `days` days old (the age
 /// filter keys on the id's embedded timestamp) and returns its id.
-async fn seed_old_terminal_run(state: &AppState, days: i64) -> RunId {
-    seed_old_terminal_run_with(state, days, |_| {}).await
-}
-
 /// The seed with a projection mutation applied before the row is
 /// written (the sandbox-reap tests attach a sandbox instance this way).
 async fn seed_old_terminal_run_with<F>(state: &AppState, days: i64, mutate: F) -> RunId
@@ -392,119 +145,6 @@ async fn seed_observation(state: &AppState, run_id: &RunId) -> u64 {
     stored.seq
 }
 
-#[tokio::test]
-async fn retention_pass_spares_a_run_with_an_untriaged_observation() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-    let run_id = seed_old_terminal_run(&state, 15).await;
-    seed_observation(&state, &run_id).await;
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("pass must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(
-        stats.deleted_count, 0,
-        "an untriaged observation gates the record reap (#1299)"
-    );
-    let after = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list after");
-    assert_eq!(after.len(), 1, "the gated run row survives");
-}
-
-/// The archive freeze (work#1372): an ARCHIVED run's linkless records
-/// derive `reviewed` at read time — the operator archive IS a review
-/// decision — so the #1299 gate stops sparing it: an archived run with
-/// untriaged observations is reapable like any other archived run.
-#[tokio::test]
-async fn retention_pass_reaps_an_archived_run_with_untriaged_observations() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-    let run_id = seed_old_terminal_run_with(&state, 15, |projection| {
-        projection.archived_at = Some(Utc::now());
-    })
-    .await;
-    seed_observation(&state, &run_id).await;
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("pass must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(
-        stats.deleted_count, 1,
-        "the archive freeze settles the triage gate — the run is reapable (work#1372)"
-    );
-    let after = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list after");
-    assert!(
-        after.iter().all(|run| run.id != run_id),
-        "the archived run's row dies despite the untriaged record"
-    );
-}
-
-#[tokio::test]
-async fn retention_pass_reaps_a_run_whose_every_observation_is_linked() {
-    let state = test_app_state_with_isolated_storage();
-    set_retention(&state, 14);
-    state
-        .work_store()
-        .upsert_project(&fabro_work::WorkProject {
-            project_id:               "fabro".to_owned(),
-            display_name:             "Fabro".to_owned(),
-            tracker_provider:         "github".to_owned(),
-            tracker_repo:             "denkhaus/work".to_owned(),
-            target_repo:              None,
-            project_label:            "project:fabro".to_owned(),
-            lane_labels:              std::collections::BTreeMap::new(),
-            claim_label_prefix:       "fabro:run:".to_owned(),
-            claim_comment_enabled:    false,
-            backpressure_open_pr_cap: 0,
-        })
-        .await
-        .expect("seed project");
-    // ADR-0048 (work#1514): the record reap rides the archive gate —
-    // the triage gate alone no longer makes a run reapable unless the
-    // operator archived it.
-    let run_id = seed_old_terminal_run_with(&state, 15, |projection| {
-        projection.archived_at = Some(Utc::now());
-    })
-    .await;
-    let seq = seed_observation(&state, &run_id).await;
-    state
-        .work_store()
-        .link_observation("fabro", "denkhaus/work#1", &run_id, seq)
-        .await
-        .expect("seed link");
-
-    let stats = fork_run_retention::run_retention_pass(&state)
-        .await
-        .expect("pass must not fail")
-        .expect("enabled configuration must report stats");
-
-    assert_eq!(
-        stats.deleted_count, 1,
-        "a fully triaged run reaps with the record clock"
-    );
-    let after = state
-        .stores
-        .run_summaries
-        .list_all(Utc::now())
-        .await
-        .expect("list after");
-    assert!(after.is_empty(), "the triaged run is gone");
-}
-
-/// Seeds the run's sandbox instance (retained: the arm's cursor).
 fn seed_sandbox(projection: &mut fabro_types::RunProjection, retained: bool) {
     projection.sandbox = Some(fabro_types::RunSandbox::ready(
         fabro_types::RunSandboxPlan {
@@ -1188,4 +828,107 @@ async fn reap_pass_records_its_outcome_for_the_stats_door() {
         last.disk_used_percent.is_some(),
         "statvfs on the temp storage"
     );
+}
+
+//
+// ADR-0057 (denkhaus/work#1843): run retention is an operator action.
+// The scheduled pass retired with its configuration key; no code path
+// deletes a run because of its age. The retirement pin: an OLD archived
+// run whose records are all settled — exactly what the retired pass
+// deleted — survives every supervisor pass.
+//
+
+#[tokio::test]
+async fn no_scheduled_pass_deletes_a_run_because_of_its_age() {
+    let state = test_app_state_with_isolated_storage();
+    let old = seed_old_terminal_run_with(&state, 400, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    state
+        .work_store()
+        .upsert_project(&fabro_work::WorkProject {
+            project_id:               "fabro".to_owned(),
+            display_name:             "Fabro".to_owned(),
+            tracker_provider:         "github".to_owned(),
+            tracker_repo:             "denkhaus/work".to_owned(),
+            target_repo:              None,
+            project_label:            "project:fabro".to_owned(),
+            lane_labels:              std::collections::BTreeMap::new(),
+            claim_label_prefix:       "fabro:run:".to_owned(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        })
+        .await
+        .expect("seed project");
+    let seq = seed_observation(&state, &old).await;
+    state
+        .stores
+        .work_item_views
+        .put("fabro", &fabro_work::WorkItem {
+            item_key:   "denkhaus/work#1".to_owned(),
+            title:      "closed item".to_owned(),
+            body:       String::new(),
+            state:      "closed".to_owned(),
+            labels:     Vec::new(),
+            priority:   0,
+            url:        "https://github.com/denkhaus/work/issues/1".to_owned(),
+            updated_at: None,
+            created_at: None,
+            closed_at:  Some(Utc::now()),
+        })
+        .await
+        .expect("seed item view");
+    state
+        .work_store()
+        .link_observation("fabro", "denkhaus/work#1", &old, seq)
+        .await
+        .expect("seed link");
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .materialize_observation_triage(
+            &old,
+            seq,
+            fabro_store::platform_records::ObservationTriageState::Closed,
+        )
+        .await
+        .expect("materialize closed");
+
+    // Every supervisor arm runs once; none of them is an age pass.
+    let reaper = fork_run_retention::removal_reaper_pass(&state, Utc::now())
+        .await
+        .expect("the reaper pass runs");
+    assert_eq!(reaper, 0, "nothing is stuck in removing");
+    let _ = fork_run_retention::reap_sandboxes_pass(&state)
+        .await
+        .expect("the sandbox reap runs");
+    // And the manual prune asks the door: an old run is in the plan, the
+    // door decides, not the age.
+    let request = fabro_api::types::PruneRunsRequest {
+        before:        None,
+        dry_run:       false,
+        labels:        HashMap::new(),
+        older_than:    Some("1d".to_string()),
+        orphans:       false,
+        workflow:      None,
+        archived_only: true,
+    };
+    let plan = handler::system::plan_prune(&state, &request)
+        .await
+        .expect("the prune plan builds");
+    assert!(
+        plan.run_ids.contains(&old),
+        "the manual prune may plan the old run: {:?}",
+        plan.run_ids
+    );
+    let after = state
+        .stores
+        .run_summaries
+        .list_all(Utc::now())
+        .await
+        .expect("list after");
+    assert_eq!(after.len(), 1, "no supervisor pass deleted the run");
+    assert_eq!(after[0].id, old);
 }

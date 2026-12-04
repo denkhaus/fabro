@@ -23,6 +23,7 @@ import type {
   PaginatedWorkflowListResponse,
   ProviderList,
   PullRequestResponse,
+  PullRequestState,
   RunArtifactListResponse,
   RunProjection,
   Run,
@@ -91,6 +92,9 @@ const immutableOptions: SWRConfiguration = {
 
 export interface RunsListFilters {
   status?: BoardColumn[];
+  inFlight?: boolean;
+  repository?: string;
+  pullRequestState?: PullRequestState;
   sort?: ListRunsSortEnum;
   direction?: ListRunsDirectionEnum;
   includeArchived?: boolean;
@@ -161,6 +165,9 @@ export function useAllRuns(filters: RunsListFilters = {}, enabled = true) {
             filters.includeArchived ?? false,
             undefined,
             filters.status,
+            filters.inFlight,
+            filters.repository,
+            filters.pullRequestState,
             filters.sort,
             filters.direction,
           ),
@@ -180,6 +187,9 @@ export function useRunsPage(opts: RunsPageOptions = {}, enabled = true) {
           opts.includeArchived ?? false,
           opts.parentId,
           opts.status,
+          opts.inFlight,
+          opts.repository,
+          opts.pullRequestState,
           opts.sort,
           opts.direction,
         ),

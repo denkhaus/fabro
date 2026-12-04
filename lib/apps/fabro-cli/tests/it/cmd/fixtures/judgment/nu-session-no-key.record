@@ -1,0 +1,1 @@
+{"answers":null,"model":"typesafe/jev-1.13","latency_ms":0.0,"cost_usd":null,"status":null,"degraded":true,"error":"OPENROUTER_API_KEY not set (fail-open: no judgment)"}

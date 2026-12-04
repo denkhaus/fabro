@@ -456,6 +456,7 @@ mod next_item {
             Ok(fabro_work::WorkItemPage {
                 items,
                 total: Some(total),
+                view_fetched_at: None,
             })
         }
 
@@ -960,6 +961,31 @@ mod next_item {
             "state=all reaches the tracker"
         );
         assert_eq!(filters[1].page, 2, "the cursor names the page");
+    }
+
+    /// One tracker read per sorted page (denkhaus/work#1853): the door
+    /// hands the sort to the tracker filter and reads exactly one page
+    /// — the pre-#1853 door accumulated up to three tracker pages of
+    /// 100 in memory and re-sorted them.
+    #[tokio::test]
+    async fn a_sorted_page_is_exactly_one_tracker_read() {
+        let tracker = FakeTracker::with_items((1..=300).map(|n| item(n, 1)).collect());
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let page = json_request(
+            app.clone(),
+            Method::GET,
+            "/projects/fabro/work-items?sort=title&direction=desc&page=3&limit=50",
+            &json!(null),
+        )
+        .await;
+        assert_eq!(page["data"].as_array().map(Vec::len), Some(50));
+        let filters = tracker.filters.lock().await;
+        assert_eq!(filters.len(), 1, "one read, no accumulation: {filters:?}");
+        assert_eq!(filters[0].sort, Some(fabro_work::WorkItemSort::Title));
+        assert_eq!(filters[0].direction, fabro_types::SortDirection::Desc);
+        assert_eq!(filters[0].page, 3);
+        assert_eq!(filters[0].limit, 50);
     }
 
     /// The priority door (denkhaus/work#1665): the `priority` query
@@ -3478,5 +3504,550 @@ mod lock_overlay {
             json!(false),
             "the lifted lock must read false at the item door: {fetched}"
         );
+    }
+}
+
+/// The list door's sort (denkhaus/work#1853): the `sort` parameter is
+/// a column name the tracker port's filter carries, `-` inverts, and
+/// the door reads ONE page per request — the pre-#1853 handler
+/// accumulated up to three tracker pages of 100 in memory and re-sorted
+/// them, so any order was exact only within the first 300 items.
+mod list_sort {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use fabro_server::test_support::{TestAppStateBuilder, build_test_router};
+    use fabro_work::{
+        TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter, WorkItemPage,
+        WorkProject,
+    };
+    use serde_json::Value;
+    use tokio::sync::Mutex as AsyncMutex;
+    use tower::ServiceExt;
+
+    use crate::helpers::{api, response_json};
+
+    const FIRST_ITEM: u64 = 1;
+    /// More than the three accumulated tracker pages of the old door.
+    const ITEM_COUNT: u64 = 320;
+
+    /// A scripted forge under the materializing adapter, plus a plain
+    /// scripted tracker (the one-read pin): both record every filter a
+    /// list call received.
+    struct RecordingTracker {
+        items:  Vec<WorkItem>,
+        reads:  AsyncMutex<Vec<WorkItemFilter>>,
+        labels: Vec<&'static str>,
+    }
+
+    impl RecordingTracker {
+        fn new(items: Vec<WorkItem>) -> Arc<Self> {
+            Arc::new(Self {
+                items,
+                reads: AsyncMutex::new(Vec::new()),
+                labels: vec!["project:fabro"],
+            })
+        }
+
+        async fn reads(&self) -> Vec<WorkItemFilter> {
+            self.reads.lock().await.clone()
+        }
+
+        fn matches(&self, filter: &WorkItemFilter, item: &WorkItem) -> bool {
+            let labels_ok = self
+                .labels
+                .iter()
+                .all(|label| item.labels.iter().any(|l| l == label));
+            let state_ok = match filter.state {
+                fabro_work::WorkItemStateFilter::Open => item.state == "open",
+                fabro_work::WorkItemStateFilter::Closed => item.state == "closed",
+                fabro_work::WorkItemStateFilter::All => true,
+            };
+            labels_ok && state_ok
+        }
+    }
+
+    #[async_trait]
+    impl TrackerProvider for RecordingTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            self.reads.lock().await.push(filter.clone());
+            Ok(self
+                .items
+                .iter()
+                .filter(|item| self.matches(&filter, item))
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .skip((filter.page.max(1) - 1) * filter.limit.clamp(1, 100))
+                .take(filter.limit.clamp(1, 100))
+                .collect())
+        }
+
+        async fn list_with_total(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<WorkItemPage> {
+            self.reads.lock().await.push(filter.clone());
+            let items: Vec<WorkItem> = self
+                .items
+                .iter()
+                .filter(|item| self.matches(&filter, item))
+                .cloned()
+                .collect();
+            let total = items.len() as u64;
+            let page = filter.page.max(1);
+            let limit = filter.limit.clamp(1, 100);
+            Ok(WorkItemPage {
+                items:           items
+                    .into_iter()
+                    .skip((page - 1) * limit)
+                    .take(limit)
+                    .collect(),
+                total:           Some(total),
+                view_fetched_at: None,
+            })
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the recording tracker creates nothing")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the recording tracker updates nothing")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("the recording tracker closes nothing")
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("the recording tracker comments nothing")
+        }
+
+        async fn list_comments(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Vec<WorkItemComment>> {
+            Ok(Vec::new())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn recording_item(number: u64, priority: i64) -> WorkItem {
+        WorkItem {
+            item_key: format!("denkhaus/work#{number}"),
+            title: format!("Item {number}"),
+            body: "the spec".to_string(),
+            state: "open".to_string(),
+            labels: vec!["project:fabro".to_string()],
+            priority,
+            url: format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: None,
+            created_at: None,
+            closed_at: None,
+        }
+    }
+
+    /// A project of `ITEM_COUNT` open items whose column values are
+    /// permuted against the key: the key order, the title order and the
+    /// priority order all differ, so a wrong sort key shows.
+    fn items() -> Vec<WorkItem> {
+        (FIRST_ITEM..=ITEM_COUNT)
+            .map(|number| {
+                // Titles run backwards against the key; priorities cycle
+                // so ties are frequent and the key tie-break shows.
+                let title_number = ITEM_COUNT - number;
+                let mut item =
+                    recording_item(number, i64::try_from(number % 4).expect("a small priority"));
+                item.title = format!("Item {title_number:04}");
+                // updated_at descends with the key: newest first is the
+                // lowest key.
+                item.updated_at = Some(
+                    chrono::DateTime::from_timestamp_millis(
+                        i64::try_from(ITEM_COUNT - number).expect("a small offset"),
+                    )
+                    .expect("a valid timestamp"),
+                );
+                item
+            })
+            .collect()
+    }
+
+    async fn get(app: &axum::Router, path: &str) -> Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api(path))
+                    .body(Body::empty())
+                    .expect("work-item test step should succeed"),
+            )
+            .await
+            .expect("work-item test step should succeed");
+        serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("work-item test step should succeed"),
+        )
+        .expect("work-item test step should succeed")
+    }
+
+    fn keys(page: &Value) -> Vec<String> {
+        page["data"]
+            .as_array()
+            .expect("the list returns an array")
+            .iter()
+            .map(|item| {
+                item["itemKey"]
+                    .as_str()
+                    .expect("keys are strings")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    async fn put_project(app: &axum::Router) {
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("work-item test step should succeed"),
+            ))
+            .expect("work-item test step should succeed");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("work-item test step should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// The production composition: the scripted tracker seated UNDER
+    /// the materializing adapter, as the server seats the GitHub
+    /// adapter.
+    async fn app_through_view(tracker: Arc<RecordingTracker>) -> axum::Router {
+        let state = TestAppStateBuilder::new()
+            .work_tracker_through_view(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state);
+        put_project(&app).await;
+        app
+    }
+
+    /// Walk every page of a sorted listing at `limit` and return the
+    /// keys in the served order.
+    async fn walk(app: &axum::Router, query: &str, limit: u64) -> Vec<String> {
+        let mut served = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let page = get(
+                app,
+                &format!(
+                    "/projects/fabro/work-items?state=all&limit={limit}&cursor={cursor}{query}"
+                ),
+            )
+            .await;
+            served.extend(keys(&page));
+            match page["nextCursor"].as_str() {
+                Some(next) => cursor = next.to_string(),
+                None => break,
+            }
+        }
+        served
+    }
+
+    /// The exact order over the WHOLE project, across pages: 320 items
+    /// at 100 per page is four pages — past the three the old door
+    /// accumulated, so page four came back empty and the order of any
+    /// column but the two old keys was refused outright.
+    #[tokio::test]
+    async fn a_sort_is_exact_over_the_whole_project_across_pages() {
+        let app = app_through_view(RecordingTracker::new(items())).await;
+
+        for column in [
+            "title",
+            "-title",
+            "key",
+            "-key",
+            "updated",
+            "-updated",
+            "priority",
+            "-priority",
+        ] {
+            let served = walk(&app, &format!("&sort={column}"), 100).await;
+            // The rule the view promises: by the column (the `-` prefix
+            // inverts), ties by item key ascending — the key is an
+            // opaque string, so its order is the string's.
+            let number = |key: &String| -> u64 { key.rsplit('#').next().unwrap().parse().unwrap() };
+            let key_of = |key: &String| -> String {
+                match column.trim_start_matches('-') {
+                    "title" => format!("Item {:04}", ITEM_COUNT - number(key)),
+                    "updated" => format!("{:06}", ITEM_COUNT - number(key)),
+                    "priority" => (number(key) % 4).to_string(),
+                    "key" => key.clone(),
+                    other => panic!("untested column {other}"),
+                }
+            };
+            let mut expected = (FIRST_ITEM..=ITEM_COUNT)
+                .map(|n| format!("denkhaus/work#{n}"))
+                .collect::<Vec<_>>();
+            expected.sort();
+            expected.sort();
+            if column.starts_with('-') {
+                expected.sort_by_key(|key| std::cmp::Reverse(key_of(key)));
+            } else {
+                expected.sort_by_key(key_of);
+            }
+            assert_eq!(
+                served.len(),
+                usize::try_from(ITEM_COUNT).unwrap(),
+                "{column}: every item is served"
+            );
+            assert_eq!(
+                served, expected,
+                "{column}: the order is exact across pages"
+            );
+        }
+    }
+
+    /// The old values keep their meaning, and an unknown value is
+    /// refused naming every column.
+    #[tokio::test]
+    async fn old_sort_values_keep_their_order_and_unknown_values_name_the_columns() {
+        let app = app_through_view(RecordingTracker::new(items())).await;
+
+        // `updated` is oldest first (ascending), `-updated` newest first
+        // — the pre-#1853 meaning, unchanged.
+        let ascending = keys(
+            &get(
+                &app,
+                "/projects/fabro/work-items?state=all&limit=2&sort=updated",
+            )
+            .await,
+        );
+        assert_eq!(
+            ascending,
+            vec![
+                format!("denkhaus/work#{ITEM_COUNT}"),
+                format!("denkhaus/work#{}", ITEM_COUNT - 1)
+            ],
+            "updated sorts oldest first"
+        );
+        let descending = keys(
+            &get(
+                &app,
+                "/projects/fabro/work-items?state=all&limit=2&sort=-updated",
+            )
+            .await,
+        );
+        assert_eq!(descending, vec![
+            "denkhaus/work#1".to_string(),
+            "denkhaus/work#2".to_string()
+        ]);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api("/projects/fabro/work-items?sort=size"))
+                    .body(Body::empty())
+                    .expect("work-item test step should succeed"),
+            )
+            .await
+            .expect("work-item test step should succeed");
+        let refused = response_json(response, StatusCode::BAD_REQUEST, "unknown sort").await;
+        let detail = refused.to_string();
+        assert!(
+            detail.contains("size"),
+            "the refusal names the value: {detail}"
+        );
+        for column in ["filed", "updated", "priority", "title", "state", "key"] {
+            assert!(
+                detail.contains(column),
+                "the refusal names {column}: {detail}"
+            );
+        }
+    }
+
+    /// The runs list's explicit form: `sort` + `direction` is the same
+    /// sort, the `-` prefix wins over a contradicting `direction`, and
+    /// an unknown direction is refused.
+    #[tokio::test]
+    async fn direction_is_the_explicit_form_and_the_prefix_wins() {
+        let app = app_through_view(RecordingTracker::new(items())).await;
+        let newest = keys(
+            &get(
+                &app,
+                "/projects/fabro/work-items?state=all&limit=2&sort=updated&direction=desc",
+            )
+            .await,
+        );
+        assert_eq!(newest, vec![
+            "denkhaus/work#1".to_string(),
+            "denkhaus/work#2".to_string()
+        ]);
+        let oldest = keys(
+            &get(
+                &app,
+                "/projects/fabro/work-items?state=all&limit=2&sort=updated&direction=asc",
+            )
+            .await,
+        );
+        assert_eq!(oldest, vec![
+            format!("denkhaus/work#{ITEM_COUNT}"),
+            format!("denkhaus/work#{}", ITEM_COUNT - 1)
+        ]);
+        // The prefix is the short form of desc, even beside `direction=asc`.
+        let prefixed = keys(
+            &get(
+                &app,
+                "/projects/fabro/work-items?state=all&limit=2&sort=-updated&direction=asc",
+            )
+            .await,
+        );
+        assert_eq!(prefixed, newest, "the prefix wins");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api("/projects/fabro/work-items?sort=title&direction=up"))
+                    .body(Body::empty())
+                    .expect("work-item test step should succeed"),
+            )
+            .await
+            .expect("work-item test step should succeed");
+        let refused = response_json(response, StatusCode::BAD_REQUEST, "unknown direction").await;
+        let detail = refused.to_string();
+        assert!(
+            detail.contains("asc") && detail.contains("desc"),
+            "the refusal names both directions: {detail}"
+        );
+    }
+
+    /// A warm sorted page costs the forge nothing, the total is exact,
+    /// and the answer names the age of the project's view.
+    #[tokio::test]
+    async fn a_warm_sorted_page_reads_no_forge_and_names_the_view_age() {
+        let tracker = RecordingTracker::new(items());
+        let app = app_through_view(Arc::clone(&tracker)).await;
+        // Warm the view (the first listing seeds it through the forge
+        // walk) so the sorted reads are the local assembly.
+        let _ = get(&app, "/projects/fabro/work-items?state=all&limit=100").await;
+        tracker.reads.lock().await.clear();
+
+        let page = get(
+            &app,
+            "/projects/fabro/work-items?state=all&sort=title&limit=50&page=3",
+        )
+        .await;
+        assert_eq!(page["data"].as_array().map(Vec::len), Some(50));
+        let reads = tracker.reads().await;
+        assert!(
+            reads.is_empty(),
+            "a warm sorted page reads the view only: {reads:?}"
+        );
+        assert_eq!(page["total"], ITEM_COUNT);
+        let fetched = page["viewFetchedAt"]
+            .as_str()
+            .expect("the view names its age");
+        chrono::DateTime::parse_from_rfc3339(fetched).expect("the age is an ISO 8601 timestamp");
+    }
+
+    /// A missing value sorts last under both directions at the door:
+    /// the undated items close every sorted page walk.
+    #[tokio::test]
+    async fn an_undated_item_closes_the_walk_in_both_directions() {
+        let mut all = items();
+        for item in &mut all[..3] {
+            item.updated_at = None;
+        }
+        let app = app_through_view(RecordingTracker::new(all)).await;
+        for sort in ["updated", "-updated"] {
+            let served = walk(&app, &format!("&sort={sort}"), 100).await;
+            assert_eq!(
+                served.len(),
+                usize::try_from(ITEM_COUNT).unwrap(),
+                "{sort}: every item is served"
+            );
+            let undated: std::collections::HashSet<u64> = served[served.len() - 3..]
+                .iter()
+                .map(|key| key.rsplit('#').next().unwrap().parse().unwrap())
+                .collect();
+            assert_eq!(
+                undated,
+                [1, 2, 3].into_iter().collect(),
+                "{sort}: the undated items sort last"
+            );
+        }
     }
 }

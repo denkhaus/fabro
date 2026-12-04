@@ -43,7 +43,11 @@ digraph Merger {
     // the smoke failure as the escalation). A merge the door declines
     // (the merge_conflict signal) emits a packet for the agent pass
     // through output.integration. Parked runs re-enter as packets: an
-    // open escalation is a judgment, never a mechanical skip. Every
+    // open escalation is a judgment, never a mechanical skip. The
+    // label arm (session pull requests admitted by merge:enabled) emits
+    // the same packet on the same typed signal, keyed on the pull
+    // request with a null run (denkhaus/work#1869) — never a silent
+    // log line. Every
     // door call is HARD (a failed call fails the stage; the engine
     // retries the sweep — the anti-join makes re-sweeps gap-safe).
     fast_path [
@@ -59,7 +63,12 @@ digraph Merger {
     // The agent pass: works the conflict packets one per visit, serially
     // — the evidence pipe lands the packets in ## Context. The agent has
     // the checkout: it resolves the conflict on the RUN branch (never
-    // the line branch), pushes, retries the door, smokes, and marks.
+    // the line branch), pushes, retries the door, smokes, and marks. A
+    // session packet (null run, a pull request and its head branch)
+    // resolves on that head branch through the session resolve door
+    // (denkhaus/work#1869; the operator decision of 2026-12-01 admits
+    // it — the ADR-0019 gate cleared) and retries the label door; the
+    // merged pull request leaves the worklist by itself.
     // True unresolvable conflicts park (closable:parked with the fork
     // question as an observation note on THIS run); the pass never
     // waits on the operator.
@@ -92,10 +101,11 @@ digraph Merger {
         // staged path.
         x.tools="read_file,edit_file,grep,glob,shell",
         // The integration toolbox: the merge door, the resolve push
-        // door (ADR-0047), the verdict write, the queue re-read, and
-        // the observation recorder (the presence contract — every
-        // agent session records its observations through the tool).
-        x.fabro_tools="fabro_run_merge,fabro_run_push_resolution,fabro_run_mark,fabro_run_queue,fabro_observation_record",
+        // door (ADR-0047), its session half (denkhaus/work#1869), the
+        // verdict write, the queue re-read, and the observation
+        // recorder (the presence contract — every agent session records
+        // its observations through the tool).
+        x.fabro_tools="fabro_run_merge,fabro_run_push_resolution,fabro_pr_push_resolution,fabro_run_mark,fabro_run_queue,fabro_observation_record",
         x.observations="required"
     ]
 

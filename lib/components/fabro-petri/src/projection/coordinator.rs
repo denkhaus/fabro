@@ -40,7 +40,7 @@ impl RunView {
                             rerun_last:    origin.rerun_last,
                         })
                     });
-                    apply_status(projection, RunStatus::Running, at);
+                    apply_status(&mut self.state, projection, RunStatus::Running, at);
                     projection.start = Some(StartRecord {
                         start_time: at,
                         run_branch: self.state.run_branch.clone(),
@@ -89,13 +89,18 @@ impl RunView {
             }
             CoordinatorEvent::RunPaused => {
                 if let Some(projection) = self.projection.as_mut() {
-                    apply_status(projection, projection.status.paused(), at);
+                    apply_status(&mut self.state, projection, projection.status.paused(), at);
                     settle_control(projection, RunControlAction::Pause);
                 }
             }
             CoordinatorEvent::RunUnpaused => {
                 if let Some(projection) = self.projection.as_mut() {
-                    apply_status(projection, projection.status.unpaused(), at);
+                    apply_status(
+                        &mut self.state,
+                        projection,
+                        projection.status.unpaused(),
+                        at,
+                    );
                     settle_control(projection, RunControlAction::Unpause);
                 }
             }
@@ -326,7 +331,9 @@ impl RunView {
                         FailureCategory::TransientInfra,
                     ),
                 }),
-                RunStatus::HumanNeeded => Some(RunFailure {
+                RunStatus::Blocked {
+                    blocked_reason: fabro_types::BlockedReason::Parked,
+                } => Some(RunFailure {
                     reason: FailureReason::Deadlock,
                     detail: FailureDetail::new(
                         exit_label
@@ -337,7 +344,7 @@ impl RunView {
                 _ => None,
             };
         }
-        apply_status(projection, run_status, at);
+        apply_status(&mut self.state, projection, run_status, at);
         projection.pending_control = None;
         projection.pending_interviews.clear();
         let rollup = usage_rollup::usage_rollup_from_projection(projection);

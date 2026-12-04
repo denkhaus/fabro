@@ -248,6 +248,7 @@ live under `lib/components/`, the foundational ones under
 - **Graphviz graph workflows** — Stages and transitions defined as Graphviz graph attributes
 - **OpenAPI-first** — `fabro-api.yaml` drives Rust type + client generation (progenitor) and TypeScript client generation (openapi-generator)
 - **Checkpoint/resume** — Workflows can be paused, checkpointed, and resumed
+- **Exact tool descriptions** — A run tool's description (`tool_definition` in `fabro-tool`) is the contract every workflow reads, so it states every hard limit the server enforces for that tool in testable terms (what is limited, the bound, what the server does beyond it). A bound that is a named constant is formatted from the constant, never typed into the prose a second time. No instruction in a description may read as inviting a violation, and a prompt may refer to a rule but is never the only place it lives (denkhaus/work#1837)
 
 ### Engine knows no project workflow (ADR-0052)
 
@@ -298,7 +299,10 @@ repository carries no fork history.
 - Sync: `just vendor status` (drift, no clone), `just vendor import <name>`
   (fork tip → tree + PINS), `just vendor export <name> 'message…'`
   (tree → one fork commit, pushed; the message is the third positional
-  and shell-safe since the work#1522 vendor-recipe fix). One managed
+  and shell-safe since the work#1522 vendor-recipe fix).
+  `just vendor export <name> 'message…' --dry-run` previews the export
+  and never commits or pushes; the flag is forwarded as a flag
+  (denkhaus/work#1866 — it used to become the commit message). One managed
   clone per fork lives at `tmp/vendor/<name>` (gitignored, created on
   demand).
 - The vendored workspaces are their OWN workspaces

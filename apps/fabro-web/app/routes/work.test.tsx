@@ -2,15 +2,20 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer from "react-test-renderer";
 import { createMemoryRouter, RouterProvider } from "react-router";
 
+import { formatAbsoluteDateTime } from "../lib/format";
 import type { WorkItem } from "@qltysh/fabro-api-client";
 
 let currentItem: WorkItem | null = null;
-let listResult: { data: WorkItem[]; total: number | null } | undefined;
+let listResult: { data: WorkItem[]; total: number | null; viewFetchedAt?: string | null } | undefined;
 // The denkhaus/work#1665 wiring probe: the list call's filter params,
 // captured for the fetcher-wiring assertions.
-let listCall: { priority?: string; state?: string } | null = null;
+let listCall: { priority?: string; state?: string; sort?: unknown; direction?: unknown } | null = null;
 // Every query text the list call received (null = no text search).
 let listQueries: Array<string | null> = [];
+// Every sort value the list call received (null = none).
+let listSorts: Array<unknown> = [];
+// Every direction the list call received (null = none).
+let listDirections: Array<unknown> = [];
 
 // Partial-mock (the run-observations test's pattern): spread the REAL
 // module so every export stays available to later files in the same
@@ -33,12 +38,21 @@ mock.module("../lib/api-client", () => ({
       _limit?: number,
       _label?: string,
       priority?: string,
-      _sort?: unknown,
+      sort?: unknown,
+      direction?: unknown,
       state?: string,
     ) => {
-      listCall = { priority, state };
+      listCall = { priority, state, sort, direction };
       listQueries.push(_query ?? null);
-      return { data: { data: listResult?.data ?? [], total: listResult?.total ?? null } };
+      listSorts.push(sort ?? null);
+      listDirections.push(direction ?? null);
+      return {
+        data: {
+          data: listResult?.data ?? [],
+          total: listResult?.total ?? null,
+          viewFetchedAt: listResult?.viewFetchedAt ?? null,
+        },
+      };
     },
     retrieveWorkProject: async () => ({ data: { trackerRepo: "denkhaus/work" } }),
   },
@@ -372,5 +386,198 @@ describe("WorkItemsView key link state colors", () => {
     expect(anchor.className).toContain("text-fg-3");
     expect(anchor.className).not.toContain("text-teal-500");
     expect(anchor.className).not.toContain("decoration-dotted");
+  });
+});
+
+// denkhaus/work#1852: the work items table opens with a "Filed"
+// column, first. Its order is the SERVER's since denkhaus/work#1853
+// (the runs list's sort + direction pair, exact over the whole project);
+// the page-only client sort and its "loaded page only" notices left
+// with that.
+describe("WorkItemsView Filed column", () => {
+  afterEach(() => {
+    listResult = undefined;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const filedAt = (itemKey: string, createdAt?: string, body = ITEM.body): WorkItem => ({
+    ...ITEM,
+    itemKey,
+    title: itemKey,
+    body,
+    createdAt,
+  });
+
+  // Each test rides a distinct `?page=`/`?limit=` so SWR's two-second
+  // key dedupe cannot replay another test's rows. A header click RESETS
+  // the page (the control's own rule), so a test that clicks needs its
+  // own limit to stay apart from the other clicking tests.
+  async function renderFiledList(
+    data: WorkItem[],
+    page: number,
+    limit = 10,
+  ): Promise<TestRenderer.ReactTestRenderer> {
+    listResult = { data, total: data.length };
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const router = createMemoryRouter([
+      { path: "/work", element: <WorkItemsView /> },
+      { path: "/work/item", element: <div>detail</div> },
+    ], { initialEntries: [`/work?page=${page}&limit=${limit}`] });
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(<RouterProvider router={router} />);
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    return renderer!;
+  }
+
+  /// The text of a rendered test instance.
+  function textOfInstance(node: TestRenderer.ReactTestInstance): string {
+    return node.children
+      .map((child) => (typeof child === "string" ? child : textOfInstance(child)))
+      .join("");
+  }
+
+  /// Clicks the header button whose text is `header`.
+  async function clickHeader(renderer: TestRenderer.ReactTestRenderer, header: string) {
+    const button = renderer.root.findAll(
+      (node) => node.type === "button" && textOfInstance(node).startsWith(header),
+    )[0];
+    expect(button).toBeDefined();
+    await TestRenderer.act(async () => {
+      button!.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+
+  /// The order in which the item keys appear in the rendered table.
+  function keyOrder(renderer: TestRenderer.ReactTestRenderer): string[] {
+    return workItemAnchors(renderer.toJSON())
+      .map((anchor) => anchor.text)
+      .filter((text) => text.startsWith("denkhaus/work#"));
+  }
+
+  const unordered = () => [
+    filedAt("denkhaus/work#1", "2026-11-28T10:00:00Z"),
+    filedAt("denkhaus/work#2", "2026-11-10T10:00:00Z"),
+    filedAt("denkhaus/work#3", "2026-11-20T10:00:00Z"),
+  ];
+
+  test("Filed is the first column header", async () => {
+    const renderer = await renderFiledList(unordered(), 11);
+    const headers = renderer.root
+      .findAll((node) => node.type === "th")
+      .map(textOfInstance);
+    expect(headers[0]).toBe("Filed");
+    expect(headers[1]).toBe("Key");
+  });
+
+  test("the Filed cell shows a relative time with the absolute date as tooltip", async () => {
+    const renderer = await renderFiledList([filedAt("denkhaus/work#7", "2026-11-10T10:00:00Z")], 12);
+    const cell = renderer.root.findAll((node) => node.type === "td")[0];
+    const text = textOfInstance(cell);
+    expect(text).toMatch(/\d+d ago/);
+    // The absolute date (the machine's timezone may shift the day by one).
+    expect(cell.find((node) => node.type === "span").props.title).toMatch(/11\/(09|10)\/2026/);
+  });
+
+  test("the Filed header walks ascending, then descending, and the server sorts", async () => {
+    const renderer = await renderFiledList(unordered(), 13, 20);
+    // No sort: the rows render exactly as served.
+    expect(keyOrder(renderer)).toEqual(["denkhaus/work#1", "denkhaus/work#2", "denkhaus/work#3"]);
+
+    // The sort is the server's (denkhaus/work#1853): the control sends
+    // the runs list's parameter pair and never re-orders the loaded page.
+    await clickHeader(renderer, "Filed");
+    expect(listCall?.sort).toBe("filed");
+    expect(listCall?.direction).toBe("asc");
+    expect(JSON.stringify(renderer.toJSON())).toContain("▲");
+    expect(keyOrder(renderer)).toEqual(["denkhaus/work#1", "denkhaus/work#2", "denkhaus/work#3"]);
+
+    await clickHeader(renderer, "Filed");
+    expect(listCall?.sort).toBe("filed");
+    expect(listCall?.direction).toBe("desc");
+    expect(JSON.stringify(renderer.toJSON())).toContain("▼");
+    expect(keyOrder(renderer)).toEqual(["denkhaus/work#1", "denkhaus/work#2", "denkhaus/work#3"]);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("on this page only");
+  });
+
+  test("the other column sorts reach the list door as the parameter pair", async () => {
+    listSorts = [];
+    listDirections = [];
+    const renderer = await renderFiledList(unordered(), 17, 40);
+    await clickHeader(renderer, "Key");
+    expect(listSorts.at(-1)).toBe("key");
+    expect(listDirections.at(-1)).toBe("asc");
+  });
+
+  test("a migrated item is filed at its Original-Created date, not the import time", async () => {
+    const migrated = filedAt(
+      "denkhaus/work#4",
+      "2026-11-29T10:00:00Z",
+      "Imported from the retired tracker.\n\nOriginal-Created: 2026-01-05T12:34:56Z",
+    );
+    const renderer = await renderFiledList([migrated, filedAt("denkhaus/work#1", "2026-11-28T10:00:00Z")], 15, 50);
+    // The Filed cell of the migrated item's row.
+    const titleCell = renderer.root.findAll(
+      (node) => node.type === "td" && textOfInstance(node) === "denkhaus/work#4",
+    )[0]!;
+    const cell = titleCell.parent.findAll((node) => node.type === "td")[0];
+    expect(cell.find((node) => node.type === "span").props.title).toMatch(/01\/0[45]\/2026/);
+  });
+
+  test("an item without a date shows Not available", async () => {
+    const undated = filedAt("denkhaus/work#5", undefined);
+    const renderer = await renderFiledList([undated, ...unordered()], 16, 60);
+    const cell = renderer.root.findAll((node) => node.type === "td")[0];
+    expect(textOfInstance(cell)).toBe("Not available");
+  });
+});
+
+// denkhaus/work#1853: the column sort rides the runs list's parameter
+// pair (sort + direction) to the server, which orders the WHOLE project
+// before cutting the page — and the header carries the view's freshness
+// line, the relative time with the absolute time as its tooltip.
+describe("WorkItemsView freshness line", () => {
+  afterEach(() => {
+    listResult = undefined;
+    listCall = null;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function renderAt(path: string): Promise<TestRenderer.ReactTestRenderer> {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const router = createMemoryRouter([{ path: "/work", element: <WorkItemsView /> }], {
+      initialEntries: [path],
+    });
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(<RouterProvider router={router} />);
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    return renderer!;
+  }
+
+  test("renders the freshness line with the relative time and the absolute tooltip", async () => {
+    const fetchedAt = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    listResult = { data: [ITEM], total: 1, viewFetchedAt: fetchedAt };
+    const renderer = await renderAt("/work?sort=-title");
+    expect(textFromNode(renderer.toJSON())).toMatch(/View refreshed\s+3h ago/);
+    const note = renderer.root.findByProps({ title: formatAbsoluteDateTime(fetchedAt) });
+    expect(note.children.join("")).toMatch(/^View refreshed\s+3h ago$/);
+    expect(listCall?.sort).toBe("title");
+    expect(listCall?.direction).toBe("desc");
+  });
+
+  test("renders no freshness line when the server serves no view", async () => {
+    listResult = { data: [ITEM], total: 1, viewFetchedAt: null };
+    const renderer = await renderAt("/work?sort=title");
+    expect(textFromNode(renderer.toJSON())).not.toMatch(/View refreshed/);
+    expect(listCall?.sort).toBe("title");
+    expect(listCall?.direction).toBe("asc");
   });
 });

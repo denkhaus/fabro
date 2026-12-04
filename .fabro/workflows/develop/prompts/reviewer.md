@@ -62,7 +62,7 @@ sweep existed for.
 The boundary (work#1775): a DEFECT you approve past is a painpoint —
 it must force the filing pass. The `deferred` category is the OPPOSITE
 case: follow-on work you deliberately postpone because it is out of
-this run's scope ("nachgezogene Arbeiten", e.g. a cleanup or an
+this run's scope (e.g. a cleanup or an
 enhancement the diff suggests), not friction the run hit. Deferred is
 NOT a painpoint — it never escalates anything; record it as
 `category deferred` and the triager files it from the feed. When the

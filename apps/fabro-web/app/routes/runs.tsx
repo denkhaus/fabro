@@ -71,8 +71,13 @@ const columnStyles: Record<BoardColumn, ColumnStyle> = {
   runnable:     { actions: [] },
   initializing: { actions: [] },
   running:      { actions: [] },
-  blocked:      { actions: ["Answer Question"] },
-  human_needed: { actions: [] },
+  // work#1908 flip: human_needed is the interview column — the runs
+  // waiting on a formulated question, the column the operator reads to
+  // answer. blocked is the park column — deadlock exits and escalations,
+  // the "not in order" signal; its disposition surface is the run
+  // detail's verdict bar, so the card offers the way there.
+  blocked:      { actions: ["Review"] },
+  human_needed: { actions: ["Answer Question"] },
   succeeded:    { actions: [] },
   failed:       { actions: [] },
   archived:     { actions: [] },
@@ -125,14 +130,10 @@ export function buildBoardColumns(
     grouped.set(id, []);
   }
   for (const apiRun of response.data) {
-    // The archive overlay off: archived runs stay off the board — except
-    // a needs-human park, which awaits the operator's disposition
-    // whatever its bookkeeping says (work#1508).
-    if (
-      apiRun.lifecycle.archived
-      && !includeArchived
-      && columnForRun(apiRun) !== "human_needed"
-    ) {
+    // The archive overlay off: archived runs stay off the board, a
+    // needs-human park included (ADR-0057, decision 6, superseding the
+    // work#1508 exception): archiving hides a run whatever its status.
+    if (apiRun.lifecycle.archived && !includeArchived) {
       continue;
     }
     const column = columnForRun(apiRun);
@@ -437,17 +438,13 @@ export function PrCard({
       {pr.checks != null && <ChecksStatus checks={pr.checks} />}
 
       {(pr.question != null || pr.lifecycleStatus === "human_needed") && !quotaPark && !ownerParked && (
-        <div className="mt-3 flex items-center gap-2">
-          {pr.question != null && (
-            <p className="min-w-0 flex-1 truncate text-xs italic text-amber/70">{pr.question}</p>
-          )}
-          <Link
-            to={`/runs/${pr.id}`}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber/40 px-2.5 py-1 text-[11px] font-medium text-amber transition-colors hover:border-amber hover:text-fg"
-          >
-            {pr.question != null ? "Answer" : "Needs decision"}
-          </Link>
-        </div>
+        // The question preview is information, not an affordance: the
+        // card's "Answer Question" button is the one way onto the run
+        // (operator feedback 2026-12-03 — two buttons, one destination,
+        // one too many).
+        pr.question != null && (
+          <p className="mt-3 truncate text-xs italic text-amber/70">{pr.question}</p>
+        )
       )}
 
       <PrCardFooter pr={pr} actions={cardActions} />
@@ -514,7 +511,11 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
               key={label}
               type="button"
               disabled={pr.actionDisabled}
-              onClick={label === "Answer Question" ? () => navigate(`/runs/${pr.id}`) : undefined}
+              onClick={
+                label === "Answer Question" || label === "Review"
+                  ? () => navigate(`/runs/${pr.id}`)
+                  : undefined
+              }
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:text-fg-muted disabled:border-line ${
                 label === "Merge"
                   ? "border-mint/20 text-mint hover:border-mint/50 hover:text-fg"

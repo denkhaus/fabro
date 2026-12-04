@@ -19,7 +19,10 @@
 #                 .fabro/workflows/** or .fabro/skills/** selects the
 #                 fabro-dot suite (the shape pins) and the loop-asset
 #                 battery tier (battery-runner all). .fabro/scripts/**
-#                 keeps its own battery discipline.
+#                 keeps its own battery discipline. Plus the root-scripts
+#                 battery arm (retro sprint 107, K1): root scripts/**
+#                 selects the battery tier without the fabro-dot
+#                 compile.
 #                 — a clap edit that moves help output can no longer pass
 #                 verify without executing the snapshots.
 #                 Plus the fabro-web lane (work#1304): when the diff touches
@@ -217,9 +220,11 @@ def touched [] {
     # run-01M7YV5Y class) before any crate lane.
     let vendor = (vendor-churn-split $base $paths)
     # The loop-asset surface (work#1701): checked-in workflow assets the
-    # crate lanes cannot see — see the commons predicate.
+    # crate lanes cannot see — see the commons predicate. The root
+    # scripts/** battery arm (retro sprint 107, K1) rides beside it.
     let loop_asset = ($paths | any {|p| loop-asset-path? $p})
-    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, vendor: $vendor}
+    let root_scripts = ($paths | any {|p| root-scripts-path? $p})
+    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, root_scripts: $root_scripts, vendor: $vendor}
 }
 
 # Test function names declared under a test attribute in a file's Rust
@@ -407,7 +412,7 @@ def stage-implementer [] {
         $env.LAST_VERIFY_FAIL = "vendor-whitespace"
         exit 1
     }
-    if (($t.code | is-empty) and (not $t.web) and (not $t.loop_asset)) {
+    if (($t.code | is-empty) and (not $t.web) and (not $t.loop_asset) and (not $t.root_scripts)) {
         print "verify: no lib/ crates, no web surface, and no loop-asset diff — nothing to verify (parse-level checks belong to the brief)"
         return
     }
@@ -505,6 +510,14 @@ def stage-implementer [] {
     # its own battery discipline and gains nothing here.
     if $t.loop_asset {
         nextest-crate-tier fabro-dot $t.base "loop-asset diff (work#1701): the shape pins" --fail-hint "— a workflow asset changed shape or references; run `cargo insta accept` only after verifying the real graph, and ship the .snap update in the SAME diff"
+    }
+    # The battery tier runs for the workflow assets AND for root
+    # scripts/** (retro sprint 107, K1: the verification_commons fixture
+    # battery rotted a day because its lib diff selected nothing).
+    if $t.loop_asset or $t.root_scripts {
+        if $t.root_scripts {
+            print "verify: root-scripts diff — the battery tier covers scripts/lib + its fixtures (no fabro-dot compile)"
+        }
         print "== loop-asset battery tier (battery-runner all) =="
         let t0 = (date now)
         let res = (do { ^nu .fabro/scripts/battery-runner.nu all } | complete)

@@ -1280,8 +1280,11 @@ mod runs {
             "starting" => Some(RunStatus::Starting),
             "running" => Some(RunStatus::Running),
             "blocked" => Some(RunStatus::Blocked {
-                blocked_reason: BlockedReason::HumanInputRequired,
+                // work#1908: the demo's blocked population is the post-flip
+                // park; the interview surface is `human_needed`.
+                blocked_reason: BlockedReason::Parked,
             }),
+            "human_needed" => Some(RunStatus::HumanNeeded),
             "paused" => Some(RunStatus::Paused { prior_block: None }),
             "removing" => Some(RunStatus::Removing),
             "succeeded" => Some(RunStatus::Succeeded {

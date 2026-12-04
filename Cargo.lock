@@ -260,7 +260,7 @@ checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -271,7 +271,7 @@ checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -638,7 +638,7 @@ checksum = "8d7396fd9500589e62e460e987ecb671bad374934e55ec3b5f498cc7a8a8a7b7"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -789,7 +789,7 @@ checksum = "604fde5e028fea851ce1d8570bbdc034bec850d157f7569d10f347d06808c05c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1059,9 +1059,9 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "chacha20"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -1132,7 +1132,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1405,7 +1405,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strict",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1582,6 +1582,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "darling"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
+dependencies = [
+ "darling_core 0.24.1",
+ "darling_macro 0.24.1",
+]
+
+[[package]]
 name = "darling_core"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1592,7 +1602,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1605,7 +1615,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "darling_core"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6837e2cf7485aaae18f86181d2f0e9a7ed297a025e220aeabf63fdebd3a2ddff"
+dependencies = [
+ "ident_case",
+ "proc-macro2",
+ "quote",
+ "strsim",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1616,7 +1639,7 @@ checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
 dependencies = [
  "darling_core 0.20.11",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1627,7 +1650,18 @@ checksum = "ac3984ec7bd6cfa798e62b4a642426a5be0e68f9401cfc2a01e3fa9ea2fcdb8d"
 dependencies = [
  "darling_core 0.23.0",
  "quote",
- "syn",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "darling_macro"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
+dependencies = [
+ "darling_core 0.24.1",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1743,7 +1777,7 @@ dependencies = [
  "darling 0.20.11",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1753,7 +1787,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
 dependencies = [
  "derive_builder_core",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1775,7 +1809,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rustc_version",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1837,7 +1871,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1858,7 +1892,7 @@ checksum = "97369cbbc041bc366949bc74d34658d6cda5621039731c6310521892a3a20ae0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -1951,7 +1985,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2007,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-admission"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2046,13 +2080,14 @@ dependencies = [
 
 [[package]]
 name = "fabro-api"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "chrono",
  "fabro-automation",
  "fabro-config",
  "fabro-environment",
  "fabro-types",
+ "heck",
  "jsonschema",
  "lithos-llm",
  "openapiv3",
@@ -2068,13 +2103,13 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "strum 0.28.0",
- "syn",
+ "syn 2.0.117",
  "uuid",
 ]
 
 [[package]]
 name = "fabro-auth"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2099,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-automation"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2121,11 +2156,11 @@ dependencies = [
 
 [[package]]
 name = "fabro-build-support"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 
 [[package]]
 name = "fabro-checkpoint"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "fabro-config",
  "fabro-types",
@@ -2133,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-cli"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2236,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-client"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2266,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-config"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2295,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-db"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2308,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-dev"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2328,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-dot"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "fabro-template",
  "fabro-types",
@@ -2340,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-dump"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2354,7 +2389,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-environment"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2376,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-github"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2404,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-graphviz"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "fabro-dot",
@@ -2414,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-http"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "fabro-static",
  "http 1.4.0",
@@ -2424,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-install"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "fabro-config",
@@ -2441,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-interview"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "async-trait",
  "fabro-types",
@@ -2453,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-llm"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2469,10 +2504,12 @@ dependencies = [
  "fabro-test",
  "fabro-types",
  "futures",
+ "hex",
  "httpmock",
  "lithos-llm",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "strum 0.28.0",
  "thiserror 2.0.18",
  "tokio",
@@ -2482,18 +2519,18 @@ dependencies = [
 
 [[package]]
 name = "fabro-macros"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "clap",
  "fabro-options-metadata",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
 name = "fabro-manifest"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2523,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-mcp-server"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "fabro-client",
@@ -2543,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-mcp-store"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "chrono",
  "fabro-db",
@@ -2561,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-oauth"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "axum",
@@ -2583,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-options-metadata"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "serde",
  "serde_json",
@@ -2591,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-petri"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2642,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-proc"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "cc",
  "libc",
@@ -2655,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-redact"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "aho-corasick",
  "fabro-static",
@@ -2675,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-server"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2775,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-slack"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "fabro-http",
  "fabro-interview",
@@ -2796,18 +2833,18 @@ dependencies = [
 
 [[package]]
 name = "fabro-spa"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "rust-embed",
 ]
 
 [[package]]
 name = "fabro-static"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 
 [[package]]
 name = "fabro-store"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "bytes",
  "chrono",
@@ -2835,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-telemetry"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2861,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-template"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "fabro-types",
@@ -2875,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-test"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2901,7 +2938,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-tool"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2912,6 +2949,7 @@ dependencies = [
  "fabro-store",
  "fabro-types",
  "fabro-util",
+ "fabro-work",
  "fabro-workflow-version",
  "futures",
  "httpmock",
@@ -2929,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-tracker"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2943,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-types"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "chrono",
  "clap",
@@ -2970,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-util"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "console 0.15.11",
@@ -2993,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-variable"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3010,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-vault"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3029,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-work"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3051,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-workflow"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3097,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "fabro-workflow-version"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "fabro-config",
  "fabro-dot",
@@ -3183,7 +3221,7 @@ checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
 dependencies = [
  "futures-core",
  "futures-sink",
- "spin 0.9.8",
+ "spin 0.9.9",
 ]
 
 [[package]]
@@ -3343,7 +3381,7 @@ checksum = "e835b70203e41293343137df5c0664546da5745f82ec9b84d40be8336958447b"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4030,7 +4068,7 @@ dependencies = [
  "proc-macro-error2",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4223,7 +4261,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
 dependencies = [
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4310,7 +4348,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4381,9 +4419,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.37.0"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f111c8c41e7c61a49cd34e44c7619462967221a6443b0ec299e0ac30cfb9b1"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
  "pkg-config",
@@ -4568,7 +4606,7 @@ checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4703,7 +4741,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4930,6 +4968,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-system-configuration"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-ui-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5073,7 +5120,7 @@ checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -5557,14 +5604,14 @@ checksum = "d9b20ed30f105399776b9c883e68e536ef602a16ae6f596d2c473591d6ad64c6"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -5657,7 +5704,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -5679,7 +5726,7 @@ dependencies = [
  "proc-macro-error-attr2",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -5693,9 +5740,9 @@ dependencies = [
 
 [[package]]
 name = "process-wrap"
-version = "9.0.3"
+version = "10.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccd9713fe2c91c3c85ac388b31b89de339365d2c995146e630b5e0da9d06526a"
+checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
 dependencies = [
  "futures",
  "indexmap 2.13.0",
@@ -5747,7 +5794,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "syn",
+ "syn 2.0.117",
  "thiserror 2.0.18",
  "typify",
  "unicode-ident",
@@ -5768,7 +5815,7 @@ dependencies = [
  "serde_json",
  "serde_tokenstream",
  "serde_yaml",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -5851,7 +5898,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6000,7 +6047,7 @@ checksum = "b7186006dcb21920990093f30e3dea63b7d6e977bf1256be20c3563a5db070da"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6191,14 +6238,17 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rmcp"
-version = "1.7.0"
+version = "3.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0810a9f717d9828f475fe1f629f4c305c8464b7f496c3a854b58d29e65f4058e"
+checksum = "d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909"
 dependencies = [
- "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "chrono",
  "futures",
  "http 1.4.0",
+ "indexmap 2.13.0",
+ "libc",
  "pastey",
  "pin-project-lite",
  "process-wrap",
@@ -6207,25 +6257,27 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "sse-stream",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "rmcp-macros"
-version = "1.7.0"
+version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aefac48c364756e97f04c0401ba3231e8607882c7c1d92da0437dc16307904d"
+checksum = "43c1bf063ba32333267a8bc282ec33ae0edf56bf74890118cb0c7bf910a7a1c0"
 dependencies = [
- "darling 0.23.0",
+ "darling 0.24.1",
  "proc-macro2",
  "quote",
  "serde_json",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6249,7 +6301,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rust-embed-utils",
- "syn",
+ "syn 2.0.117",
  "walkdir",
 ]
 
@@ -6295,7 +6347,7 @@ dependencies = [
  "errno 0.3.14",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6354,7 +6406,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6576,7 +6628,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_derive_internals",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6588,7 +6640,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_derive_internals",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6757,7 +6809,7 @@ checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6768,7 +6820,7 @@ checksum = "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6827,7 +6879,7 @@ checksum = "175ee3e80ae9982737ca543e96133087cbd9a485eecc3bc4de9c1a37b47ea59c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6857,7 +6909,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6901,7 +6953,7 @@ dependencies = [
  "darling 0.23.0",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7009,7 +7061,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.3.14",
+ "errno 0.2.8",
  "libc",
 ]
 
@@ -7083,9 +7135,9 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.9.8"
+version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
@@ -7098,9 +7150,9 @@ checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "sqlx"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "378620ccc25c62c89d8be1c819e76a88d59bdcc3304733330788948e619bfd71"
+checksum = "edb1dddfbdfe5fb99dba0541a87b2edb8adbd59e45815db22d32d4fbbb8813dd"
 dependencies = [
  "sqlx-core",
  "sqlx-macros",
@@ -7111,9 +7163,9 @@ dependencies = [
 
 [[package]]
 name = "sqlx-core"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05b44e85bf579a8eeb4ceaa77a3a523baf2bf0e9bac7e40f405d537b5d2d5ccb"
+checksum = "c08f9787cc5aff062567dea2205f8ae37a617b04342633ab4f74944858ea6072"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -7134,7 +7186,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "smallvec",
  "thiserror 2.0.18",
  "tokio",
@@ -7145,22 +7197,22 @@ dependencies = [
 
 [[package]]
 name = "sqlx-macros"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd2b84f2bc39a5705ef27ec785a11c934a41bbd4a24941e257927cddc26b60bf"
+checksum = "bf62c58a1e7fd6031ee684eee21d07572f5aebe71c273a01ae4f04eeeba47c47"
 dependencies = [
  "proc-macro2",
  "quote",
  "sqlx-core",
  "sqlx-macros-core",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
 name = "sqlx-macros-core"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb8d96de5fdc85a5c4ec813432b523ec637e80ba98f046555f75f7908ddac7c3"
+checksum = "c1ff75c9d609ac84aa8a3e0d92b5c0c54bf541a7f70db492fb40c9a4bea792c8"
 dependencies = [
  "cfg-if",
  "dotenvy",
@@ -7171,10 +7223,10 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "sqlx-core",
  "sqlx-sqlite",
- "syn",
+ "syn 2.0.117",
  "thiserror 2.0.18",
  "tokio",
  "url",
@@ -7182,9 +7234,9 @@ dependencies = [
 
 [[package]]
 name = "sqlx-mysql"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90b8020fe17c5f2c245bfa2505d7ef59c5604839527c740266ad2214acebea27"
+checksum = "19eeb93b96eb10a3a59dfb436f3daf87d2fc41168ed9e9dc153ec8257dd6a761"
 dependencies = [
  "bitflags",
  "byteorder",
@@ -7208,9 +7260,9 @@ dependencies = [
 
 [[package]]
 name = "sqlx-postgres"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87a2bdd6e83f6b3ea525ca9fee568030508b58355a43d0b2c1674d5f79dcd65e"
+checksum = "b0e9e02f764a1fe640eeefc8eb33eeddd274204654ec9f2db8ff851a1dee2364"
 dependencies = [
  "atoi",
  "base64 0.22.1",
@@ -7243,9 +7295,9 @@ dependencies = [
 
 [[package]]
 name = "sqlx-sqlite"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "488e99c397a62007e4229aec669a179816339afc6d2620ca6fa420dbee2e982c"
+checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
  "flume",
@@ -7346,7 +7398,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7358,7 +7410,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7400,6 +7452,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syn"
+version = "3.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
 name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7416,7 +7479,7 @@ checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7493,7 +7556,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7528,7 +7591,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7573,7 +7636,7 @@ checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7584,7 +7647,7 @@ checksum = "ebc4ee7f67670e9b64d05fa4253e753e016c6c95ff35b89b7941d6b856dec1d5"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7677,7 +7740,7 @@ checksum = "af407857209536a95c8e56f8231ef2c2e2aff839b22e07a1ffcbc617e9db9fa5"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -7919,7 +7982,7 @@ checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -8020,7 +8083,7 @@ dependencies = [
 
 [[package]]
 name = "twin-github"
-version = "0.362.0-fork.47"
+version = "0.362.0-fork.48"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -8087,7 +8150,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "syn",
+ "syn 2.0.117",
  "thiserror 2.0.18",
  "unicode-ident",
 ]
@@ -8105,7 +8168,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_tokenstream",
- "syn",
+ "syn 2.0.117",
  "typify-impl",
 ]
 
@@ -8461,7 +8524,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
  "wasm-bindgen-shared",
 ]
 
@@ -8570,9 +8633,15 @@ dependencies = [
 
 [[package]]
 name = "whoami"
-version = "2.1.2"
+version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998767ef88740d1f5b0682a9c53c24431453923962269c2db68ee43788c5a40d"
+checksum = "d6a5b12f9df4f978d2cfdb1bd3bac52433f44393342d7ee9c25f5a1c14c0f45d"
+dependencies = [
+ "libc",
+ "libredox",
+ "objc2-system-configuration",
+ "web-sys",
+]
 
 [[package]]
 name = "winapi"
@@ -8596,7 +8665,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8704,7 +8773,7 @@ checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -8715,7 +8784,7 @@ checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -9085,7 +9154,7 @@ dependencies = [
  "heck",
  "indexmap 2.13.0",
  "prettyplease",
- "syn",
+ "syn 2.0.117",
  "wasm-metadata",
  "wit-bindgen-core",
  "wit-component",
@@ -9101,7 +9170,7 @@ dependencies = [
  "prettyplease",
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
  "wit-bindgen-core",
  "wit-bindgen-rust",
 ]
@@ -9195,7 +9264,7 @@ checksum = "b659052874eb698efe5b9e8cf382204678a0086ebf46982b79d6ca3182927e5d"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
  "synstructure",
 ]
 
@@ -9216,7 +9285,7 @@ checksum = "f65c489a7071a749c849713807783f70672b28094011623e200cb86dcb835953"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -9236,7 +9305,7 @@ checksum = "d71e5d6e06ab090c67b5e44993ec16b72dcbaabc526db883a360057678b48502"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
  "synstructure",
 ]
 
@@ -9276,7 +9345,7 @@ checksum = "eadce39539ca5cb3985590102671f2567e659fca9666581ad3411d59207951f3"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 2.0.117",
 ]
 
 [[package]]

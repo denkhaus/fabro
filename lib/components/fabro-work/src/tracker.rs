@@ -12,6 +12,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use fabro_types::SortDirection;
 use serde::{Deserialize, Serialize};
 
 /// One work item as its forge sees it.
@@ -68,31 +69,84 @@ pub enum WorkItemStateFilter {
     All,
 }
 
+/// The column a work-item listing sorts by (denkhaus/work#1853): the
+/// runs list's `RunSummarySort` pattern — one column enum per list, the
+/// shared `SortDirection` beside it. The materialized view is the list
+/// that honors it (before paging, over the whole project); a forge
+/// adapter that cannot sort ignores it, like `page`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum WorkItemSort {
+    /// When the item was filed: the tracker's creation date, or the
+    /// `Original-Created` trailer of an item migrated from the retired
+    /// seeds tracker.
+    Filed,
+    Updated,
+    Priority,
+    Title,
+    State,
+    Key,
+}
+
+impl WorkItemSort {
+    /// The teaching list an unknown sort value is refused with: every
+    /// column, formatted from the variants.
+    #[must_use]
+    pub fn teaching_list() -> String {
+        use strum::VariantArray as _;
+
+        Self::VARIANTS
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkItemFilter {
-    pub lane:     Option<String>,
-    pub limit:    usize,
+    pub lane:      Option<String>,
+    pub limit:     usize,
     /// Plain-keyword text search over title and body, INCLUDING closed
     /// items (ADR-0032 phase 3: the pre-create duplicate check needs the
     /// closed half). When set, the provider searches instead of listing
     /// open items and relevance replaces the priority ordering; the
     /// state filter does not apply (the search spans states).
-    pub query:    Option<String>,
+    pub query:     Option<String>,
     /// Raw tracker label name (e.g. `prio:p0`), filtered in addition to
     /// the project (and lane) labels in both list and search modes —
     /// the label census seam (denkhaus/work#1001).
-    pub label:    Option<String>,
+    pub label:     Option<String>,
     /// Priority name (canonical values `p0`-`p3`), filtered as the
     /// `prio:<priority>` label beside the project (and lane) labels in
     /// both list and search modes — the same label mechanism the lane
     /// and raw-label filters ride (denkhaus/work#1665).
-    pub priority: Option<String>,
+    pub priority:  Option<String>,
     /// 1-based results page; `limit` is the page size. Providers that
     /// cannot page ignore it (denkhaus/work#1001).
-    pub page:     usize,
+    pub page:      usize,
     /// Which states the listing enumerates; the default (OPEN) is every
     /// pre-#1476 caller's behavior (work#1476).
-    pub state:    WorkItemStateFilter,
+    pub state:     WorkItemStateFilter,
+    /// The column to sort by before paging; `None` keeps the port's
+    /// list order `(priority, updated_at)`. Honored by the materialized
+    /// view; forge adapters ignore it (denkhaus/work#1853).
+    pub sort:      Option<WorkItemSort>,
+    /// Which way `sort` runs; reads only with a `sort`. The default is
+    /// the shared type's (`Desc`) — the work-items door names `Asc`
+    /// when the caller gives no direction, its pre-#1853 meaning.
+    pub direction: SortDirection,
 }
 
 /// A paged list read that also names the TOTAL the filter matches —
@@ -101,8 +155,13 @@ pub struct WorkItemFilter {
 /// read; the surface then falls back to a page-window estimate.
 #[derive(Debug, Clone)]
 pub struct WorkItemPage {
-    pub items: Vec<WorkItem>,
-    pub total: Option<u64>,
+    pub items:           Vec<WorkItem>,
+    pub total:           Option<u64>,
+    /// The honesty line of a list served from the materialized view
+    /// (denkhaus/work#1853): the fetch time of the OLDEST row of the
+    /// project's view — a foreign edit older than this is already in,
+    /// a younger one is not. `None` when the provider serves no view.
+    pub view_fetched_at: Option<DateTime<Utc>>,
 }
 
 /// The forge-agnostic tracker port. Implemented per forge; the work store
@@ -132,7 +191,11 @@ pub trait TrackerProvider: Send + Sync {
         filter: WorkItemFilter,
     ) -> anyhow::Result<WorkItemPage> {
         let items = self.list(project, filter).await?;
-        Ok(WorkItemPage { items, total: None })
+        Ok(WorkItemPage {
+            items,
+            total: None,
+            view_fetched_at: None,
+        })
     }
 
     async fn get(
@@ -251,8 +314,9 @@ impl TrackerProvider for NullTracker {
     ) -> anyhow::Result<WorkItemPage> {
         let _ = (project, filter);
         Ok(WorkItemPage {
-            items: Vec::new(),
-            total: Some(0),
+            items:           Vec::new(),
+            total:           Some(0),
+            view_fetched_at: None,
         })
     }
 

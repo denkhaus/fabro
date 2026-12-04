@@ -37,8 +37,8 @@ use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordStore, RunCreatedRecord, RunLifecycleKind, RunLifecycleRecord,
 };
 use fabro_types::{
-    BlobHash, FailureReason, PetriAdmission, PetriGraphRef, RunId, RunStatus, StageId, StageState,
-    test_support as types_support,
+    BlobHash, BlockedReason, FailureReason, PetriAdmission, PetriGraphRef, RunId, RunStatus,
+    StageId, StageState, test_support as types_support,
 };
 use petri_attractor_steps::{Simulate, StubScripts};
 use petri_execution::host::{self, HostRun};
@@ -291,7 +291,8 @@ async fn an_approved_verdict_at_generation_3_routes_to_the_reporter() {
 /// collapsed onto one (from, to) key and the LAST parsed one — the soft
 /// sibling whose condition was false — classified the run
 /// `soft_stop / "Reviewer failed (next run re-enters)"`. The guard exit is
-/// a deadlock: `HumanNeeded` with the guard edge's own label.
+/// a deadlock: `Blocked { Parked }` with the guard edge's own label
+/// (work#1908 flip; the cause rides the conclusion as before).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guard_exited_run_carries_the_fired_edges_kind_and_label() {
     let twin = review_cycle_twin(&develop_graph_source());
@@ -300,8 +301,10 @@ async fn a_guard_exited_run_carries_the_fired_edges_kind_and_label() {
     let stored = run_twin("guard-fires", &twin, reviewer_scripts(vec![verdict(MINOR)])).await;
     assert_eq!(
         stored.status,
-        RunStatus::HumanNeeded,
-        "the deadlock-kind exit parks the run as a decision request, never soft_stop: {:?}",
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        },
+        "the deadlock-kind exit parks the run in the blocked column, never soft_stop: {:?}",
         stored.status
     );
     let conclusion = stored.conclusion.as_ref().expect("the run concluded");

@@ -18,7 +18,7 @@ use fabro_interview::{
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_store::platform_records::{
     CheckpointRecord, PlatformRecord, RunCreatedRecord, RunLifecycleKind, RunLifecycleRecord,
-    StoredPlatformRecord,
+    StoredPlatformRecord, WorkClaimedRecord, WorkReleasedRecord,
 };
 use fabro_types::settings::ServerAuthMethod;
 use fabro_types::settings::run::{ApprovalMode, RunMode};
@@ -8882,6 +8882,8 @@ async fn worker_token_is_rejected_on_user_only_routes() {
         (Method::GET, format!("/runs/{run_id}/sandbox/services")),
         (Method::GET, format!("/runs/{run_id}/sandbox/file")),
         (Method::PUT, format!("/runs/{run_id}/sandbox/file")),
+        // The project delete door is operator-only (denkhaus/work#1832).
+        (Method::DELETE, "/projects/leftover".to_string()),
     ];
 
     for (method, path) in user_only_routes {
@@ -10288,6 +10290,103 @@ async fn archive_unknown_run_returns_not_found() {
     assert_status!(response, StatusCode::NOT_FOUND).await;
 }
 
+/// work#1834: the detail read carries the run's claimed work item. A
+/// `work.claimed` record on the run's stream must reach the summary the
+/// `GET /runs/{id}` door serves, while the run is live and after it
+/// ended; a `work.released` record clears it again.
+#[tokio::test]
+async fn the_run_summary_carries_the_claimed_work_item() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = fixtures::RUN_1;
+
+    let created = PlatformRecord::RunCreated(RunCreatedRecord {
+        spec:         fabro_types::test_support::test_run_spec(),
+        title:        None,
+        parent_id:    None,
+        retried_from: None,
+        web_url:      None,
+    });
+    super::run_records::append(&state, run_id, created)
+        .await
+        .expect("the created record appends");
+    let step = |kind, status| {
+        super::run_records::lifecycle(&state, run_id, super::run_records::transition(kind, status))
+    };
+    step(RunLifecycleKind::Runnable, RunStatus::Runnable)
+        .await
+        .expect("runnable");
+    step(RunLifecycleKind::Starting, RunStatus::Starting)
+        .await
+        .expect("starting");
+    step(RunLifecycleKind::Running, RunStatus::Running)
+        .await
+        .expect("running");
+
+    let read_item = || async {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api(&format!("/runs/{run_id}")))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        response_json!(response, StatusCode::OK).await
+    };
+
+    let unclaimed = read_item().await;
+    assert_eq!(unclaimed.get("current_work_item"), None);
+
+    super::run_records::append(
+        &state,
+        run_id,
+        PlatformRecord::WorkClaimed(WorkClaimedRecord {
+            claim_id:   "claim-1".to_string(),
+            project_id: "fabro".to_string(),
+            item_key:   "owner/repo#123".to_string(),
+            lane:       "build".to_string(),
+        }),
+    )
+    .await
+    .expect("the claimed record appends");
+
+    let claimed = read_item().await;
+    assert_eq!(
+        claimed["current_work_item"], "owner/repo#123",
+        "a live run's summary names the item it claimed: {claimed}"
+    );
+
+    step(RunLifecycleKind::Succeeded, RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    })
+    .await
+    .expect("succeeded");
+    let finished = read_item().await;
+    assert_eq!(
+        finished["current_work_item"], "owner/repo#123",
+        "a finished run's summary keeps the item: {finished}"
+    );
+
+    super::run_records::append(
+        &state,
+        run_id,
+        PlatformRecord::WorkReleased(WorkReleasedRecord {
+            claim_id:   "claim-1".to_string(),
+            project_id: "fabro".to_string(),
+            item_key:   "owner/repo#123".to_string(),
+            reason:     "landed".to_string(),
+        }),
+    )
+    .await
+    .expect("the released record appends");
+    let released = read_item().await;
+    assert_eq!(released.get("current_work_item"), None, "{released}");
+}
+
 /// work#1275: the archive door refused `human_needed` runs because its
 /// terminal set predated the kind (work#1072). The engine parks a run
 /// `human_needed` through its deadlock-exit fold; this test seeds the
@@ -10364,6 +10463,98 @@ async fn a_human_needed_run_archives_and_unarchives() {
         assert_eq!(status, StatusCode::OK, "the door accepts the parked run");
         assert_eq!(
             body["lifecycle"]["status"]["kind"], "human_needed",
+            "archive keeps the parked status: {body}"
+        );
+        assert_eq!(
+            body["lifecycle"]["archived"], archived,
+            "the archive flag follows the operation: {body}"
+        );
+    }
+}
+
+/// work#1908: the post-flip park archives. The park is non-terminal
+/// (`blocked(parked)` — the blocked column's "not in order" signal), and
+/// the archive disposition is the way it leaves the board column (the
+/// retry dispositions re-run it; archive files it off the board —
+/// ADR-0057 decision 6: archiving hides a park like any other run). The
+/// worker has concluded, so the terminal precondition extends to the
+/// resumable parks — the same predicate the retry door already accepts.
+/// RED against the pre-fix gate: the door refused the park with the
+/// terminal-set error.
+#[tokio::test]
+async fn a_blocked_parked_run_archives_and_unarchives() {
+    let state = test_app_state();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+    let run_id = fixtures::RUN_1;
+
+    let created = PlatformRecord::RunCreated(RunCreatedRecord {
+        spec:         fabro_types::test_support::test_run_spec(),
+        title:        None,
+        parent_id:    None,
+        retried_from: None,
+        web_url:      None,
+    });
+    super::run_records::append(&state, run_id, created)
+        .await
+        .expect("the created record appends");
+    let step = |kind, status| {
+        super::run_records::lifecycle(&state, run_id, super::run_records::transition(kind, status))
+    };
+    step(RunLifecycleKind::Runnable, RunStatus::Runnable)
+        .await
+        .expect("runnable");
+    step(RunLifecycleKind::Starting, RunStatus::Starting)
+        .await
+        .expect("starting");
+    step(RunLifecycleKind::Running, RunStatus::Running)
+        .await
+        .expect("running");
+    step(RunLifecycleKind::Blocked, RunStatus::Blocked {
+        blocked_reason: fabro_types::BlockedReason::Parked,
+    })
+    .await
+    .expect("the park");
+
+    // The park took — asserted first, so a seeding failure cannot pass
+    // the door assertions vacuously.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(api(&format!("/runs/{run_id}")))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(response.into_body()).await;
+    assert_eq!(
+        body["lifecycle"]["status"]["kind"], "blocked",
+        "the seeding must park the run, got {body}"
+    );
+    assert_eq!(
+        body["lifecycle"]["status"]["blocked_reason"], "parked",
+        "the park reason rides the seeded status: {body}"
+    );
+
+    for (path, archived) in [("/archive", true), ("/unarchive", false)] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api(&format!("/runs/{run_id}{path}")))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = body_json(response.into_body()).await;
+        assert_eq!(status, StatusCode::OK, "the door accepts the parked run");
+        assert_eq!(
+            body["lifecycle"]["status"]["blocked_reason"], "parked",
             "archive keeps the parked status: {body}"
         );
         assert_eq!(
@@ -10549,6 +10740,50 @@ async fn a_failed_run_owner_parks_and_the_archive_disposition_clears_it() {
     assert_status!(response, StatusCode::CONFLICT).await;
 }
 
+/// Flip a created run to a terminal status in both stores AND in the
+/// server's managed map (the fold is not under test): the delete door
+/// judges the managed status first and refuses an active run
+/// (ADR-0057), so the delete pins need a run that reads terminal on
+/// both sides.
+async fn finish_run_as_succeeded(state: &Arc<AppState>, run_id: RunId) {
+    state.petri_projector.settle(run_id).await;
+    let projection = state
+        .stores
+        .run_summaries
+        .load_petri_projection(&run_id)
+        .await
+        .unwrap()
+        .expect("the created run holds a projection");
+    let mut projection = Arc::try_unwrap(projection).unwrap_or_else(|shared| (*shared).clone());
+    projection.status = RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    };
+    let projection_json = serde_json::to_string(&projection).unwrap();
+    let pool = state.stores.run_summaries.pool();
+    let mut tx = pool.begin().await.unwrap();
+    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, &run_id, &projection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO petri_projection (run_id, projection_json, fold_json, positions_json, \
+         stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) ON CONFLICT(run_id) DO \
+         UPDATE SET projection_json = excluded.projection_json",
+    )
+    .bind(run_id.to_string())
+    .bind(&projection_json)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    if let Ok(mut runs) = state.runs.lock() {
+        if let Some(managed_run) = runs.get_mut(&run_id) {
+            managed_run.status = RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            };
+        }
+    }
+}
+
 #[tokio::test]
 async fn delete_run_removes_durable_run() {
     let state = test_app_state();
@@ -10564,10 +10799,11 @@ async fn delete_run_removes_durable_run() {
     let response = app.clone().oneshot(req).await.unwrap();
     let body = body_json(response.into_body()).await;
     let run_id = body["id"].as_str().unwrap();
+    finish_run_as_succeeded(&state, run_id.parse().unwrap()).await;
 
     let req = Request::builder()
         .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
+        .uri(api(&format!("/runs/{run_id}")))
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(req).await.unwrap();
@@ -10598,6 +10834,7 @@ async fn delete_run_removes_the_runs_session_records() {
     let response = app.clone().oneshot(req).await.unwrap();
     let body = body_json(response.into_body()).await;
     let run_id: RunId = body["id"].as_str().unwrap().parse().unwrap();
+    finish_run_as_succeeded(&state, run_id).await;
 
     let session_id = fabro_types::SessionId::new();
     let record =
@@ -10623,7 +10860,7 @@ async fn delete_run_removes_the_runs_session_records() {
 
     let req = Request::builder()
         .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
+        .uri(api(&format!("/runs/{run_id}")))
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(req).await.unwrap();
@@ -10650,8 +10887,10 @@ async fn delete_run_removes_the_runs_session_records() {
     );
 }
 
+/// ADR-0057: an active run is refused under `run_active`, and the
+/// operator's `force` does not bypass the door.
 #[tokio::test]
-async fn delete_active_run_requires_force() {
+async fn delete_active_run_is_refused_and_force_does_not_bypass() {
     let state = test_app_state();
     let app = crate::test_support::build_test_router(Arc::clone(&state));
 
@@ -10666,21 +10905,26 @@ async fn delete_active_run_requires_force() {
     let body = body_json(response.into_body()).await;
     let run_id = body["id"].as_str().unwrap();
 
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    let body = response_json!(response, StatusCode::CONFLICT).await;
-    let short_run_id = &run_id[..12.min(run_id.len())];
-    let expected = format!(
-        "cannot remove active run {short_run_id} (status: submitted, use force=true or --force to force)"
-    );
-    assert_eq!(
-        body["errors"][0]["detail"].as_str(),
-        Some(expected.as_str())
-    );
+    for query in ["", "?force=true"] {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(api(&format!("/runs/{run_id}{query}")))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let body = response_json!(response, StatusCode::CONFLICT).await;
+        assert_eq!(
+            body["errors"][0]["code"].as_str(),
+            Some("run_not_deletable"),
+            "{query}: {body}"
+        );
+        assert_eq!(
+            body["errors"][0]["meta"]["deletion_blockers"],
+            json!(["run_active"]),
+            "{query}: {body}"
+        );
+        assert_eq!(body["errors"][0]["meta"]["deletable"], false, "{query}");
+    }
 
     let req = Request::builder()
         .method("GET")
@@ -10689,39 +10933,6 @@ async fn delete_active_run_requires_force() {
         .unwrap();
     let response = app.oneshot(req).await.unwrap();
     assert_status!(response, StatusCode::OK).await;
-}
-
-#[tokio::test]
-async fn delete_active_run_force_succeeds() {
-    let state = test_app_state();
-    let app = crate::test_support::build_test_router(Arc::clone(&state));
-
-    let req = Request::builder()
-        .method("POST")
-        .uri(api("/runs"))
-        .header("content-type", "application/json")
-        .body(intent_body(&app, MINIMAL_DOT).await)
-        .unwrap();
-
-    let response = app.clone().oneshot(req).await.unwrap();
-    let body = body_json(response.into_body()).await;
-    let run_id = body["id"].as_str().unwrap();
-
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(api(&format!("/runs/{run_id}?force=true")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
-    assert_status!(response, StatusCode::NO_CONTENT).await;
-
-    let req = Request::builder()
-        .method("GET")
-        .uri(api(&format!("/runs/{run_id}")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(req).await.unwrap();
-    assert_status!(response, StatusCode::NOT_FOUND).await;
 }
 
 #[tokio::test]

@@ -92,10 +92,10 @@ impl FabroToolBackend for PinBackend {
     async fn unarchive_run(&self, _run_id: &RunId) -> anyhow::Result<Run> {
         pin_unimplemented!()
     }
-    async fn list_store_runs(&self) -> anyhow::Result<Vec<Run>> {
-        pin_unimplemented!()
-    }
-    async fn list_store_runs_by_parent(&self, _parent_id: RunId) -> anyhow::Result<Vec<Run>> {
+    async fn list_store_runs(
+        &self,
+        _filter: fabro_client::StoreRunFilter,
+    ) -> anyhow::Result<Vec<Run>> {
         pin_unimplemented!()
     }
     async fn link_run_parent(&self, _child_id: &RunId, _parent_id: &RunId) -> anyhow::Result<Run> {

@@ -104,17 +104,25 @@ impl ClaimState {
 /// (for GitHub: `owner/repo#number`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkClaim {
-    pub claim_id:       String,
-    pub project_id:     String,
-    pub item_key:       String,
-    pub run_id:         RunId,
-    pub lane:           String,
-    pub state:          ClaimState,
-    pub granted_at:     DateTime<Utc>,
-    pub updated_at:     DateTime<Utc>,
-    pub released_at:    Option<DateTime<Utc>>,
-    pub release_reason: Option<String>,
-    pub pr_url:         Option<String>,
+    pub claim_id:           String,
+    pub project_id:         String,
+    pub item_key:           String,
+    pub run_id:             RunId,
+    pub lane:               String,
+    pub state:              ClaimState,
+    pub granted_at:         DateTime<Utc>,
+    pub updated_at:         DateTime<Utc>,
+    pub released_at:        Option<DateTime<Utc>>,
+    pub release_reason:     Option<String>,
+    pub pr_url:             Option<String>,
+    /// When the forge last proved the run-id label ON the item
+    /// (denkhaus/work#1857). `None` until the outbox, a write-through
+    /// door or the reconciler's healing sweep projected the claim.
+    pub label_projected_at: Option<DateTime<Utc>>,
+    /// When the forge last proved the label OFF the item and its object
+    /// deleted. Exclusive with `label_projected_at`: writing one marker
+    /// clears the other.
+    pub label_cleared_at:   Option<DateTime<Utc>>,
 }
 
 /// One transition of a claim. `seq` starts at 1 per claim.
@@ -152,6 +160,50 @@ pub enum GrantOutcome {
     Conflict(WorkClaim),
 }
 
+/// A claim transfer request (denkhaus/work#1357): move the item's claim
+/// from one run to another in ONE store operation — the release of the
+/// source's claim and the grant to the successor commit together or not
+/// at all, so no window exists in which a concurrent run can snatch the
+/// item between the two writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferRequest {
+    pub project_id: String,
+    pub item_key:   String,
+    /// The run whose live claim the transfer moves. When it no longer
+    /// holds the item's claim, the transfer refuses.
+    pub from_run:   RunId,
+    /// The run that receives the claim.
+    pub to_run:     RunId,
+    /// The lane the successor's claim carries (the source's lane).
+    pub lane:       String,
+}
+
+/// The result of a transfer attempt. A refusal is clean: nothing moved,
+/// no claim was released, and the caller keeps its lane-fallback
+/// degradation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferOutcome {
+    /// The claim moved in one transaction. The returned claim is the
+    /// successor's new live claim; the source's claim is released.
+    Transferred(WorkClaim),
+    /// Nothing moved. See [`TransferRefusal`] for why.
+    Refused(TransferRefusal),
+}
+
+/// Why a transfer refused — the caller's degradation input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferRefusal {
+    /// No live claim for the item exists: the source no longer holds it
+    /// (released, landed, or never granted). Nothing was moved.
+    SourceDoesNotHold,
+    /// The item's live claim belongs to a run other than the source —
+    /// a concurrent run snatched it. The returned claim is the live one.
+    HeldByOther(WorkClaim),
+    /// The successor already holds a live claim on another item (a run
+    /// holds at most one). The returned claim is that live claim.
+    SuccessorHoldsAnother(WorkClaim),
+}
+
 /// A pending tracker projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkOutboxEntry {
@@ -164,6 +216,17 @@ pub struct WorkOutboxEntry {
     pub created_at:      DateTime<Utc>,
     pub completed_at:    Option<DateTime<Utc>>,
     pub last_error:      Option<String>,
+}
+
+/// The forge fact an applied projection job proved
+/// ([`WorkStore::complete`], denkhaus/work#1857): which claim marker the
+/// job's completion writes onto the claim row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectionMarker {
+    /// The run-id label is on the item.
+    LabelProjected,
+    /// The label is off the item and its object deleted.
+    LabelCleared,
 }
 
 /// A work-item ↔ observation-record link (ADR-0038): the chain's link
@@ -199,6 +262,15 @@ pub struct ObservationDecision {
 pub enum LinkOutcome {
     Linked,
     AlreadyLinked,
+}
+
+/// What [`WorkStore::delete_project`] removed: the claim rows (terminal
+/// history) and the observation links, each named by the record's
+/// `(run, seq)` identity so the caller can re-derive its triage state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDeletion {
+    pub claims: usize,
+    pub links:  Vec<(RunId, u64)>,
 }
 
 /// SQLite-backed project registry, claim ledger and projection outbox.
@@ -272,6 +344,132 @@ ON CONFLICT(project_id) DO UPDATE SET
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Delete a work project and everything scoped to it
+    /// (denkhaus/work#1832): the project record, the materialized read
+    /// view (`work_item_views`, `work_item_universe`), the operator
+    /// locks, the observation links, and the claim ledger's rows for the
+    /// project — terminal history included — with their events and
+    /// pending outbox entries. `None` when no such project exists.
+    ///
+    /// Fail-closed on live claims: while any claim of the project still
+    /// holds an item (`granted`, `active`, `awaiting_merge`) the door
+    /// refuses with the live count and NOTHING moves. The check runs
+    /// INSIDE the `BEGIN IMMEDIATE` transaction, so a grant racing the
+    /// deletion serializes on the write lock — the deletion can never
+    /// commit over a claim it did not see.
+    ///
+    /// Why the terminal rows go too: a claim row has no meaning without
+    /// its project (the key is `(project, item)`), and a project-less
+    /// ledger would keep answering reads that scope by run — a run's
+    /// closure radius, its released-item skip set — with items no door
+    /// can resolve any more. The runs' own `work.claimed`/`work.released`
+    /// platform records stay: they are the run history's audit, not the
+    /// ledger. Observation triage decisions are keyed on the observation
+    /// alone (no project scope) and stay as well.
+    ///
+    /// The returned links name the observations whose materialized triage
+    /// state depended on a deleted link — the caller re-derives them.
+    pub async fn delete_project(&self, project_id: &str) -> Result<Option<ProjectDeletion>> {
+        let mut tx = self.begin_write().await?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_projects WHERE project_id = ?)")
+                .bind(project_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !exists {
+            tx.rollback().await.ok();
+            return Ok(None);
+        }
+        let live: i64 = sqlx::query_scalar(
+            r"
+SELECT COUNT(*)
+FROM work_claims
+WHERE project_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if live > 0 {
+            tx.rollback().await.ok();
+            return Err(Error::WorkProjectHasLiveClaims {
+                project_id: project_id.to_string(),
+                count:      usize::try_from(live).unwrap_or(usize::MAX),
+            });
+        }
+        let link_rows = sqlx::query(
+            r"
+SELECT run_id, seq
+FROM work_observation_links
+WHERE project_id = ?
+ORDER BY run_id, seq
+",
+        )
+        .bind(project_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let links = link_rows
+            .iter()
+            .map(|row| {
+                let run_id = parse_run_id(&row.try_get::<String, _>("run_id")?)?;
+                let seq = u64::try_from(row.try_get::<i64, _>("seq")?)
+                    .map_err(|err| Error::InvalidStoredObservationSeq(err.to_string()))?;
+                Ok((run_id, seq))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // Children before parents: the work tables declare foreign keys.
+        sqlx::query("DELETE FROM work_item_views WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_item_universe WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r"
+DELETE FROM work_outbox
+WHERE completed_at_ms IS NULL
+  AND json_extract(payload_json, '$.claim_id') IN (
+      SELECT claim_id FROM work_claims WHERE project_id = ?
+  )
+",
+        )
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM work_claim_events WHERE claim_id IN (SELECT claim_id FROM work_claims \
+             WHERE project_id = ?)",
+        )
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        let claims = sqlx::query("DELETE FROM work_claims WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        sqlx::query("DELETE FROM work_item_locks WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_observation_links WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM work_projects WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(ProjectDeletion {
+            claims: usize::try_from(claims).unwrap_or(usize::MAX),
+            links,
+        }))
     }
 
     /// Read one project.
@@ -424,6 +622,181 @@ INSERT INTO work_claims (
         }
     }
 
+    /// Atomically transfer one item's claim between runs
+    /// (denkhaus/work#1357): the source's live claim is released and the
+    /// successor's claim is granted in ONE transaction — the pair commits
+    /// together or not at all, closing the snatch window the retry-on-
+    /// latest handoff previously carried (release commits, a concurrent
+    /// develop run takes the item, the grant conflicts).
+    ///
+    /// Refusal is clean and total: when the source no longer holds the
+    /// item's live claim ([`TransferRefusal::SourceDoesNotHold`]), when
+    /// another run holds it (`HeldByOther`), or when the successor
+    /// already works another item (`SuccessorHoldsAnother`), NOTHING
+    /// moved — the source's claim, if any, stays live, and the caller
+    /// keeps its lane-fallback degradation for exactly that case.
+    ///
+    /// Every precondition is read INSIDE the `BEGIN IMMEDIATE`
+    /// transaction, so the write lock serializes this against every
+    /// concurrent grant on the same connection pool: the read cannot
+    /// observe a state a racing commit changes afterwards. The item-lock
+    /// door (`work#1420`) cannot apply here — a locked item never
+    /// carries a live claim, and a transfer requires one.
+    pub async fn transfer(&self, request: &TransferRequest) -> Result<TransferOutcome> {
+        if self.project(&request.project_id).await?.is_none() {
+            return Err(Error::WorkProjectNotFound(request.project_id.clone()));
+        }
+
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let claim_id = uuid::Uuid::new_v4().to_string();
+        let reason = format!("claim transferred to successor run {}", request.to_run);
+        let mut tx = self.begin_write().await?;
+
+        // The item's live claim, read under the write lock: whatever
+        // holds it must be the source, or nothing moves.
+        let live = sqlx::query(
+            r"
+SELECT claim_id, project_id, item_key, run_id, lane, state,
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
+FROM work_claims
+WHERE project_id = ? AND item_key = ?
+  AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(&request.project_id)
+        .bind(&request.item_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(live_row) = live else {
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(TransferRefusal::SourceDoesNotHold));
+        };
+        let live = claim_from_row(&live_row)?;
+        if live.run_id != request.from_run {
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(TransferRefusal::HeldByOther(live)));
+        }
+
+        // A run holds at most one item: a busy successor refuses the
+        // transfer, exactly as the grant door would refuse the grant.
+        let successor_live = sqlx::query(
+            r"
+SELECT claim_id, project_id, item_key, run_id, lane, state,
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
+FROM work_claims
+WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
+",
+        )
+        .bind(request.to_run.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(successor_row) = successor_live {
+            let successor = claim_from_row(&successor_row)?;
+            tx.rollback().await.ok();
+            return Ok(TransferOutcome::Refused(
+                TransferRefusal::SuccessorHoldsAnother(successor),
+            ));
+        }
+
+        // Release the source's claim inside the same transaction: this
+        // write and the successor's insert below commit together.
+        let from_state = live.state;
+        sqlx::query(
+            r"
+UPDATE work_claims
+SET state = 'released',
+    updated_at_ms = ?,
+    released_at_ms = ?,
+    release_reason = ?
+WHERE claim_id = ?
+",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(&reason)
+        .bind(&live.claim_id)
+        .execute(&mut *tx)
+        .await?;
+        self.append_event_in_tx(
+            &mut tx,
+            &live.claim_id,
+            &request.from_run,
+            Some(from_state),
+            ClaimState::Released,
+            Some(&reason),
+            now,
+        )
+        .await?;
+        self.enqueue_in_tx(
+            &mut tx,
+            "claim.projected",
+            serde_json::json!({
+                "claim_id": live.claim_id,
+                "run_id": request.from_run.to_string(),
+                "state": ClaimState::Released.as_str(),
+            }),
+            format!("claim-projected:{}:released", live.claim_id),
+            now,
+        )
+        .await?;
+
+        // Grant the successor the same item, same transaction.
+        sqlx::query(
+            r"
+INSERT INTO work_claims (
+    claim_id, project_id, item_key, run_id, lane, state,
+    granted_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, 'granted', ?, ?)
+",
+        )
+        .bind(&claim_id)
+        .bind(&request.project_id)
+        .bind(&request.item_key)
+        .bind(request.to_run.to_string())
+        .bind(&request.lane)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?;
+        self.append_event_in_tx(
+            &mut tx,
+            &claim_id,
+            &request.to_run,
+            None,
+            ClaimState::Granted,
+            None,
+            now,
+        )
+        .await?;
+        self.enqueue_in_tx(
+            &mut tx,
+            "claim.projected",
+            serde_json::json!({
+                "claim_id": claim_id,
+                "project_id": request.project_id,
+                "item_key": request.item_key,
+                "run_id": request.to_run.to_string(),
+            }),
+            format!("claim-projected:{claim_id}:granted"),
+            now,
+        )
+        .await?;
+
+        // A unique-violation here would mean a live claim appeared for
+        // the item or the successor between the reads above and these
+        // writes — impossible under the held write lock; surface it as
+        // an error rather than silently degrading.
+        tx.commit().await?;
+        let claim = self
+            .claim(&claim_id)
+            .await?
+            .ok_or_else(|| Error::WorkClaimNotFound(claim_id.clone()))?;
+        Ok(TransferOutcome::Transferred(claim))
+    }
+
     /// Move a claim to `to_state`.
     pub async fn transition(
         &self,
@@ -547,7 +920,8 @@ WHERE claim_id = ?
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state = 'landed'
@@ -572,7 +946,8 @@ LIMIT 1
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state IN ('granted', 'active', 'awaiting_merge')
@@ -590,7 +965,8 @@ WHERE project_id = ? AND item_key = ?
         let row = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -614,7 +990,8 @@ WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
             let row = sqlx::query(
                 r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ?
 ORDER BY granted_at_ms DESC, claim_id DESC
@@ -643,7 +1020,8 @@ LIMIT 1
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
 ORDER BY granted_at_ms, claim_id
@@ -676,7 +1054,8 @@ ORDER BY granted_at_ms, claim_id
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE project_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ORDER BY granted_at_ms
@@ -700,7 +1079,8 @@ ORDER BY granted_at_ms
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state = 'released'
 ORDER BY released_at_ms
@@ -925,6 +1305,60 @@ ORDER BY item_key, seq
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(link_from_row).collect()
+    }
+
+    /// The live claims (granted, active or awaiting merge) on any of the
+    /// given items, one read (ADR-0057): the delete door asks which of a
+    /// run's DIRECTLY linked items are being worked, by any run. Pairs
+    /// are (project_id, item_key).
+    pub async fn live_claims_for_items(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<Vec<WorkClaim>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT claim_id, project_id, item_key, run_id, lane, state, \
+             granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url, \
+             label_projected_at_ms, label_cleared_at_ms \
+             FROM work_claims WHERE state IN ('granted', 'active', 'awaiting_merge') AND (",
+        );
+        for (index, (project_id, item_key)) in items.iter().enumerate() {
+            if index > 0 {
+                query.push(" OR ");
+            }
+            query.push("(project_id = ");
+            query.push_bind(project_id.clone());
+            query.push(" AND item_key = ");
+            query.push_bind(item_key.clone());
+            query.push(")");
+        }
+        query.push(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(claim_from_row).collect()
+    }
+
+    /// Remove every observation link and every triage decision that
+    /// names one of the run's records (ADR-0057): the chain state dies
+    /// with the records. Claim rows are NOT touched here — they stay as
+    /// released history. Returns the number of link and decision rows
+    /// removed.
+    pub async fn delete_observation_chain_state_for_run(
+        &self,
+        run_id: &RunId,
+    ) -> Result<(u64, u64)> {
+        let links = sqlx::query("DELETE FROM work_observation_links WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        let decisions = sqlx::query("DELETE FROM observation_triage_decisions WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        Ok((links, decisions))
     }
 
     /// Every run that ever claimed `item_key` in the project, live or
@@ -1152,18 +1586,111 @@ LIMIT ?
     }
 
     /// Mark a projection job complete.
-    pub async fn complete(&self, id: &str) -> Result<()> {
+    ///
+    /// With `marker`, the forge fact the job proved is written onto the
+    /// claim row IN THE SAME TRANSACTION as the completion
+    /// (denkhaus/work#1857): a completed job always leaves its marker,
+    /// or neither write lands. A job whose claim row is gone (or whose
+    /// payload names none) completes without a marker. `None` completes a
+    /// job that proved no claim fact.
+    pub async fn complete(&self, id: &str, marker: Option<ProjectionMarker>) -> Result<()> {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut tx = self.begin_write().await?;
         let result = sqlx::query(
             "UPDATE work_outbox SET completed_at_ms = ? WHERE id = ? AND completed_at_ms IS NULL",
         )
-        .bind(Utc::now().timestamp_millis())
+        .bind(now_ms)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         if result.rows_affected() == 0 {
+            tx.rollback().await.ok();
             return Err(Error::WorkOutboxEntryNotFound(id.to_string()));
         }
+        if let Some(marker) = marker {
+            let payload_json: Option<String> =
+                sqlx::query_scalar("SELECT payload_json FROM work_outbox WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let claim_id = payload_json
+                .and_then(|payload| serde_json::from_str::<Value>(&payload).ok())
+                .and_then(|payload| {
+                    payload
+                        .get("claim_id")
+                        .and_then(Value::as_str)
+                        .filter(|claim_id| !claim_id.is_empty())
+                        .map(str::to_string)
+                });
+            if let Some(claim_id) = claim_id {
+                let statement = match marker {
+                    ProjectionMarker::LabelProjected => MARK_PROJECTED,
+                    ProjectionMarker::LabelCleared => MARK_CLEARED,
+                };
+                // A claim row that is gone has nothing to carry the
+                // marker: label GC owns its forge side.
+                sqlx::query(statement)
+                    .bind(now_ms)
+                    .bind(claim_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// Record that the forge proved the claim's run-id label ON the item
+    /// (denkhaus/work#1857). Write-through doors call this right after a
+    /// successful projection; a missing row is an error, never a silent
+    /// skip — a marker left unset would turn the reconciler's healing
+    /// sweep back into a per-pass forge caller.
+    pub async fn mark_label_projected(&self, claim_id: &str, at: DateTime<Utc>) -> Result<()> {
+        let result = sqlx::query(MARK_PROJECTED)
+            .bind(at.timestamp_millis())
+            .bind(claim_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(Error::WorkClaimNotFound(claim_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Record that the forge proved the claim's label OFF the item and
+    /// its object deleted (denkhaus/work#1857). The clear marker is what
+    /// keeps the reconciler's awaiting-merge arm off the forge, and what
+    /// makes a label collection due.
+    pub async fn mark_label_cleared(&self, claim_id: &str, at: DateTime<Utc>) -> Result<()> {
+        let result = sqlx::query(MARK_CLEARED)
+            .bind(at.timestamp_millis())
+            .bind(claim_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(Error::WorkClaimNotFound(claim_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The newest clear marker of a project's claims: the durable fact
+    /// that a label came off an item since some collection ran.
+    pub async fn latest_label_cleared(&self, project_id: &str) -> Result<Option<DateTime<Utc>>> {
+        let newest: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(label_cleared_at_ms) FROM work_claims WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        newest
+            .map(|value| {
+                DateTime::from_timestamp_millis(value).ok_or(Error::InvalidStoredTimestamp {
+                    record: "work claim",
+                    field: "label_cleared_at_ms",
+                    value,
+                })
+            })
+            .transpose()
     }
 
     /// Record a failed attempt and schedule the next one.
@@ -1219,7 +1746,8 @@ WHERE id = ?
         let rows = sqlx::query(
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -1314,10 +1842,17 @@ ON CONFLICT(idempotency_key) DO NOTHING
 
 const CLAIM_SELECT: &str = r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
-       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
 FROM work_claims
 WHERE claim_id = ?
 ";
+
+/// The markers are exclusive: proving one unproves the other.
+const MARK_PROJECTED: &str = "UPDATE work_claims SET label_projected_at_ms = ?, label_cleared_at_ms = NULL \
+     WHERE claim_id = ?";
+const MARK_CLEARED: &str = "UPDATE work_claims SET label_cleared_at_ms = ?, label_projected_at_ms = NULL \
+     WHERE claim_id = ?";
 
 fn can_transition(from: ClaimState, to: ClaimState) -> bool {
     matches!(
@@ -1363,17 +1898,19 @@ fn project_from_row(row: &SqliteRow) -> Result<WorkProject> {
 
 fn claim_from_row(row: &SqliteRow) -> Result<WorkClaim> {
     Ok(WorkClaim {
-        claim_id:       row.try_get("claim_id")?,
-        project_id:     row.try_get("project_id")?,
-        item_key:       row.try_get("item_key")?,
-        run_id:         parse_run_id(&row.try_get::<String, _>("run_id")?)?,
-        lane:           row.try_get("lane")?,
-        state:          ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
-        granted_at:     timestamp_from_row(row, "work claim", "granted_at_ms")?,
-        updated_at:     timestamp_from_row(row, "work claim", "updated_at_ms")?,
-        released_at:    optional_timestamp(row, "released_at_ms")?,
-        release_reason: row.try_get("release_reason")?,
-        pr_url:         row.try_get("pr_url")?,
+        claim_id:           row.try_get("claim_id")?,
+        project_id:         row.try_get("project_id")?,
+        item_key:           row.try_get("item_key")?,
+        run_id:             parse_run_id(&row.try_get::<String, _>("run_id")?)?,
+        lane:               row.try_get("lane")?,
+        state:              ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
+        granted_at:         timestamp_from_row(row, "work claim", "granted_at_ms")?,
+        updated_at:         timestamp_from_row(row, "work claim", "updated_at_ms")?,
+        released_at:        optional_timestamp(row, "released_at_ms")?,
+        release_reason:     row.try_get("release_reason")?,
+        pr_url:             row.try_get("pr_url")?,
+        label_projected_at: optional_timestamp(row, "label_projected_at_ms")?,
+        label_cleared_at:   optional_timestamp(row, "label_cleared_at_ms")?,
     })
 }
 
@@ -1452,6 +1989,15 @@ fn timestamp_from_row(
 }
 
 #[cfg(test)]
+impl WorkStore {
+    /// Test-only: the store's pool, so a fixture can seat the view
+    /// store over the same database.
+    fn clone_pool_for_test(&self) -> sqlx::SqlitePool {
+        self.pool.clone()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1460,7 +2006,10 @@ mod tests {
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
     use tokio::task::JoinSet;
 
-    use super::{ClaimState, GrantOutcome, GrantRequest, WorkProject, WorkStore};
+    use super::{
+        ClaimState, GrantOutcome, GrantRequest, ProjectDeletion, ProjectionMarker, TransferOutcome,
+        TransferRefusal, TransferRequest, WorkClaim, WorkProject, WorkStore,
+    };
     use crate::Error;
 
     fn project() -> WorkProject {
@@ -1497,6 +2046,254 @@ mod tests {
             item_key: item.to_string(),
             run_id,
             lane: "loop".to_string(),
+        }
+    }
+
+    fn transfer_request(
+        item: &str,
+        from_run: fabro_types::RunId,
+        to_run: fabro_types::RunId,
+    ) -> TransferRequest {
+        TransferRequest {
+            project_id: "fabro".to_string(),
+            item_key: item.to_string(),
+            from_run,
+            to_run,
+            lane: "loop".to_string(),
+        }
+    }
+
+    /// The granted live claim of one item, panicking when absent.
+    /// An instant truncated to the markers' millisecond precision.
+    fn millis(at: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+        chrono::DateTime::from_timestamp_millis(at.timestamp_millis()).expect("a valid instant")
+    }
+
+    async fn live_claim(store: &WorkStore, item: &str, run_id: fabro_types::RunId) -> WorkClaim {
+        match store.grant(&request(item, run_id)).await.unwrap() {
+            GrantOutcome::Granted(claim) => claim,
+            other => panic!("expected a grant for {item}, got {other:?}"),
+        }
+    }
+
+    /// The atomic handoff's happy path (denkhaus/work#1357): the source's
+    /// claim and the successor's grant land in one store operation — the
+    /// successor holds the item, the source's claim is terminal, and the
+    /// event ledger records both halves.
+    #[tokio::test]
+    async fn transfer_moves_the_claim_in_one_step() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+
+        let moved = match store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap()
+        {
+            TransferOutcome::Transferred(claim) => claim,
+            refusal @ TransferOutcome::Refused(_) => panic!("expected a transfer, got {refusal:?}"),
+        };
+
+        assert_eq!(moved.run_id, successor);
+        assert_eq!(moved.state, ClaimState::Granted);
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(moved.clone()),
+            "the successor holds the item's live claim"
+        );
+        assert!(
+            store.active_claim_for_run(&source).await.unwrap().is_none(),
+            "the source no longer holds the item"
+        );
+        let released = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(released.state, ClaimState::Released);
+        assert_eq!(
+            released.release_reason.as_deref(),
+            Some(format!("claim transferred to successor run {successor}").as_str()),
+            "the release reason names the successor"
+        );
+        let events = store.events(&claim.claim_id).await.unwrap();
+        assert_eq!(events.last().unwrap().to_state, ClaimState::Released);
+        let successor_events = store.events(&moved.claim_id).await.unwrap();
+        assert_eq!(successor_events.len(), 1);
+        assert_eq!(successor_events[0].to_state, ClaimState::Granted);
+        assert_eq!(successor_events[0].run_id, successor);
+    }
+
+    /// The refusal arm the item body names first: a source that no
+    /// longer holds the claim (parked, failed, landed) refuses the
+    /// transfer — nothing moves, no new claim row appears, the caller's
+    /// fallback owns the free item.
+    #[tokio::test]
+    async fn transfer_refuses_when_the_source_no_longer_holds_the_claim() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+        store.release(&claim.claim_id, "parked").await.unwrap();
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::SourceDoesNotHold)
+        );
+        assert_eq!(
+            store
+                .claims_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the refused transfer wrote no claim rows"
+        );
+        assert!(
+            store
+                .active_claim_for_run(&successor)
+                .await
+                .unwrap()
+                .is_none(),
+            "the successor holds nothing after a refusal"
+        );
+    }
+
+    /// The snatch arm: the item's live claim belongs to another run —
+    /// the transfer refuses and that run's claim stays untouched.
+    #[tokio::test]
+    async fn transfer_refuses_when_another_run_holds_the_item() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let snatcher = fabro_types::RunId::new();
+        let snatched = live_claim(&store, "denkhaus/work#1", snatcher).await;
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::HeldByOther(snatched.clone()))
+        );
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(snatched),
+            "the snatcher's claim is untouched"
+        );
+    }
+
+    /// A run holds at most one item: a successor already working another
+    /// item refuses the transfer, mirroring the grant door.
+    #[tokio::test]
+    async fn transfer_refuses_when_the_successor_works_another_item() {
+        let (_directory, store) = store().await;
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let source_claim = live_claim(&store, "denkhaus/work#1", source).await;
+        let other = live_claim(&store, "denkhaus/work#2", successor).await;
+
+        let outcome = store
+            .transfer(&transfer_request("denkhaus/work#1", source, successor))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            TransferOutcome::Refused(TransferRefusal::SuccessorHoldsAnother(other))
+        );
+        assert_eq!(
+            store
+                .active_claim_for_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            Some(source_claim),
+            "the source's claim survives the refusal — nothing was released"
+        );
+    }
+
+    /// The closes-when pin (denkhaus/work#1357): with the source's claim
+    /// live and concurrent grant attempts in flight, the transfer either
+    /// completes (the successor holds the item, the source does not) or
+    /// refuses — the release-without-grant state never appears: whenever
+    /// the source's claim is terminal, some run holds the item's live
+    /// claim.
+    #[tokio::test]
+    async fn transfer_never_leaves_the_item_released_without_a_grant() {
+        let (_directory, store) = store().await;
+        let store = Arc::new(store);
+        let source = fabro_types::RunId::new();
+        let successor = fabro_types::RunId::new();
+        let claim = live_claim(&store, "denkhaus/work#1", source).await;
+
+        let mut tasks = JoinSet::new();
+        for _ in 0..16 {
+            let store = Arc::clone(&store);
+            let run_id = fabro_types::RunId::new();
+            // Every task reports whether IT completed the handoff's
+            // grant half; only the transfer task can.
+            tasks.spawn(async move {
+                store
+                    .grant(&request("denkhaus/work#1", run_id))
+                    .await
+                    .unwrap();
+                false
+            });
+        }
+        {
+            let store = Arc::clone(&store);
+            let request = transfer_request("denkhaus/work#1", source, successor);
+            tasks.spawn(async move {
+                matches!(
+                    store.transfer(&request).await.unwrap(),
+                    TransferOutcome::Transferred(_)
+                )
+            });
+        }
+
+        let mut transferred = false;
+        while let Some(result) = tasks.join_next().await {
+            if result.unwrap() {
+                transferred = true;
+            }
+        }
+
+        // The state the item body forbids: the source's claim released
+        // and no run holding the item. A completed transfer releases the
+        // source and grants the successor in the same commit; a refused
+        // one releases nothing.
+        let source_claim = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        let holder = store
+            .active_claim_for_item("fabro", "denkhaus/work#1")
+            .await
+            .unwrap();
+        if source_claim.state.is_terminal() {
+            assert!(
+                holder.is_some(),
+                "the source's claim is terminal but no run holds the item — the \
+                 release-without-grant window"
+            );
+            assert_ne!(
+                holder.unwrap().run_id,
+                source,
+                "a terminal source claim means the transfer completed for the successor"
+            );
+        } else if transferred {
+            // A transfer that completed cannot leave the source live.
+            panic!("the transfer reported completion but the source claim is live");
+        } else {
+            assert!(
+                holder.is_some(),
+                "a refused transfer must leave the item claimed"
+            );
         }
     }
 
@@ -2445,7 +3242,7 @@ mod tests {
                 .is_empty()
         );
 
-        store.complete(&due[0].id).await.unwrap();
+        store.complete(&due[0].id, None).await.unwrap();
         assert!(
             store
                 .due(now + Duration::seconds(10), 10)
@@ -2454,9 +3251,177 @@ mod tests {
                 .is_empty()
         );
         assert!(matches!(
-            store.complete(&due[0].id).await.unwrap_err(),
+            store.complete(&due[0].id, None).await.unwrap_err(),
             Error::WorkOutboxEntryNotFound(_)
         ));
+    }
+
+    /// A projected claim with one due outbox job, the shape every
+    /// marker test starts from.
+    async fn claim_with_due_job(store: &WorkStore, item: &str) -> (WorkClaim, String) {
+        let claim = live_claim(store, item, fabro_types::RunId::new()).await;
+        let due = store
+            .due(Utc::now() + Duration::seconds(1), 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "the grant enqueued one projection job");
+        (claim, due[0].id.clone())
+    }
+
+    /// denkhaus/work#1857: completing a projection job writes the claim's
+    /// marker in the SAME transaction, and the markers are exclusive.
+    #[tokio::test]
+    async fn completing_a_projection_job_marks_the_claim_in_the_same_transaction() {
+        let (_directory, store) = store().await;
+        let (claim, job) = claim_with_due_job(&store, "denkhaus/work#1857p").await;
+        assert_eq!(
+            claim.label_projected_at, None,
+            "a fresh claim carries no marker"
+        );
+
+        // The markers are millisecond columns: compare at that precision.
+        let before = millis(Utc::now());
+        store
+            .complete(&job, Some(ProjectionMarker::LabelProjected))
+            .await
+            .unwrap();
+        let marked = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        let projected_at = marked
+            .label_projected_at
+            .expect("the job's completion wrote the marker");
+        assert!(
+            projected_at >= before,
+            "the marker is the completion instant"
+        );
+        assert_eq!(marked.label_cleared_at, None);
+        assert!(
+            store
+                .outbox_entry(&job)
+                .await
+                .unwrap()
+                .unwrap()
+                .completed_at
+                .is_some(),
+            "the job completed"
+        );
+
+        // The clear marker replaces the projection marker.
+        store
+            .mark_label_cleared(&claim.claim_id, before + Duration::seconds(1))
+            .await
+            .unwrap();
+        let cleared = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(
+            cleared.label_cleared_at,
+            Some(before + Duration::seconds(1))
+        );
+        assert_eq!(
+            cleared.label_projected_at, None,
+            "the markers are exclusive"
+        );
+
+        // ...and a projection clears the clear marker again.
+        store
+            .mark_label_projected(&claim.claim_id, before + Duration::seconds(2))
+            .await
+            .unwrap();
+        let reprojected = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(reprojected.label_cleared_at, None);
+        assert_eq!(
+            reprojected.label_projected_at,
+            Some(before + Duration::seconds(2))
+        );
+    }
+
+    /// A completed job without a marker (an unknown kind, a gone claim
+    /// row) leaves the claim's markers untouched; a marker for a claim
+    /// row that is gone completes the job without failing.
+    #[tokio::test]
+    async fn a_job_without_a_marker_or_a_claim_completes_without_writing_one() {
+        let (_directory, store) = store().await;
+        let (claim, job) = claim_with_due_job(&store, "denkhaus/work#1857q").await;
+        store.complete(&job, None).await.unwrap();
+        let untouched = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(untouched.label_projected_at, None);
+        assert_eq!(untouched.label_cleared_at, None);
+
+        store
+            .enqueue(
+                "claim.projected",
+                serde_json::json!({"claim_id": "gone-claim"}),
+                "claim-projected:gone",
+            )
+            .await
+            .unwrap();
+        let orphan = store
+            .due(Utc::now() + Duration::seconds(1), 10)
+            .await
+            .unwrap()[0]
+            .id
+            .clone();
+        store
+            .complete(&orphan, Some(ProjectionMarker::LabelCleared))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .outbox_entry(&orphan)
+                .await
+                .unwrap()
+                .unwrap()
+                .completed_at
+                .is_some(),
+            "a gone claim row never blocks the completion"
+        );
+    }
+
+    /// A marker for a claim row that does not exist is an error, never a
+    /// silent skip (denkhaus/work#1857): a write-through door must learn
+    /// that its marker did not land.
+    #[tokio::test]
+    async fn marking_a_missing_claim_fails_instead_of_skipping() {
+        let (_directory, store) = store().await;
+        let now = Utc::now();
+        assert!(matches!(
+            store
+                .mark_label_projected("missing", now)
+                .await
+                .unwrap_err(),
+            Error::WorkClaimNotFound(_)
+        ));
+        assert!(matches!(
+            store.mark_label_cleared("missing", now).await.unwrap_err(),
+            Error::WorkClaimNotFound(_)
+        ));
+    }
+
+    /// The clear-marker read the reconciler's label GC schedules on: the
+    /// newest clear of the project's claims, `None` before any.
+    #[tokio::test]
+    async fn the_latest_clear_of_a_project_is_none_until_a_clear_is_recorded() {
+        let (_directory, store) = store().await;
+        assert_eq!(store.latest_label_cleared("fabro").await.unwrap(), None);
+
+        let first = live_claim(&store, "denkhaus/work#1857r", fabro_types::RunId::new()).await;
+        let at = millis(Utc::now() - Duration::minutes(5));
+        store.mark_label_cleared(&first.claim_id, at).await.unwrap();
+        assert_eq!(store.latest_label_cleared("fabro").await.unwrap(), Some(at));
+
+        let second = live_claim(&store, "denkhaus/work#1857s", fabro_types::RunId::new()).await;
+        let later = at + Duration::minutes(1);
+        store
+            .mark_label_cleared(&second.claim_id, later)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.latest_label_cleared("fabro").await.unwrap(),
+            Some(later)
+        );
+        assert_eq!(
+            store.latest_label_cleared("other-project").await.unwrap(),
+            None,
+            "the read is scoped to the project"
+        );
     }
 
     /// A foreign connection with its own short busy budget, opened on the
@@ -2551,5 +3516,196 @@ mod tests {
             .execute(&mut probe)
             .await
             .expect("foreign write after commit");
+    }
+
+    /// A second project in the fixture store, so a deletion can prove it
+    /// leaves its neighbours alone.
+    async fn seed_neighbour(store: &WorkStore) {
+        let mut neighbour = project();
+        neighbour.project_id = "neighbour".to_string();
+        store.upsert_project(&neighbour).await.unwrap();
+    }
+
+    /// A claim that reached a terminal state (granted, then released)
+    /// on `item`, with the released row left in the ledger as history.
+    async fn released_claim(store: &WorkStore, item: &str, run_id: fabro_types::RunId) {
+        let claim = live_claim(store, item, run_id).await;
+        store
+            .release(&claim.claim_id, "test history")
+            .await
+            .unwrap();
+    }
+
+    /// The one forge item the view fixture materializes.
+    fn view_item() -> crate::WorkItem {
+        crate::WorkItem {
+            item_key:   "denkhaus/work#1".to_string(),
+            title:      "Item".to_string(),
+            body:       String::new(),
+            state:      "open".to_string(),
+            labels:     vec![],
+            priority:   2,
+            url:        "https://github.com/denkhaus/work/issues/1".to_string(),
+            updated_at: None,
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    /// The delete door refuses, fail-closed, while any claim still holds
+    /// an item: granted and awaiting_merge alike. Nothing moves when it
+    /// refuses — the record and the claim stay as they were.
+    #[tokio::test]
+    async fn delete_project_refuses_while_a_claim_is_live() {
+        let (_directory, store) = store().await;
+        let live = fabro_types::RunId::new();
+        let live = live_claim(&store, "denkhaus/work#1", live).await;
+        released_claim(&store, "denkhaus/work#2", fabro_types::RunId::new()).await;
+
+        let error = store
+            .delete_project("fabro")
+            .await
+            .expect_err("a live claim refuses the deletion");
+        assert!(
+            matches!(
+                &error,
+                Error::WorkProjectHasLiveClaims {
+                    project_id,
+                    count: 1
+                } if project_id == "fabro"
+            ),
+            "the refusal names the project and the live count — the released row is history,              not a hold: {error:?}"
+        );
+        assert!(store.project("fabro").await.unwrap().is_some());
+        assert_eq!(
+            store.active_claims("fabro").await.unwrap(),
+            vec![live.clone()],
+            "the live claim is untouched"
+        );
+
+        // The other holding state: a claim waiting on a pull request
+        // still holds its item, so it refuses the deletion too.
+        store.release(&live.claim_id, "test").await.unwrap();
+        let merged = live_claim(&store, "denkhaus/work#1", fabro_types::RunId::new()).await;
+        store.activate(&merged.claim_id).await.unwrap();
+        store
+            .await_merge(&merged.claim_id, "https://github.com/denkhaus/fabro/pull/1")
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                store.delete_project("fabro").await,
+                Err(Error::WorkProjectHasLiveClaims { count: 1, .. })
+            ),
+            "awaiting_merge holds the item like granted does"
+        );
+    }
+
+    /// The delete door removes the project record, every project-scoped
+    /// table, and the terminal claim history — and nothing of a
+    /// neighbouring project. A second call finds nothing to delete.
+    #[tokio::test]
+    async fn delete_project_removes_the_record_its_view_and_its_history() {
+        let (_directory, store) = store().await;
+        let views = crate::WorkItemViewStore::new(store.clone_pool_for_test());
+        seed_neighbour(&store).await;
+        let history_run = fabro_types::RunId::new();
+        released_claim(&store, "denkhaus/work#1", history_run).await;
+        let history = store
+            .claims_for_item("fabro", "denkhaus/work#1")
+            .await
+            .unwrap()
+            .remove(0);
+        store.lock_item("fabro", "denkhaus/work#3").await.unwrap();
+        store
+            .link_observation("fabro", "denkhaus/work#1", &history_run, 4)
+            .await
+            .unwrap();
+        views.put("fabro", &view_item()).await.unwrap();
+        views
+            .record_universe("fabro", &["denkhaus/work#1".to_string()])
+            .await
+            .unwrap();
+        store
+            .grant(&GrantRequest {
+                project_id: "neighbour".to_string(),
+                item_key:   "denkhaus/work#9".to_string(),
+                run_id:     fabro_types::RunId::new(),
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .due(Utc::now(), 100)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.payload["claim_id"] == history.claim_id),
+            "the fixture leaves a pending outbox entry behind for the history claim"
+        );
+
+        let deletion = store
+            .delete_project("fabro")
+            .await
+            .expect("no live claim: the deletion succeeds")
+            .expect("the project exists");
+
+        assert_eq!(
+            deletion,
+            ProjectDeletion {
+                claims: 1,
+                links:  vec![(history_run, 4)],
+            },
+            "the deletion reports what it removed"
+        );
+        assert!(store.project("fabro").await.unwrap().is_none());
+        assert!(store.project("neighbour").await.unwrap().is_some());
+        assert!(
+            store.claim(&history.claim_id).await.unwrap().is_none(),
+            "the terminal claim history goes with the project"
+        );
+        assert!(store.events(&history.claim_id).await.unwrap().is_empty());
+        assert!(
+            store
+                .item_lock("fabro", "denkhaus/work#3")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .linked_items_for_run(&history_run)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            views
+                .get("fabro", "denkhaus/work#1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(views.universe("fabro").await.unwrap().is_empty());
+        assert!(
+            store
+                .due(Utc::now(), 100)
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.payload["claim_id"] != history.claim_id),
+            "the deleted claims' pending outbox entries go too"
+        );
+        assert_eq!(
+            store.active_claims("neighbour").await.unwrap().len(),
+            1,
+            "the neighbouring project's ledger stands"
+        );
+        assert_eq!(
+            store.delete_project("fabro").await.unwrap(),
+            None,
+            "a second deletion finds nothing"
+        );
     }
 }

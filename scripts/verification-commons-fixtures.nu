@@ -420,11 +420,25 @@ def test-off-run-contract []: nothing -> nothing {
     assert-eq ($ra | columns | sort) [base grounded short] 'off-run record shape unchanged'
     let m = (verification_commons run-base '')
     assert-eq $m.how 'off-run' 'the module names the off-run arm'
-    # verify.nu's origin arm: a synthetic remote-tracking ref is enough.
+    # verify.nu's origin arms: a synthetic remote-tracking ref is
+    # enough. A second commit first, so the remote can differ from HEAD
+    # below.
+    'tip' | save 'tip.txt'
+    do { ^git add -A } | ignore
+    do { ^git commit -qm tip } | ignore
+    # The pushed-tip shape (retro sprint 106, K3): origin/<branch> IS
+    # HEAD, the diff against it is null — run-base falls back to the
+    # merge-base against the trunk and names itself branch-merge-base.
     do { ^git update-ref refs/remotes/origin/main HEAD } | ignore
+    let k3 = (verification_commons run-base '' --origin-branch)
+    assert-eq $k3.how 'branch-merge-base' 'the pushed-tip arm names itself'
+    assert-eq $k3.base (git rev-parse HEAD) 'the pushed-tip arm grounds on the merge-base'
+    # The unpushed-remote shape: origin/<branch> exists but differs from
+    # HEAD — the plain origin arm grounds on the remote tip.
+    do { ^git update-ref refs/remotes/origin/main HEAD~1 } | ignore
     let o = (verification_commons run-base '' --origin-branch)
     assert-eq $o.how 'origin' 'the origin arm names itself'
-    assert-eq $o.base (git rev-parse HEAD) 'the origin arm grounds on the remote tip'
+    assert-eq $o.base (git rev-parse HEAD~1) 'the origin arm grounds on the remote tip'
     # The run-branch kind pins here too (work#1456, 2026-11-18): the
     # ambient `run_anchor run-id` assertion this battery once carried can
     # never hold inside a run sandbox (the branch is fabro/run/<id>

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer from "react-test-renderer";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 
 const fetchCalls: Array<{ page: number; limit: number; sort: string | null; filters: Record<string, string> }> = [];
 
@@ -13,7 +13,7 @@ mock.module("swr", () => ({
   },
 }));
 
-let currentData: { rows: Array<{ id: string; key: string; title: string }>; total: number } | undefined;
+let currentData: { rows: Array<{ id: string; key: string; title: string }>; total: number; note?: React.ReactNode } | undefined;
 
 const { DataTable } = await import("./data-table");
 
@@ -191,5 +191,63 @@ describe("DataTable pager first/last (denkhaus/work#1767)", () => {
     expect(anchors.find((anchor) => anchor.text === "last")).toBeUndefined();
     expect(anchors.find((anchor) => anchor.text === "next")).toBeUndefined();
     expect(anchors.find((anchor) => anchor.text === "first")?.href).toContain("page=1");
+  });
+});
+
+// denkhaus/work#1853: the control is server-sort only. Rows render as
+// served under a sort — never re-ordered in the browser (the page-only
+// sort of denkhaus/work#1852 left with the server-side `filed` sort) —
+// and a fetcher's `note` line renders in the header beside the count.
+describe("DataTable server sort and note (denkhaus/work#1853)", () => {
+  afterEach(() => {
+    fetchCalls.length = 0;
+    currentData = undefined;
+  });
+
+  type Row = { id: string; key: string; title: string; filed: number | null };
+
+  function renderFiledTable(initialEntry: string) {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <DataTable<Row>
+            swrKey="filed-test"
+            columns={[
+              { id: "filed", header: "Filed", cell: (row) => String(row.filed), sortKey: "filed" },
+              { id: "title", header: "Title", cell: (row) => row.title },
+            ]}
+            filters={[]}
+            fetcher={async (args) => {
+              fetchCalls.push(args);
+              return currentData ?? { rows: [], total: 0 };
+            }}
+            emptyLabel="Nothing here."
+          />
+        </MemoryRouter>,
+      );
+    });
+    return renderer!;
+  }
+
+  const row = (n: number, filed: number | null): Row => ({ id: String(n), key: `k${n}`, title: `title ${n}`, filed });
+
+  test("renders the served order under a sort, and the sort param reaches the fetcher", () => {
+    currentData = { rows: [row(1, 30), row(2, 10), row(3, null)], total: 3 };
+    const renderer = renderFiledTable("/?sort=-filed");
+    // Cell text precedes the title cell of the same row: the served
+    // order, untouched.
+    expect(textOf(renderer)).toMatch(/30\s+title 1\s+10\s+title 2\s+null\s+title 3/);
+    expect(textOf(renderer)).not.toContain("on this page only");
+    expect(textOf(renderer)).toContain("▼");
+    expect(fetchCalls.at(-1)?.sort).toBe("-filed");
+  });
+
+  test("renders a fetcher's note beside the item count, and nothing without one", () => {
+    currentData = { rows: [row(1, 30)], total: 1, note: <span>View refreshed 3h ago</span> };
+    expect(textOf(renderFiledTable("/"))).toMatch(/View refreshed 3h ago\s+1\s+item/);
+    currentData = { rows: [row(1, 30)], total: 1 };
+    expect(textOf(renderFiledTable("/"))).not.toContain("View refreshed");
   });
 });

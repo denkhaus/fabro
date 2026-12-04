@@ -53,19 +53,79 @@ def distinct-observations [observations: list<any>]: nothing -> list<any> {
     $kept
 }
 
-# Pure: one category's feed page → the deduped packets, each carrying
-# its record's category (work#1775: the judgment pass files
-# deferred-born items under the `deferred` topic label).
+# Pure: one category's feed page → the GROUPED packets (work#1912):
+# same-shape records share ONE packet, every packet lists its members
+# as (run_id, seq) pairs — the judgment pass dispositions per member —
+# and each packet carries its category (work#1775: the judgment pass
+# files deferred-born items under the `deferred` topic label).
 def category-packets [category: string, observations: list<any>]: nothing -> list<any> {
-    distinct-observations $observations | each {|observation|
-        {
+    group-packets $category $observations
+}
+
+# The line-one class token a record groups on (work#1912): a machine
+# head's fact value (`fact=lane-drained lane=develop` groups as
+# lane-drained), a prose first token carrying the `<token>:` convention
+# (`parked-conflict: ...` groups as parked-conflict), or null — plain
+# prose without a class token never groups (each record its own
+# packet). The RECORDING RUN ID is deliberately NOT the key: the flood
+# this collapses came from a DIFFERENT recording run per pass; the
+# finding's identity is the shape, not the reporter.
+def class-token [text: string]: nothing -> any {
+    let head = (parse-head $text)
+    if $head != null {
+        return ($head | get -o fact)
+    }
+    let first = ($text | lines | get -o 0 | default '')
+    let token = ($first | split row ' ' | get -o 0 | default '')
+    if ($token =~ '^[a-z][a-z0-9_-]*:$') {
+        return ($token | str replace ':' '')
+    }
+    null
+}
+
+# Pure: one category's deduped observations → the grouped packets, in
+# first-seen order. Records sharing a class token join the group's
+# packet (its summary fields stay the FIRST member's — the oldest, the
+# feed's order); unclassed prose passes through as a singleton. Every
+# packet carries `members`, so the judgment pass reads one uniform
+# shape.
+def group-packets [category: string, observations: list<any>]: nothing -> list<any> {
+    mut groups = []
+    for observation in (distinct-observations $observations) {
+        let class = (class-token $observation.text)
+        let member = {run_id: $observation.run_id, seq: $observation.seq}
+        let packet = {
             run_id: $observation.run_id,
             seq: $observation.seq,
             recorded_at: $observation.recorded_at,
             text: $observation.text,
             category: $category,
+            members: [$member],
+        }
+        if $class == null {
+            $groups = ($groups | append {class: null, packet: $packet})
+            continue
+        }
+        let hits = ($groups | enumerate | where {|g| $g.item.class == $class})
+        if ($hits | is-empty) {
+            $groups = ($groups | append {class: $class, packet: $packet})
+        } else {
+            let hit = ($hits.0.index)
+            $groups = ($groups | enumerate | each {|g|
+                if $g.index == $hit {
+                    # No update-closure here: nu's update hands the closure
+                    # the whole row, not the field's value — the joined
+                    # members are computed BEFORE the record rebuild.
+                    let joined = ($g.item.packet.members | append $member)
+                    let rebuilt = ($g.item.packet | reject members | insert members $joined)
+                    {class: $g.item.class, packet: $rebuilt}
+                } else {
+                    $g.item
+                }
+            })
         }
     }
+    $groups | get packet
 }
 
 def main [--smoke]: nothing -> nothing {

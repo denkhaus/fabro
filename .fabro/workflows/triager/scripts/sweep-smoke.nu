@@ -7,6 +7,13 @@
 # duplicate fact heads collapse (the engine-retry dedupe). The routing
 # envelope stays the graph's contract byte-for-byte. No live server:
 # the shim fakes every door.
+#
+# Grouping (work#1912): same-shape records share ONE packet — machine
+# heads group on their fact class, prose with a `<token>:` first-token
+# convention groups on that token, plain prose stays a singleton. The
+# recording run id is NOT the key (the flood's records came from
+# different merger passes); every packet carries its members as
+# (run_id, seq) pairs — the judgment pass dispositions per member.
 
 const SCRIPTS_DIR = (path self | path dirname)
 
@@ -141,6 +148,68 @@ if ($empty_envelope | get -o preferred_next_label) != "Feed empty" {
 let empty_packets = ($empty_envelope | get -o context_updates | default {} | get -o "output.triage" | default {} | get -o packets | default [])
 if ($empty_packets | length) != 0 {
     fail $"a note-only feed must sweep no packets: ($empty_packets | to json -r)"
+}
+
+# --- Arm 6: the grouping (work#1912) — same-shape records share ONE
+# packet, members listed as (run_id, seq) pairs. The flood shape: three
+# parked-conflict notes from THREE different recording runs (the
+# recording run id cannot be the key), two machine heads sharing the
+# fact class with different tails, one plain prose singleton.
+let group_state = (mktemp -t triager-sweep-group.XXXXXX.json)
+write-shim-state $group_state {
+    items: [], claims: [], nextKey: 9303, log: [],
+    runs: [{runId: $SWEEP_RUN, workflowSlug: "triager", status: "running"}],
+    observations: [
+        {runId: "01MERGERPASS0000000000001", seq: 1, recorded_at: "2026-12-03T10:00:00Z", category: "painpoint", text: "parked-conflict: run 01M8PYCQ has no pull request — the merge door answers merge_no_pull_request"}
+        {runId: "01MERGERPASS0000000000002", seq: 1, recorded_at: "2026-12-03T10:40:00Z", category: "painpoint", text: "parked-conflict: the publish_blocked run blocks again — branch tip moved since the last lap"}
+        {runId: "01MERGERPASS0000000000003", seq: 2, recorded_at: "2026-12-03T11:10:00Z", category: "painpoint", text: "parked-conflict: the conflict persists — republish or archive is owed"}
+        {runId: "01ADJRUN000000000000000001", seq: 5, recorded_at: "2026-12-03T11:20:00Z", category: "painpoint", text: "fact=lane-drained lane=develop checked=12"}
+        {runId: "01ADJRUN000000000000000002", seq: 7, recorded_at: "2026-12-03T11:35:00Z", category: "painpoint", text: "fact=lane-drained lane=loop checked=4"}
+        {runId: "01SOMERUN000000000000000001", seq: 9, recorded_at: "2026-12-03T12:00:00Z", category: "painpoint", text: "the board looked empty after the filter change"}
+    ],
+}
+let grouped = (drive ($SCRIPTS_DIR | path join "sweep.nu") $group_state [] $SWEEP_RUN)
+if $grouped.exit_code != 0 {
+    fail $"the sweep must exit green over the grouping fixture: ($grouped.stderr | str substring 0..300)"
+}
+let group_envelope = (try { $grouped.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null })
+let group_packets = ($group_envelope | get -o context_updates | default {} | get -o "output.triage" | default {} | get -o packets | default [])
+if ($group_packets | length) != 3 {
+    fail $"three packets expected — the conflict trio, the drained pair, the prose singleton: ($group_packets | to json -r | str substring 0..500)"
+}
+let conflict = ($group_packets | where {|p| ($p.text | str starts-with 'parked-conflict:')})
+if ($conflict | length) != 1 {
+    fail $"the parked-conflict records must share ONE packet \(work#1912\): ($conflict | to json -r)"
+}
+let conflict_members = ($conflict.0 | get -o members | default [])
+if ($conflict_members | length) != 3 {
+    fail $"the conflict packet must list all three members as \(run_id, seq\) pairs: ($conflict_members | to json -r)"
+}
+if ($conflict_members.0.run_id != "01MERGERPASS0000000000001") or ($conflict_members.0.seq != 1) {
+    fail $"the first member must be the oldest record \(the feed's order\): ($conflict_members.0 | to json -r)"
+}
+if ($conflict_members.2.run_id != "01MERGERPASS0000000000003") or ($conflict_members.2.seq != 2) {
+    fail $"the last member must be the newest conflict record: ($conflict_members.2 | to json -r)"
+}
+if $conflict.0.run_id != "01MERGERPASS0000000000001" {
+    fail $"the packet's summary fields must be the first member's: ($conflict.0 | to json -r)"
+}
+if $conflict.0.category != "painpoint" {
+    fail $"the group packet carries its category: ($conflict.0 | to json -r)"
+}
+let drained = ($group_packets | where {|p| ($p.text | str starts-with 'fact=lane-drained')})
+if ($drained | length) != 1 {
+    fail $"machine heads sharing the fact class must group despite differing tails: ($drained | to json -r)"
+}
+if (($drained.0 | get -o members | default [] | length) != 2) {
+    fail $"the drained packet must list both machine-head members: ($drained.0 | to json -r)"
+}
+let singleton = ($group_packets | where {|p| ($p.text | str starts-with 'the board looked empty')})
+if ($singleton | length) != 1 {
+    fail $"plain prose without a class token stays its own packet: ($singleton | to json -r)"
+}
+if (($singleton.0 | get -o members | default [] | length) != 1) {
+    fail $"a singleton packet carries exactly its own member: ($singleton.0 | to json -r)"
 }
 
 end-fail-gate

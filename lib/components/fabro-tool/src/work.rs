@@ -123,6 +123,11 @@ pub struct FabroWorkListParams {
     pub limit:   Option<usize>,
 }
 
+/// The work list page size's default and ceiling; a larger request is
+/// clamped.
+pub(crate) const DEFAULT_WORK_LIST_LIMIT: usize = 50;
+pub(crate) const MAX_WORK_LIST_LIMIT: usize = 100;
+
 /// A validated list request: non-blank project, a trimmed lane or none,
 /// a trimmed search query or none, and the limit clamped to the API's
 /// 1..=100 window.
@@ -169,7 +174,9 @@ impl TryFrom<FabroWorkListParams> for ValidatedWorkList {
             }
             None => None,
         };
-        let limit = limit.unwrap_or(50).clamp(1, 100);
+        let limit = limit
+            .unwrap_or(DEFAULT_WORK_LIST_LIMIT)
+            .clamp(1, MAX_WORK_LIST_LIMIT);
         Ok(Self {
             project,
             lane,
