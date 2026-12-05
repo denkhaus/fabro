@@ -1221,6 +1221,7 @@ mod runs {
             observation_counts: None,
             deletable: None,
             deletion_blockers: None,
+            deletion_state_stale: None,
             pull_request_creation_failed: false,
             title: fabro_types::infer_run_title(goal),
             goal: goal.into(),

@@ -146,6 +146,97 @@ fn auth_login_refresh_logout_flow() {
     );
 }
 
+/// The `api get` passthrough rides the same token refresh as every
+/// verb (work#1947): a stale access token gets one 401
+/// `access_token_expired`, one refresh, and one retry with the rotated
+/// token — inside the verb call, no curl archaeology.
+#[test]
+fn api_get_refreshes_an_expired_token_and_retries() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let target = server_target(&server);
+
+    let token_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/auth/cli/token")
+            .header("content-type", "application/json");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(token_response("access-1", "refresh-1", 600, 3_600));
+    });
+
+    let login_output = complete_login(&context, &target);
+    assert!(
+        login_output.status.success(),
+        "auth login failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&login_output.stdout),
+        String::from_utf8_lossy(&login_output.stderr)
+    );
+    token_mock.assert();
+
+    let runs_body = json!({
+        "data": [{
+            "id": "01JNQVR7M0EJ5GKAT2SC4ERS1Z",
+            "deletable": true,
+            "deletion_blockers": []
+        }],
+        "meta": { "has_more": false }
+    });
+    let expired_runs_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/runs")
+            .query_param("limit", "1")
+            .header("authorization", "Bearer access-1");
+        then.status(401)
+            .header("Content-Type", "application/json")
+            .json_body(json!({
+                "errors": [{
+                    "status": "401",
+                    "title": "Unauthorized",
+                    "detail": "Access token expired.",
+                    "code": "access_token_expired"
+                }]
+            }));
+    });
+    let refresh_mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/auth/cli/refresh")
+            .header("authorization", "Bearer refresh-1");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(token_response("access-2", "refresh-2", 600, 3_600));
+    });
+    let refreshed_runs_mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/v1/runs")
+            .query_param("limit", "1")
+            .header("authorization", "Bearer access-2");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(runs_body.clone());
+    });
+
+    let output = context
+        .command()
+        .args(["api", "get", "/runs?limit=1", "--server", &target])
+        .output()
+        .expect("api get should run");
+    assert!(
+        output.status.success(),
+        "api get should refresh and retry\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body: Value =
+        serde_json::from_slice(&output.stdout).expect("api get should print the raw JSON body");
+    assert_eq!(body["data"][0]["id"], runs_body["data"][0]["id"]);
+    assert_eq!(body["data"][0]["deletable"], true);
+    assert_eq!(body["data"][0]["deletion_blockers"], json!([]));
+    expired_runs_mock.assert();
+    refresh_mock.assert();
+    refreshed_runs_mock.assert();
+}
+
 #[test]
 fn auth_refresh_failure_clears_local_session() {
     let context = test_context!();

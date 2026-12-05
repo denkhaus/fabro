@@ -199,6 +199,7 @@ fn run_with_status(
         observation_counts: None,
         deletable: None,
         deletion_blockers: None,
+        deletion_state_stale: None,
         pull_request_creation_failed: false,
         title: "Test run".to_string(),
         goal: "Test run".to_string(),

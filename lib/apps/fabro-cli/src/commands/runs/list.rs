@@ -5,7 +5,7 @@ use chrono::Utc;
 use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Color, Style, Table};
 use fabro_client::Client;
-use fabro_types::{RunId, RunStatus};
+use fabro_types::{DeletionBlocker, RunId, RunStatus};
 use fabro_util::terminal::Styles;
 use fabro_util::text::strip_goal_decoration;
 
@@ -53,6 +53,7 @@ pub(crate) async fn list_command(
                 args.filter.before.as_deref(),
                 args.filter.workflow.as_deref(),
                 &label_filters,
+                args.deletable,
                 scope,
             )
         },
@@ -86,6 +87,9 @@ pub(crate) async fn list_command(
                     "workflow_slug": run.workflow_slug(),
                     "status": run.status(),
                     "archived": run.archived(),
+                    "deletable": run.deletable(),
+                    "deletion_blockers": run.deletion_blockers(),
+                    "deletion_state_stale": run.deletion_state_stale(),
                     "start_time": run.start_time(),
                     "labels": run.labels(),
                     "wall_time_ms": run.wall_time_ms(),
@@ -152,6 +156,7 @@ pub(crate) async fn list_command(
     title.extend([
         "WORKFLOW".cell().bold(use_color),
         "STATUS".cell().bold(use_color),
+        "DELETE".cell().bold(use_color),
         "DIRECTORY".cell().bold(use_color),
         "DURATION".cell().bold(use_color),
         "TITLE".cell().bold(use_color),
@@ -195,6 +200,12 @@ pub(crate) async fn list_command(
             row.extend([
                 run.workflow_display_name().cell(),
                 status_cell(run.status(), run.archived(), use_color),
+                deletion_cell(
+                    run.deletable(),
+                    run.deletion_blockers(),
+                    run.deletion_state_stale().unwrap_or(false),
+                    use_color,
+                ),
                 dir_display.cell(),
                 duration_display.cell(),
                 truncate_goal(run.display_title(), 50)
@@ -361,6 +372,8 @@ fn undecodable_row_cells(
             .cell()
             .bold(use_color)
             .foreground_color(color_if(use_color, Color::Yellow)),
+        // No indicator is derivable for an undecodable row.
+        "-".cell(),
         "-".cell(),
         "-".cell(),
         truncate_goal(&undecodable_title(row), 50)
@@ -368,6 +381,55 @@ fn undecodable_row_cells(
             .foreground_color(gray),
     ]);
     cells
+}
+
+/// The DELETE cell (work#1935): the deletion indicator at the web
+/// badge's density — a muted `deletable` mark when the delete door
+/// stands open, `blocked · N` with the blocker count when it refuses,
+/// `-` when the server did not evaluate the indicator. Fail-open like
+/// the web badge; the delete door stays the fail-closed authority. A
+/// state-stale verdict (the trust layer) carries a `~` suffix: the
+/// linked-item inputs rode an aged view row, so spot-checks read that
+/// row first.
+fn deletion_cell(
+    deletable: Option<bool>,
+    blockers: Option<&[DeletionBlocker]>,
+    state_stale: bool,
+    use_color: bool,
+) -> CellStruct {
+    let (text, color) = deletion_indicator(deletable, blockers, state_stale);
+    text.cell()
+        .bold(use_color && color == Some(Color::Yellow))
+        .foreground_color(color_if(use_color, color.unwrap_or(Color::Ansi256(8))))
+}
+
+/// The DELETE cell's text and color: `("deletable", muted)` /
+/// (`blocked · N`, warning) / `("-", plain)`, each suffixed `~` when
+/// the verdict is state-stale. Split from the cell so the decision is
+/// unit-testable.
+fn deletion_indicator(
+    deletable: Option<bool>,
+    blockers: Option<&[DeletionBlocker]>,
+    state_stale: bool,
+) -> (String, Option<Color>) {
+    let mark = |text: &str| {
+        if state_stale {
+            format!("{text}~")
+        } else {
+            text.to_string()
+        }
+    };
+    match deletable {
+        None => ("-".to_string(), None),
+        Some(true) => (mark("deletable"), Some(Color::Ansi256(8))),
+        Some(false) => match blockers {
+            Some(blockers) if !blockers.is_empty() => (
+                mark(&format!("blocked · {}", blockers.len())),
+                Some(Color::Yellow),
+            ),
+            _ => (mark("blocked"), Some(Color::Yellow)),
+        },
+    }
 }
 
 fn parse_label_filters(label_args: &[String]) -> Vec<(String, String)> {
@@ -394,6 +456,57 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_indicator_names_the_three_states() {
+        let blockers =
+            &[DeletionBlocker::RunActive, DeletionBlocker::PrOpen] as &[DeletionBlocker];
+
+        let (text, color) = deletion_indicator(Some(true), Some(&[]), false);
+        assert_eq!(text, "deletable");
+        assert_eq!(
+            color,
+            Some(Color::Ansi256(8)),
+            "the open door renders muted"
+        );
+
+        let (text, color) = deletion_indicator(Some(false), Some(blockers), false);
+        assert_eq!(text, "blocked · 2");
+        assert_eq!(color, Some(Color::Yellow));
+
+        let (text, color) = deletion_indicator(Some(false), Some(&[]), false);
+        assert_eq!(
+            text, "blocked",
+            "a refusal without readable codes still marks"
+        );
+        assert_eq!(color, Some(Color::Yellow));
+
+        let (text, color) = deletion_indicator(Some(false), None, false);
+        assert_eq!(text, "blocked");
+        assert_eq!(color, Some(Color::Yellow));
+
+        let (text, color) = deletion_indicator(None, None, false);
+        assert_eq!(text, "-", "an unevaluated indicator renders nothing extra");
+        assert_eq!(color, None);
+    }
+
+    #[test]
+    fn the_stale_mark_suffixes_an_evaluated_verdict_only() {
+        let blockers = &[DeletionBlocker::PrOpen] as &[DeletionBlocker];
+
+        let (text, _) = deletion_indicator(Some(true), Some(&[]), true);
+        assert_eq!(text, "deletable~");
+
+        let (text, _) = deletion_indicator(Some(false), Some(blockers), true);
+        assert_eq!(text, "blocked · 1~");
+
+        let (text, color) = deletion_indicator(None, None, true);
+        assert_eq!(
+            text, "-",
+            "no mark on an absent indicator — staleness rides an evaluated verdict"
+        );
+        assert_eq!(color, None);
+    }
 
     #[test]
     fn truncate_goal_strips_markdown_headings() {

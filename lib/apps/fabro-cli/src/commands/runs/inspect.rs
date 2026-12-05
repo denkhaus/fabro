@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use fabro_types::{RunStatus, StageHandler, StageState};
+use fabro_types::{DeletionBlocker, RunStatus, StageHandler, StageState};
 use serde::Serialize;
 
 use crate::args::InspectArgs;
@@ -11,22 +11,44 @@ use crate::server_runs::ServerRunInfo;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct InspectOutput {
-    pub run_id:       String,
-    pub parent_id:    Option<String>,
-    pub status:       RunStatus,
+    pub run_id:               String,
+    pub parent_id:            Option<String>,
+    pub status:               RunStatus,
     /// Whether the run carries the archived overlay flag — orthogonal to
     /// the terminal status above it.
-    pub archived:     bool,
-    pub run_spec:     Option<serde_json::Value>,
-    pub start_record: Option<serde_json::Value>,
-    pub conclusion:   Option<serde_json::Value>,
-    pub checkpoint:   Option<serde_json::Value>,
-    pub sandbox:      Option<serde_json::Value>,
+    pub archived:             bool,
+    /// Whether the run may be deleted (ADR-0057). Absent when the
+    /// server did not evaluate the indicator — never faked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletable:            Option<bool>,
+    /// The active deletion blockers with their human meanings, in the
+    /// evaluator's fixed order. Absent beside an unevaluated indicator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion_blockers:    Option<Vec<InspectDeletionBlocker>>,
+    /// Whether the verdict above rests on potentially stale state (the
+    /// trust layer): a linked item's view row past the mirror-freshness
+    /// threshold. Absent beside an unevaluated indicator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion_state_stale: Option<bool>,
+    pub run_spec:             Option<serde_json::Value>,
+    pub start_record:         Option<serde_json::Value>,
+    pub conclusion:           Option<serde_json::Value>,
+    pub checkpoint:           Option<serde_json::Value>,
+    pub sandbox:              Option<serde_json::Value>,
     /// The stages by their id, with what each produced. A large output or
     /// response is a `blob://sha256/<hex>` reference into the run's blob
     /// table, as the projection holds it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub stages:       BTreeMap<String, InspectStage>,
+    pub stages:               BTreeMap<String, InspectStage>,
+}
+
+/// One active deletion blocker: the wire code plus its human meaning
+/// from the [`DeletionBlocker`] vocabulary (work#1935 — the detail
+/// surface names the reasons, not a raw code dump).
+#[derive(Debug, Serialize)]
+pub(crate) struct InspectDeletionBlocker {
+    pub code:    DeletionBlocker,
+    pub meaning: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +97,17 @@ fn inspect_run_state(run: &ServerRunInfo, state: RunProjection) -> InspectOutput
         parent_id: state.parent_id.map(|parent_id| parent_id.to_string()),
         status: state.status,
         archived: run.archived(),
+        deletable: run.deletable(),
+        deletion_blockers: run.deletion_blockers().map(|blockers| {
+            blockers
+                .iter()
+                .map(|blocker| InspectDeletionBlocker {
+                    code:    *blocker,
+                    meaning: blocker.meaning(),
+                })
+                .collect()
+        }),
+        deletion_state_stale: run.deletion_state_stale(),
         run_spec: serde_json::to_value(state.spec).ok(),
         start_record: state
             .start

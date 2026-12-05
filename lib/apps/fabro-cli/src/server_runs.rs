@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use fabro_types::{Run, RunId, RunStatus};
+use fabro_types::{DeletionBlocker, Run, RunId, RunStatus};
 
 use crate::server_client::{RunListing, UndecodableRunRow};
 
@@ -101,6 +101,28 @@ impl ServerRunInfo {
         self.run.goal.clone()
     }
 
+    /// Whether the run may be deleted (ADR-0057): `None` when the server
+    /// did not evaluate the indicator, so a display can stay fail-open
+    /// and a filter can stay fail-strict.
+    pub(crate) fn deletable(&self) -> Option<bool> {
+        self.run.deletable
+    }
+
+    /// The deletion blockers standing on the run, in the evaluator's
+    /// fixed order; empty when the run is deletable, `None` when the
+    /// indicator was not evaluated.
+    pub(crate) fn deletion_blockers(&self) -> Option<&[DeletionBlocker]> {
+        self.run.deletion_blockers.as_deref()
+    }
+
+    /// Whether the deletion verdict above rests on potentially stale
+    /// state (the trust layer): a linked item's view row past the
+    /// mirror-freshness threshold. `None` when the indicator was not
+    /// evaluated.
+    pub(crate) fn deletion_state_stale(&self) -> Option<bool> {
+        self.run.deletion_state_stale
+    }
+
     /// The run's current title as the server stores it (JSON rows carry
     /// this verbatim). The server materializes the goal-derived fallback
     /// at creation, so a blank title only means an older server.
@@ -173,6 +195,7 @@ pub(crate) fn filter_server_runs(
     before: Option<&str>,
     workflow: Option<&str>,
     labels: &[(String, String)],
+    deletable_only: bool,
     scope: RunListScope,
 ) -> Vec<ServerRunInfo> {
     runs.iter()
@@ -180,6 +203,13 @@ pub(crate) fn filter_server_runs(
             RunListScope::Active => run.status().is_active(),
             RunListScope::All => true,
             RunListScope::Archived => run.archived(),
+        })
+        .filter(|run| {
+            // `--deletable` (work#1935): only rows the delete door
+            // stands open on. An unevaluated indicator (None) never
+            // counts — the display stays fail-open, this filter stays
+            // fail-strict; the delete door remains the authority.
+            !deletable_only || run.deletable() == Some(true)
         })
         .filter(|run| {
             before.is_none_or(|before| {

@@ -17268,6 +17268,16 @@ components:
             absent beside it when the indicator was not evaluated.
           items:
             $ref: "#/components/schemas/DeletionBlocker"
+        deletion_state_stale:
+          type: ["boolean", "null"]
+          description: |
+            Whether the deletion verdict rests on potentially stale state
+            (ADR-0057 trust layer): a directly linked item's materialized view
+            row was last fetched before the evaluator's mirror-freshness
+            threshold, so a foreign move the mirror has not seen could change
+            the verdict. `false` is a fresh verdict; absent beside an
+            unevaluated indicator. The same verdict either way — this marks
+            confidence, never the blockers themselves.
         pull_request_creation_failed:
           type: boolean
           description: |

@@ -51,6 +51,30 @@ pub enum DeletionBlocker {
     PublishWithoutPr,
 }
 
+impl DeletionBlocker {
+    /// The code's human meaning, verbatim from this module's doc
+    /// comments: the one display-facing rendering every CLI surface
+    /// shares (work#1935), so a code and its explanation cannot drift
+    /// apart.
+    #[must_use]
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Self::RunActive => "The run is not terminal.",
+            Self::HumanNeeded => "The run waits for a human answer.",
+            Self::LiveClaim => "The run holds a claim in state granted or active.",
+            Self::UntriagedObservations => "A record's derived triage state is `untriaged`.",
+            Self::FilingBlocked => "A record's derived triage state is `filing_blocked`.",
+            Self::OpenLinkedItems => "A directly linked item is open.",
+            Self::InProgressLinkedItems => "A directly linked item is being worked.",
+            Self::PrOpen => "The run's pull request is open, or its state is unknown.",
+            Self::PublishWithoutPr => {
+                "The run published a branch, or its pull request creation failed, and has no \
+                 pull request."
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::DeletionBlocker;
@@ -112,5 +136,52 @@ mod tests {
             DeletionBlocker::PrOpen,
             DeletionBlocker::PublishWithoutPr,
         ]);
+    }
+
+    /// `meaning` renders each code's doc-comment sentence, verbatim:
+    /// the one human rendering every CLI surface shares (work#1935),
+    /// so a code and its explanation cannot drift apart.
+    #[test]
+    fn meaning_renders_each_doc_comment_sentence() {
+        let expected = [
+            (DeletionBlocker::RunActive, "The run is not terminal."),
+            (
+                DeletionBlocker::HumanNeeded,
+                "The run waits for a human answer.",
+            ),
+            (
+                DeletionBlocker::LiveClaim,
+                "The run holds a claim in state granted or active.",
+            ),
+            (
+                DeletionBlocker::UntriagedObservations,
+                "A record's derived triage state is `untriaged`.",
+            ),
+            (
+                DeletionBlocker::FilingBlocked,
+                "A record's derived triage state is `filing_blocked`.",
+            ),
+            (
+                DeletionBlocker::OpenLinkedItems,
+                "A directly linked item is open.",
+            ),
+            (
+                DeletionBlocker::InProgressLinkedItems,
+                "A directly linked item is being worked.",
+            ),
+            (
+                DeletionBlocker::PrOpen,
+                "The run's pull request is open, or its state is unknown.",
+            ),
+            (
+                DeletionBlocker::PublishWithoutPr,
+                "The run published a branch, or its pull request creation failed, and has no \
+                 pull request.",
+            ),
+        ];
+        for (code, meaning) in expected {
+            assert_eq!(code.meaning(), meaning, "meaning mirrors the doc comment");
+            assert!(!code.meaning().is_empty());
+        }
     }
 }

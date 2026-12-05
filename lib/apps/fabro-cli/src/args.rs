@@ -427,6 +427,13 @@ pub(crate) struct RunsListArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=500))]
     pub(crate) limit: Option<u32>,
 
+    /// Only show runs the delete door stands open on (ADR-0057): rows
+    /// whose derived `deletable` is true. Filtered client-side over the
+    /// fetched pages; a run without an evaluated indicator never counts.
+    /// Combine with `runs inspect` to read the blocked reasons.
+    #[arg(long)]
+    pub(crate) deletable: bool,
+
     /// Print the table oldest first (the order before work#1413). The
     /// rows are still the newest N; --json and --quiet stay newest first
     #[arg(long)]
@@ -1837,6 +1844,8 @@ pub(crate) enum Commands {
     Observation(ObservationNamespace),
     /// Manage server-owned variables
     Variable(VariableNamespace),
+    /// Authenticated read-only access to the server API (ADR-0019: GET only)
+    Api(ApiNamespace),
     /// Inspect effective settings
     Settings(SettingsArgs),
     /// Workflow operations
@@ -2009,6 +2018,7 @@ impl Commands {
                 VariableCommand::Rm(_) => "variable rm",
                 VariableCommand::Set(_) => "variable set",
             },
+            Self::Api(ns) => ns.command.name(),
             Self::Settings(_) => "settings",
             Self::Workflow(ns) => match &ns.command {
                 WorkflowCommand::List(_) => "workflow list",
@@ -3067,6 +3077,37 @@ pub(crate) enum VariableCommand {
     Rm(VariableRmArgs),
     /// Set a variable value
     Set(VariableSetArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct ApiNamespace {
+    #[command(subcommand)]
+    pub(crate) command: ApiCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ApiCommand {
+    /// GET an API path and print the raw response body (read-only; ADR-0019)
+    Get(ApiGetArgs),
+}
+
+impl ApiCommand {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Get(_) => "api get",
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct ApiGetArgs {
+    /// API path after /api/v1, query string allowed (e.g. /runs?limit=3).
+    /// A leading /api/v1 is accepted and stripped; the verb prefixes the
+    /// API base itself. Writes stay engine-mediated (ADR-0019): GET only.
+    pub(crate) path: String,
+
+    #[command(flatten)]
+    pub(crate) server: ServerTargetArgs,
 }
 
 #[derive(Args)]
