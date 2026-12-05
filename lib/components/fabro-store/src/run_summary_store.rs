@@ -794,11 +794,15 @@ impl RunSummaryStore {
     /// succeeded runs whose LATEST `run.branch_published` outcome is a
     /// terminal failure (the first drive gave up on them), plus runs the
     /// publish sweep's breaker parked — the latest `run.lifecycle`
-    /// record is the sweep's own flip (`source: "publish_sweep"`), and
-    /// those are the low-cadence retry set. Archived runs are excluded:
-    /// the operator archived them deliberately. The set is bounded by
-    /// `limit` and ordered newest first.
-    pub async fn list_run_publish_stranded_run_ids(&self, limit: u32) -> Result<Vec<RunId>> {
+    /// record is the sweep's own flip (`source: PUBLISH_SWEEP_SOURCE`),
+    /// and those are the low-cadence retry set. Archived runs are
+    /// excluded: the operator archived them deliberately. The set is
+    /// bounded by `limit` and ordered newest first.
+    pub async fn list_run_publish_stranded_run_ids(
+        &self,
+        limit: u32,
+        sweep_source: &str,
+    ) -> Result<Vec<RunId>> {
         let limit = i64::from(limit);
         sqlx::query_scalar::<_, String>(
             "SELECT runs.id FROM runs \
@@ -817,15 +821,15 @@ impl RunSummaryStore {
                          WHERE latest.run_id = runs.id \
                            AND latest.kind = 'run.branch_published' \
                        ) \
+                     ) \
                    ) \
-                 ) \
                  OR ( \
                    runs.status = 'blocked' \
                    AND EXISTS ( \
                      SELECT 1 FROM platform_records AS flipped \
                      WHERE flipped.run_id = runs.id \
                        AND flipped.kind = 'run.lifecycle' \
-                       AND json_extract(flipped.record_json, '$.source') = 'publish_sweep' \
+                       AND json_extract(flipped.record_json, '$.source') = ?2 \
                        AND json_extract(flipped.record_json, '$.status.kind') = 'blocked' \
                        AND json_extract(flipped.record_json, '$.status.blocked_reason') \
                          = 'parked' \
@@ -834,13 +838,14 @@ impl RunSummaryStore {
                          WHERE latest.run_id = runs.id \
                            AND latest.kind = 'run.lifecycle' \
                        ) \
+                     ) \
                    ) \
                  ) \
-               ) \
-             ORDER BY runs.completed_at_ms DESC, runs.id DESC \
-             LIMIT ?",
+               ORDER BY runs.completed_at_ms DESC, runs.id DESC \
+               LIMIT ?1",
         )
         .bind(limit)
+        .bind(sweep_source)
         .fetch_all(&self.pool)
         .await?
         .into_iter()
@@ -2824,7 +2829,10 @@ mod tests {
             .await
             .unwrap();
 
-        let stranded = store.list_run_publish_stranded_run_ids(16).await.unwrap();
+        let stranded = store
+            .list_run_publish_stranded_run_ids(16, fabro_types::PUBLISH_SWEEP_SOURCE)
+            .await
+            .unwrap();
         assert_eq!(stranded, vec![parked_id, stranded_id]);
     }
 

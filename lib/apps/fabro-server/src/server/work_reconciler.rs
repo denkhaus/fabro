@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use fabro_types::PUBLISH_SWEEP_SOURCE;
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval};
@@ -576,7 +577,7 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
     let candidates = match state
         .stores
         .run_summaries
-        .list_run_publish_stranded_run_ids(PUBLISH_STRAND_BATCH)
+        .list_run_publish_stranded_run_ids(PUBLISH_STRAND_BATCH, PUBLISH_SWEEP_SOURCE)
         .await
     {
         Ok(candidates) => candidates,
@@ -858,6 +859,26 @@ mod tests {
             return None;
         }
         Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Delete the origin's branch ref (the re-strand fixture: the forge
+    /// loses the branch again after a healed episode).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn delete_origin_branch(origin: &Path, run_branch: &str) {
+        let output = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(origin)
+            .args(["update-ref", "-d", &format!("refs/heads/{run_branch}")])
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "branch delete failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[derive(Default)]
@@ -2361,7 +2382,7 @@ mod tests {
         assert!(matches!(
             &notices[0].record,
             fabro_store::platform_records::PlatformRecord::RunNotice(notice)
-                if notice.code == "publish_stranded"
+                if notice.code == fabro_types::RunNoticeCode::PublishStranded.to_string()
         ));
         let projection = projection_of(&state, run_id).await;
         assert_eq!(
@@ -2372,6 +2393,94 @@ mod tests {
             "a re-published run is not parked"
         );
         assert_eq!(report.publishes_parked, 0);
+    }
+
+    /// THE EPISODE PIN (denkhaus/work#1952, review round 2): the strand
+    /// notice is once per EPISODE, not once per lifetime — a heal resets
+    /// the marker, so a run that strands again after a healed publish
+    /// warns again on its stream.
+    #[tokio::test]
+    async fn a_restranded_run_warns_again_after_a_heal() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let head = snapshot_with_commit(
+            &crate::server::run_publish::snapshots_dir(&state, &run_id),
+            &dir.path().join("work"),
+        );
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first episode",
+        )
+        .await;
+
+        // Episode one: the pass heals the strand and names it once.
+        let first = run_pass(&state).await;
+        assert_eq!(first.publishes_redriven, 1);
+        let notices = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunNotice,
+        )
+        .await;
+        assert_eq!(notices.len(), 1, "episode one is named once");
+
+        // The forge loses the branch again, and the latest publish
+        // outcome is a failure once more: a fresh episode.
+        delete_origin_branch(&origin, &run_branch);
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunBranchPublished(
+                    fabro_store::platform_records::RunBranchPublishedRecord {
+                        run_branch: run_branch.clone(),
+                        head_sha:   head.clone(),
+                        outcome:
+                            fabro_store::platform_records::RunBranchPublishOutcome::Failed {
+                                error: "git push failed (exit 1): the forge stumbled again"
+                                    .to_string(),
+                            },
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("failed outcome seed");
+
+        // Episode two: the pass re-drives AND warns again.
+        let second = run_pass(&state).await;
+        assert_eq!(second.publishes_redriven, 1, "the second episode re-drives");
+        let notices = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunNotice,
+        )
+        .await;
+        assert_eq!(
+            notices.len(),
+            2,
+            "a re-strand after a heal names the strand again"
+        );
+        let fabro_store::platform_records::PlatformRecord::RunNotice(second_notice) =
+            &notices[1].record
+        else {
+            panic!("the episode-two notice is a run.notice record");
+        };
+        assert!(
+            second_notice.message.contains("the forge stumbled again"),
+            "the second notice quotes the new episode's cause: {}",
+            second_notice.message
+        );
     }
 
     /// THE BLOCKED FLIP PIN (denkhaus/work#1952): a strand whose

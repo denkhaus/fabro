@@ -34,6 +34,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use fabro_config::Storage;
 use fabro_store::RunProjection;
@@ -42,8 +43,8 @@ use fabro_store::platform_records::{
     RunBranchPublishedRecord, RunLifecycleKind, RunLifecycleRecord, RunNoticeRecord,
 };
 use fabro_types::{
-    BlockedReason, PullRequestCreationId, RunId, RunNoticeCode, RunNoticeLevel, RunStatus,
-    SuccessReason,
+    BlockedReason, PUBLISH_SWEEP_SOURCE, PullRequestCreationId, RunId, RunNoticeCode,
+    RunNoticeLevel, RunStatus, SuccessReason,
 };
 use tokio::process::Command as TokioCommand;
 use tokio::sync::broadcast::error::RecvError;
@@ -234,12 +235,14 @@ pub(in crate::server) async fn push_snapshot_commit(
 /// The origin's current branch head, or `None` when the branch does not
 /// exist. The token travels only through the credential-helper
 /// environment, never argv or URL. Shared by the publish sweep's strand
-/// check (denkhaus/work#1952).
+/// check (denkhaus/work#1952). The error is internal transport (the
+/// error-handling strategy): only the outcome RECORD projects it into a
+/// rendered message.
 pub(in crate::server) async fn origin_branch_head(
     https_origin: &str,
     token: &str,
     run_branch: &str,
-) -> Result<Option<String>, String> {
+) -> anyhow::Result<Option<String>> {
     let refspec = format!("refs/heads/{run_branch}");
     let mut command = TokioCommand::new("git");
     fabro_github::apply_probe_git_env(&mut command, token);
@@ -248,13 +251,13 @@ pub(in crate::server) async fn origin_branch_head(
         .stdin(Stdio::null())
         .output()
         .await
-        .map_err(|err| format!("spawning git ls-remote failed: {err}"))?;
+        .context("spawning git ls-remote failed")?;
     if !output.status.success() {
-        return Err(format!(
+        bail!(
             "git ls-remote failed (exit {}): {}",
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(stdout
@@ -292,31 +295,32 @@ pub(in crate::server) async fn mint_push_token(
     let client = state
         .http_client()
         .map_err(|err| TokenMint::Failed(err.to_string()))?;
-    let token = if matches!(creds, fabro_github::GitHubCredentials::App(_)) {
-        let (owner, repo) = fabro_github::parse_github_owner_repo(&https_url)
-            .map_err(|err| TokenMint::Failed(format!("{err:#}")))?;
-        creds
-            .resolve_bearer_token(
-                &client,
-                &owner,
-                &repo,
-                state.github_api_base_url.as_str(),
-                push_permissions(),
-            )
-            .await
-            .map_err(|err| TokenMint::Failed(format!("minting a push token failed: {err:#}")))?
+    // The owner/repo tuple only matters where the resolution MINTS a
+    // token (the App integration needs the repository scope); a static
+    // token (Pat, Installation) resolves against ANY origin — the token
+    // rides the credential-helper environment and the forge answers —
+    // so its pair stays empty by contract, never silently.
+    let (owner, repo) = if creds.mints_installation_token() {
+        fabro_github::parse_github_owner_repo(&https_url)
+            .map_err(|err| TokenMint::Failed(format!("{err:#}")))?
     } else {
-        creds
-            .resolve_bearer_token(
-                &client,
-                "",
-                "",
-                state.github_api_base_url.as_str(),
-                push_permissions(),
-            )
-            .await
-            .map_err(|err| TokenMint::Failed(format!("resolving the push token failed: {err:#}")))?
+        (String::new(), String::new())
     };
+    let verb = if owner.is_empty() {
+        "resolving"
+    } else {
+        "minting"
+    };
+    let token = creds
+        .resolve_bearer_token(
+            &client,
+            &owner,
+            &repo,
+            state.github_api_base_url.as_str(),
+            push_permissions(),
+        )
+        .await
+        .map_err(|err| TokenMint::Failed(format!("{verb} a push token failed: {err:#}")))?;
     Ok((https_url, token))
 }
 
@@ -630,11 +634,6 @@ const PUBLISH_REDRIVE_FAILURE_LIMIT: u32 = 3;
 /// breaker's low cadence. A strand the breaker has not opened yet
 /// re-drives on the reconciler's own pass interval.
 const PUBLISH_PARK_RETRY: Duration = Duration::from_hours(1);
-/// The `source` the sweep's lifecycle records carry, so the stranded
-/// query can tell its own parks from every other blocked shape.
-const PUBLISH_SWEEP_SOURCE: &str = "publish_sweep";
-/// The notice code the sweep names a strand with (one per episode).
-const PUBLISH_STRANDED_CODE: &str = "publish_stranded";
 
 /// Per-run re-drive bookkeeping (denkhaus/work#1952): the consecutive
 /// failed re-drives of a strand (the breaker), and the earliest instant
@@ -821,7 +820,7 @@ pub(super) async fn redrive_stranded_run(
         Ok(None) => {
             // The strand is real: the origin branch is missing. Name it
             // once per episode, then re-drive the publish.
-            notice_strand_once(state, run_id, run_branch, parked).await;
+            notice_strand_once(state, run_id, run_branch).await;
             match push_with_attempts(state, &run_id, origin_url, run_branch, head_sha).await {
                 RunBranchPublishOutcome::Published => {
                     state.run_publish_sweep.record_success(run_id);
@@ -948,54 +947,63 @@ async fn latest_succeeded_status(state: &AppState, run_id: RunId) -> Option<RunS
         })
 }
 
-/// Name the strand on the run's stream, once per episode: a `run.notice`
-/// record with the `publish_stranded` code. The latest failed outcome
-/// record carries the cause the notice quotes.
-async fn notice_strand_once(state: &AppState, run_id: RunId, run_branch: &str, parked: bool) {
-    if parked {
-        // The flip record already names the strand; a parked run's
-        // notices stay at the one the first detection wrote.
-        return;
-    }
+/// Name the strand on the run's stream, once per EPISODE: a `run.notice`
+/// record with the `publish_stranded` code. An episode is the span since
+/// the latest successful publish outcome — a heal resets the marker, so
+/// a re-strand after a healed publish warns again (the review's spec
+/// seat finding). The latest failed outcome record carries the cause the
+/// notice quotes.
+async fn notice_strand_once(state: &AppState, run_id: RunId, run_branch: &str) {
     let records = state.stores.run_summaries.platform_records();
-    let already_named = match records
-        .read_kind(&run_id, PlatformRecordKind::RunNotice)
-        .await
-    {
-        Ok(records) => records.iter().any(|stored| {
-            matches!(
-                &stored.record,
-                PlatformRecord::RunNotice(notice)
-                    if notice.code == PUBLISH_STRANDED_CODE
-            )
-        }),
+    let (notices, outcomes) = match tokio::try_join!(
+        records.read_kind(&run_id, PlatformRecordKind::RunNotice),
+        records.read_kind(&run_id, PlatformRecordKind::RunBranchPublished),
+    ) {
+        Ok(both) => both,
         Err(error) => {
             warn!(
                 run_id = %run_id,
                 error = ?error,
                 "publish sweep: the notice read failed; naming the strand again"
             );
-            false
+            (Vec::new(), Vec::new())
         }
     };
-    if already_named {
+    // The episode marker: a strand notice recorded AFTER the latest
+    // successful publish. `seq` is the stream order, so "after" reads
+    // off the sequence, not the wall clock.
+    let settled_seq = outcomes
+        .iter()
+        .filter_map(|stored| match &stored.record {
+            PlatformRecord::RunBranchPublished(published)
+                if published.outcome == RunBranchPublishOutcome::Published =>
+            {
+                Some(stored.seq)
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let named_this_episode = notices.iter().any(|stored| {
+        stored.seq > settled_seq
+            && matches!(
+                &stored.record,
+                PlatformRecord::RunNotice(notice)
+                    if notice.code == RunNoticeCode::PublishStranded.to_string()
+            )
+    });
+    if named_this_episode {
         return;
     }
-    let cause = records
-        .read_kind(&run_id, PlatformRecordKind::RunBranchPublished)
-        .await
-        .ok()
-        .and_then(|records| {
-            records
-                .into_iter()
-                .rev()
-                .find_map(|stored| match stored.record {
-                    PlatformRecord::RunBranchPublished(published) => match published.outcome {
-                        RunBranchPublishOutcome::Failed { error } => Some(error),
-                        _ => None,
-                    },
-                    _ => None,
-                })
+    let cause = outcomes
+        .iter()
+        .rev()
+        .find_map(|stored| match &stored.record {
+            PlatformRecord::RunBranchPublished(published) => match &published.outcome {
+                RunBranchPublishOutcome::Failed { error } => Some(error.clone()),
+                _ => None,
+            },
+            _ => None,
         })
         .unwrap_or_else(|| "the last publish outcome carries no error".to_string());
     let notice = PlatformRecord::RunNotice(RunNoticeRecord {

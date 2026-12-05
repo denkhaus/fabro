@@ -249,6 +249,16 @@ impl RunStatus {
         // verdict the park deferred. Like the owner park, both arms
         // precede the immutable check: the parked run's terminal status is
         // frozen, but the publish channel may cross it.
+        //
+        // Why this channel exists at all: the publish sweep's resume path
+        // (`run_publish::restore_from_publish_park`) is its caller — the
+        // only writer that turns a parked run back into a succeeded one.
+        // The channel keys on `BlockedReason::Parked`, which OWNER parks
+        // share (the same wire shape, a different writer), so an owner
+        // park could theoretically take the same road to succeeded; no
+        // caller does. Separating the publish park into its own
+        // BlockedReason variant — so the matrix can tell the parks apart
+        // — is work#1958 demand 3 and rides there.
         if matches!(
             (self, to),
             (Self::Succeeded { .. }, Self::Blocked {
@@ -532,6 +542,13 @@ impl From<TerminalStatus> for RunStatus {
         }
     }
 }
+/// The `source` the publish sweep's (denkhaus/work#1952) lifecycle
+/// records carry on a run's stream — the park flip and the resume. The
+/// single home for the identity: the runs-store stranded query binds it
+/// as a parameter and the sweep writes it, so neither side hard-codes
+/// the literal.
+pub const PUBLISH_SWEEP_SOURCE: &str = "publish_sweep";
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString, IntoStaticStr,
 )]
