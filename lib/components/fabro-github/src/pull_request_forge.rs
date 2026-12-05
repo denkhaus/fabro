@@ -106,7 +106,9 @@ async fn merge_pull_request_resolving_race(
     match crate::merge_pull_request_with_client(client, ctx, owner, repository, number, method)
         .await
     {
-        Ok(()) => Ok(()),
+        // The port's merge contract discards the merge commit's SHA —
+        // the tracker merge path has no files-fallback reader.
+        Ok(_) => Ok(()),
         Err(crate::PullRequestApiError::NotFound { .. }) => Err(ForgePullRequestError::NotFound),
         Err(err) => {
             if merge_in_progress_race(&err).is_some() {

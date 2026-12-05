@@ -3372,6 +3372,13 @@ async fn delete_run_internal(
         return Err(handler::deletion::not_deletable_error(&id, &blockers));
     }
 
+    // Branch lifetime = run lifetime (denkhaus/work#1933): the origin
+    // branch dies first, fail-closed — a forge that refuses the write
+    // refuses the delete, and nothing of the run goes before its branch.
+    // The pr_open blocker above guarantees no open pull request points
+    // at the branch.
+    handler::deletion::delete_run_origin_branch(state, &id).await?;
+
     let mut managed_run = if let Ok(mut runs) = state.runs.lock() {
         runs.remove(&id)
     } else {

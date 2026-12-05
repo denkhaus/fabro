@@ -1774,6 +1774,7 @@ mod tests {
                 repo,
                 number,
                 state: pr_state,
+                merge_commit_sha: None,
             });
         }
         let pool = state.stores.run_summaries.pool();

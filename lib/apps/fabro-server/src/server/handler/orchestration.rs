@@ -31,7 +31,7 @@ use fabro_api::types::{
 };
 use fabro_store::platform_records::{
     ObservationRecordedRecord, ObservationTriageState, PlatformRecord, PlatformRecordKind,
-    RunOrchestrationRecord, StoredPlatformRecord,
+    PullRequestMergedRecord, RunOrchestrationRecord, StoredPlatformRecord,
 };
 use fabro_types::settings::run::{MergeStrategy, RunGrantsSettings};
 use fabro_types::{
@@ -1106,11 +1106,11 @@ async fn merge_run(
     // probe FAILS OPEN: on a read error the merge call itself stays
     // the authority (GitHub answers 405/409 for an already-merged PR
     // only when the state read could not prove it).
-    let already_merged =
+    let already_merged_detail =
         match fabro_github::get_pull_request(&github, &record.owner, &record.repo, record.number)
             .await
         {
-            Ok(detail) => detail.merged,
+            Ok(detail) => Some(detail),
             Err(error) => {
                 tracing::warn!(
                     error = ?error,
@@ -1118,17 +1118,26 @@ async fn merge_run(
                     pr_number = record.number,
                     "merge door: the idempotence state read failed — proceeding to the merge call"
                 );
-                false
+                None
             }
         };
-    if already_merged {
+    if already_merged_detail
+        .as_ref()
+        .is_some_and(|detail| detail.merged)
+    {
         info!(
             target_run_id = %target,
             writer_run_id = %writer,
             pr_number = record.number,
             "run pull request already merged (merger door, idempotent re-drive)"
         );
-        record_pull_request_merged(&state, target, &record).await;
+        record_pull_request_merged(
+            &state,
+            target,
+            &record,
+            already_merged_detail.and_then(|detail| detail.merge_commit_sha),
+        )
+        .await;
         return Ok(Json(RunMergeResponse {
             run_id:       target.to_string(),
             merged:       true,
@@ -1146,14 +1155,14 @@ async fn merge_run(
     )
     .await;
     match merge {
-        Ok(()) => {
+        Ok(merge_commit_sha) => {
             info!(
                 target_run_id = %target,
                 writer_run_id = %writer,
                 pr_number = record.number,
                 "run pull request merged (merger door, squash)"
             );
-            record_pull_request_merged(&state, target, &record).await;
+            record_pull_request_merged(&state, target, &record, merge_commit_sha).await;
             Ok(Json(RunMergeResponse {
                 run_id:       target.to_string(),
                 merged:       true,
@@ -1189,16 +1198,26 @@ async fn merge_run(
 /// Record the merge outcome on the run's stored pull request link
 /// (denkhaus/work#1173): a `pull_request.merged` platform record the
 /// projection folds onto `pull_request.state`, so the run list — and the
-/// board's PR chip — carries the outcome. Idempotent: a link already
-/// settled `merged` is not re-recorded. A record failure is logged, never
-/// a failed response: the merge is a fact on GitHub either way, and the
+/// board's PR chip — carries the outcome. The merge commit's SHA rides
+/// the record when the writer saw it (denkhaus/work#1933): the
+/// files-fallback door resolves a deleted branch through the merge
+/// commit's second parent. Idempotent: a link already settled `merged`
+/// is not re-recorded. A record failure is logged, never a failed
+/// response: the merge is a fact on GitHub either way, and the
 /// merged-wait's observation is the second writer that recovers the
 /// state.
-async fn record_pull_request_merged(state: &AppState, target: RunId, record: &PullRequestLink) {
+async fn record_pull_request_merged(
+    state: &AppState,
+    target: RunId,
+    record: &PullRequestLink,
+    merge_commit_sha: Option<String>,
+) {
     if record.state == Some(PullRequestState::Merged) {
         return;
     }
-    if let Err(err) = run_records::append(state, target, PlatformRecord::PullRequestMerged).await {
+    let record_body =
+        PlatformRecord::PullRequestMerged(PullRequestMergedRecord { merge_commit_sha });
+    if let Err(err) = run_records::append(state, target, record_body).await {
         tracing::error!(
             error = ?err,
             target_run_id = %target,

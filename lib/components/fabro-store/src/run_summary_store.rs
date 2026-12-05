@@ -1458,6 +1458,7 @@ mod tests {
                 repo: "seeds".to_string(),
                 number,
                 state,
+                merge_commit_sha: None,
             })
         };
 

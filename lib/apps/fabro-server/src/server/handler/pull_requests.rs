@@ -810,7 +810,11 @@ async fn merge_run_pull_request(
     match fabro_github::merge_pull_request(&github, &ctx.owner, &ctx.repo, ctx.number, body.method)
         .await
     {
-        Ok(()) => Json(MergeRunPullRequestResponse {
+        // This door records no state itself: the merged-wait's observation
+        // is the writer that settles the link — and carries the merge
+        // commit's SHA (work#1933). The SHA from this merge response is
+        // dropped here.
+        Ok(_) => Json(MergeRunPullRequestResponse {
             number:   i64::try_from(ctx.number)
                 .expect("stored pull request number should fit in i64"),
             html_url: ctx.record.html_url(),

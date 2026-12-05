@@ -18004,6 +18004,11 @@ components:
           example: https://github.com/fabro-sh/fabro/pull/123
         state:
           $ref: "#/components/schemas/PullRequestState"
+        merge_commit_sha:
+          type: string
+          description: The pull request's merge commit SHA once a writer observed the merge. Absent until then. The run-files fallback resolves a deleted branch through this commit's second parent.
+          pattern: "^[0-9a-fA-F]{40}$"
+          example: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
 
     PullRequest:
       description: Stored pull request link plus optional live GitHub details.
@@ -18984,9 +18989,10 @@ components:
       properties:
         source:
           type: string
-          description: Source used to materialize this response. `sandbox` honors the requested scope from the run-owned sandbox; `final_patch` is fallback committed/final diff data from stored run state.
+          description: Source used to materialize this response. `sandbox` honors the requested scope from the run-owned sandbox; `origin` is the committed diff read from the run's branch tip (or a merged pull request's merge commit) on the forge, served when the run's sandbox is gone; `final_patch` is fallback committed/final diff data from stored run state.
           enum:
             - sandbox
+            - origin
             - final_patch
         scope:
           type: string

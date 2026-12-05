@@ -140,6 +140,40 @@ fn pull_request_link_state_json_matches_openapi_shape() {
 }
 
 #[test]
+fn pull_request_link_merge_commit_sha_json_matches_openapi_shape() {
+    // denkhaus/work#1933: the optional `merge_commit_sha` (spec pattern
+    // `^[0-9a-fA-F]{40}$`) the run-files fallback door resolves a deleted
+    // branch through. Present once a writer observed the merge, absent
+    // until then — both shapes round-trip, and the domain type is the
+    // generated API type.
+    let merged = json!({
+        "owner": "fabro-sh",
+        "repo": "fabro",
+        "number": 123,
+        "html_url": "https://github.com/fabro-sh/fabro/pull/123",
+        "merge_commit_sha": "1A2B3C4D5E6F7A8B9C0D1E2F3A4B5C6D7E8F9A0B"
+    });
+    let link: PullRequestLink =
+        serde_json::from_value(merged.clone()).expect("a sha-carrying link should deserialize");
+    assert_eq!(
+        serde_json::to_value(link).unwrap(),
+        // The spec pattern accepts mixed case; the domain type
+        // canonicalizes to lowercase and the wire carries that form.
+        json!({
+            "owner": "fabro-sh",
+            "repo": "fabro",
+            "number": 123,
+            "html_url": "https://github.com/fabro-sh/fabro/pull/123",
+            "merge_commit_sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+        })
+    );
+    assert_eq!(
+        TypeId::of::<fabro_api::types::PullRequestLink>(),
+        TypeId::of::<PullRequestLink>()
+    );
+}
+
+#[test]
 fn pull_request_response_json_matches_openapi_shape() {
     let fixture = json!({
         "data": {

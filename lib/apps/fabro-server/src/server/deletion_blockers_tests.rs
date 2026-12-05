@@ -877,10 +877,11 @@ async fn an_open_pull_request_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     let run_id = seed_run(&state, |projection| {
         projection.pull_request = Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 7,
-            state:  Some(PullRequestState::Open),
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           7,
+            state:            Some(PullRequestState::Open),
+            merge_commit_sha: None,
         });
     })
     .await;
@@ -1096,10 +1097,11 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
     // 8. pr_open: the run has a pull request that is not merged or closed.
     let pr = seed_run(&state, |projection| {
         projection.pull_request = Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 81,
-            state:  Some(PullRequestState::Open),
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           81,
+            state:            Some(PullRequestState::Open),
+            merge_commit_sha: None,
         });
     })
     .await;

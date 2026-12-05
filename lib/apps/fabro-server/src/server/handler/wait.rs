@@ -16,7 +16,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
 use fabro_api::types::{RunWaitResult, RunWaitResultReached};
-use fabro_store::platform_records::PlatformRecord;
+use fabro_store::platform_records::{PlatformRecord, PullRequestMergedRecord};
 use fabro_types::RunId;
 use fabro_types::status::RunStatus;
 use serde::Deserialize;
@@ -188,20 +188,26 @@ fn gate_verdict(
 /// Record a PR outcome the wait OBSERVED (denkhaus/work#1173): the
 /// merged-wait is the second writer beside the doors — it catches outcomes
 /// GitHub or a human landed outside Fabro (an external merge, a manual
-/// close). Idempotent: a link already settled to this state is not
-/// re-recorded. A store failure only logs — the wait result itself is the
-/// observed fact and must still reach the caller.
+/// close). The merge commit's SHA rides a merged observation when GitHub's
+/// detail carried it (denkhaus/work#1933): the files-fallback door
+/// resolves a deleted branch through the merge commit's second parent.
+/// Idempotent: a link already settled to this state is not re-recorded.
+/// A store failure only logs — the wait result itself is the observed
+/// fact and must still reach the caller.
 async fn record_observed_pull_request_state(
     state: &AppState,
     id: &RunId,
     record: &fabro_types::PullRequestLink,
     observed: fabro_types::PullRequestState,
+    merge_commit_sha: Option<String>,
 ) {
     if record.state == Some(observed) {
         return;
     }
     let record_kind = match observed {
-        fabro_types::PullRequestState::Merged => PlatformRecord::PullRequestMerged,
+        fabro_types::PullRequestState::Merged => {
+            PlatformRecord::PullRequestMerged(PullRequestMergedRecord { merge_commit_sha })
+        }
         fabro_types::PullRequestState::Closed | fabro_types::PullRequestState::Open => {
             PlatformRecord::PullRequestClosed
         }
@@ -270,6 +276,7 @@ async fn wait_until_merged(
                             id,
                             &ctx.record,
                             fabro_types::PullRequestState::Merged,
+                            detail.merge_commit_sha.clone(),
                         )
                         .await;
                         return wait_result(
@@ -285,6 +292,7 @@ async fn wait_until_merged(
                             id,
                             &ctx.record,
                             fabro_types::PullRequestState::Closed,
+                            None,
                         )
                         .await;
                         return wait_result(
@@ -362,6 +370,7 @@ async fn wait_until_merged(
                         id,
                         &ctx.record,
                         fabro_types::PullRequestState::Closed,
+                        None,
                     )
                     .await;
                     return wait_result(

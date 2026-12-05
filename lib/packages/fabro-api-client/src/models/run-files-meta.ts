@@ -22,7 +22,7 @@ import type { DiffStats } from './diff-stats';
  */
 export interface RunFilesMeta {
     /**
-     * Source used to materialize this response. `sandbox` honors the requested scope from the run-owned sandbox; `final_patch` is fallback committed/final diff data from stored run state.
+     * Source used to materialize this response. `sandbox` honors the requested scope from the run-owned sandbox; `origin` is the committed diff read from the run\'s branch tip (or a merged pull request\'s merge commit) on the forge, served when the run\'s sandbox is gone; `final_patch` is fallback committed/final diff data from stored run state.
      */
     'source': RunFilesMetaSourceEnum;
     /**
@@ -62,6 +62,7 @@ export interface RunFilesMeta {
 
 export const RunFilesMetaSourceEnum = {
     SANDBOX: 'sandbox',
+    ORIGIN: 'origin',
     FINAL_PATCH: 'final_patch'
 } as const;
 

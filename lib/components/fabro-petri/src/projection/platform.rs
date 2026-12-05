@@ -201,13 +201,14 @@ impl RunView {
             }
             PlatformRecord::PullRequestCreated(record) => {
                 let link = PullRequestLink {
-                    owner:  record.owner.clone(),
-                    repo:   record.repo.clone(),
-                    number: record.number,
+                    owner:            record.owner.clone(),
+                    repo:             record.repo.clone(),
+                    number:           record.number,
                     // A fresh PR's outcome is unknown to the platform;
                     // the merged/closed records name it when it settles
                     // (denkhaus/work#1173).
-                    state:  None,
+                    state:            None,
+                    merge_commit_sha: None,
                 };
                 projection.pull_request = Some(link.clone());
                 if let Some(creation) = projection
@@ -264,10 +265,17 @@ impl RunView {
             // The PR outcome settles on the stored link
             // (denkhaus/work#1173): the run list projection carries it
             // for the board's PR state chip. A state record ahead of any
-            // link stays unfolded — there is nothing to colour.
-            PlatformRecord::PullRequestMerged => {
+            // link stays unfolded — there is nothing to colour. A
+            // writer-observed merge commit SHA lands beside the state
+            // (denkhaus/work#1933): the files-fallback door resolves a
+            // deleted branch through the merge commit's second parent.
+            // A record without a sha never clears one already stored.
+            PlatformRecord::PullRequestMerged(record) => {
                 if let Some(link) = projection.pull_request.as_mut() {
                     link.state = Some(PullRequestState::Merged);
+                    if record.merge_commit_sha.is_some() {
+                        link.merge_commit_sha.clone_from(&record.merge_commit_sha);
+                    }
                 }
             }
             PlatformRecord::PullRequestClosed => {
@@ -412,7 +420,8 @@ fn fold_lifecycle(
 #[cfg(test)]
 mod tests {
     use fabro_store::platform_records::{
-        PullRequestCreatedRecord, PullRequestLinkedRecord, RunCreatedRecord,
+        PullRequestCreatedRecord, PullRequestLinkedRecord, PullRequestMergedRecord,
+        RunCreatedRecord,
     };
     use fabro_types::test_support as types_support;
 
@@ -528,16 +537,16 @@ mod tests {
     #[test]
     fn merged_and_closed_records_settle_the_link_state() {
         let mut view = view_with_pull_request();
-        view.fold_platform(&stored(3, PlatformRecord::PullRequestMerged), 3);
-        assert_eq!(
-            view.projection()
-                .unwrap()
-                .pull_request
-                .as_ref()
-                .unwrap()
-                .state,
-            Some(PullRequestState::Merged)
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord::default()),
+            ),
+            3,
         );
+        let merged = view.projection().unwrap().pull_request.clone().unwrap();
+        assert_eq!(merged.state, Some(PullRequestState::Merged));
+        assert_eq!(merged.merge_commit_sha, None);
         view.fold_platform(&stored(4, PlatformRecord::PullRequestClosed), 4);
         assert_eq!(
             view.projection()
@@ -547,6 +556,52 @@ mod tests {
                 .unwrap()
                 .state,
             Some(PullRequestState::Closed)
+        );
+    }
+
+    #[test]
+    fn a_merged_record_s_merge_commit_sha_lands_on_the_link() {
+        let mut view = view_with_pull_request();
+        let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord {
+                    merge_commit_sha: Some(sha.to_string()),
+                }),
+            ),
+            3,
+        );
+        let link = view.projection().unwrap().pull_request.clone().unwrap();
+        assert_eq!(link.state, Some(PullRequestState::Merged));
+        assert_eq!(link.merge_commit_sha.as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn a_merged_record_without_a_sha_keeps_a_stored_one() {
+        let mut view = view_with_pull_request();
+        let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord {
+                    merge_commit_sha: Some(sha.to_string()),
+                }),
+            ),
+            3,
+        );
+        view.fold_platform(
+            &stored(
+                4,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord::default()),
+            ),
+            4,
+        );
+        let link = view.projection().unwrap().pull_request.clone().unwrap();
+        assert_eq!(
+            link.merge_commit_sha.as_deref(),
+            Some(sha),
+            "a sha-less merged record never regresses a stored sha"
         );
     }
 
@@ -580,14 +635,26 @@ mod tests {
             ),
             1,
         );
-        view.fold_platform(&stored(2, PlatformRecord::PullRequestMerged), 2);
+        view.fold_platform(
+            &stored(
+                2,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord::default()),
+            ),
+            2,
+        );
         assert!(view.projection().unwrap().pull_request.is_none());
     }
 
     #[test]
     fn a_relink_resets_the_state_to_unknown() {
         let mut view = view_with_pull_request();
-        view.fold_platform(&stored(3, PlatformRecord::PullRequestMerged), 3);
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord::default()),
+            ),
+            3,
+        );
         view.fold_platform(
             &stored(
                 4,

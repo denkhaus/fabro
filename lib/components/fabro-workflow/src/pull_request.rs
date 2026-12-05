@@ -528,10 +528,11 @@ async fn reconcile_existing_pull_request(
     .await;
     Ok(Some(CreatedPullRequest {
         link:        PullRequestLink {
-            owner:  owner.to_string(),
-            repo:   repo.to_string(),
-            number: existing.number,
-            state:  None,
+            owner:            owner.to_string(),
+            repo:             repo.to_string(),
+            number:           existing.number,
+            state:            None,
+            merge_commit_sha: None,
         },
         title:       existing.title,
         base_branch: req.base_branch.to_string(),
@@ -868,6 +869,7 @@ pub async fn open_pull_request(
         repo,
         number: created.number,
         state: None,
+        merge_commit_sha: None,
     };
 
     Ok(CreatedPullRequest {
