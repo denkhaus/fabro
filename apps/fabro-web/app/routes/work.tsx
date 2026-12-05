@@ -290,11 +290,14 @@ export default function WorkItemsView() {
           filters.priority || undefined,
           column as ListWorkItemsSortEnum | undefined,
           direction as ListWorkItemsDirectionEnum | undefined,
-          // The status filter is the state param (denkhaus/work#1665):
-          // unset stays the server's open default, "all" is the census
-          // read. work#1476 inserted state + cursor before page; the
-          // cursor stays unset (the pager walks pages).
-          (filters.status || undefined) as ListWorkItemsStateEnum | undefined,
+          // The status filter is the state param (denkhaus/work#1665).
+          // The census read is THIS view's default (the operator's 2026-12-05
+          // bug: the select displayed "all" while unset stayed the server's
+          // OPEN default — 588 shown, 1617 existing). Only an explicit
+          // open/closed narrows; unset and "all" both read the census.
+          (filters.status === "open" || filters.status === "closed"
+            ? filters.status
+            : "all") as ListWorkItemsStateEnum,
           undefined,
           page,
         );

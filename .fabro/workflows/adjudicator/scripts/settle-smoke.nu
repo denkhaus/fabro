@@ -137,4 +137,170 @@ if $none_runs != [$RUN_A, $RUN_C] {
     fail $"with no qualifying note every packet must re-serve: ($none_runs | to json -r)"
 }
 
+# --- work#1953: the stale-park sweep ---------------------------------------
+# The three fixture shapes: an OPEN-item park (untouched — the question
+# may be live), a CLOSED-item already-landed park (merge=refused AND its
+# untriaged records settle no_filing — the run produced nothing, it is
+# deletable), and a CLOSED-item real-question park (merge=refused only —
+# the records ride the triager as today).
+const PARK_OPEN = "01PARKPEN00000000000000000"
+const PARK_LANDED = "01PARKD0NE0000000000000000"
+const PARK_QUESTION = "01PARKASK00000000000000000"
+
+# The sweep fixture state: the three items, the two parked runs' records
+# (untriaged — the feed floor), no prior settle notes.
+let sweep_state = (mktemp -t adjudicator-settle-sweep.XXXXXX.json)
+write-shim-state $sweep_state {
+    items: [
+        {itemKey: "denkhaus/work#10", title: "The open fork", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#11", title: "The closed already-landed item", body: "the item body", state: "closed", labels: []}
+        {itemKey: "denkhaus/work#12", title: "The closed real-question item", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [], nextKey: 9410, log: [],
+    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    observations: [
+        {runId: $PARK_LANDED, seq: 1, category: "note", text: "already landed: denkhaus/work#11 — fix in 0a07bacd9; per criterion: c1 PASS; residual: none"}
+        {runId: $PARK_LANDED, seq: 2, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234"}
+        {runId: $PARK_QUESTION, seq: 1, category: "note", text: "parked-fork: should the frozen question's findings file as unfinished or exempt?"}
+    ],
+}
+
+def sweep-entry [run: string, item: string, landed: bool]: nothing -> any {
+    {run_id: $run, work_item: $item, project: "fabro", already_landed: $landed}
+}
+
+# --- Arm 6 (the mixed lap): the open-item park is untouched, the
+# closed-item already-landed park refuses AND settles its two untriaged
+# records no_filing, the closed-item real-question park refuses WITHOUT
+# touching its records, and a swept packet drops from the re-served list.
+let stdin_sweep = ({packets: [(packet $PARK_QUESTION), (packet $RUN_C)], parked_sweep: [
+    (sweep-entry $PARK_OPEN "denkhaus/work#10" false)
+    (sweep-entry $PARK_LANDED "denkhaus/work#11" true)
+    (sweep-entry $PARK_QUESTION "denkhaus/work#12" false)
+], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let swept = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $sweep_state [] $SETTLE_RUN $"($stdin_sweep)\n")
+if $swept.exit_code != 0 {
+    fail $"the sweep lap must exit green: ($swept.stderr | str substring 0..300)"
+}
+if ($swept.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"the sweep lap keeps serving the unsettled packet: ($swept.envelope | get -o preferred_next_label)"
+}
+let sweep_state_after = (open --raw $sweep_state | from json)
+let sweep_marks = ($sweep_state_after | get -o marks | default [])
+let refused_ids = ($sweep_marks | where {|m| $m.field == "merge" and $m.verdict == "refused"} | get runId | sort)
+if $refused_ids != [$PARK_QUESTION, $PARK_LANDED] {
+    fail $"the closed-item parks refuse, the open-item park never marks: ($sweep_marks | to json -r)"
+}
+# The already-landed shape's records settle no_filing; the real-question
+# shape's records ride the triager untouched.
+let landed_records = ($sweep_state_after | get -o observations | default [] | where {|o| $o.runId == $PARK_LANDED})
+if (($landed_records | where {|o| ($o | get -o triage | default 'untriaged') == 'reviewed'} | length) != 2) {
+    fail $"both of the already-landed park's records must read reviewed after the sweep: ($landed_records | to json -r)"
+}
+let question_records = ($sweep_state_after | get -o observations | default [] | where {|o| $o.runId == $PARK_QUESTION})
+if (($question_records | where {|o| ($o | get -o triage | default 'untriaged') != 'untriaged'} | length) != 0) {
+    fail $"the real-question park's records must stay untriaged — they ride the triager: ($question_records | to json -r)"
+}
+# The manage calls carry the door's grammar and a non-blank reason.
+let manage_log = ($sweep_state_after | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'observation') and (($l.argv | get -o 1 | default '') == 'manage')
+})
+if ($manage_log | length) != 2 {
+    fail $"exactly the already-landed park's two records get a no-filing decision: ($manage_log | to json -r)"
+}
+for call in $manage_log {
+    if ($call.flags?.action? | default '') != 'no-filing' {
+        fail $"the manage call's action is the CLI's no-filing value: ($call | to json -r)"
+    }
+    if (($call.flags?.reason? | default '') | str trim | is-empty) {
+        fail $"the manage call carries a non-blank reason: ($call | to json -r)"
+    }
+}
+# The settlement note: one verdict-rationale note per swept park, on the
+# settle run (the lap dedupe AND the operator's record).
+let settle_notes = ($sweep_state_after | get -o observations | default [] | where {|o| $o.runId == $SETTLE_RUN and $o.category == "note"})
+for run in [$PARK_LANDED, $PARK_QUESTION] {
+    let hits = ($settle_notes | where {|o| ($o.text | str starts-with $"verdict: ($run) merge=refused — ")})
+    if ($hits | length) != 1 {
+        fail $"each swept park records exactly one settlement note: ($settle_notes | to json -r)"
+    }
+}
+# The swept packet (the real-question park, also served as a packet)
+# drops from the re-served list; the ordinary packet keeps serving.
+let swept_served = ($swept.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+if $swept_served == null {
+    fail "the sweep lap re-serves the filtered adjudication record"
+}
+let swept_served_runs = ($swept_served | get -o packets | default [] | each {|p| $p.run_id})
+if $swept_served_runs != [$RUN_C] {
+    fail $"the swept park's packet must drop, the ordinary packet keeps serving: ($swept_served_runs | to json -r)"
+}
+
+# --- Arm 7 (the sweep-only lap): the fast path routed a parked-only
+# queue here — zero packets. The sweep settles, the stage routes "Queue
+# empty" (the closing pass onward; the reconcile has no packets note to
+# read).
+let only_state = (mktemp -t adjudicator-settle-only.XXXXXX.json)
+write-shim-state $only_state {
+    items: [
+        {itemKey: "denkhaus/work#11", title: "The closed already-landed item", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [], nextKey: 9411, log: [],
+    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    observations: [
+        {runId: $PARK_LANDED, seq: 1, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234"}
+    ],
+}
+let stdin_only = ({packets: [], parked_sweep: [(sweep-entry $PARK_LANDED "denkhaus/work#11" true)], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let only = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $only_state [] $SETTLE_RUN $"($stdin_only)\n")
+if $only.exit_code != 0 {
+    fail $"the sweep-only lap must exit green: ($only.stderr | str substring 0..300)"
+}
+if ($only.envelope | get -o preferred_next_label) != "Queue empty" {
+    fail $"a sweep-only lap routes Queue empty \(the closing pass, never the reconcile\): ($only.envelope | get -o preferred_next_label)"
+}
+let only_marks = (open --raw $only_state | from json | get -o marks | default [])
+if (($only_marks | where {|m| $m.runId == $PARK_LANDED and $m.verdict == "refused"} | length) != 1) {
+    fail $"the sweep-only lap still settles the closed-item park: ($only_marks | to json -r)"
+}
+
+# --- Arm 8 (the lap dedupe): a park the lap already settled (its
+# verdict note from an earlier visit) is never re-swept — no second
+# mark, no second manage.
+let dedupe_state = (mktemp -t adjudicator-settle-dedupe.XXXXXX.json)
+write-shim-state $dedupe_state {
+    items: [
+        {itemKey: "denkhaus/work#11", title: "The closed already-landed item", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [], nextKey: 9412, log: [],
+    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    observations: [
+        {runId: $SETTLE_RUN, seq: 1, category: "note", text: $"verdict: ($PARK_LANDED) merge=refused — the claimed item denkhaus/work#11 is closed"}
+        {runId: $PARK_LANDED, seq: 1, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234"}
+    ],
+}
+let stdin_dedupe = ({packets: [], parked_sweep: [(sweep-entry $PARK_LANDED "denkhaus/work#11" true)], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let dedupe = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $dedupe_state [] $SETTLE_RUN $"($stdin_dedupe)\n")
+if $dedupe.exit_code != 0 {
+    fail $"the dedupe lap must exit green: ($dedupe.stderr | str substring 0..300)"
+}
+let dedupe_state_after = (open --raw $dedupe_state | from json)
+if ((($dedupe_state_after | get -o marks | default []) | where {|m| $m.runId == $PARK_LANDED}) | length) != 0 {
+    fail "a park the lap already settled is never re-marked — the verdict note is the dedupe"
+}
+if ((($dedupe_state_after | get -o log | default []) | where {|l| (($l.argv | get -o 1 | default '') == 'manage')}) | length) != 0 {
+    fail "a park the lap already settled never re-manages its records"
+}
+
+# --- Arm 9 (the item-less park): no claimed item means no signal —
+# untouched, never refused.
+let itemless = ({packets: [(packet $RUN_C)], parked_sweep: [{run_id: $RUN_D, work_item: null, project: null, already_landed: false}], batch_size: 25, remaining_in_queue: 3} | to json --raw)
+let itemless_drive = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $sweep_state [] $SETTLE_RUN $"($itemless)\n")
+if $itemless_drive.exit_code != 0 {
+    fail $"the itemless park lap must exit green: ($itemless_drive.stderr | str substring 0..300)"
+}
+if ($itemless_drive.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"the itemless park settles nothing — the lap continues: ($itemless_drive.envelope | get -o preferred_next_label)"
+}
+
 end-fail-gate

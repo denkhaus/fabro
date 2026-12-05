@@ -522,4 +522,12 @@ reality.
   left in the tree is a finding. Handoff commit SHAs are verified with
   `git rev-parse` AT WRITE TIME (the sprint-93 handoff named 2bb728e6d,
   a sha that never existed — the real commit was ff821f1a7; the
-  divergence cost a cross-machine archaeology round).
+  divergence cost a cross-machine archaeology round). A handoff NEVER
+  promises subagent sessionID revival: subagent sessions are children
+  of their parent's session tree, unaddressable after the parent dies
+  ("not a child of the current session" — sprint-108, three orphaned
+  implementation subagents). The transport for subagent work is the
+  WORKTREE: the handoff records worktree + branch + item and says
+  "start a NEW subagent in the worktree to continue"; the dispatched
+  subagents commit work-in-progress early (small WIP commits) so less
+  lives only in their conversation.

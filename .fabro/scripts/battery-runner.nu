@@ -110,7 +110,11 @@ const SMOKES = [
     # agent pass's visits — verdict/parked-fork notes settle their
     # packets, the filtered record re-serves in the feed's order, the
     # drained and batch-end routes carry no re-serve, unqualified notes
-    # settle nothing — through the shim.
+    # settle nothing — through the shim. work#1953 adds the stale-park
+    # sweep arms: the open-item park untouched, the closed-item
+    # already-landed park refused with its records settled no_filing,
+    # the real-question park refused with records riding the triager,
+    # the sweep-only lap, the lap dedupe, the item-less park.
     '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
     # The merger fast path (ADR-0039 stage E): clean merge + enabled
     # mark through the door, the merge_conflict packet, the malformed

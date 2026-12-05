@@ -225,8 +225,9 @@ describe("WorkItemsView", () => {
 // SWR's two-second key dedupe can't replay another test's rows.
 // denkhaus/work#1665: the priority and status filters wire into the
 // list call — priority rides the new `priority` param, status rides
-// the `state` param. Unset filters stay undefined, so the default
-// table keeps the server's open-only answer.
+// the `state` param. An explicit open/closed narrows; unset and "all"
+// both read the census (the operator's 2026-12-05 bug: the select
+// displayed "all" while unset answered the server's open-only default).
 describe("WorkItemsView filter wiring", () => {
   afterEach(() => {
     listResult = undefined;
@@ -257,10 +258,10 @@ describe("WorkItemsView filter wiring", () => {
     expect(listCall).toEqual({ priority: "p1", state: "closed" });
   });
 
-  test("unset filters stay undefined — the server's open default answers", async () => {
+  test("unset filters read the census — the view never pre-filters to open", async () => {
     const renderer = await renderListWithFilters("", 8);
     expect(textFromNode(renderer.toJSON())).toContain("denkhaus/work#41");
-    expect(listCall).toEqual({ priority: undefined, state: undefined });
+    expect(listCall).toEqual({ priority: undefined, state: "all" });
   });
 });
 

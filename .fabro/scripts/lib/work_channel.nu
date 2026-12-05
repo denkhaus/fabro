@@ -152,6 +152,15 @@ export def observation-list-argv [srv: string, run_id: string]: nothing -> list<
     ['observation' '--server' $srv 'list' '--run-id' $run_id '--json']
 }
 
+# Pure: the argv for one observation-manage write (the triage decision
+# door, ADR-0044 — the CLI twin of the `fabro_observation_manage` tool).
+# The action rides the CLI's kebab value (`no-filing`); the server
+# records the decision row's snake name (`no_filing`). The reason is
+# argv-borne (a decision without a rationale is refused by the door).
+export def observation-manage-argv [srv: string, run_id: string, seq: int, action: string, reason: string]: nothing -> list<string> {
+    ['observation' '--server' $srv 'manage' '--run-id' $run_id '--seq' ($seq | into string) '--action' $action '--reason' $reason '--json']
+}
+
 # Pure: the argv for one global observation-feed read (ADR-0044: the
 # triager's worklist — every run's records with the derived triage
 # state). Filters compose server-side; `--json` prints the

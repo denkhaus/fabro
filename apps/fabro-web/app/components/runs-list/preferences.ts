@@ -117,6 +117,16 @@ export function parseDirection(raw: string | null): ListRunsDirectionEnum {
   return raw === "asc" ? "asc" : "desc";
 }
 
+// The deletable column's own sort (work#1950): a three-state cycle —
+// blocked-first, then deletable-first, then null (the natural order the
+// server delivered). It is a client-side overlay on the server sort,
+// not a server key.
+export type DeletableSortState = "blocked" | "deletable" | null;
+
+export function parseDeletableSort(raw: string | null): DeletableSortState {
+  return raw === "blocked" || raw === "deletable" ? raw : null;
+}
+
 export function parsePage(raw: string | null): number {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
@@ -142,6 +152,7 @@ const RUNS_WORKSPACE_PARAM_KEYS = [
   "archived",
   "sort",
   "direction",
+  "deletable",
   "size",
   "hide",
 ] as const;
@@ -159,6 +170,9 @@ export interface RunsWorkspacePreferences {
   archived: boolean;
   sort: ListRunsSortEnum;
   direction: ListRunsDirectionEnum;
+  /** The deletable column's three-state client-side sort (work#1950);
+   * null = natural order. Persisted like sort/direction. */
+  deletableSort: DeletableSortState;
   size: number;
   hide: string;
   // URL-only: never persisted to localStorage.
@@ -167,19 +181,20 @@ export interface RunsWorkspacePreferences {
 
 export function defaultRunsWorkspacePreferences(): RunsWorkspacePreferences {
   return {
-    version:   RUNS_PREFERENCES_VERSION,
-    view:      "columns",
-    search:    "",
-    repo:      "all",
-    workflow:  "all",
-    created:   "all",
-    status:    new Set<BoardColumn>(),
-    archived:  false,
-    sort:      "created_at",
-    direction: "desc",
-    size:      DEFAULT_LIST_PAGE_SIZE,
-    hide:      defaultHideString(),
-    page:      1,
+    version:       RUNS_PREFERENCES_VERSION,
+    view:          "columns",
+    search:        "",
+    repo:          "all",
+    workflow:      "all",
+    created:       "all",
+    status:        new Set<BoardColumn>(),
+    archived:      false,
+    sort:          "created_at",
+    direction:     "desc",
+    deletableSort: null,
+    size:          DEFAULT_LIST_PAGE_SIZE,
+    hide:          defaultHideString(),
+    page:          1,
   };
 }
 
@@ -219,19 +234,20 @@ function normalizeStoredRunsWorkspacePreferences(value: unknown): RunsWorkspaceP
   );
 
   return {
-    version:   RUNS_PREFERENCES_VERSION,
-    view:      parseView(stringValue(record.view)),
-    search:    stringValue(record.search) ?? "",
-    repo:      filterPreference(stringValue(record.repo)),
-    workflow:  filterPreference(stringValue(record.workflow)),
-    created:   parseCreatedFilter(stringValue(record.created)),
+    version:       RUNS_PREFERENCES_VERSION,
+    view:          parseView(stringValue(record.view)),
+    search:        stringValue(record.search) ?? "",
+    repo:          filterPreference(stringValue(record.repo)),
+    workflow:      filterPreference(stringValue(record.workflow)),
+    created:       parseCreatedFilter(stringValue(record.created)),
     status,
     archived,
-    sort:      parseSort(stringValue(record.sort)),
-    direction: parseDirection(stringValue(record.direction)),
-    size:      parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
-    hide:      normalizeStoredHide(stringValue(record.hide)),
-    page:      1,
+    sort:          parseSort(stringValue(record.sort)),
+    direction:     parseDirection(stringValue(record.direction)),
+    deletableSort: parseDeletableSort(stringValue(record.deletableSort)),
+    size:          parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
+    hide:          normalizeStoredHide(stringValue(record.hide)),
+    page:          1,
   };
 }
 
@@ -267,19 +283,20 @@ export function runsWorkspacePreferencesFromSearchParams(
 ): RunsWorkspacePreferences {
   const rawStatus = searchParams.get("status");
   return {
-    version:   RUNS_PREFERENCES_VERSION,
-    view:      parseView(searchParams.get("view")),
-    search:    searchParams.get("search") ?? "",
-    repo:      filterPreference(searchParams.get("repo")),
-    workflow:  filterPreference(searchParams.get("workflow")),
-    created:   parseCreatedFilter(searchParams.get("created")),
-    status:    rawStatus == null ? new Set<BoardColumn>() : parseStatusFilter(rawStatus),
-    archived:  searchParams.get("archived") === "1",
-    sort:      parseSort(searchParams.get("sort")),
-    direction: parseDirection(searchParams.get("direction")),
-    size:      parsePageSize(searchParams.get("size")),
-    hide:      readHideField(searchParams),
-    page:      parsePage(searchParams.get("page")),
+    version:       RUNS_PREFERENCES_VERSION,
+    view:          parseView(searchParams.get("view")),
+    search:        searchParams.get("search") ?? "",
+    repo:          filterPreference(searchParams.get("repo")),
+    workflow:      filterPreference(searchParams.get("workflow")),
+    created:       parseCreatedFilter(searchParams.get("created")),
+    status:        rawStatus == null ? new Set<BoardColumn>() : parseStatusFilter(rawStatus),
+    archived:      searchParams.get("archived") === "1",
+    sort:          parseSort(searchParams.get("sort")),
+    direction:     parseDirection(searchParams.get("direction")),
+    deletableSort: parseDeletableSort(searchParams.get("deletable")),
+    size:          parsePageSize(searchParams.get("size")),
+    hide:          readHideField(searchParams),
+    page:          parsePage(searchParams.get("page")),
   };
 }
 
@@ -298,6 +315,7 @@ export function runsWorkspacePreferencesToSearchParams(
   if (preferences.archived) params.set("archived", "1");
   if (preferences.sort !== "created_at") params.set("sort", preferences.sort);
   if (preferences.direction === "asc") params.set("direction", "asc");
+  if (preferences.deletableSort != null) params.set("deletable", preferences.deletableSort);
   if (preferences.size !== DEFAULT_LIST_PAGE_SIZE) params.set("size", String(preferences.size));
   if (preferences.hide !== defaultHideString()) params.set("hide", preferences.hide);
   if (preferences.page > 1) params.set("page", String(preferences.page));
