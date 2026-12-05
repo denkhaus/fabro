@@ -101,6 +101,7 @@ export * from './create-workflow-version-response';
 export * from './delete-run-response';
 export * from './delete-run-sandbox';
 export * from './delete-secret-request';
+export * from './deletion-blocker';
 export * from './deny-run-request';
 export * from './dev-token-login-request';
 export * from './dev-token-login-response';

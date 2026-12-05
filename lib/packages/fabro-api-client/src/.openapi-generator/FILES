@@ -133,6 +133,7 @@ models/create-workflow-version-response.ts
 models/delete-run-response.ts
 models/delete-run-sandbox.ts
 models/delete-secret-request.ts
+models/deletion-blocker.ts
 models/deny-run-request.ts
 models/dev-token-login-request.ts
 models/dev-token-login-response.ts

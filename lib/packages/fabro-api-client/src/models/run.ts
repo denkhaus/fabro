@@ -21,6 +21,9 @@ import type { AskFabro } from './ask-fabro';
 import type { AutomationRef } from './automation-ref';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { DeletionBlocker } from './deletion-blocker';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { DiffSummary } from './diff-summary';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -116,6 +119,18 @@ export interface Run {
     'ask_fabro': AskFabro;
     'diff': DiffSummary | null;
     'pull_request': PullRequestLink | null;
+    /**
+     * Whether the run may be deleted (ADR-0057, denkhaus/work#1842): no deletion blocker stands on it. A read-time decoration of the list and detail reads, derived through the delete door\'s own evaluator; absent when the indicator was not evaluated or its reads failed. The delete door is the authority — it re-checks every blocker at delete time and refuses a blocked run with these codes.
+     */
+    'deletable'?: boolean | null;
+    /**
+     * The codes of the deletion blockers standing on the run (ADR-0057), in the evaluator\'s fixed order. Empty when `deletable` is true; absent beside it when the indicator was not evaluated.
+     */
+    'deletion_blockers'?: Array<DeletionBlocker> | null;
+    /**
+     * The run\'s pull request creation is recorded as failed (the projection\'s `pull_request_creation` fold stands at `failed`). The projector lifts it onto the run row in the same transaction as the projection; one input of the `publish_without_pr` deletion blocker.
+     */
+    'pull_request_creation_failed': boolean;
     'current_question': RunQuestion | null;
     /**
      * Run ID that superseded this run via rewind, if any.

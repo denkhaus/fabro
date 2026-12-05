@@ -8,6 +8,7 @@ pub mod catalog_api;
 pub mod checkpoint;
 pub mod command_output;
 pub mod conclusion;
+pub mod deletion;
 pub mod dense;
 pub mod diagnostic;
 pub mod diff;
@@ -82,6 +83,7 @@ pub use catalog_api::{Model, ModelControls, ModelCosts, ModelFeatures, ModelLimi
 pub use checkpoint::Checkpoint;
 pub use command_output::{CommandOutputStream, CommandTermination};
 pub use conclusion::{Conclusion, StageSummary};
+pub use deletion::DeletionBlocker;
 pub use dense::{ServerSettings, UserSettings, WorkflowSettings};
 pub use diff::{DiffStats, DiffSummary, RunDiff};
 pub use engine::{PetriAdmission, PetriGraphRef};

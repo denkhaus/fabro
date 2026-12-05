@@ -23,7 +23,7 @@ export interface RunObservationCounts {
      */
     'total': number;
     /**
-     * The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
+     * The records whose derived triage state is `untriaged` (ADR-0057) — the backlog a triage pass still works through. A reviewed or filed record no longer counts, so the list and the deletion indicator agree.
      */
     'untriaged': number;
     'painpoints': RunObservationCategoryCounts;

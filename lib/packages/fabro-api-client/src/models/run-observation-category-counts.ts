@@ -20,7 +20,7 @@ export interface RunObservationCategoryCounts {
      */
     'total': number;
     /**
-     * The category\'s records linked to no work item (ADR-0038).
+     * The category\'s records whose derived triage state is `untriaged` (ADR-0057).
      */
     'untriaged': number;
 }

@@ -2,8 +2,8 @@
 //! the board and the scheduler read, derived from the projection.
 
 use fabro_types::{
-    AskFabro, RepositoryRef, Run, RunError, RunId, RunLifecycle, RunLinks, RunModel, RunOrigin,
-    RunProjection, RunSize, RunTimestamps, WorkflowRef, sum_usage,
+    AskFabro, PullRequestCreationStatus, RepositoryRef, Run, RunError, RunId, RunLifecycle,
+    RunLinks, RunModel, RunOrigin, RunProjection, RunSize, RunTimestamps, WorkflowRef, sum_usage,
 };
 use lithos_llm::types::Usage;
 
@@ -108,6 +108,15 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
         ask_fabro: AskFabro::default(),
         diff: diff_summary,
         pull_request: state.pull_request.clone(),
+        // ADR-0057: the deletion indicator's `publish_without_pr` input,
+        // lifted from the fold so the summary row carries it in the same
+        // transaction the projection commits — no fold reload to read it.
+        pull_request_creation_failed: state
+            .pull_request_creation
+            .as_ref()
+            .is_some_and(|creation| creation.status == PullRequestCreationStatus::Failed),
+        deletable: None,
+        deletion_blockers: None,
         current_question,
         superseded_by: state.superseded_by,
         retried_from: state.retried_from,
@@ -217,6 +226,38 @@ mod tests {
         assert!(
             summary.lifecycle.error.is_none(),
             "no failure recorded, no error prose invented"
+        );
+    }
+
+    /// ADR-0057 (denkhaus/work#1842): the projector lifts the fold's
+    /// `pull_request_creation.status == failed` onto the summary row in
+    /// the same transaction the projection commits — the deletion
+    /// indicator's page gatherer reads the row, never the fold.
+    #[test]
+    fn a_failed_pull_request_creation_lifts_onto_the_summary_row() {
+        let mut projection = concluded_projection(None);
+        assert!(
+            !build_summary(&projection, &fabro_types::RunId::new()).pull_request_creation_failed
+        );
+        projection.pull_request_creation = Some(fabro_types::PullRequestCreation {
+            id:           fabro_types::PullRequestCreationId::new(),
+            status:       fabro_types::PullRequestCreationStatus::Failed,
+            model:        "kimi-k3".to_string(),
+            force:        false,
+            requested_at: chrono::Utc::now(),
+            updated_at:   chrono::Utc::now(),
+            pull_request: None,
+            error:        Some("rate limited".to_string()),
+        });
+        assert!(
+            build_summary(&projection, &fabro_types::RunId::new()).pull_request_creation_failed,
+            "a failed creation rides the row"
+        );
+        projection.pull_request_creation.as_mut().unwrap().status =
+            fabro_types::PullRequestCreationStatus::Succeeded;
+        assert!(
+            !build_summary(&projection, &fabro_types::RunId::new()).pull_request_creation_failed,
+            "a succeeded creation does not"
         );
     }
 }

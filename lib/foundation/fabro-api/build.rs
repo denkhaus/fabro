@@ -235,6 +235,9 @@ fn main() {
             &[],
         ),
         ("Run", "fabro_types::Run", &[]),
+        // The nine deletion blocker codes (ADR-0057): the shared product
+        // vocabulary the summary field and the delete refusal's meta reuse.
+        ("DeletionBlocker", "fabro_types::DeletionBlocker", &[]),
         ("RunApproval", "fabro_types::RunApproval", &[]),
         ("RunApprovalState", "fabro_types::RunApprovalState", &[]),
         ("RunRunnableSource", "fabro_types::RunRunnableSource", &[]),

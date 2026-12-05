@@ -80,8 +80,9 @@ use fabro_slack::threads::ThreadRegistry;
 use fabro_slack::{blocks as slack_blocks, connection as slack_connection};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{
-    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals, PlatformRecord,
-    PlatformRecordKind, RunLifecycleKind, RunLifecycleRecord,
+    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals,
+    ObservationTriageState, PlatformRecord, PlatformRecordKind, RunLifecycleKind,
+    RunLifecycleRecord,
 };
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
@@ -1790,52 +1791,120 @@ impl AppState {
     }
 
     pub(crate) async fn decorate_run_summary(&self, run: fabro_types::Run) -> fabro_types::Run {
-        self.ask_fabro_readiness().await.decorate(run)
+        let readiness = self.ask_fabro_readiness().await;
+        // The deletion indicator (ADR-0057): one run through the same
+        // page-batched gatherer the list rides.
+        let decorated = self.decorate_deletion(vec![run]).await;
+        let run = decorated
+            .into_iter()
+            .next()
+            .expect("one run in, one run out");
+        readiness.decorate(run)
     }
 
-    /// The run summaries with the Ask Fabro readiness and the observation
-    /// counts (ADR-0038): `untriaged` is the share of a run's observation
-    /// records linked to no work item — the number the runs table shows
-    /// to find the triage backlog. One count read per page, never per row.
+    /// The run summaries with the Ask Fabro readiness, the observation
+    /// counts (ADR-0038) and the deletion indicator (ADR-0057,
+    /// denkhaus/work#1842): `untriaged` counts the records whose DERIVED
+    /// triage state is untriaged — the definition the indicator reads,
+    /// so a reviewed record no longer shows as untriaged and the list
+    /// and the delete door agree. A constant number of page-batched
+    /// reads, never per row; no forge while paging.
     ///
-    /// Fail-open on display: when the count read fails the rows keep
-    /// serving without counts (`observation_counts` absent) and the loss
-    /// is logged; a list is never lost over a decoration.
+    /// Fail-open on display: when a decoration read fails the rows keep
+    /// serving without that decoration (the fields absent) and the loss
+    /// is logged; a list is never lost over a decoration. The delete
+    /// door is the authority and re-checks every blocker fail-closed.
     pub(crate) async fn decorate_run_summaries(
         &self,
         runs: Vec<fabro_types::Run>,
     ) -> Vec<fabro_types::Run> {
         let readiness = self.ask_fabro_readiness().await;
         let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
-        let counts = match self.observation_counts(&run_ids).await {
-            Ok(counts) => Some(counts),
+        // One page derivation feeds BOTH decorations: the deletion
+        // indicator and the untriaged share of the observation counts
+        // (they must agree — the counts read the evaluator's own
+        // triage states).
+        let deletion = match handler::deletion::page_deletion(self, &runs).await {
+            Ok(deletion) => Some(deletion),
             Err(error) => {
                 warn!(
                     %error,
                     runs = run_ids.len(),
-                    "run list observation counts read failed; serving the page without counts"
+                    "run list deletion indicator read failed; serving the page without it \
+                     and without the triage-derived observation counts"
                 );
                 None
             }
+        };
+        let counts = match deletion.as_ref() {
+            Some(deletion) => match self.observation_counts(&run_ids, deletion).await {
+                Ok(counts) => Some(counts),
+                Err(error) => {
+                    warn!(
+                        %error,
+                        runs = run_ids.len(),
+                        "run list observation counts read failed; serving the page without counts"
+                    );
+                    None
+                }
+            },
+            None => None,
         };
         runs.into_iter()
             .map(|mut run| {
                 if let Some(counts) = counts.as_ref() {
                     run.observation_counts = Some(counts.get(&run.id).copied().unwrap_or_default());
                 }
+                if let Some(deletion) = deletion.as_ref() {
+                    if let Some(blockers) = deletion.blockers.get(&run.id) {
+                        run.deletable = Some(blockers.is_empty());
+                        run.deletion_blockers = Some(blockers.clone());
+                    }
+                }
                 readiness.decorate(run)
             })
             .collect()
     }
 
+    /// The single-run slice of the deletion indicator: the page gatherer
+    /// with one run, setting `deletable` and `deletion_blockers`. A read
+    /// failure fail-opens like the list's (the fields stay absent, the
+    /// loss logged); the delete door re-checks fail-closed regardless.
+    async fn decorate_deletion(&self, runs: Vec<fabro_types::Run>) -> Vec<fabro_types::Run> {
+        let deletion = match handler::deletion::page_deletion(self, &runs).await {
+            Ok(deletion) => deletion,
+            Err(error) => {
+                warn!(
+                    %error,
+                    runs = runs.len(),
+                    "run deletion indicator read failed; serving without it"
+                );
+                return runs;
+            }
+        };
+        runs.into_iter()
+            .map(|mut run| {
+                if let Some(blockers) = deletion.blockers.get(&run.id) {
+                    run.deletable = Some(blockers.is_empty());
+                    run.deletion_blockers = Some(blockers.clone());
+                }
+                run
+            })
+            .collect()
+    }
+
     /// The observation counts of `run_ids`: each run's record total, the
-    /// share of it linked to no work item, and both again per category
-    /// (the runs table's painpoints and notes columns). Three reads: the
-    /// records and their categories live in the platform records, the
-    /// links in the work store (the retention gate's split, ADR-0038).
+    /// share of it whose DERIVED triage state is untriaged (ADR-0057 —
+    /// the definition the deletion indicator reads, so the list and the
+    /// delete door agree; a reviewed record no longer counts), and both
+    /// again per category (the runs table's painpoints and notes
+    /// columns). Three reads: the totals and the categories live in the
+    /// platform records, the derived states ride the page gatherer's
+    /// own batched reads (the retention gate's split, ADR-0038).
     async fn observation_counts(
         &self,
         run_ids: &[RunId],
+        deletion: &handler::deletion::PageDeletion,
     ) -> anyhow::Result<BTreeMap<RunId, RunObservationCounts>> {
         let totals = self
             .stores
@@ -1849,51 +1918,46 @@ impl AppState {
             .platform_records()
             .observation_categories(run_ids)
             .await?;
-        let links = self
-            .work_store()
-            .linked_observations_for_runs(run_ids)
-            .await?;
-        let mut linked = BTreeMap::<RunId, u64>::new();
-        let mut linked_by_category = BTreeMap::<RunId, ObservationCategoryTotals>::new();
-        let mut seen = HashSet::new();
-        for link in &links {
-            // One observation linked to several items is one linked
-            // observation: the pair is counted once.
-            if seen.insert((link.run_id, link.seq)) {
-                *linked.entry(link.run_id).or_default() += 1;
-                let by_category = linked_by_category.entry(link.run_id).or_default();
-                match categories.get(&(link.run_id, link.seq)) {
+        let mut untriaged = BTreeMap::<RunId, u64>::new();
+        let mut untriaged_by_category = BTreeMap::<RunId, ObservationCategoryTotals>::new();
+        for (run_id, states) in &deletion.triage_states {
+            let mut run_untriaged = 0u64;
+            let mut by_category = ObservationCategoryTotals::default();
+            for (seq, state) in states {
+                if *state != ObservationTriageState::Untriaged {
+                    continue;
+                }
+                run_untriaged += 1;
+                match categories.get(&(*run_id, *seq)) {
                     Some(ObservationCategory::Painpoint) => by_category.painpoint += 1,
                     Some(ObservationCategory::Note) => by_category.note += 1,
                     Some(ObservationCategory::Deferred) => by_category.deferred += 1,
-                    // A link naming no observation record (a stale pair)
-                    // counts only in the aggregate.
+                    // A record naming no category counts only in the
+                    // aggregate.
                     None => {}
                 }
             }
+            untriaged.insert(*run_id, run_untriaged);
+            untriaged_by_category.insert(*run_id, by_category);
         }
         Ok(totals
             .into_iter()
             .map(|(run_id, totals)| {
-                let linked_by_category = linked_by_category.remove(&run_id).unwrap_or_default();
+                let by_category = untriaged_by_category.remove(&run_id).unwrap_or_default();
                 let counts = RunObservationCounts {
                     total:      totals.total,
-                    untriaged:  totals
-                        .total
-                        .saturating_sub(linked.remove(&run_id).unwrap_or(0)),
+                    untriaged:  untriaged.get(&run_id).copied().unwrap_or(0),
                     painpoints: RunObservationCategoryCounts {
                         total:     totals.painpoint,
-                        untriaged: totals
-                            .painpoint
-                            .saturating_sub(linked_by_category.painpoint),
+                        untriaged: by_category.painpoint,
                     },
                     notes:      RunObservationCategoryCounts {
                         total:     totals.note,
-                        untriaged: totals.note.saturating_sub(linked_by_category.note),
+                        untriaged: by_category.note,
                     },
                     deferred:   RunObservationCategoryCounts {
                         total:     totals.deferred,
-                        untriaged: totals.deferred.saturating_sub(linked_by_category.deferred),
+                        untriaged: by_category.deferred,
                     },
                 };
                 (run_id, counts)

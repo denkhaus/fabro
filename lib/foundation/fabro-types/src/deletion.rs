@@ -1,0 +1,116 @@
+//! The deletion blocker vocabulary (ADR-0057, denkhaus/work#1842): the
+//! nine fixed codes a run's public contract names on the wire, in the
+//! order the evaluator returns them (declaration order is the wire
+//! order). The EVALUATION lives in the server's delete door
+//! (`fabro-server::server::handler::deletion::evaluate_deletion_blockers`)
+//! — the one home for the rule; this module carries only the shared
+//! vocabulary the door, the run summary and the generated API type
+//! reuse, so the surfaces cannot drift.
+
+use serde::{Deserialize, Serialize};
+
+/// One fixed reason a run may not be deleted (ADR-0057). A run is
+/// **deletable** when no blocker stands on it. The codes ride the run
+/// summary's `deletion_blockers` and the delete refusal's
+/// `meta.deletion_blockers` alike.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum DeletionBlocker {
+    /// The run is not terminal.
+    RunActive,
+    /// The run waits for a human answer.
+    HumanNeeded,
+    /// The run holds a claim in state granted or active.
+    LiveClaim,
+    /// A record's derived triage state is `untriaged`.
+    UntriagedObservations,
+    /// A record's derived triage state is `filing_blocked`.
+    FilingBlocked,
+    /// A directly linked item is open.
+    OpenLinkedItems,
+    /// A directly linked item is being worked.
+    InProgressLinkedItems,
+    /// The run's pull request is open, or its state is unknown.
+    PrOpen,
+    /// The run published a branch, or its pull request creation failed,
+    /// and has no pull request.
+    PublishWithoutPr,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeletionBlocker;
+
+    /// The wire names each code exactly as the design record spells it
+    /// (denkhaus/work#1842): strum's Display and serde's serialization
+    /// agree, so the refusal's hand-built `meta` array and the summary
+    /// field can never drift apart.
+    #[test]
+    fn every_code_serializes_to_its_design_record_name() {
+        let expected = [
+            ("run_active", DeletionBlocker::RunActive),
+            ("human_needed", DeletionBlocker::HumanNeeded),
+            ("live_claim", DeletionBlocker::LiveClaim),
+            (
+                "untriaged_observations",
+                DeletionBlocker::UntriagedObservations,
+            ),
+            ("filing_blocked", DeletionBlocker::FilingBlocked),
+            ("open_linked_items", DeletionBlocker::OpenLinkedItems),
+            (
+                "in_progress_linked_items",
+                DeletionBlocker::InProgressLinkedItems,
+            ),
+            ("pr_open", DeletionBlocker::PrOpen),
+            ("publish_without_pr", DeletionBlocker::PublishWithoutPr),
+        ];
+        for (wire, code) in expected {
+            assert_eq!(code.to_string(), wire, "Display names the wire code");
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                wire,
+                "serde names the wire code"
+            );
+            assert_eq!(
+                serde_json::from_value::<DeletionBlocker>(serde_json::Value::String(
+                    wire.to_string()
+                ))
+                .unwrap(),
+                code,
+                "serde parses the wire code back"
+            );
+        }
+    }
+
+    /// Declaration order is the wire order (ADR-0057): the nine codes
+    /// stand in the design record's order, and the evaluator's fixed
+    /// output order rides the same slice.
+    #[test]
+    fn declaration_order_is_the_wire_order() {
+        assert_eq!(<DeletionBlocker as strum::VariantArray>::VARIANTS, &[
+            DeletionBlocker::RunActive,
+            DeletionBlocker::HumanNeeded,
+            DeletionBlocker::LiveClaim,
+            DeletionBlocker::UntriagedObservations,
+            DeletionBlocker::FilingBlocked,
+            DeletionBlocker::OpenLinkedItems,
+            DeletionBlocker::InProgressLinkedItems,
+            DeletionBlocker::PrOpen,
+            DeletionBlocker::PublishWithoutPr,
+        ]);
+    }
+}

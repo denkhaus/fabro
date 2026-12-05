@@ -481,51 +481,54 @@ mod tests {
     fn run_with_archived(id: &str, group: &str, seconds: u32, archived: bool) -> Run {
         let created_at = Utc.with_ymd_and_hms(2026, 5, 11, 12, 0, seconds).unwrap();
         Run {
-            id:                  id.parse().expect("test run id should parse"),
-            parent_id:           None,
-            children_count:      0,
-            claimed_seed_id:     None,
-            current_work_item:   None,
-            observation_counts:  None,
-            title:               "test".to_string(),
-            goal:                "test".to_string(),
-            workflow:            WorkflowRef {
+            id: id.parse().expect("test run id should parse"),
+            parent_id: None,
+            children_count: 0,
+            claimed_seed_id: None,
+            current_work_item: None,
+            observation_counts: None,
+            deletable: None,
+            deletion_blockers: None,
+            pull_request_creation_failed: false,
+            title: "test".to_string(),
+            goal: "test".to_string(),
+            workflow: WorkflowRef {
                 slug:       Some("simple".to_string()),
                 name:       Some("Simple".to_string()),
                 graph_name: Some("GraphName".to_string()),
                 node_count: 0,
                 edge_count: 0,
             },
-            automation:          None,
-            repository:          None,
-            created_by:          test_support::test_principal(),
-            origin:              RunOrigin::default(),
-            labels:              HashMap::from([("group".to_string(), group.to_string())]),
-            lifecycle:           {
+            automation: None,
+            repository: None,
+            created_by: test_support::test_principal(),
+            origin: RunOrigin::default(),
+            labels: HashMap::from([("group".to_string(), group.to_string())]),
+            lifecycle: {
                 let mut lifecycle = RunLifecycle::new(RunStatus::Submitted);
                 lifecycle.archived = archived;
                 lifecycle
             },
-            sandbox:             None,
+            sandbox: None,
             workflow_version_id: None,
-            models:              Vec::new(),
-            source_directory:    None,
-            timestamps:          RunTimestamps {
+            models: Vec::new(),
+            source_directory: None,
+            timestamps: RunTimestamps {
                 created_at,
                 started_at: None,
                 last_event_at: None,
                 completed_at: None,
             },
-            timing:              None,
-            usage:               Usage::default(),
-            size:                fabro_types::RunSize::default(),
-            ask_fabro:           fabro_types::AskFabro::default(),
-            diff:                None,
-            pull_request:        None,
-            current_question:    None,
-            superseded_by:       None,
-            retried_from:        None,
-            links:               RunLinks { web: None },
+            timing: None,
+            usage: Usage::default(),
+            size: fabro_types::RunSize::default(),
+            ask_fabro: fabro_types::AskFabro::default(),
+            diff: None,
+            pull_request: None,
+            current_question: None,
+            superseded_by: None,
+            retried_from: None,
+            links: RunLinks { web: None },
         }
     }
 

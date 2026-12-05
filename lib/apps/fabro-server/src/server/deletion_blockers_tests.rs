@@ -9,14 +9,13 @@ use std::sync::Arc;
 use axum::body::Body;
 use chrono::Utc;
 use fabro_store::platform_records::ObservationTriageState;
-use fabro_types::{PullRequestState, RunId, RunStatus};
+use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::handler::deletion::{
-    DeletionBlocker, DeletionFacts, PullRequestFact, deletion_blockers_of,
-    evaluate_deletion_blockers,
+    DeletionFacts, PullRequestFact, deletion_blockers_of, evaluate_deletion_blockers,
 };
 use super::tests::test_app_state_with_isolated_storage;
 use super::*;
@@ -907,4 +906,357 @@ async fn deleting_removes_the_chain_state_and_keeps_claims_and_the_tombstone() {
 
 fn api(path: &str) -> String {
     format!("/api/v1{path}")
+}
+
+//
+// The page indicator (denkhaus/work#1842): the run list's and the
+// detail view's deletable fields, derived through the delete door's
+// own evaluator over page-batched reads.
+//
+
+/// Each of the nine codes is produced by a test with its trigger —
+/// here, through the PAGE gatherer: one page of runs, one trigger per
+/// row, every row naming exactly its own code (ADR-0057 acceptance).
+#[tokio::test]
+async fn the_page_indicator_names_each_blocker_with_its_trigger() {
+    let state = test_app_state_with_isolated_storage();
+    seed_project(&state).await;
+
+    // 1. run_active: the run is not terminal.
+    let active = seed_run(&state, |projection| {
+        projection.status = RunStatus::Running;
+    })
+    .await;
+    // 2. human_needed: the run waits for an answer.
+    let human = seed_run(&state, |projection| {
+        projection.status = RunStatus::HumanNeeded;
+    })
+    .await;
+    // 3. live_claim: the run holds a claim in state granted.
+    let claim_run = seed_run(&state, |_| {}).await;
+    seed_claim(&state, &claim_run, "denkhaus/work#31").await;
+    // 4. untriaged_observations: a record with no link and no decision.
+    let untriaged = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &untriaged).await;
+    // 5. filing_blocked: a record whose filing is blocked.
+    let blocked = seed_run(&state, |_| {}).await;
+    {
+        let seq = seed_observation(&state, &blocked).await;
+        state
+            .work_store()
+            .decide_observation(&blocked, seq, "filing_blocked", "filing failed", None)
+            .await
+            .expect("seed decision");
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .materialize_observation_triage(
+                &blocked,
+                seq,
+                fabro_store::platform_records::ObservationTriageState::FilingBlocked,
+            )
+            .await
+            .expect("materialize filing_blocked");
+    }
+    // 6. open_linked_items: a directly linked item is open with no live claim.
+    let open = seed_run(&state, |_| {}).await;
+    {
+        let seq = seed_observation(&state, &open).await;
+        seed_open_item(&state, "denkhaus/work#61").await;
+        seed_link(&state, &open, seq, "denkhaus/work#61").await;
+        settle_record(&state, &open, seq).await;
+    }
+    // 7. in_progress_linked_items: a directly linked item is worked by a live claim
+    //    (any run's).
+    let working = seed_run(&state, |_| {}).await;
+    {
+        let seq = seed_observation(&state, &working).await;
+        seed_link(&state, &working, seq, "denkhaus/work#71").await;
+        settle_record(&state, &working, seq).await;
+        let worker = RunId::new();
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: PROJECT.to_string(),
+                item_key:   "denkhaus/work#71".to_string(),
+                run_id:     worker,
+                lane:       "build".to_string(),
+            })
+            .await
+            .expect("another run works the item");
+    }
+    // 8. pr_open: the run has a pull request that is not merged or closed.
+    let pr = seed_run(&state, |projection| {
+        projection.pull_request = Some(fabro_types::PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "fabro".to_string(),
+            number: 81,
+            state:  Some(PullRequestState::Open),
+        });
+    })
+    .await;
+    // 9. publish_without_pr: the run published a branch and has no pull request.
+    let published = seed_run(&state, |_| {}).await;
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .append(
+            &published,
+            &fabro_store::platform_records::PlatformRecord::RunBranchPublished(
+                fabro_store::platform_records::RunBranchPublishedRecord {
+                    run_branch: "fabro/run/published".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    fabro_store::platform_records::RunBranchPublishOutcome::Published,
+                },
+            ),
+            None,
+        )
+        .await
+        .expect("seed publish record");
+    // The control: a settled run shows deletable with an empty list.
+    let settled = seed_settled_run(&state).await;
+
+    let page: Vec<fabro_types::Run> = {
+        let summaries = &state.stores.run_summaries;
+        let mut runs = Vec::new();
+        for run_id in [
+            &active, &human, &claim_run, &untriaged, &blocked, &open, &working, &pr, &published,
+            &settled,
+        ] {
+            runs.push(
+                summaries
+                    .get(run_id, Utc::now())
+                    .await
+                    .expect("run row read")
+                    .expect("run row exists"),
+            );
+        }
+        runs
+    };
+    let page = handler::deletion::page_deletion(&state, &page)
+        .await
+        .expect("the page derivation reads");
+
+    let expected: Vec<(RunId, Vec<DeletionBlocker>)> = vec![
+        (active, vec![DeletionBlocker::RunActive]),
+        (human, vec![DeletionBlocker::HumanNeeded]),
+        (claim_run, vec![DeletionBlocker::LiveClaim]),
+        (untriaged, vec![DeletionBlocker::UntriagedObservations]),
+        (blocked, vec![DeletionBlocker::FilingBlocked]),
+        (open, vec![DeletionBlocker::OpenLinkedItems]),
+        (working, vec![DeletionBlocker::InProgressLinkedItems]),
+        (pr, vec![DeletionBlocker::PrOpen]),
+        (published, vec![DeletionBlocker::PublishWithoutPr]),
+        (settled, Vec::new()),
+    ];
+    for (run_id, codes) in expected {
+        assert_eq!(
+            page.blockers.get(&run_id),
+            Some(&codes),
+            "run {run_id} names exactly its own trigger's codes"
+        );
+    }
+}
+
+/// The row-carried fact: the projector lifts the fold's
+/// `pull_request_creation.status == failed` onto the run row in the
+/// same transaction, so the page indicator reads
+/// `publish_without_pr` without loading the fold.
+#[tokio::test]
+async fn a_failed_pull_request_creation_blocks_through_the_row() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_run(&state, |projection| {
+        projection.pull_request_creation = Some(fabro_types::PullRequestCreation {
+            id:           fabro_types::PullRequestCreationId::new(),
+            status:       fabro_types::PullRequestCreationStatus::Failed,
+            model:        "kimi-k3".to_string(),
+            force:        false,
+            requested_at: Utc::now(),
+            updated_at:   Utc::now(),
+            pull_request: None,
+            error:        Some("rate limited".to_string()),
+        });
+    })
+    .await;
+    seed_project(&state).await;
+
+    let row = state
+        .stores
+        .run_summaries
+        .get(&run_id, Utc::now())
+        .await
+        .expect("run row read")
+        .expect("run row exists");
+    assert!(
+        row.pull_request_creation_failed,
+        "the row carries the lifted creation failure"
+    );
+
+    let page = handler::deletion::page_deletion(&state, &[row])
+        .await
+        .expect("the page derivation reads");
+    assert_eq!(
+        page.blockers.get(&run_id),
+        Some(&vec![DeletionBlocker::PublishWithoutPr]),
+        "a failed creation without a pull request blocks through the row"
+    );
+}
+
+async fn list_row(app: &axum::Router, run_id: &RunId) -> Value {
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(api("/runs"))
+        .body(Body::empty())
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).expect("list json");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    body["data"]
+        .as_array()
+        .expect("data should be array")
+        .iter()
+        .find(|item| item["id"].as_str() == Some(&run_id.to_string()))
+        .cloned()
+        .expect("the seeded run is listed")
+}
+
+/// The runs list carries the indicator on every row: a settled run
+/// reads deletable with an empty list, a blocked run reads
+/// `false` with its codes — the badge's wire (ADR-0057 door
+/// symmetry).
+#[tokio::test]
+async fn the_run_list_carries_the_deletion_indicator() {
+    let state = test_app_state_with_isolated_storage();
+    let settled = seed_settled_run(&state).await;
+    let blocked = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &blocked).await;
+
+    let app = app(&state);
+    let settled_row = list_row(&app, &settled).await;
+    assert_eq!(
+        settled_row["deletable"], true,
+        "a run with no blocker shows deletable: true in the list"
+    );
+    assert_eq!(
+        settled_row["deletion_blockers"],
+        json!([]),
+        "a run with no blocker shows an empty list in the list"
+    );
+    let blocked_row = list_row(&app, &blocked).await;
+    assert_eq!(
+        blocked_row["deletable"], false,
+        "a blocked run shows deletable: false in the list"
+    );
+    assert_eq!(
+        blocked_row["deletion_blockers"],
+        json!(["untriaged_observations"]),
+        "the blocked row names its codes"
+    );
+}
+
+/// The detail read carries the same indicator (`fabro inspect`-style
+/// reasons, ADR-0057 door symmetry), derived through the SAME gatherer
+/// as the list.
+#[tokio::test]
+async fn the_run_detail_carries_the_deletion_indicator() {
+    let state = test_app_state_with_isolated_storage();
+    let settled = seed_settled_run(&state).await;
+    let blocked = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &blocked).await;
+
+    let app = app(&state);
+    for (run_id, deletable, codes) in [
+        (&settled, true, json!([])),
+        (&blocked, false, json!(["untriaged_observations"])),
+    ] {
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri(api(&format!("/runs/{run_id}")))
+            .body(Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).expect("detail json");
+        assert_eq!(
+            body["deletable"], deletable,
+            "the detail carries deletable like the list: {body}"
+        );
+        assert_eq!(
+            body["deletion_blockers"], codes,
+            "the detail carries the codes like the list"
+        );
+    }
+}
+
+/// The counts change (ADR-0057): the run list's `untriaged` counts the
+/// records whose DERIVED triage state is untriaged — a reviewed record
+/// (a `no_filing` decision, no link) no longer counts, so the list and
+/// the indicator agree.
+#[tokio::test]
+async fn a_reviewed_record_no_longer_counts_as_untriaged_in_the_list() {
+    let state = test_app_state_with_isolated_storage();
+    seed_project(&state).await;
+    let reviewed_run = seed_run(&state, |_| {}).await;
+    {
+        let seq = seed_observation(&state, &reviewed_run).await;
+        state
+            .work_store()
+            .decide_observation(
+                &reviewed_run,
+                seq,
+                "no_filing",
+                "judged: no item warranted",
+                None,
+            )
+            .await
+            .expect("seed decision");
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .materialize_observation_triage(
+                &reviewed_run,
+                seq,
+                fabro_store::platform_records::ObservationTriageState::Reviewed,
+            )
+            .await
+            .expect("materialize reviewed");
+    }
+    // The neighbor: an untriaged record still counts.
+    let untriaged_run = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &untriaged_run).await;
+
+    let app = app(&state);
+    let reviewed_row = list_row(&app, &reviewed_run).await;
+    assert_eq!(
+        reviewed_row["observation_counts"]["total"], 1,
+        "the record is counted in total"
+    );
+    assert_eq!(
+        reviewed_row["observation_counts"]["untriaged"], 0,
+        "a reviewed record no longer counts as untriaged"
+    );
+    assert_eq!(
+        reviewed_row["deletable"], true,
+        "a reviewed record settles — the run is deletable"
+    );
+    let untriaged_row = list_row(&app, &untriaged_run).await;
+    assert_eq!(
+        untriaged_row["observation_counts"]["untriaged"], 1,
+        "an untriaged record still counts"
+    );
 }
