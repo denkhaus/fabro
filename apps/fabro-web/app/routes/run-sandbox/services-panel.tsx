@@ -11,8 +11,8 @@ import { ApiError } from "../../lib/api-client";
 import {
   EmptyState,
   ErrorState,
-  LoadingState,
 } from "../../components/state";
+import { TableSkeletonRows } from "../../components/data-table";
 import { Tooltip } from "../../components/ui";
 
 export interface ServicesPanelProps {
@@ -138,23 +138,20 @@ export function ServicesPanelView({
             />
           </div>
         ) : null}
-        {showLoading ? (
-          <LoadingState label="Loading services…" />
-        ) : showError ? (
+        {showError ? (
           <ErrorState
             description={queryErrorMessage ?? undefined}
             onRetry={() => void servicesQuery.mutate()}
           />
-        ) : services.length === 0 ? (
-          <EmptyState title="No services" />
+        ) : showLoading || services.length > 0 ? (
+          <ServicesTable
+            services={services}
+            loading={showLoading}
+            pendingPort={pendingPort}
+            onPreview={handlePreview}
+          />
         ) : (
-          <>
-            <ServicesTable
-              services={services}
-              pendingPort={pendingPort}
-              onPreview={handlePreview}
-            />
-          </>
+          <EmptyState title="No services" />
         )}
       </div>
     </section>
@@ -170,16 +167,21 @@ function describeQueryError(error: unknown): string | null {
 
 function ServicesTable({
   services,
+  loading,
   pendingPort,
   onPreview,
 }: {
   services:    SandboxService[];
+  /** The rows fetch is in flight (denkhaus/work#1344): skeleton rows
+   * over an aria-busy table, the same visual the shared data table
+   * control owns. */
+  loading:     boolean;
   pendingPort: number | null;
   onPreview:   (port: number) => void;
 }) {
   return (
     <div className="overflow-hidden rounded-md border border-line">
-      <table className="w-full text-sm">
+      <table className="w-full text-sm" aria-busy={loading}>
         <thead className="border-b border-line bg-panel/60">
           <tr>
             <th className="px-4 py-3 text-left text-xs font-medium text-fg-3">Port</th>
@@ -192,14 +194,18 @@ function ServicesTable({
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
-          {services.map((service) => (
-            <ServiceRow
-              key={service.port}
-              service={service}
-              pending={pendingPort === service.port}
-              onPreview={onPreview}
-            />
-          ))}
+          {loading ? (
+            <TableSkeletonRows columnCount={4} />
+          ) : (
+            services.map((service) => (
+              <ServiceRow
+                key={service.port}
+                service={service}
+                pending={pendingPort === service.port}
+                onPreview={onPreview}
+              />
+            ))
+          )}
         </tbody>
       </table>
     </div>

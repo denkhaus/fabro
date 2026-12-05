@@ -85,18 +85,20 @@ afterEach(() => {
 });
 
 describe("ServicesPanelView", () => {
-  test("shows loading state while fetching with no data", () => {
+  // denkhaus/work#1344: the services table adopts the shared busy
+  // skeleton (the data table control's visual) while its rows fetch.
+  test("shows skeleton rows on an aria-busy table while fetching with no data", () => {
     const renderer = renderView({
       servicesQuery:   { ...makeIdleQuery(), isLoading: true },
       previewMutation: makeIdlePreview(),
     });
-    const labels = renderer.root.findAll(
-      (node) =>
-        node.type === "p" &&
-        Array.isArray(node.children) &&
-        node.children.includes("Loading services…"),
-    );
-    expect(labels).toHaveLength(1);
+    const jsonText = JSON.stringify(renderer.toJSON());
+    expect(jsonText).toContain("animate-pulse");
+    const tables = renderer.root.findAll((node) => node.type === "table");
+    expect(tables).toHaveLength(1);
+    expect((tables[0]!.props as Record<string, unknown>)["aria-busy"]).toBe(true);
+    // No service rows render behind the skeleton.
+    expect(jsonText).not.toContain("Preview</button>");
   });
 
   test("shows empty state when the services list is empty", () => {

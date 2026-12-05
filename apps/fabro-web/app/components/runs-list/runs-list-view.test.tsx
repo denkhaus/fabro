@@ -129,6 +129,66 @@ function pagerOf(renderer: TestRenderer.ReactTestRenderer) {
   return pagers[0]!.props as { page: number; pageCount: number; hasMore: boolean };
 }
 
+function tablePropsOf(renderer: TestRenderer.ReactTestRenderer): Record<string, unknown> {
+  const tables = renderer.root.findAll((node) => node.type === "table");
+  expect(tables).toHaveLength(1);
+  return tables[0]!.props as Record<string, unknown>;
+}
+
+// denkhaus/work#1344: the runs board tables (this view serves the
+// board, the child-run lists, and the automation run lists) adopt the
+// shared busy skeleton the data table control owns — skeleton rows on
+// an aria-busy table while the fetch is in flight, cleared on arrival.
+describe("RunsListView loading skeleton (denkhaus/work#1344)", () => {
+  test("an in-flight fetch shows skeleton rows on an aria-busy table, not the empty state", () => {
+    const renderer = renderList(
+      baseProps([], { data: undefined, isLoading: true }),
+    );
+    const jsonText = JSON.stringify(renderer.toJSON());
+    expect(jsonText).toContain("animate-pulse");
+    expect(jsonText).not.toContain("landing-empty-marker");
+    expect(rowIdsOf(renderer)).toEqual([]);
+    expect(tablePropsOf(renderer)["aria-busy"]).toBe(true);
+  });
+
+  test("a landed fetch clears the skeleton and the busy marker, showing rows", () => {
+    const renderer = renderList(baseProps([run("run-1")]));
+    const jsonText = JSON.stringify(renderer.toJSON());
+    expect(jsonText).not.toContain("animate-pulse");
+    expect(rowIdsOf(renderer)).toEqual(["run-1"]);
+    expect(tablePropsOf(renderer)["aria-busy"]).toBe(false);
+  });
+
+  test("the skeleton mirrors the hidden-columns set, keeping the table's shape", () => {
+    const hidden = new Set<ToggleableColumn>([
+      "archived",
+      "work_item",
+      "painpoints",
+      "notes",
+      "deferred",
+      "repo",
+      "workflow",
+      "created",
+      "updated",
+      "elapsed",
+      "size",
+      "changes",
+      "pr",
+    ]);
+    const renderer = renderList(
+      baseProps([], { data: undefined, isLoading: true, hiddenColumns: hidden }),
+    );
+    // 4 fixed columns (checkbox, status, deletion, actions) + the one
+    // surviving toggleable column (created_by) × 5 skeleton rows.
+    const skeletonCells = renderer.root.findAll(
+      (node) =>
+        node.type === "td" &&
+        String((node.props as { className?: string }).className ?? "").includes("px-4 py-3"),
+    );
+    expect(skeletonCells.length).toBe(5 * 5);
+  });
+});
+
 // work#1764: the list view filters the FULL run set (the same set the
 // kanban board sees) and paginates it client-side. Under the old
 // server-window behavior the first page hid every matching run beyond the

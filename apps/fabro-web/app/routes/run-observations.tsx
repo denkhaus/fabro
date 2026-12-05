@@ -8,7 +8,8 @@ import { useMemo, useState } from "react";
 type TypeFilter = "all" | "painpoint" | "note" | "deferred";
 type StatusFilter = "all" | "open" | "untriaged" | "filed" | "in_progress" | "closed";
 
-import { EmptyState, ErrorState, LoadingState } from "../components/state";
+import { EmptyState, ErrorState } from "../components/state";
+import { TableSkeletonRows } from "../components/data-table";
 import { useRunObservations } from "../lib/queries";
 import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } from "../components/badges";
 
@@ -81,9 +82,8 @@ export default function RunObservations() {
     });
   }, [observations, typeFilter, statusFilter]);
 
-  if (query.isLoading) {
-    return <LoadingState label="Loading observations…" />;
-  }
+  // Errors get their own visible state, never a stuck skeleton
+  // (denkhaus/work#1344); the busy skeleton rides the table itself.
   if (query.error) {
     return (
       <ErrorState
@@ -92,7 +92,8 @@ export default function RunObservations() {
       />
     );
   }
-  if (!observations.length) {
+  const loading = query.isLoading;
+  if (!loading && !observations.length) {
     return (
       <div className="py-12">
         <EmptyState
@@ -136,7 +137,7 @@ export default function RunObservations() {
         </div>
       </div>
       <div className="overflow-hidden rounded-md border border-line bg-panel">
-        <table className="w-full text-sm">
+        <table className="w-full text-sm" aria-busy={loading}>
           <thead>
             <tr className="border-b border-line bg-panel-alt text-left text-xs font-medium text-fg-3">
               <th className="px-4 py-2.5 font-medium">Stage</th>
@@ -147,7 +148,10 @@ export default function RunObservations() {
             </tr>
           </thead>
           <tbody>
-            {visible.map((observation) => {
+            {loading ? (
+              <TableSkeletonRows columnCount={5} />
+            ) : (
+              visible.map((observation) => {
               const triage = leadingLinkState(observation.linked_work_items ?? []);
               return (
                 <tr
@@ -214,7 +218,8 @@ export default function RunObservations() {
                   </td>
                 </tr>
               );
-            })}
+            })
+            )}
           </tbody>
         </table>
       </div>

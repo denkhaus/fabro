@@ -56,6 +56,40 @@ export function estimatePageTotal(rowsOnPage: number, page: number, limit: numbe
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
+/** How many skeleton rows every table's busy state shows. */
+export const TABLE_SKELETON_ROW_COUNT = 5;
+
+/**
+ * The one shared table busy state (denkhaus/work#1344): pulsing
+ * placeholder rows shown while a table's rows are in flight — over
+ * stale rows when the fetcher keeps them — and cleared on arrival or
+ * error (the error renders its own visible state, never a stuck
+ * skeleton). The reusable data table control owns the visual; the
+ * table surfaces that predate the control import it until they
+ * migrate. Pair with `aria-busy` on the table element.
+ */
+export function TableSkeletonRows({
+  columnCount,
+  rowCount = TABLE_SKELETON_ROW_COUNT,
+}: {
+  columnCount: number;
+  rowCount?: number;
+}) {
+  return Array.from({ length: rowCount }, (_, index) => (
+    <tr
+      key={`table-skeleton-${index}`}
+      className="border-b border-line last:border-b-0"
+      aria-hidden="true"
+    >
+      {Array.from({ length: columnCount }, (_, column) => (
+        <td key={column} className="px-4 py-3">
+          <span className="inline-block h-3 w-24 animate-pulse rounded bg-line" />
+        </td>
+      ))}
+    </tr>
+  ));
+}
+
 export function DataTable<Row extends { id: string }>({
   columns,
   filters,
@@ -175,7 +209,7 @@ export function DataTable<Row extends { id: string }>({
 
       <div className="overflow-hidden rounded-md border border-line bg-panel">
         <div className="max-h-[70vh] overflow-y-auto">
-          <table className="w-full text-sm">
+          <table className="w-full text-sm" aria-busy={isLoading}>
             <thead className="sticky top-0 z-10 bg-panel-alt">
               <tr className="border-b border-line text-left text-xs font-medium text-fg-3">
                 {columns.map((column) => (
@@ -209,17 +243,10 @@ export function DataTable<Row extends { id: string }>({
                   initial load; SWR's isLoading stays true for the new
                   key until its own data lands, and false during a
                   same-key revalidation — those keep the rows visible. */}
-              {isLoading
-                ? Array.from({ length: 5 }, (_, index) => (
-                    <tr key={`skeleton-${index}`} className="border-b border-line last:border-b-0">
-                      {columns.map((column) => (
-                        <td key={column.id} className="px-4 py-3">
-                          <span className="inline-block h-3 w-24 animate-pulse rounded bg-line" />
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                : rows.map((row) => (
+              {isLoading ? (
+                <TableSkeletonRows columnCount={columns.length} />
+              ) : (
+                rows.map((row) => (
                     <tr key={row.id} className="border-b border-line align-top last:border-b-0 hover:bg-overlay/40">
                       {columns.map((column) => (
                         <td
@@ -230,7 +257,8 @@ export function DataTable<Row extends { id: string }>({
                         </td>
                       ))}
                     </tr>
-                  ))}
+                  ))
+              )}
             </tbody>
           </table>
           {rows.length === 0 && !isLoading && (
