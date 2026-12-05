@@ -397,6 +397,31 @@ def nextest-crate-tier [
     print $"verify: PASS nextest ($crate) \(($secs)s\)"
 }
 
+# The IT tier (retro sprint 108 K1): the plain nextest tiers build the lib
+# target only — the `tests/it` integration target (the OpenAPI conformance
+# net, the scenario lifecycle family) requires `--features test-support`
+# and sits OUT silently otherwise. The measured cost of that silent
+# sit-out: the IT cancel pair stayed red on the base since the #1908 flip
+# (work#1934) until the sprint-108 review ran the documented invocation.
+def it-tier [
+    base: string
+    --rebuild-paths: list<string> = []
+] {
+    print '== nextest -p fabro-server --test it (test-support, ci profile) — the IT tier =='
+    let t0 = (date now)
+    let res = (do { ^cargo nextest run -p fabro-server --test it --features test-support --profile ci --no-fail-fast } | complete)
+    let secs = (((date now) - $t0) / 1sec | math round)
+    if $res.exit_code != 0 {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print 'verify: FAIL it fabro-server — an IT red here is REAL: the plain lib tiers never run this target'
+        let cleared = (red-verdict-exit $base 'it' 'fabro-server' ["cargo" "nextest" "run" "-p" "fabro-server" "--test" "it" "--features" "test-support" "--profile" "ci" "--no-fail-fast"] ($res.stdout + $res.stderr) --rebuild-paths $rebuild_paths)
+        if $cleared != 'stale-cleared' { exit 1 }
+        print 'verify: PASS it fabro-server (after the forced rebuild)'
+        return
+    }
+    print $"verify: PASS it fabro-server \(($secs)s\)"
+}
+
 def stage-implementer [] {
     let t = (touched)
     # Vendor whitespace fail-fast (work#1610): a whitespace-only vendor
@@ -500,6 +525,13 @@ def stage-implementer [] {
         } else {
             nextest-crate-tier $c $t.base $"full crate suite: ($tm.reason)" --rebuild-paths (paths-of-crate $t $c)
         }
+    }
+    # The IT tier (retro sprint 108 K1): the plain tiers never build
+    # tests/it — the integration target (the OpenAPI conformance net, the
+    # scenario lifecycle family) sits out silently without this. The
+    # cancel-pair red-on-base window (work#1934) is the measured cost.
+    if ('fabro-server' in $t.code) or ('fabro-server' in $t.tests) {
+        it-tier $t.base --rebuild-paths (paths-of-crate $t 'fabro-server')
     }
     # The loop-asset lane (work#1701): a diff touching checked-in
     # workflow assets (.fabro/workflows/**, .fabro/skills/**) selects the
