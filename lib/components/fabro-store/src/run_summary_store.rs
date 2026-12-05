@@ -790,6 +790,69 @@ impl RunSummaryStore {
         .collect()
     }
 
+    /// Run ids whose branch publish is stranded (denkhaus/work#1952):
+    /// succeeded runs whose LATEST `run.branch_published` outcome is a
+    /// terminal failure (the first drive gave up on them), plus runs the
+    /// publish sweep's breaker parked — the latest `run.lifecycle`
+    /// record is the sweep's own flip (`source: PUBLISH_SWEEP_SOURCE`),
+    /// and those are the low-cadence retry set. Archived runs are
+    /// excluded: the operator archived them deliberately. The set is
+    /// bounded by `limit` and ordered newest first.
+    pub async fn list_run_publish_stranded_run_ids(
+        &self,
+        limit: u32,
+        sweep_source: &str,
+    ) -> Result<Vec<RunId>> {
+        let limit = i64::from(limit);
+        sqlx::query_scalar::<_, String>(
+            "SELECT runs.id FROM runs \
+             WHERE runs.archived_at_ms IS NULL \
+               AND ( \
+                 ( \
+                   runs.status = 'succeeded' \
+                   AND runs.completed_at_ms IS NOT NULL \
+                   AND EXISTS ( \
+                     SELECT 1 FROM platform_records AS published \
+                     WHERE published.run_id = runs.id \
+                       AND published.kind = 'run.branch_published' \
+                       AND json_extract(published.record_json, '$.outcome.outcome') = 'failed' \
+                       AND published.seq = ( \
+                         SELECT MAX(latest.seq) FROM platform_records AS latest \
+                         WHERE latest.run_id = runs.id \
+                           AND latest.kind = 'run.branch_published' \
+                       ) \
+                     ) \
+                   ) \
+                 OR ( \
+                   runs.status = 'blocked' \
+                   AND EXISTS ( \
+                     SELECT 1 FROM platform_records AS flipped \
+                     WHERE flipped.run_id = runs.id \
+                       AND flipped.kind = 'run.lifecycle' \
+                       AND json_extract(flipped.record_json, '$.source') = ?2 \
+                       AND json_extract(flipped.record_json, '$.status.kind') = 'blocked' \
+                       AND json_extract(flipped.record_json, '$.status.blocked_reason') \
+                         = 'parked' \
+                       AND flipped.seq = ( \
+                         SELECT MAX(latest.seq) FROM platform_records AS latest \
+                         WHERE latest.run_id = runs.id \
+                           AND latest.kind = 'run.lifecycle' \
+                       ) \
+                     ) \
+                   ) \
+                 ) \
+               ORDER BY runs.completed_at_ms DESC, runs.id DESC \
+               LIMIT ?1",
+        )
+        .bind(limit)
+        .bind(sweep_source)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(parse_stored_run_id)
+        .collect()
+    }
+
     /// Identity fields for every stored run, for selector resolution without
     /// decoding full summaries.
     pub async fn list_identities(&self) -> Result<Vec<RunSummaryIdentity>> {
@@ -1189,6 +1252,7 @@ mod tests {
     use crate::platform_records::{
         PlatformRecord, PlatformRecordKind, PullRequestCreatedRecord, PullRequestFailedRecord,
         PullRequestRequestedRecord, RunBranchPublishOutcome, RunBranchPublishedRecord,
+        RunLifecycleKind, RunLifecycleRecord,
     };
     use crate::test_support as store_test_support;
 
@@ -2619,6 +2683,157 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(candidates, vec![owed_id]);
+    }
+
+    /// The stranded set (denkhaus/work#1952): succeeded runs whose latest
+    /// publish outcome failed, plus the sweep's own parked runs — and
+    /// nothing else. A healed publish, a foreign park, an archived run
+    /// and a failed run stay out.
+    #[tokio::test]
+    async fn stranded_publishes_are_failed_outcomes_and_the_sweeps_parked_runs() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-12-05T12:00:00Z");
+        let ms = created_at.timestamp_millis().cast_unsigned();
+        let stranded_id = run_id(ms, 1);
+        let healed_id = run_id(ms + 1, 2);
+        let parked_id = run_id(ms + 2, 3);
+        let foreign_park_id = run_id(ms + 3, 4);
+        let archived_id = run_id(ms + 4, 5);
+        let records = store.platform_records();
+
+        let green = |id: RunId, at: DateTime<Utc>| {
+            let mut projected = projection(id, "green", at);
+            projected.spec.git = Some(fabro_types::GitContext {
+                origin_url: "https://github.com/acme/widgets.git".to_string(),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      fabro_types::DirtyStatus::Clean,
+            });
+            projected.status = RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            };
+            projected.last_event_at = at;
+            projected.conclusion = Some(Conclusion {
+                timestamp:            at,
+                status:               StageOutcome::Succeeded,
+                timing:               RunTiming::wall_only(60_000),
+                failure:              None,
+                final_git_commit_sha: Some("abc123".to_string()),
+                stages:               Vec::new(),
+                usage:                None,
+                total_retries:        0,
+                diff:                 RunDiff {
+                    patch:   None,
+                    summary: None,
+                },
+            });
+            projected
+        };
+        let publish_flip = |source: &'static str| {
+            let mut record = RunLifecycleRecord::new(RunLifecycleKind::Blocked);
+            record.status = Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            });
+            record.reason = Some("git push failed (exit 1): the forge is unhappy".to_string());
+            record.source = Some(source.to_string());
+            PlatformRecord::RunLifecycle(record)
+        };
+
+        // Stranded: a succeeded run whose latest publish outcome failed.
+        write(&store, &green(stranded_id, created_at)).await;
+        records
+            .append(
+                &stranded_id,
+                &PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+                    run_branch: "fabro/run/a".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    RunBranchPublishOutcome::Failed {
+                        error: "git push failed (exit 1): the forge is unhappy".to_string(),
+                    },
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Healed: the same shape, but a later successful publish settled
+        // the debt — the latest outcome is no longer a failure.
+        write(&store, &green(healed_id, created_at)).await;
+        records
+            .append(
+                &healed_id,
+                &PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+                    run_branch: "fabro/run/b".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    RunBranchPublishOutcome::Failed {
+                        error: "git push failed (exit 1): the forge is unhappy".to_string(),
+                    },
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        records
+            .append(
+                &healed_id,
+                &PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+                    run_branch: "fabro/run/b".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    RunBranchPublishOutcome::Published,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // The sweep's parked run: blocked, latest lifecycle record is the
+        // sweep's flip.
+        let mut parked = green(parked_id, created_at);
+        parked.status = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+        write(&store, &parked).await;
+        records
+            .append(&parked_id, &publish_flip("publish_sweep"), None)
+            .await
+            .unwrap();
+
+        // A foreign park is nobody's retry set: blocked, but the latest
+        // lifecycle record carries another source.
+        let mut foreign = green(foreign_park_id, created_at);
+        foreign.status = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+        write(&store, &foreign).await;
+        records
+            .append(&foreign_park_id, &publish_flip("owner_park"), None)
+            .await
+            .unwrap();
+
+        // An archived strand stays archived.
+        let mut archived = green(archived_id, created_at);
+        archived.archived_at = Some(created_at);
+        write(&store, &archived).await;
+        records
+            .append(
+                &archived_id,
+                &PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+                    run_branch: "fabro/run/e".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    RunBranchPublishOutcome::Failed {
+                        error: "git push failed (exit 1): the forge is unhappy".to_string(),
+                    },
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let stranded = store
+            .list_run_publish_stranded_run_ids(16, fabro_types::PUBLISH_SWEEP_SOURCE)
+            .await
+            .unwrap();
+        assert_eq!(stranded, vec![parked_id, stranded_id]);
     }
 
     #[tokio::test]
