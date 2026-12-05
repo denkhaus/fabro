@@ -292,7 +292,16 @@ def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
     })
     if $deferred == null { return }
     if (no-op-verdict $seed_rows $churn_rows $deferred) == 'pass' { return }
-    print -e 'evidence: NO-OP GUARD — the changed-file set since the run base is EMPTY and no deferred observation names a scope move. A succeeded stage with an empty diff is the silent-skip class (work#1459 lost a full lap to it): land the work, or name the deferral with fabro_observation_record (category deferred) — do NOT route a green empty outcome to review.'
+    # The recovery half of the guard (the operator's challenge: detection
+    # alone lets the run die - route it back instead). The routing
+    # directive (the engine's last-routing-object-wins contract) marks the
+    # stage failed with the No-op label - the graph's evidence ->
+    # implementer edge reads it (generation-capped) - and carries the
+    # recovery recipe as a context key the implementer prompt consumes.
+    # The teaching line rides stderr for the journal.
+    let recovery = "NO-OP RECOVERY: the previous pass's edits did not reach the worktree (the changed-file set is empty). (1) Check for the lost work FIRST: git stash list - a verify base-probe stash may hold it; inspect git stash show -p and pop the stash that carries the item's work. (2) Re-apply git-tracked file modes the harness tools may have reset (ls -l on tracked executable scripts; chmod +x to match git). (3) Re-implement whatever remains missing per the brief. (4) If the scope legitimately moved, file it instead: fabro_observation_record with category deferred naming the move - this stage passes an empty diff only beside a deferred observation."
+    print -e 'evidence: NO-OP GUARD - the changed-file set since the run base is EMPTY and no deferred observation names a scope move. Routing back to the implementer with the recovery recipe (generation-capped; the second no-op takes the soft exit).'
+    print '{"outcome": "failed", "failure_reason": "no_op_empty_diff", "preferred_next_label": "No-op", "context_updates": {"output.no_op_recovery": $recovery}}'
     exit 1
 }
 
