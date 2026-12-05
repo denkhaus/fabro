@@ -21,7 +21,12 @@ afterEach(() => {
   teardownReactEnv = undefined;
 });
 
-function run(id: string, repo = "qlty/fabro", status: "succeeded" | "failed" = "succeeded"): Run {
+function run(
+  id: string,
+  repo = "qlty/fabro",
+  status: "succeeded" | "failed" = "succeeded",
+  extra: Partial<Run> = {},
+): Run {
   return {
     id,
     goal:             `Run ${id}`,
@@ -61,6 +66,7 @@ function run(id: string, repo = "qlty/fabro", status: "succeeded" | "failed" = "
     superseded_by:    null,
     retried_from:     null,
     links:            { web: null },
+    ...extra,
   };
 }
 
@@ -222,5 +228,107 @@ describe("RunsListView client-side pagination over the filtered full set (work#1
     const pager = pagerOf(renderer);
     expect(pager.pageCount).toBe(3);
     expect(pager.hasMore).toBe(true);
+  });
+});
+
+// The deletable column's three-state sort (work#1950): a CLIENT-side
+// stable partition over the filtered set — blocked-first, then
+// deletable-first, then null (the natural order). Unevaluated rows
+// (fields absent) never fabricate a group of their own; they keep the
+// natural order behind the sorted group.
+describe("RunsListView deletable column sort (work#1950)", () => {
+  // Natural positions: 0 unevaluated, 1 blocked, 2 unevaluated, 3
+  // deletable, 4 unevaluated, 5 blocked.
+  const mixedSet = [
+    run("unevaluated-a"),
+    run("blocked-a", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["pr_open"] }),
+    run("unevaluated-b"),
+    run("deletable-a", "qlty/fabro", "succeeded", { deletable: true, deletion_blockers: [] }),
+    run("unevaluated-c"),
+    run("blocked-b", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["run_active"] }),
+  ];
+
+  test("no state (natural) keeps the server-delivered order untouched", () => {
+    const renderer = renderList(baseProps(mixedSet, { deletableSort: null }));
+    expect(rowIdsOf(renderer)).toEqual([
+      "unevaluated-a", "blocked-a", "unevaluated-b", "deletable-a", "unevaluated-c", "blocked-b",
+    ]);
+  });
+
+  test("omitting the state entirely behaves as natural", () => {
+    const renderer = renderList(baseProps(mixedSet));
+    expect(rowIdsOf(renderer)).toEqual([
+      "unevaluated-a", "blocked-a", "unevaluated-b", "deletable-a", "unevaluated-c", "blocked-b",
+    ]);
+  });
+
+  test("blocked-first floats the blocked runs to the top, the rest keep their order", () => {
+    const renderer = renderList(baseProps(mixedSet, { deletableSort: "blocked" }));
+    expect(rowIdsOf(renderer)).toEqual([
+      "blocked-a", "blocked-b",
+      "unevaluated-a", "unevaluated-b", "deletable-a", "unevaluated-c",
+    ]);
+  });
+
+  test("deletable-first floats the deletable runs to the top, the rest keep their order", () => {
+    const renderer = renderList(baseProps(mixedSet, { deletableSort: "deletable" }));
+    expect(rowIdsOf(renderer)).toEqual([
+      "deletable-a",
+      "unevaluated-a", "blocked-a", "unevaluated-b", "unevaluated-c", "blocked-b",
+    ]);
+  });
+
+  test("the overlay re-orders the filtered set BEFORE the page slice", () => {
+    // Twelve runs with a blocked run at each end: under blocked-first the
+    // second page must not hide the blocked run that naturally sits last.
+    const wideSet = [
+      run("blocked-first", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["pr_open"] }),
+      ...Array.from({ length: 10 }, (_, i) => run(`middle-${i}`)),
+      run("blocked-last", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["run_active"] }),
+    ];
+    const renderer = renderList(baseProps(wideSet, { deletableSort: "blocked", pageSize: 10 }));
+    expect(rowIdsOf(renderer)).toEqual([
+      "blocked-first", "blocked-last",
+      "middle-0", "middle-1", "middle-2", "middle-3", "middle-4", "middle-5", "middle-6", "middle-7",
+    ]);
+  });
+
+  test("the wired header reflects the state and cycles through the caller", () => {
+    const calls: string[] = [];
+    const spy = () => { calls.push("click"); };
+
+    const headerOf = (r: TestRenderer.ReactTestRenderer) =>
+      r.root.findAll((node) => typeof node.type === "function" && node.type.name === "SortHeader")
+        .find((node) => node.props.sortKey === "deletable");
+
+    // Natural: the header is sortable but inactive.
+    const natural = renderList(baseProps(mixedSet, { deletableSort: null, onDeletableSortClick: spy }));
+    const naturalHeader = headerOf(natural);
+    expect(naturalHeader).toBeDefined();
+    expect(naturalHeader!.props.activeSort).toBe("");
+    act(() => naturalHeader!.props.onClick("deletable"));
+    expect(calls).toEqual(["click"]);
+    act(() => natural.unmount());
+
+    // Blocked-first rides the descending chevron, deletable-first the ascending one.
+    const blocked = renderList(baseProps(mixedSet, { deletableSort: "blocked", onDeletableSortClick: spy }));
+    const blockedHeader = headerOf(blocked);
+    expect(blockedHeader!.props.activeSort).toBe("deletable");
+    expect(blockedHeader!.props.direction).toBe("desc");
+    act(() => blocked.unmount());
+
+    const deletableHeader = headerOf(
+      renderList(baseProps(mixedSet, { deletableSort: "deletable", onDeletableSortClick: spy })),
+    );
+    expect(deletableHeader!.props.direction).toBe("asc");
+  });
+
+  test("without the wiring the column renders a plain header, like the PR column", () => {
+    const renderer = renderList(baseProps(mixedSet));
+    expect(
+      renderer.root.findAll((node) => typeof node.type === "function" && node.type.name === "SortHeader")
+        .some((node) => node.props.sortKey === "deletable"),
+    ).toBe(false);
+    expect(textContent(renderer.root)).toContain("Deletion");
   });
 });

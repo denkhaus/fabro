@@ -96,10 +96,11 @@ function renderRow(run: RunWithStatus, hidden: ToggleableColumn[] = []): string 
 
 // The status column shows the OUTCOME; the archive is a column of its
 // own (operator decision 2026-11-29): an archived success reads
-// "Succeeded" beside "Archived", never "Archived" as its status.
+// "Succeeded" beside "Archived", never "Archived" as its status. The
+// Deletion column follows the status column directly (work#1950).
 // Assertions pin cell POSITION against the header order (checkbox,
-// Status, Archived, By, Repo, Title, ...) — presence-only assertions
-// would let a header/body column swap pass.
+// Status, Deletion, Archived, By, Repo, Title, ...) — presence-only
+// assertions would let a header/body column swap pass.
 describe("RunTableRow archived attribute", () => {
   test("an archived success shows its outcome under Status and the Archived mark under Archived", () => {
     const cells = renderCells(
@@ -109,20 +110,20 @@ describe("RunTableRow archived attribute", () => {
         lifecycleStatusLabel: "Archived",
       }),
     );
-    // Header order with every column shown: checkbox | Status | Archived |
-    // By | Repo | Title | Work item | Painpoints | Notes | Deferred | ... (18 cells)
-    expect(cells).toHaveLength(18);
+    // Header order with every column shown: checkbox | Status | Deletion |
+    // Archived | By | Repo | Title | Work item | Painpoints | Notes | Deferred | ... (19 cells)
+    expect(cells).toHaveLength(19);
     expect(cells[0]).toBe(""); // the checkbox cell leads the row
     expect(cells[1]).toContain("Succeeded");
     expect(cells[1]).not.toContain("Archived");
-    expect(cells[2]).toContain("Archived");
-    expect(cells[2]).not.toContain("Succeeded");
+    expect(cells[3]).toContain("Archived");
+    expect(cells[3]).not.toContain("Succeeded");
   });
 
   test("a run that is not archived leaves the Archived cell empty", () => {
     const cells = renderCells(row({ archived: false }));
     expect(cells[1]).toContain("Succeeded");
-    expect(cells[2]).toBe("");
+    expect(cells[3]).toBe("");
   });
 
   test("with the Archived column hidden, the mark moves into the title cell", () => {
@@ -130,12 +131,12 @@ describe("RunTableRow archived attribute", () => {
       row({ archived: true, lifecycleStatus: "archived", lifecycleStatusLabel: "Archived" }),
       ["archived"],
     );
-    // Header order without Archived: checkbox | Status | By | Repo | Title | ...
-    expect(cells).toHaveLength(17);
+    // Header order without Archived: checkbox | Status | Deletion | By | Repo | Title | ...
+    expect(cells).toHaveLength(18);
     expect(cells[1]).toContain("Succeeded");
     expect(cells[1]).not.toContain("Archived");
-    expect(cells[4]).toContain("A run");
-    expect(cells[4]).toContain("Archived");
+    expect(cells[5]).toContain("A run");
+    expect(cells[5]).toContain("Archived");
   });
 });
 
@@ -179,6 +180,21 @@ describe("RunTableRow work item column", () => {
     const text = renderRow(row({ workItem: undefined }));
     expect(text).toContain("—");
     expect(text).not.toContain("/work/item");
+  });
+
+  test("the title cell carries no claimed-item chip — the work_item column is the single surface (work#1950)", () => {
+    // The develop planner declares the work-item key verbatim as the
+    // seed id, so the old title-cell chip (claimed_seed_id) duplicated
+    // the work_item column's link. Removed; the column carries the item.
+    const cells = renderCells(
+      row({ claimedSeedId: "denkhaus/work#1472", workItem: "denkhaus/work#1472" }),
+    );
+    const titleCell = cells.find((cell) => cell.includes("A run"));
+    expect(titleCell).toBeDefined();
+    expect(titleCell).not.toContain("#1472");
+    const workItemCell = cells.find((cell) => cell.includes("#1472"));
+    expect(workItemCell).toBeDefined();
+    expect(workItemCell).not.toContain("A run");
   });
 });
 
@@ -228,31 +244,32 @@ describe("RunTableRow painpoints and notes columns", () => {
   });
 });
 
-// The deletion indicator (denkhaus/work#1842) rides the TITLE cell
-// beside the lifecycle chip — fail-open: absent derivation fields add
-// nothing to the row, never fake data.
-describe("RunTableRow deletion badge", () => {
-  test("absent indicator fields add nothing to the row", () => {
-    const text = renderRow(row({ deletable: undefined, deletionBlockers: undefined }));
-    expect(text).not.toContain("Deletable");
-    expect(text).not.toContain("Delete blocked");
-  });
-
-  test("a deletable run wears the subtle Deletable chip in the title cell", () => {
-    const cells = renderCells(row({ deletable: true, deletionBlockers: [] }));
-    const titleCell = cells.find((cell) => cell.includes("A run"));
-    expect(titleCell).toBeDefined();
-    expect(titleCell).toContain("Deletable");
+// The deletion indicator (denkhaus/work#1842) has its own column since
+// work#1950 — directly after the status column, the list's only
+// indicator surface (the badge left the title cell). Fail-open: absent
+// derivation fields leave the cell empty, never fake data.
+describe("RunTableRow deletion column", () => {
+  test("absent indicator fields leave the Deletion cell empty", () => {
+    const cells = renderCells(row({ deletable: undefined, deletionBlockers: undefined }));
+    expect(cells[2]).toBe("");
+    expect(cells.join(" ")).not.toContain("Deletable");
     expect(cells.join(" ")).not.toContain("Delete blocked");
   });
 
-  test("a blocked run carries the count chip beside the title", () => {
+  test("a deletable run wears the mint Deletable chip under Deletion", () => {
+    const cells = renderCells(row({ deletable: true, deletionBlockers: [] }));
+    expect(cells[1]).toContain("Succeeded"); // status stays at its column
+    expect(cells[2]).toContain("Deletable");
+    expect(cells[2]).not.toContain("Delete blocked");
+    expect(cells.find((cell) => cell.includes("A run"))).not.toContain("Deletable");
+  });
+
+  test("a blocked run carries the count chip under Deletion", () => {
     const cells = renderCells(
       row({ deletable: false, deletionBlockers: ["pr_open", "live_claim"] }),
     );
-    const titleCell = cells.find((cell) => cell.includes("A run"));
-    expect(titleCell).toBeDefined();
-    expect(titleCell).toContain("Delete blocked · 2");
-    expect(titleCell).not.toContain("Deletable");
+    expect(cells[2]).toContain("Delete blocked · 2");
+    expect(cells[2]).not.toContain("Deletable");
+    expect(cells.find((cell) => cell.includes("A run"))).not.toContain("Delete blocked");
   });
 });

@@ -97,6 +97,12 @@ export function RunTableRow({
           <span className={`font-mono text-xs ${statusDisplay.text}`}>{run.statusLabel}</span>
         </span>
       </td>
+      {/* The deletable indicator (work#1950): its own column directly
+          after the status column — the list's only indicator surface.
+          Fail-open: absent derivation fields render an empty cell. */}
+      <td className="whitespace-nowrap px-3 py-2.5">
+        <DeletionBadge deletable={run.deletable} blockers={run.deletionBlockers} />
+      </td>
       {show("archived") && (
         <td className="whitespace-nowrap px-3 py-2.5">
           {run.archived && (
@@ -128,20 +134,11 @@ export function RunTableRow({
           >
             <InlineMarkdown content={run.title} className="truncate" />
           </Link>
-          {run.claimedSeedId != null && (
-            <span
-              className="relative z-10 rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted"
-              title="The seed this run works on"
-            >
-              {run.claimedSeedId}
-            </span>
-          )}
           {lifecycleLabel != null && (
             <span className="relative z-10 rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
               {lifecycleLabel}
             </span>
           )}
-          <DeletionBadge deletable={run.deletable} blockers={run.deletionBlockers} />
           {run.comments != null && run.comments > 0 && (
             <span className="relative z-10 inline-flex shrink-0 items-center gap-1 font-mono text-xs text-fg-muted">
               <svg viewBox="0 0 16 16" fill="currentColor" className="size-3" aria-hidden="true">

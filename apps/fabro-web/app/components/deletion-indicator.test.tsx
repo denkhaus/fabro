@@ -33,11 +33,12 @@ describe("DeletionBadge (the runs-list chip, work#1842)", () => {
     }
   });
 
-  test("a deletable run wears the subtle muted mark", () => {
+  test("a deletable run wears the quiet mint mark (work#1950: the column chip)", () => {
     const renderer = renderBadge(true, []);
     const json = renderer.toJSON() as { props: { className: string; title: string } };
     expect(json.props.title).toBe("This run can be deleted.");
-    expect(json.props.className).toContain("text-fg-muted");
+    expect(json.props.className).toContain("text-mint");
+    expect(json.props.className).not.toContain("text-fg-muted");
     expect(JSON.stringify(renderer.toJSON())).toContain("Deletable");
   });
 
