@@ -1798,6 +1798,102 @@ async fn the_global_observations_feed_derives_and_filters_triage() {
     }
 }
 
+/// The feed's stage column (denkhaus/work#1328): every row carries the
+/// StageId of the stage the record folded onto — the same positioned
+/// attribution the per-run observations read joins on — and a
+/// positionless record (no fold entry) stays un-attributed.
+#[tokio::test]
+async fn the_global_observations_feed_carries_the_recording_stage() {
+    let (app, state, store) = orchestration_app();
+    let run = RunId::new();
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (category, text) in [
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "positioned painpoint",
+        ),
+        (fabro_types::ObservationCategory::Note, "positionless note"),
+    ] {
+        records
+            .append(
+                &run,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category,
+                        text: text.to_owned(),
+                        execution: 1,
+                        firing: 1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    // Position the FIRST record (seq 1) on a stage the way the
+    // projector would: the stage's observations list is the fold the
+    // feed's attribution joins on.
+    let pool = store.run_summary_store().pool();
+    let projection_json: String =
+        sqlx::query_scalar("SELECT projection_json FROM petri_projection WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&pool)
+            .await
+            .expect("seeded projection row");
+    let mut projection: fabro_types::RunProjection =
+        serde_json::from_str(&projection_json).expect("projection json");
+    let stage =
+        projection.stage_entry("planner", 1, std::num::NonZeroU32::new(1).expect("nonzero"));
+    stage.observations.push(fabro_types::StageObservation {
+        seq:      1,
+        category: fabro_types::ObservationCategory::Painpoint,
+        text:     "positioned".to_string(),
+    });
+    let patched_json = serde_json::to_string(&projection).expect("patched projection json");
+    sqlx::query("UPDATE petri_projection SET projection_json = ? WHERE run_id = ?")
+        .bind(patched_json)
+        .bind(run.to_string())
+        .execute(&pool)
+        .await
+        .expect("projection patch");
+
+    let token = state.test_issue_worker_token_with_run_tools(&run);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("feed request builds");
+    let response = app.oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "observations feed").await;
+    let feed = body["observations"].as_array().expect("feed array");
+    let positioned = feed
+        .iter()
+        .find(|item| item["text"].as_str() == Some("positioned painpoint"))
+        .unwrap_or_else(|| panic!("the positioned record lists: {body}"));
+    assert_eq!(
+        positioned["stage"].as_str(),
+        Some("planner@1"),
+        "the positioned record carries its recording stage: {body}"
+    );
+    let positionless = feed
+        .iter()
+        .find(|item| item["text"].as_str() == Some("positionless note"))
+        .unwrap_or_else(|| panic!("the positionless record lists: {body}"));
+    assert!(
+        positionless["stage"].is_null(),
+        "the positionless record stays un-attributed: {body}"
+    );
+}
+
 /// The read-time archive rule (work#1372, Option B): the operator
 /// archive IS a review decision — a run with `lifecycle.archived_at`
 /// set has EVERY observation record derive the terminal `archived`

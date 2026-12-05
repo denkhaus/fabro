@@ -17015,6 +17015,16 @@ components:
           type: ["string", "null"]
           format: date-time
           description: When the record was appended.
+        stage:
+          type: ["string", "null"]
+          description: |-
+            The StageId (`node@visit`, e.g. `reviewer@3`) of the stage
+            the record folded onto — the same positioned attribution the
+            run detail view's observations table renders
+            (StageProjection.observations, denkhaus/work#1328). Null for
+            positionless server-origin records (unknown firing) and for
+            runs whose projection could not be read; the row renders
+            un-attributed.
         triage_state:
           type: string
           enum: [untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]

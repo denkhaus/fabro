@@ -200,11 +200,15 @@ async fn list_global_observations(
     let mut resolver = LinkedItemResolver::new(&state);
     let mut links_by_run: HashMap<RunId, Vec<fabro_work::ObservationLink>> = HashMap::new();
     let mut decisions_by_run: HashMap<RunId, HashMap<u64, (String, i64)>> = HashMap::new();
+    let mut stages_by_run: HashMap<RunId, HashMap<u64, String>> = HashMap::new();
     let mut observations = Vec::with_capacity(entries.len());
     for (entry_run, stored) in &entries {
         let PlatformRecord::ObservationRecorded(record) = &stored.record else {
             continue;
         };
+        let stage = stage_of_seq(&state, &mut stages_by_run, entry_run, stored.seq)
+            .await
+            .cloned();
         let (links, states) = triage_links_of_seq(
             &state,
             &mut resolver,
@@ -239,7 +243,7 @@ async fn list_global_observations(
             continue;
         }
         observations.push(wire_global_observation(
-            entry_run, stored, record, triage, links,
+            entry_run, stored, record, triage, stage, links,
         ));
     }
     Ok(Json(GlobalObservationList {
@@ -256,20 +260,59 @@ fn wire_global_observation(
     stored: &StoredPlatformRecord,
     record: &ObservationRecordedRecord,
     triage: ObservationTriageState,
+    stage: Option<String>,
     links: Vec<ObservationWorkItemLink>,
 ) -> GlobalObservation {
     GlobalObservation {
-        run_id:            entry_run.to_string(),
-        workflow_name:     None,
-        seq:               stored.seq.cast_signed(),
-        category:          record.category,
-        text:              record.text.clone(),
-        recorded_at:       chrono::DateTime::from_timestamp_millis(
-            stored.recorded_at.cast_signed(),
-        ),
-        triage_state:      observation_triage::wire_triage_state(triage),
+        run_id: entry_run.to_string(),
+        workflow_name: None,
+        seq: stored.seq.cast_signed(),
+        category: record.category,
+        text: record.text.clone(),
+        recorded_at: chrono::DateTime::from_timestamp_millis(stored.recorded_at.cast_signed()),
+        stage,
+        triage_state: observation_triage::wire_triage_state(triage),
         linked_work_items: links,
     }
+}
+
+/// The positioned attribution for the feed (denkhaus/work#1328): which
+/// stage a record folded onto, read from the run's projection once per
+/// run per request — the same fold the per-run observations view joins
+/// on (`StageProjection.observations`). A projection read that fails
+/// or misses degrades to an empty map: the row keeps serving, its stage
+/// column renders un-attributed (the link-degradation precedent).
+async fn stage_of_seq<'a>(
+    state: &AppState,
+    stages_by_run: &'a mut HashMap<RunId, HashMap<u64, String>>,
+    run_id: &RunId,
+    seq: u64,
+) -> Option<&'a String> {
+    if !stages_by_run.contains_key(run_id) {
+        let fold = match run_records::projection(state, *run_id).await {
+            Ok(Some(projection)) => projection
+                .iter_stages()
+                .flat_map(|(stage_id, stage)| {
+                    stage
+                        .observations
+                        .iter()
+                        .map(|observation| (observation.seq, stage_id.to_string()))
+                })
+                .collect(),
+            Ok(None) => HashMap::new(),
+            Err(error) => {
+                tracing::warn!(
+                    run_id = %run_id,
+                    error = ?error,
+                    "observation stage attribution read failed; the stage column degrades to \
+                     un-attributed"
+                );
+                HashMap::new()
+            }
+        };
+        stages_by_run.insert(*run_id, fold);
+    }
+    stages_by_run.get(run_id)?.get(&seq)
 }
 
 /// A run's link rows, cached per run for the length of one feed request
