@@ -303,7 +303,7 @@ async fn stage_of_seq<'a>(
             Err(error) => {
                 tracing::warn!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "observation stage attribution read failed; the stage column degrades to \
                      un-attributed"
                 );
