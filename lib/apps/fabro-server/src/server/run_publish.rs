@@ -31,16 +31,20 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use fabro_config::Storage;
 use fabro_store::RunProjection;
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, PullRequestRequestedRecord, RunBranchPublishOutcome,
-    RunBranchPublishedRecord,
+    RunBranchPublishedRecord, RunLifecycleKind, RunLifecycleRecord, RunNoticeRecord,
 };
-use fabro_types::{PullRequestCreationId, RunId};
+use fabro_types::{
+    BlockedReason, PullRequestCreationId, RunId, RunNoticeCode, RunNoticeLevel, RunStatus,
+    SuccessReason,
+};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::{self, JoinHandle, JoinSet};
@@ -71,6 +75,34 @@ const PUBLISH_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// Stop retrying a run after this many worker attempts that could not
 /// even record a durable outcome (store errors).
 const MAX_WORKER_FAILURES_PER_RUN: u32 = 3;
+/// How long the in-place transient retry waits before its one extra
+/// push: the GitHub 5xx window (the "Internal Server Error" rejection
+/// class, denkhaus/work#1952) outlives the fast attempt budget's short
+/// backoffs, so the publish takes one delayed shot before it gives up
+/// and strands the run.
+const PUBLISH_TRANSIENT_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Whether a push failure reads as a transient upstream error — the
+/// GitHub 5xx rejection and connection-failure class. The in-place
+/// retry takes one more shot at these before the publish gives up.
+fn push_error_is_transient(error: &str) -> bool {
+    const MARKERS: [&str; 12] = [
+        "error: 502",
+        "error: 503",
+        "error: 504",
+        "http 502",
+        "http 503",
+        "http 504",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "internal server error",
+        "connection reset by peer",
+        "could not resolve host",
+    ];
+    let lower = error.to_ascii_lowercase();
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
 
 /// Push permission the minted installation token requests.
 fn push_permissions() -> serde_json::Value {
@@ -199,6 +231,41 @@ pub(in crate::server) async fn push_snapshot_commit(
     ))
 }
 
+/// The origin's current branch head, or `None` when the branch does not
+/// exist. The token travels only through the credential-helper
+/// environment, never argv or URL. Shared by the publish sweep's strand
+/// check (denkhaus/work#1952).
+pub(in crate::server) async fn origin_branch_head(
+    https_origin: &str,
+    token: &str,
+    run_branch: &str,
+) -> Result<Option<String>, String> {
+    let refspec = format!("refs/heads/{run_branch}");
+    let mut command = TokioCommand::new("git");
+    fabro_github::apply_probe_git_env(&mut command, token);
+    let output = command
+        .args(["ls-remote", https_origin, &refspec])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|err| format!("spawning git ls-remote failed: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git ls-remote failed (exit {}): {}",
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split('\t').next())
+        .map(str::trim)
+        .map(str::to_string)
+        .filter(|sha| !sha.is_empty()))
+}
+
 /// Why a push token could not be minted: the integration is not
 /// configured at all (a skip), or minting failed (a fault).
 pub(in crate::server) enum TokenMint {
@@ -222,21 +289,34 @@ pub(in crate::server) async fn mint_push_token(
         .map_err(|err| TokenMint::Failed(err.to_string()))?
         .ok_or(TokenMint::Unavailable)?;
     let https_url = fabro_github::ssh_url_to_https(origin_url);
-    let (owner, repo) = fabro_github::parse_github_owner_repo(&https_url)
-        .map_err(|err| TokenMint::Failed(format!("{err:#}")))?;
     let client = state
         .http_client()
         .map_err(|err| TokenMint::Failed(err.to_string()))?;
-    let token = creds
-        .resolve_bearer_token(
-            &client,
-            &owner,
-            &repo,
-            state.github_api_base_url.as_str(),
-            push_permissions(),
-        )
-        .await
-        .map_err(|err| TokenMint::Failed(format!("minting a push token failed: {err:#}")))?;
+    let token = if matches!(creds, fabro_github::GitHubCredentials::App(_)) {
+        let (owner, repo) = fabro_github::parse_github_owner_repo(&https_url)
+            .map_err(|err| TokenMint::Failed(format!("{err:#}")))?;
+        creds
+            .resolve_bearer_token(
+                &client,
+                &owner,
+                &repo,
+                state.github_api_base_url.as_str(),
+                push_permissions(),
+            )
+            .await
+            .map_err(|err| TokenMint::Failed(format!("minting a push token failed: {err:#}")))?
+    } else {
+        creds
+            .resolve_bearer_token(
+                &client,
+                "",
+                "",
+                state.github_api_base_url.as_str(),
+                push_permissions(),
+            )
+            .await
+            .map_err(|err| TokenMint::Failed(format!("resolving the push token failed: {err:#}")))?
+    };
     Ok((https_url, token))
 }
 
@@ -367,6 +447,19 @@ pub(super) async fn process_run_publish(state: &AppState, run_id: RunId) -> anyh
     if publish_settled(state, &run_id).await? {
         return Ok(());
     }
+    publish_from_projection(state, &run_state, run_id).await
+}
+
+/// The decide-push-record tail of a publish: decide from the settled
+/// projection, push with attempts, append the outcome record, request
+/// the pull request on success. Shared by the supervisor's worker and
+/// the publish sweep's re-drive (denkhaus/work#1952). The caller owns
+/// the run's publish lock and its precheck doors.
+async fn publish_from_projection(
+    state: &AppState,
+    run_state: &RunProjection,
+    run_id: RunId,
+) -> anyhow::Result<()> {
     let recorded_branch = || {
         run_state
             .start
@@ -381,7 +474,7 @@ pub(super) async fn process_run_publish(state: &AppState, run_id: RunId) -> anyh
             .and_then(|conclusion| conclusion.final_git_commit_sha.clone())
             .unwrap_or_default()
     };
-    let (run_branch, head_sha, outcome) = match decide_publish(&run_state) {
+    let (run_branch, head_sha, outcome) = match decide_publish(run_state) {
         PublishDecision::Wait => return Ok(()),
         PublishDecision::Skip { reason } => {
             info!(run_id = %run_id, reason, "Run branch publish skipped");
@@ -446,8 +539,35 @@ async fn push_with_attempts(
         }
         Err(TokenMint::Failed(error)) => return RunBranchPublishOutcome::Failed { error },
     };
+    push_with_budget(
+        &repository,
+        &https_origin,
+        head_sha,
+        run_branch,
+        &token,
+        run_id,
+        PUBLISH_RETRY_DELAY,
+        PUBLISH_TRANSIENT_RETRY_DELAY,
+    )
+    .await
+}
+
+/// The push budget itself: the fast retry backoff, then the transient
+/// complement's one delayed extra attempt (denkhaus/work#1952). The
+/// delays are parameters so tests compress the clock; production takes
+/// the module constants.
+async fn push_with_budget(
+    repository: &Path,
+    https_origin: &str,
+    head_sha: &str,
+    run_branch: &str,
+    token: &str,
+    run_id: &RunId,
+    retry_delay: Duration,
+    transient_delay: Duration,
+) -> RunBranchPublishOutcome {
     for attempt in 1..PUBLISH_ATTEMPTS {
-        match push_snapshot_commit(&repository, &https_origin, head_sha, run_branch, &token).await {
+        match push_snapshot_commit(repository, https_origin, head_sha, run_branch, token).await {
             Ok(()) => return published(run_id, run_branch, head_sha),
             Err(error) => {
                 warn!(
@@ -456,12 +576,28 @@ async fn push_with_attempts(
                     error = %error,
                     "Run branch push failed; retrying after a short backoff"
                 );
-                time::sleep(PUBLISH_RETRY_DELAY).await;
+                time::sleep(retry_delay).await;
             }
         }
     }
-    match push_snapshot_commit(&repository, &https_origin, head_sha, run_branch, &token).await {
+    match push_snapshot_commit(repository, https_origin, head_sha, run_branch, token).await {
         Ok(()) => published(run_id, run_branch, head_sha),
+        // The transient complement (denkhaus/work#1952): a GitHub 5xx
+        // window outlives the fast budget — one in-place retry after a
+        // window-scale delay, then the failure is terminal.
+        Err(error) if push_error_is_transient(&error) => {
+            warn!(
+                run_id = %run_id,
+                error = %error,
+                "Run branch push failed with a transient error; one in-place retry after a longer window"
+            );
+            time::sleep(transient_delay).await;
+            match push_snapshot_commit(repository, https_origin, head_sha, run_branch, token).await
+            {
+                Ok(()) => published(run_id, run_branch, head_sha),
+                Err(error) => RunBranchPublishOutcome::Failed { error },
+            }
+        }
         Err(error) => RunBranchPublishOutcome::Failed { error },
     }
 }
@@ -474,6 +610,437 @@ fn published(run_id: &RunId, run_branch: &str, head_sha: &str) -> RunBranchPubli
         "Run branch published: the final commit pushed to the origin"
     );
     RunBranchPublishOutcome::Published
+}
+
+// ── The publish strand sweep (denkhaus/work#1952)
+// ──────────────────────────────────────
+//
+// The reconciler's cadence calls [`redrive_stranded_run`] for every run
+// whose branch publish is stranded: a terminal success whose latest
+// publish outcome is a failure (the first drive gave up on it), and the
+// runs this sweep's breaker parked. The machinery — the push site, the
+// records, the park flip — lives here beside the supervisor it
+// complements; the arm in `work_reconciler` owns the cadence and the
+// report.
+
+/// How many failed re-drives open the breaker: the run flips to the
+/// publish park and the sweep drops to the low cadence for it.
+const PUBLISH_REDRIVE_FAILURE_LIMIT: u32 = 3;
+/// How long a publish-parked run waits before its next re-drive: the
+/// breaker's low cadence. A strand the breaker has not opened yet
+/// re-drives on the reconciler's own pass interval.
+const PUBLISH_PARK_RETRY: Duration = Duration::from_hours(1);
+/// The `source` the sweep's lifecycle records carry, so the stranded
+/// query can tell its own parks from every other blocked shape.
+const PUBLISH_SWEEP_SOURCE: &str = "publish_sweep";
+/// The notice code the sweep names a strand with (one per episode).
+const PUBLISH_STRANDED_CODE: &str = "publish_stranded";
+
+/// Per-run re-drive bookkeeping (denkhaus/work#1952): the consecutive
+/// failed re-drives of a strand (the breaker), and the earliest instant
+/// the run may be re-driven again (the parked cadence). The reconciler
+/// keeps no other per-run state; like the label-GC schedule, the
+/// schedule lives beside the pass in the app state.
+#[derive(Debug, Default)]
+pub(crate) struct PublishSweepSchedule {
+    runs: Mutex<HashMap<RunId, PublishSweepRun>>,
+}
+
+/// One run's breaker state.
+#[derive(Debug, Clone, Copy, Default)]
+struct PublishSweepRun {
+    /// Consecutive failed re-drives since the last success.
+    failures:        u32,
+    /// Earliest instant the run may be re-driven again; `None` re-drives
+    /// on every pass.
+    next_attempt_at: Option<DateTime<Utc>>,
+}
+
+impl PublishSweepSchedule {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<RunId, PublishSweepRun>> {
+        // A panic in the short critical section poisons the lock; the
+        // map is a cadence cache, so the last intact state is the right
+        // thing to keep serving.
+        self.runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the run may be re-driven at `now`.
+    fn is_due(&self, run_id: RunId, now: DateTime<Utc>) -> bool {
+        self.lock()
+            .get(&run_id)
+            .is_none_or(|run| run.next_attempt_at.is_none_or(|at| now >= at))
+    }
+
+    /// Count one failed re-drive at `now`. `parked` schedules the next
+    /// re-drive at the low cadence (the run flipped, or was flipped
+    /// earlier); an un-flipped strand retries on the next pass. Returns
+    /// the failure count after the increment.
+    fn record_failure(&self, run_id: RunId, now: DateTime<Utc>, parked: bool) -> u32 {
+        let mut runs = self.lock();
+        let run = runs.entry(run_id).or_default();
+        run.failures = run.failures.saturating_add(1);
+        run.next_attempt_at = parked.then(|| now + PUBLISH_PARK_RETRY);
+        run.failures
+    }
+
+    /// Schedule the run's next re-drive at the parked cadence without
+    /// touching its breaker count: the flip path's follow-up.
+    fn schedule_park_retry(&self, run_id: RunId, now: DateTime<Utc>) {
+        if let Some(run) = self.lock().get_mut(&run_id) {
+            run.next_attempt_at = Some(now + PUBLISH_PARK_RETRY);
+        }
+    }
+
+    /// A successful re-drive: the breaker resets and the run re-drives
+    /// on the pass cadence again.
+    fn record_success(&self, run_id: RunId) {
+        self.lock().remove(&run_id);
+    }
+}
+
+/// What one re-drive pass decided for a stranded run.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PublishRedrive {
+    /// The strand is gone: the final commit is on the origin under the
+    /// run branch — pushed by this drive, or found there already (the
+    /// out-of-band bridge). `restored` names a run the sweep's park
+    /// channel resumed to succeeded.
+    Published { restored: bool },
+    /// The breaker opened: the run flipped to the publish park.
+    Parked,
+    /// Nothing to do this pass: not due, decision skipped, credentials
+    /// unavailable, or an origin branch that moved under a human hand.
+    Idle,
+}
+
+/// Whether the projection stands in the sweep's park shape. A run the
+/// sweep parked is `Blocked { parked }` with a green conclusion — the
+/// engine's deadlock parks carry failed conclusions, so the terminal
+/// precheck never reaches them.
+fn is_publish_parked(run_state: &RunProjection) -> bool {
+    matches!(run_state.status, RunStatus::Blocked {
+        blocked_reason: BlockedReason::Parked,
+    })
+}
+
+/// Re-drive one stranded run's branch publish (denkhaus/work#1952).
+///
+/// The CHECK: the run is terminal success (the cheap committed
+/// projection read), names its run branch (the decision needs one), and
+/// the origin branch is missing — the forge read, one `git ls-remote`
+/// per candidate per pass. A branch that already carries the expected
+/// head (the out-of-band bridge) heals the record instead of pushing; a
+/// branch that moved under a human hand is left alone.
+///
+/// The ACTION: the publish's own machinery re-pushes the final commit
+/// from the snapshot repository. On a failure that reaches the breaker
+/// limit, the run flips to the publish park (`Blocked { parked }`, the
+/// failure as the cause) — resumable, because the parked set stays on
+/// the sweep at the low cadence and a successful re-drive restores the
+/// succeeded verdict.
+///
+/// The VISIBILITY: the strand is named once per episode as a
+/// `run.notice` record on the run's stream; every drive appends its
+/// outcome record.
+pub(super) async fn redrive_stranded_run(
+    state: &AppState,
+    run_id: RunId,
+) -> anyhow::Result<PublishRedrive> {
+    let now = Utc::now();
+    if !state.run_publish_sweep.is_due(run_id, now) {
+        return Ok(PublishRedrive::Idle);
+    }
+    // The same cheap precheck the supervisor's worker takes: only a
+    // terminally green run is re-driven. A parked run's conclusion
+    // stays green, so the parked retry set passes this door.
+    match state
+        .stores
+        .run_summaries
+        .load_petri_projection(&run_id)
+        .await
+    {
+        Ok(Some(committed)) if terminally_green(&committed) => {}
+        Ok(_) => return Ok(PublishRedrive::Idle),
+        Err(err) => return Err(err.into()),
+    }
+    let _publish_guard = state.run_publish_locks.lock(run_id).await;
+    let Some(run_state) = run_records::projection(state, run_id).await? else {
+        return Ok(PublishRedrive::Idle);
+    };
+    let PublishDecision::Push {
+        origin_url,
+        run_branch,
+        head_sha,
+    } = decide_publish(&run_state)
+    else {
+        // A skip decision has no strand to heal: the first drive would
+        // have recorded Skipped, not Failed.
+        return Ok(PublishRedrive::Idle);
+    };
+    let parked = is_publish_parked(&run_state);
+    let (https_origin, token) = match mint_push_token(state, origin_url).await {
+        Ok(minted) => minted,
+        // No GitHub integration configured: the sweep cannot even read
+        // the origin; the next pass asks again.
+        Err(TokenMint::Unavailable) => return Ok(PublishRedrive::Idle),
+        Err(TokenMint::Failed(error)) => {
+            return fail_redrive(state, run_id, run_branch, &error, parked).await;
+        }
+    };
+    match origin_branch_head(&https_origin, &token, run_branch).await {
+        Err(error) => {
+            // An unreadable forge state is no basis to act on: skip the
+            // pass without counting a drive that never happened.
+            warn!(
+                run_id = %run_id,
+                error = %error,
+                "publish sweep: reading the origin branch failed"
+            );
+            Ok(PublishRedrive::Idle)
+        }
+        Ok(Some(current_head)) if current_head == head_sha => {
+            // The publish's goal already holds on the origin — the
+            // out-of-band bridge healed the strand. Settle the debt so
+            // the run leaves the sweep, and resume a parked run.
+            info!(
+                run_id = %run_id,
+                run_branch = %run_branch,
+                head_sha,
+                "publish sweep: the run branch is already on the origin at the expected head"
+            );
+            record_publish_settled(state, run_id, run_branch, head_sha, parked).await?;
+            Ok(PublishRedrive::Published { restored: parked })
+        }
+        Ok(Some(_foreign_head)) => {
+            // The origin branch exists at another head: a human moved
+            // it; the sweep does not fight that.
+            Ok(PublishRedrive::Idle)
+        }
+        Ok(None) => {
+            // The strand is real: the origin branch is missing. Name it
+            // once per episode, then re-drive the publish.
+            notice_strand_once(state, run_id, run_branch, parked).await;
+            match push_with_attempts(state, &run_id, origin_url, run_branch, head_sha).await {
+                RunBranchPublishOutcome::Published => {
+                    state.run_publish_sweep.record_success(run_id);
+                    record_publish_settled(state, run_id, run_branch, head_sha, parked).await?;
+                    Ok(PublishRedrive::Published { restored: parked })
+                }
+                RunBranchPublishOutcome::Skipped { reason } => {
+                    info!(
+                        run_id = %run_id,
+                        reason = %reason,
+                        "publish sweep: the re-drive skipped"
+                    );
+                    Ok(PublishRedrive::Idle)
+                }
+                RunBranchPublishOutcome::Failed { error } => {
+                    fail_redrive(state, run_id, run_branch, &error, parked).await
+                }
+            }
+        }
+    }
+}
+
+/// One failed re-drive: count it on the breaker, and flip the run to the
+/// publish park once the limit is reached — a succeeded run only; a
+/// flipped run stays parked (its own retry schedule owns the rest).
+async fn fail_redrive(
+    state: &AppState,
+    run_id: RunId,
+    run_branch: &str,
+    error: &str,
+    parked: bool,
+) -> anyhow::Result<PublishRedrive> {
+    let now = Utc::now();
+    let failures = state.run_publish_sweep.record_failure(run_id, now, parked);
+    let flip_due = !parked && failures >= PUBLISH_REDRIVE_FAILURE_LIMIT;
+    warn!(
+        run_id = %run_id,
+        run_branch = %run_branch,
+        failures,
+        error = %error,
+        "publish sweep: the re-drive failed"
+    );
+    if flip_due {
+        flip_to_publish_park(state, run_id, run_branch, error).await?;
+        // From now on the parked run retries at the low cadence, not on
+        // the next pass.
+        state.run_publish_sweep.schedule_park_retry(run_id, now);
+        return Ok(PublishRedrive::Parked);
+    }
+    Ok(PublishRedrive::Idle)
+}
+
+/// The park flip: a `blocked` lifecycle transition to the parked shape
+/// with the publish failure as the cause, folded against the transition
+/// matrix's publish channel. The blocked column carries the run from
+/// here on; a later successful re-drive resumes it to succeeded.
+async fn flip_to_publish_park(
+    state: &AppState,
+    run_id: RunId,
+    run_branch: &str,
+    error: &str,
+) -> anyhow::Result<()> {
+    let mut record = RunLifecycleRecord::new(RunLifecycleKind::Blocked);
+    record.status = Some(RunStatus::Blocked {
+        blocked_reason: BlockedReason::Parked,
+    });
+    record.reason = Some(format!(
+        "the run branch {run_branch} could not be published after \
+         {PUBLISH_REDRIVE_FAILURE_LIMIT} re-drives: {error}"
+    ));
+    record.source = Some(PUBLISH_SWEEP_SOURCE.to_string());
+    run_records::lifecycle(state, run_id, record).await?;
+    warn!(
+        run_id = %run_id,
+        run_branch = %run_branch,
+        "publish sweep: the run flipped to the publish park"
+    );
+    Ok(())
+}
+
+/// The resume: restore the succeeded verdict a publish park deferred —
+/// the succeeded status the run's own stream carries (the flip froze it,
+/// FREEZE IS TRUTH keeps the conclusion), written as a `succeeded`
+/// lifecycle transition through the publish channel.
+async fn restore_from_publish_park(state: &AppState, run_id: RunId) -> anyhow::Result<()> {
+    let restored = latest_succeeded_status(state, run_id)
+        .await
+        .unwrap_or(RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        });
+    let mut record = RunLifecycleRecord::new(RunLifecycleKind::Succeeded);
+    record.status = Some(restored);
+    record.source = Some(PUBLISH_SWEEP_SOURCE.to_string());
+    run_records::lifecycle(state, run_id, record).await?;
+    info!(
+        run_id = %run_id,
+        status = %restored,
+        "publish sweep: the run resumed from the publish park"
+    );
+    Ok(())
+}
+
+/// The run's latest succeeded lifecycle status: the verdict a publish
+/// park restores. `None` when the stream carries no succeeded
+/// transition to read.
+async fn latest_succeeded_status(state: &AppState, run_id: RunId) -> Option<RunStatus> {
+    let records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_kind(&run_id, PlatformRecordKind::RunLifecycle)
+        .await
+        .ok()?;
+    records
+        .into_iter()
+        .rev()
+        .find_map(|stored| match stored.record {
+            PlatformRecord::RunLifecycle(record)
+                if record.transition == RunLifecycleKind::Succeeded =>
+            {
+                record.status
+            }
+            _ => None,
+        })
+}
+
+/// Name the strand on the run's stream, once per episode: a `run.notice`
+/// record with the `publish_stranded` code. The latest failed outcome
+/// record carries the cause the notice quotes.
+async fn notice_strand_once(state: &AppState, run_id: RunId, run_branch: &str, parked: bool) {
+    if parked {
+        // The flip record already names the strand; a parked run's
+        // notices stay at the one the first detection wrote.
+        return;
+    }
+    let records = state.stores.run_summaries.platform_records();
+    let already_named = match records
+        .read_kind(&run_id, PlatformRecordKind::RunNotice)
+        .await
+    {
+        Ok(records) => records.iter().any(|stored| {
+            matches!(
+                &stored.record,
+                PlatformRecord::RunNotice(notice)
+                    if notice.code == PUBLISH_STRANDED_CODE
+            )
+        }),
+        Err(error) => {
+            warn!(
+                run_id = %run_id,
+                error = ?error,
+                "publish sweep: the notice read failed; naming the strand again"
+            );
+            false
+        }
+    };
+    if already_named {
+        return;
+    }
+    let cause = records
+        .read_kind(&run_id, PlatformRecordKind::RunBranchPublished)
+        .await
+        .ok()
+        .and_then(|records| {
+            records
+                .into_iter()
+                .rev()
+                .find_map(|stored| match stored.record {
+                    PlatformRecord::RunBranchPublished(published) => match published.outcome {
+                        RunBranchPublishOutcome::Failed { error } => Some(error),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        })
+        .unwrap_or_else(|| "the last publish outcome carries no error".to_string());
+    let notice = PlatformRecord::RunNotice(RunNoticeRecord {
+        level:   RunNoticeLevel::Warn,
+        code:    RunNoticeCode::PublishStranded.to_string(),
+        message: format!(
+            "the run branch {run_branch} is missing on the origin while the run is succeeded: \
+             {cause}"
+        ),
+    });
+    if let Err(error) = run_records::append(state, run_id, notice).await {
+        warn!(
+            run_id = %run_id,
+            error = ?error,
+            "publish sweep: the strand notice could not be appended"
+        );
+    }
+}
+
+/// Settle a healed or re-published strand: the outcome record (the
+/// latest publish outcome is what the stranded query reads), and the
+/// resume of a parked run through the publish channel. The pull request
+/// follows on success, exactly as the supervisor's publish does.
+async fn record_publish_settled(
+    state: &AppState,
+    run_id: RunId,
+    run_branch: &str,
+    head_sha: &str,
+    parked: bool,
+) -> anyhow::Result<()> {
+    run_records::append(
+        state,
+        run_id,
+        PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+            run_branch: run_branch.to_string(),
+            head_sha:   head_sha.to_string(),
+            outcome:    RunBranchPublishOutcome::Published,
+        }),
+    )
+    .await?;
+    if parked {
+        restore_from_publish_park(state, run_id).await?;
+    }
+    request_pull_request_if_enabled(state, &run_id).await;
+    Ok(())
 }
 
 /// Request the run's pull request the settings ask for, after a
@@ -804,6 +1371,191 @@ mod tests {
         assert_eq!(queue.pop(), Some(overflow));
     }
 
+    /// The transient classification (denkhaus/work#1952): the GitHub 5xx
+    /// rejection class and connection failures take the in-place retry;
+    /// a refusal (the hook's reject, an auth failure) does not.
+    #[test]
+    fn push_error_is_transient_matches_the_5xx_class() {
+        for transient in [
+            "git push failed (exit 128): fatal: unable to access 'https://github.com/acme/': \
+             The requested URL returned error: 502",
+            "remote: error: 503 the forge stumbled",
+            "git push failed (exit 128): fatal: unable to access: Bad Gateway",
+            "error: RPC failed; HTTP 504 curl 22",
+            "fatal: unable to access: Internal Server Error",
+            "fatal: Could not read from remote repository: connection reset by peer",
+        ] {
+            assert!(
+                push_error_is_transient(transient),
+                "expected a transient classification: {transient}"
+            );
+        }
+        for terminal in [
+            "remote: reject: the forge refuses this push",
+            "git push failed (exit 128): fatal: Authentication failed",
+            "error: failed to push some refs (pre-receive hook declined)",
+            "! [remote rejected] the branch (denied)",
+        ] {
+            assert!(
+                !push_error_is_transient(terminal),
+                "expected a terminal classification: {terminal}"
+            );
+        }
+    }
+
+    /// The in-place complement (denkhaus/work#1952): a push that fails
+    /// the whole fast budget with a transient error takes ONE delayed
+    /// extra attempt before the publish gives up — and the extra attempt
+    /// lands the branch. The hook counts its pushes: three 502
+    /// rejections, then success, so only the delayed retry publishes.
+    /// The budget's delays are parameters, so the test compresses the
+    /// clock without touching the production constants.
+    #[tokio::test]
+    async fn a_transient_push_error_gets_one_in_place_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        git(dir.path(), &[
+            "init",
+            "--bare",
+            "-q",
+            &origin.to_string_lossy(),
+        ]);
+        let count_file = dir.path().join("push-count");
+        fixture_write(
+            &origin.join("hooks").join("pre-receive"),
+            &format!(
+                "#!/bin/sh\ncount=\"$(cat {count_file:?} 2>/dev/null || echo 0)\"\n\
+                 count=$((count + 1))\necho \"$count\" > {count_file:?}\n\
+                 if [ \"$count\" -le 3 ]; then\n  echo 'error: 502 the forge stumbled' >&2\n  exit 1\nfi\nexit 0\n"
+            ),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                origin.join("hooks").join("pre-receive"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .expect("hook made executable");
+        }
+
+        // The snapshot repository holding the final commit.
+        let snapshots = dir.path().join("snapshots");
+        std::fs::create_dir_all(&snapshots).expect("snapshots dir created");
+        git(&snapshots, &["init", "--bare", "-q", "holding.git"]);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("work dir created");
+        git(&work, &["init", "-q", "-b", "main"]);
+        fixture_write(&work.join("answer.txt"), "42");
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "the final commit"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        git(&work, &[
+            "push",
+            "-q",
+            snapshots.join("holding.git").to_string_lossy().as_ref(),
+            "main",
+        ]);
+
+        let outcome = push_with_budget(
+            &snapshots.join("holding.git"),
+            &origin.to_string_lossy(),
+            &head,
+            "fabro/run/01TRANSIENT",
+            "a-test-token",
+            &RunId::new(),
+            Duration::from_millis(5),
+            Duration::from_millis(10),
+        )
+        .await;
+
+        assert!(
+            matches!(outcome, RunBranchPublishOutcome::Published),
+            "the delayed in-place retry lands the branch: {outcome:?}"
+        );
+        let pushes: u32 = fixture_read(&count_file)
+            .trim()
+            .parse()
+            .expect("a push count");
+        assert_eq!(pushes, 4, "three fast attempts plus the one delayed retry");
+        let pushed = git(&origin, &["rev-parse", "refs/heads/fabro/run/01TRANSIENT"]);
+        assert_eq!(pushed, head, "the delayed attempt pushed the commit");
+    }
+
+    /// A terminal (non-transient) push failure gets NO delayed extra
+    /// attempt: the budget exhausts and the failure is final.
+    #[tokio::test]
+    async fn a_terminal_push_error_gives_up_after_the_fast_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        git(dir.path(), &[
+            "init",
+            "--bare",
+            "-q",
+            &origin.to_string_lossy(),
+        ]);
+        let count_file = dir.path().join("push-count");
+        fixture_write(
+            &origin.join("hooks").join("pre-receive"),
+            &format!(
+                "#!/bin/sh\ncount=\"$(cat {count_file:?} 2>/dev/null || echo 0)\"\n\
+                 count=$((count + 1))\necho \"$count\" > {count_file:?}\n\
+                 echo 'reject: the forge refuses this push' >&2\nexit 1\n"
+            ),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                origin.join("hooks").join("pre-receive"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .expect("hook made executable");
+        }
+
+        let snapshots = dir.path().join("snapshots");
+        std::fs::create_dir_all(&snapshots).expect("snapshots dir created");
+        git(&snapshots, &["init", "--bare", "-q", "holding.git"]);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("work dir created");
+        git(&work, &["init", "-q", "-b", "main"]);
+        fixture_write(&work.join("answer.txt"), "42");
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "the final commit"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        git(&work, &[
+            "push",
+            "-q",
+            snapshots.join("holding.git").to_string_lossy().as_ref(),
+            "main",
+        ]);
+
+        let outcome = push_with_budget(
+            &snapshots.join("holding.git"),
+            &origin.to_string_lossy(),
+            &head,
+            "fabro/run/01TERMINAL",
+            "a-test-token",
+            &RunId::new(),
+            Duration::from_millis(5),
+            Duration::from_millis(10),
+        )
+        .await;
+
+        let RunBranchPublishOutcome::Failed { error } = outcome else {
+            panic!("a terminal rejection stays failed: {outcome:?}");
+        };
+        assert!(
+            error.contains("the forge refuses this push"),
+            "the failure carries the push error: {error}"
+        );
+        let pushes: u32 = fixture_read(&count_file)
+            .trim()
+            .parse()
+            .expect("a push count");
+        assert_eq!(pushes, 3, "the fast budget only — no delayed retry");
+    }
+
     /// `git` in a directory, its stdout. The fixture builder is
     /// synchronous on purpose: it arranges repositories before the
     /// async code under test runs.
@@ -829,13 +1581,29 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    /// A bare snapshot-style repository holding one commit with a file,
-    /// beside an empty sibling the discovery must skip. Synchronous
-    /// fixture arrangement, like [`git`].
+    /// A fixture file's contents. Synchronous fixture arrangement, like
+    /// [`git`].
     #[expect(
         clippy::disallowed_methods,
         reason = "test fixture arrangement; the code under test uses tokio"
     )]
+    fn fixture_write(path: &Path, contents: &str) {
+        std::fs::write(path, contents).expect("fixture writes");
+    }
+
+    /// A fixture file's contents, read back. Synchronous fixture
+    /// arrangement, like [`git`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn fixture_read(path: &Path) -> String {
+        std::fs::read_to_string(path).expect("fixture reads")
+    }
+
+    /// A bare snapshot-style repository holding one commit with a file,
+    /// beside an empty sibling the discovery must skip. Synchronous
+    /// fixture arrangement, like [`git`].
     fn snapshot_fixture(dir: &Path) -> std::path::PathBuf {
         let snapshots = dir.join("snapshots");
         std::fs::create_dir_all(&snapshots).unwrap();
@@ -844,7 +1612,7 @@ mod tests {
         let work = dir.join("work");
         std::fs::create_dir_all(&work).unwrap();
         git(&work, &["init", "-q", "-b", "main"]);
-        std::fs::write(work.join("answer.txt"), "42").expect("fixture writes");
+        fixture_write(&work.join("answer.txt"), "42");
         git(&work, &["add", "."]);
         git(&work, &["commit", "-q", "-m", "the final commit"]);
         let holding = snapshots.join("holding.git");

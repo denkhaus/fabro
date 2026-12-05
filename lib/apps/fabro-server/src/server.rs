@@ -1248,6 +1248,10 @@ pub struct AppState {
     /// (denkhaus/work#1857): when each project last collected its
     /// orphaned run-id labels, and when the next collection may run.
     pub(crate) work_label_gc: work_reconciler::LabelGcSchedule,
+    /// The publish sweep's per-run breaker bookkeeping
+    /// (denkhaus/work#1952): each stranded run's consecutive failed
+    /// re-drives and its next allowed re-drive (the parked cadence).
+    pub(crate) run_publish_sweep: run_publish::PublishSweepSchedule,
     max_concurrent_runs: usize,
     pub(crate) worker_control_bus: Arc<dyn WorkerControlBus>,
     /// The auth mode the server resolved at startup (ADR-0035): the
@@ -3275,6 +3279,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         resource_sampler: resource_sampler::ResourceSampler::new(),
         last_reap_pass: std::sync::RwLock::new(None),
         work_label_gc: work_reconciler::LabelGcSchedule::default(),
+        run_publish_sweep: run_publish::PublishSweepSchedule::default(),
         max_concurrent_runs,
         worker_control_bus,
         auth_mode,

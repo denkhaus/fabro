@@ -242,6 +242,26 @@ impl RunStatus {
         if matches!((self, to), (Self::HumanNeeded, Self::Running)) {
             return true;
         }
+        // The publish-strand park (denkhaus/work#1952): a terminal SUCCESS
+        // run whose origin branch publish failed repeatedly is flipped to
+        // the parked shape — visibly done but practically unreachable —
+        // and a later successful publish re-drive restores the succeeded
+        // verdict the park deferred. Like the owner park, both arms
+        // precede the immutable check: the parked run's terminal status is
+        // frozen, but the publish channel may cross it.
+        if matches!(
+            (self, to),
+            (Self::Succeeded { .. }, Self::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }) | (
+                Self::Blocked {
+                    blocked_reason: BlockedReason::Parked,
+                },
+                Self::Succeeded { .. }
+            )
+        ) {
+            return true;
+        }
         // A resumable park is never "terminated" (fabro-2c4a, re-learned
         // by the probe-06 drive race on the blocked-parked shape,
         // 2026-12-03): the park means the worker CONCLUDED its run — a
@@ -700,16 +720,21 @@ mod tests {
         assert!(parked.is_active());
         assert!(!parked.is_terminal());
         assert!(parked.is_resumable_park(), "the park is a resumable park");
-        // The park exits through its dispositions: failed, running, or the
-        // owner-park dance — never straight to succeeded (Running is the
-        // only source the matrix grants success from).
+        // The park exits through its dispositions: failed, running, the
+        // owner-park dance — and, since work#1952, the publish channel's
+        // resume: a publish park whose re-drive lands the branch restores
+        // the succeeded verdict the park deferred. Running is no longer
+        // the only source the matrix grants success from.
         assert!(parked.can_transition_to(RunStatus::Failed {
             reason: FailureReason::WorkflowError,
         }));
         assert!(parked.can_transition_to(RunStatus::Running));
-        assert!(!parked.can_transition_to(RunStatus::Succeeded {
-            reason: SuccessReason::Completed,
-        }));
+        assert!(
+            parked.can_transition_to(RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            }),
+            "the publish channel resumes a publish park to succeeded"
+        );
         // The worker-exit race never clobbers a park: a parked run's
         // worker CONCLUDED — a termination (the worker died mid-run
         // verdict) is a category error on it. The quota park learned this
@@ -963,6 +988,64 @@ mod tests {
             reason
         );
         assert_eq!(reason.to_string(), "owner_pending");
+    }
+
+    /// The publish-strand park channel (denkhaus/work#1952): a terminal
+    /// SUCCESS run whose branch publish failed repeatedly parks as
+    /// `Blocked { parked }` — the blocked column carries it — and a
+    /// later successful publish re-drive restores the succeeded verdict
+    /// the park deferred. Both arms cross the freeze; nothing else does.
+    #[test]
+    fn the_publish_park_channel_crosses_a_succeeded_run() {
+        let succeeded = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        let publish_parked = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+
+        assert!(succeeded.can_transition_to(publish_parked));
+        assert!(publish_parked.can_transition_to(succeeded));
+        // The park is a resumable park: non-terminal, not immutable.
+        assert!(!publish_parked.is_terminal());
+        assert!(publish_parked.is_resumable_park());
+    }
+
+    /// The publish channel is the ONLY block that a succeeded run
+    /// reaches: the owner park stays a failed/human-needed gesture, and
+    /// the succeeded verdict stays frozen against every other outbound
+    /// transition.
+    #[test]
+    fn a_succeeded_run_parks_only_through_the_publish_channel() {
+        let succeeded = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        assert!(!succeeded.can_transition_to(RunStatus::Blocked {
+            blocked_reason: BlockedReason::OwnerPending,
+        }));
+        assert!(!succeeded.can_transition_to(RunStatus::Blocked {
+            blocked_reason: BlockedReason::HumanInputRequired,
+        }));
+        assert!(!succeeded.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::Terminated,
+        }));
+        assert!(!succeeded.can_transition_to(RunStatus::Running));
+    }
+
+    /// A worker-died verdict never writes through the publish park: the
+    /// parked run's worker concluded; the resumable-park refusal covers
+    /// the publish-strand park the same as every other park.
+    #[test]
+    fn a_terminated_failure_never_writes_through_the_publish_park() {
+        let publish_parked = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+        assert!(!publish_parked.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::Terminated,
+        }));
+        assert!(publish_parked.can_transition_to(RunStatus::Failed {
+            reason: FailureReason::WorkflowError,
+        }));
     }
 }
 

@@ -45,6 +45,11 @@ pub enum RunNoticeCode {
     ModelFallbackSkipped,
     NonBlockingHookFailed,
     PullRequestFailed,
+    /// The publish sweep (denkhaus/work#1952) found the run's origin
+    /// branch missing while the run stands terminal success: the work is
+    /// done but not delivered. The re-drive machinery names the strand
+    /// once per episode on the run's stream.
+    PublishStranded,
     SandboxCleanupFailed,
     SandboxGitUnavailable,
     SandboxPreserved,
