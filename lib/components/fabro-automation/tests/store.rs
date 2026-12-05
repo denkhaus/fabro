@@ -43,6 +43,7 @@ fn schedule(id: &str, expression: &str, enabled: bool) -> AutomationTrigger {
         expression: expression.to_string(),
         provider_window: None,
         skip: None,
+        quiet_cause: None,
     })
 }
 

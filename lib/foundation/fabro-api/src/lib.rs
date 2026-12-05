@@ -26,6 +26,10 @@ pub mod types {
         ProviderWindowFact as AutomationProviderWindowFact,
         ProviderWindowKind,
         ProviderWindowState as AutomationProviderWindowState,
+        // denkhaus/work#1459: the quiet-cause verdict rides the domain
+        // enum, so the door's classification and the API payload cannot
+        // drift into parallel shapes.
+        QuietCause as AutomationQuietCause,
         // Fork (fabro-3d97): the breaker read model rides the domain type
         // like the window facts, so the scheduler's bookkeeping and the API
         // payload cannot drift into parallel shapes.

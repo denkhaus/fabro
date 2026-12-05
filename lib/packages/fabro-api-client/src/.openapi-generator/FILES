@@ -78,6 +78,7 @@ models/automation-model-provider.ts
 models/automation-overlap-policy.ts
 models/automation-provider-window-fact.ts
 models/automation-provider-window-state.ts
+models/automation-quiet-cause.ts
 models/automation-ref.ts
 models/automation-schedule-breaker-state.ts
 models/automation-schedule-skip-reason.ts

@@ -876,6 +876,10 @@ fn main() {
             "fabro_automation::ScheduleSkipReason",
             &[],
         ),
+        // denkhaus/work#1459: the quiet-cause verdict rides the domain
+        // enum, so the door's classification and the API output cannot
+        // drift into parallel shapes.
+        ("AutomationQuietCause", "fabro_automation::QuietCause", &[]),
         // Fork (fabro-0611, b869 step 3): the admission-derived model
         // providers ride the domain type, so the gate's stored fallback and
         // the API output cannot drift into parallel shapes.

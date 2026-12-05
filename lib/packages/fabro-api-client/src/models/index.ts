@@ -47,6 +47,7 @@ export * from './automation-model-provider';
 export * from './automation-overlap-policy';
 export * from './automation-provider-window-fact';
 export * from './automation-provider-window-state';
+export * from './automation-quiet-cause';
 export * from './automation-ref';
 export * from './automation-schedule-breaker-state';
 export * from './automation-schedule-skip-reason';

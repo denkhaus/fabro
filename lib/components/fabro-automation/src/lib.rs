@@ -3,6 +3,7 @@ mod error;
 mod id;
 mod migrations;
 mod model;
+mod quiet_cause;
 mod store;
 
 pub use breaker::{
@@ -22,4 +23,5 @@ pub use model::{
     ProviderWindowKind, ProviderWindowState, ScheduleSkipReason, ScheduleSkipState,
     ScheduleTrigger, parse_schedule_expression, validate_workflow_source,
 };
+pub use quiet_cause::{QuietCause, QuietCauseFacts, QuietCauseParams, TICK_WINDOW_INTERVALS};
 pub use store::AutomationStore;
