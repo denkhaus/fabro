@@ -9,6 +9,7 @@ import type {
 
 import { toRunWithStatus } from "../../data/runs";
 import type { RunWithStatus } from "../../data/runs";
+import { TableSkeletonRows } from "../data-table";
 import type { DeletableSortState } from "./preferences";
 import { EmptyState } from "../state";
 import { BulkActionToolbar } from "./bulk-action-toolbar";
@@ -16,6 +17,7 @@ import { ListPager } from "./list-pager";
 import { RunTableRow } from "./run-table-row";
 import { SelectionCheckbox } from "./selection-checkbox";
 import { SortHeader } from "./sort-header";
+import { TOGGLEABLE_COLUMNS } from "./toggleable-column";
 import type { ToggleableColumn } from "./toggleable-column";
 
 const EMPTY_SELECTION = new Set<string>();
@@ -196,6 +198,14 @@ export function RunsListView({
     [pageRows, selectedIds],
   );
 
+  // The busy skeleton (denkhaus/work#1344) mirrors the rendered header's
+  // column count so the loading state keeps the table's shape: the fixed
+  // checkbox, status, deletion and actions columns plus whichever
+  // toggleable columns survive the current hidden-columns set.
+  const skeletonColumnCount =
+    4 +
+    TOGGLEABLE_COLUMNS.filter((column) => !hiddenColumns.has(column)).length;
+
   if (isEmptyRunSet && !isLoading) {
     return <>{emptyState}</>;
   }
@@ -204,7 +214,7 @@ export function RunsListView({
     <div className="space-y-3">
       <div className="-mx-4 -my-2 overflow-x-auto whitespace-nowrap sm:-mx-6 lg:-mx-8">
         <div className="inline-block min-w-full px-4 py-2 align-middle sm:px-6 lg:px-8">
-          <table className="w-full text-sm">
+          <table className="w-full text-sm" aria-busy={isLoading}>
             <thead>
               <tr className="border-b border-line text-xs font-medium text-fg-3">
                 <th scope="col" className="w-8 whitespace-nowrap px-3 py-2.5">
@@ -286,15 +296,19 @@ export function RunsListView({
               </tr>
             </thead>
             <tbody>
-              {pageRows.map((run) => (
-                <RunTableRow
-                  key={run.id}
-                  run={run}
-                  hiddenColumns={hiddenColumns}
-                  selected={selectedIds.has(run.id)}
-                  onToggleSelected={toggleOne}
-                />
-              ))}
+              {isLoading ? (
+                <TableSkeletonRows columnCount={skeletonColumnCount} />
+              ) : (
+                pageRows.map((run) => (
+                  <RunTableRow
+                    key={run.id}
+                    run={run}
+                    hiddenColumns={hiddenColumns}
+                    selected={selectedIds.has(run.id)}
+                    onToggleSelected={toggleOne}
+                  />
+                ))
+              )}
             </tbody>
           </table>
         </div>

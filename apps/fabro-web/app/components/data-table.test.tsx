@@ -9,11 +9,12 @@ mock.module("swr", () => ({
     // The real hook invokes the fetcher; the fake does too (the test
     // fetcher records its arguments synchronously before resolving).
     void fetcher();
-    return { data: currentData, isLoading: false, error: undefined };
+    return { data: currentData, isLoading: currentLoading, error: undefined };
   },
 }));
 
 let currentData: { rows: Array<{ id: string; key: string; title: string }>; total: number; note?: React.ReactNode } | undefined;
+let currentLoading = false;
 
 const { DataTable } = await import("./data-table");
 
@@ -79,6 +80,7 @@ describe("DataTable (denkhaus/work#1201)", () => {
   afterEach(() => {
     fetchCalls.length = 0;
     currentData = undefined;
+    currentLoading = false;
   });
 
   test("renders rows and pages with the default items-per-page of 10", async () => {
@@ -152,6 +154,7 @@ describe("DataTable pager first/last (denkhaus/work#1767)", () => {
   afterEach(() => {
     fetchCalls.length = 0;
     currentData = undefined;
+    currentLoading = false;
   });
 
   test("renders first/last links that jump to page 1 and the last page", async () => {
@@ -202,6 +205,7 @@ describe("DataTable server sort and note (denkhaus/work#1853)", () => {
   afterEach(() => {
     fetchCalls.length = 0;
     currentData = undefined;
+    currentLoading = false;
   });
 
   type Row = { id: string; key: string; title: string; filed: number | null };
@@ -249,5 +253,46 @@ describe("DataTable server sort and note (denkhaus/work#1853)", () => {
     expect(textOf(renderFiledTable("/"))).toMatch(/View refreshed 3h ago\s+1\s+item/);
     currentData = { rows: [row(1, 30)], total: 1 };
     expect(textOf(renderFiledTable("/"))).not.toContain("View refreshed");
+  });
+});
+
+// denkhaus/work#1344: the control OWNS the one shared table busy
+// state — skeleton rows ride every in-flight rows fetch (over stale
+// rows, never freezing them) behind an aria-busy table region, and
+// clear on arrival.
+describe("DataTable loading skeleton (denkhaus/work#1344)", () => {
+  afterEach(() => {
+    fetchCalls.length = 0;
+    currentData = undefined;
+    currentLoading = false;
+  });
+
+  function tablePropsOf(renderer: TestRenderer.ReactTestRenderer): Record<string, unknown> {
+    const tables = renderer.root.findAll((node) => node.type === "table");
+    expect(tables).toHaveLength(1);
+    return tables[0]!.props as Record<string, unknown>;
+  }
+
+  test("an in-flight fetch shows skeleton rows on an aria-busy table, hiding rows and the empty state", () => {
+    // Stale rows from the previous page stay in `data` — the skeleton
+    // still rides the fetch instead of freezing them (work#1423).
+    currentData = { rows: [{ id: "1", key: "k1", title: "stale row" }], total: 1 };
+    currentLoading = true;
+    const renderer = renderTable();
+    const json = JSON.stringify(renderer.toJSON());
+    expect(json).toContain("animate-pulse");
+    expect(textOf(renderer)).not.toContain("stale row");
+    expect(textOf(renderer)).not.toContain("Nothing here.");
+    expect(tablePropsOf(renderer)["aria-busy"]).toBe(true);
+  });
+
+  test("arrival clears the skeleton and the busy marker, showing the rows", () => {
+    currentData = { rows: [{ id: "1", key: "k1", title: "fresh row" }], total: 1 };
+    currentLoading = false;
+    const renderer = renderTable();
+    const json = JSON.stringify(renderer.toJSON());
+    expect(json).not.toContain("animate-pulse");
+    expect(textOf(renderer)).toContain("fresh row");
+    expect(tablePropsOf(renderer)["aria-busy"]).toBe(false);
   });
 });

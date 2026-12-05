@@ -1,6 +1,7 @@
 import { Fragment, useMemo } from "react";
 
-import { EmptyState } from "../components/state";
+import { EmptyState, ErrorState } from "../components/state";
+import { TableSkeletonRows } from "../components/data-table";
 import { Tooltip } from "../components/ui";
 import {
   formatDurationMs,
@@ -195,6 +196,42 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   const totalUsage = hasLlmStages && runUsage ? runUsage.totals.usage : null;
   const modelStageCount = modelBreakdown.reduce((sum, row) => sum + row.stages, 0);
   const visibleRows = rows.filter(isVisibleRow);
+
+  // Errors get their own visible state, never a stuck skeleton; the
+  // busy skeleton (denkhaus/work#1344) rides the stage table itself
+  // instead of the old "No stages yet" empty-state flash.
+  if (usageQuery.error) {
+    return (
+      <div className="py-12">
+        <ErrorState
+          title="Usage failed to load"
+          description={String(usageQuery.error)}
+        />
+      </div>
+    );
+  }
+  if (usageQuery.isLoading) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <div className="overflow-hidden rounded-md border border-line">
+          <table className="w-full text-sm" aria-busy={true}>
+            <thead>
+              <tr className="border-b border-line bg-panel/60 text-left text-xs font-medium text-fg-3">
+                <th className="px-4 py-2.5 font-medium">Stage</th>
+                <th className="px-4 py-2.5 font-medium">Model</th>
+                <th className="px-4 py-2.5 font-medium text-right">Tokens</th>
+                <th className="px-4 py-2.5 font-medium text-right">Run time</th>
+                <th className="px-4 py-2.5 font-medium text-right">Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              <TableSkeletonRows columnCount={5} />
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
 
   if (!visibleRows.length) {
     return (

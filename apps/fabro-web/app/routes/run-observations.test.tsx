@@ -5,6 +5,8 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import type { RunObservationList } from "@qltysh/fabro-api-client";
 
 let currentObservations: RunObservationList | undefined;
+let currentLoading = false;
+let currentError: unknown = undefined;
 
 // Partial-mock: bun's mock.module is process-wide (restore does not
 // undo it) — spread the REAL module so every export stays available
@@ -12,7 +14,11 @@ let currentObservations: RunObservationList | undefined;
 const realQueries = await import("../lib/queries");
 mock.module("../lib/queries", () => ({
   ...realQueries,
-  useRunObservations: () => ({ data: currentObservations, isLoading: false }),
+  useRunObservations: () => ({
+    data: currentObservations,
+    isLoading: currentLoading,
+    error: currentError,
+  }),
 }));
 
 const { default: RunObservationsRoute } = await import("./run-observations");
@@ -81,6 +87,8 @@ function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { cla
 describe("RunObservations", () => {
   afterEach(() => {
     currentObservations = undefined;
+    currentLoading = false;
+    currentError = undefined;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -259,6 +267,8 @@ describe("RunObservations", () => {
 describe("RunObservations work-item link state colors", () => {
   afterEach(() => {
     currentObservations = undefined;
+    currentLoading = false;
+    currentError = undefined;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -328,5 +338,42 @@ describe("RunObservations work-item link state colors", () => {
     expect(anchor.className).toContain("text-fg-3");
     expect(anchor.className).not.toContain("decoration-dotted");
     expect(anchor.title).toBeUndefined();
+  });
+});
+
+// denkhaus/work#1344: the run observations tab shows the shared busy
+// skeleton (the DataTable's own visual) while its rows fetch, and an
+// error renders its own visible state — never a stuck skeleton.
+describe("RunObservations busy and error states (denkhaus/work#1344)", () => {
+  afterEach(() => {
+    currentObservations = undefined;
+    currentLoading = false;
+    currentError = undefined;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  test("an in-flight fetch renders skeleton rows on an aria-busy table, not the empty state", () => {
+    currentLoading = true;
+    currentObservations = undefined;
+    const renderer = renderObservations([]);
+    const json = renderer.toJSON();
+    const jsonText = JSON.stringify(json);
+    expect(jsonText).toContain("animate-pulse");
+    expect(textFromNode(json)).not.toContain("No observations");
+    expect(textFromNode(json)).toContain("Stage");
+    const tables = renderer.root.findAll((node) => node.type === "table");
+    expect(tables).toHaveLength(1);
+    expect((tables[0]!.props as Record<string, unknown>)["aria-busy"]).toBe(true);
+  });
+
+  test("a failed fetch renders its own error state, not a stuck skeleton", () => {
+    currentError = new Error("the feed exploded");
+    currentObservations = undefined;
+    const renderer = renderObservations([]);
+    const jsonText = JSON.stringify(renderer.toJSON());
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("Observations failed to load");
+    expect(text).toContain("the feed exploded");
+    expect(jsonText).not.toContain("animate-pulse");
   });
 });
