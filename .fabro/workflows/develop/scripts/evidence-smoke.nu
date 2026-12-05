@@ -642,7 +642,26 @@ try {
     rm -rf $erepo
 }
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity verified"
+# The no-op guard's decision table (retro sprint 108 K2): the silent-skip
+# class — a green implementer outcome over an EMPTY diff (work#1459's lap
+# 1: $12.82 + two hours before the reviewer surfaced it) — reds BEFORE
+# review unless a deferred observation names the scope move. Pure-table
+# pins: the IO wrapper (run_anchor + the work channel) stays covered by
+# manual invocation, same split as numstat-rows.
+if (no-op-verdict [{add: 5, del: 1, path: "x.rs"}] [] []) != 'pass' {
+    fail 'non-empty seed rows must pass the no-op guard'
+}
+if (no-op-verdict [] [{add: 2, del: 0, path: "docs/x.md"}] []) != 'pass' {
+    fail 'loop-churn rows must pass the no-op guard'
+}
+if (no-op-verdict [] [] [{category: deferred, text: "scope move"}]) != 'pass' {
+    fail 'a deferred observation must pass the no-op guard on an empty diff'
+}
+if (no-op-verdict [] [] []) != 'red' {
+    fail 'an empty diff without a deferral must red the no-op guard'
+}
+
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2) verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

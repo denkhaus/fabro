@@ -258,6 +258,44 @@ def verify-run-claim [item_key: string]: nothing -> nothing {
     }
 }
 
+# The pure decision under the no-op guard: 'pass' keeps the stage green,
+# 'red' stops it before review. Pulled out of the IO wrapper so the smoke
+# can table it without git or the work channel.
+def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list]: nothing -> string {
+    if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { 'pass' } else if ($deferred | is-not-empty) { 'pass' } else { 'red' }
+}
+
+# The no-op guard (retro sprint 108 K2; the run's own painpoint, SEQ 25
+# of 01M930MCX1S87AJS0JPV4XD3ZV): a green implementer outcome with an
+# EMPTY diff is indistinguishable from a silently-skipped stage until the
+# reviewer pulls the diffs — that run's lap 1 cost $12.82 and two hours
+# before "Changes requested" surfaced it, and the re-entry lap re-paid
+# the whole item. If nothing changed since the run base, a `deferred`
+# observation must exist naming the scope move; without one this stage
+# reds here, BEFORE review, instead of paying the reviewer loop. The
+# observation read failing is NOT the guard's red: the reviewer loop
+# stays the net when the evidence read itself is broken (fail-open, the
+# script's own convention for broken reads).
+def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
+    if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { return }
+    let rid = (run_anchor run-id 'local')
+    let res = (work_channel call 'evidence' [observation --project fabro list --run-id $rid --json])
+    if $res.exit_code != 0 {
+        print -e $"evidence: no-op guard skipped — the observation read failed \(($res.stderr | str trim)\): the reviewer loop stays the net for this pass"
+        return
+    }
+    let deferred = (try {
+        $res.stdout | from json | where {|o| ($o | get -o category | default '') == 'deferred' }
+    } catch {
+        print -e 'evidence: no-op guard skipped — the observation list was unparsable: the reviewer loop stays the net'
+        null
+    })
+    if $deferred == null { return }
+    if (no-op-verdict $seed_rows $churn_rows $deferred) == 'pass' { return }
+    print -e 'evidence: NO-OP GUARD — the changed-file set since the run base is EMPTY and no deferred observation names a scope move. A succeeded stage with an empty diff is the silent-skip class (work#1459 lost a full lap to it): land the work, or name the deferral with fabro_observation_record (category deferred) — do NOT route a green empty outcome to review.'
+    exit 1
+}
+
 # Resolve the claimed item: packet for the key, channel for the truth.
 def claimed-item [work_item: bool]: nothing -> any {
     if not $work_item {
@@ -455,6 +493,7 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     let split = (classify-rows $rows $lane ($wip_paths | append $brief_paths))
     let seed_rows = $split.seed
     let churn_rows = $split.churn
+    no-op-guard $seed_rows $churn_rows
 
     let wt = (worktree-state)
     let seed_desc = (if $wip == null { "none-in-progress" } else { $"($wip.id): ($wip.title)" })
