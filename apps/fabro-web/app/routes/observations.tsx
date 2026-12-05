@@ -18,7 +18,9 @@ import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } fro
  * triage filter carries `reviewed`, the State badge never wraps, and a
  * pager change skeletons (denkhaus/work#1423). The filter and badge
  * carry `archived` (work#1372): every record of an archived run derives
- * that terminal state at read time, filings included.
+ * that terminal state at read time, filings included. The stage column
+ * (denkhaus/work#1328) links each record to the stage that recorded it
+ * — the recording stage's label, deep-linked into the run detail view.
  */
 
 export const handle = { wide: true };
@@ -28,6 +30,7 @@ interface FeedRow {
   runId: string;
   workflow: string;
   seq: number;
+  stage: string | null;
   category: string;
   triage: string;
   text: string;
@@ -67,6 +70,26 @@ const COLUMNS: Array<DataTableColumn<FeedRow>> = [
         {row.runId}
       </Link>
     ),
+  },
+  {
+    id: "stage",
+    header: "Stage",
+    // The recording stage's label links straight into the run detail
+    // view at that stage (denkhaus/work#1328) — the same
+    // `/runs/:id/stages/:stageId` deep link the run view's timeline
+    // rows use. A positionless record keeps no stage and renders the
+    // em dash.
+    cell: (row) =>
+      row.stage ? (
+        <Link
+          to={`/runs/${row.runId}/stages/${encodeURIComponent(row.stage)}`}
+          className="font-mono text-teal-500 hover:underline"
+        >
+          {row.stage}
+        </Link>
+      ) : (
+        <span className="text-fg-muted">—</span>
+      ),
   },
   {
     id: "type",
@@ -185,6 +208,7 @@ export default function ObservationsFeedView() {
           runId: item.run_id ?? "",
           workflow: item.workflow_name ?? "",
           seq: item.seq ?? 0,
+          stage: item.stage ?? null,
           category: item.category ?? "",
           triage: item.triage_state ?? "untriaged",
           text: item.text ?? "",

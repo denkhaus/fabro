@@ -59,10 +59,11 @@ function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>
   return (node.children ?? []).map(textFromNode).join(" ");
 }
 
-/// Collects every anchor in the rendered tree with its className, title
-/// and text — the work-item link pins read their state color off it.
-function workItemAnchors(node: unknown): Array<{ className?: string; title?: string; text: string }> {
-  const found: Array<{ className?: string; title?: string; text: string }> = [];
+/// Collects every anchor in the rendered tree with its className, title,
+/// href and text — the work-item link pins read their state color off
+/// it, the stage-column pin reads its deep link off it.
+function workItemAnchors(node: unknown): Array<{ className?: string; title?: string; href?: string; text: string }> {
+  const found: Array<{ className?: string; title?: string; href?: string; text: string }> = [];
   function walk(node: unknown): void {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -71,13 +72,14 @@ function workItemAnchors(node: unknown): Array<{ className?: string; title?: str
     }
     const element = node as {
       type?: unknown;
-      props?: { className?: string; title?: string };
+      props?: { className?: string; title?: string; href?: string };
       children?: unknown;
     };
     if (element.type === "a") {
       found.push({
         className: element.props?.className,
         title: element.props?.title,
+        href: element.props?.href,
         text: textFromNode(node as ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>),
       });
     }
@@ -89,7 +91,7 @@ function workItemAnchors(node: unknown): Array<{ className?: string; title?: str
   return found;
 }
 
-function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; text: string } {
+function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; href?: string; text: string } {
   const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
   expect(anchor).toBeDefined();
   return anchor!;
@@ -269,6 +271,48 @@ describe("ObservationsFeedView", () => {
     const text = textFromNode(json);
     expect(text).toContain("denkhaus/work#12");
     expect(JSON.stringify(json)).toContain("https://tracker.example/issues/12");
+  });
+
+  // denkhaus/work#1328: the stage column links each record to the
+  // recording stage — the label the run timeline names (`node@visit`),
+  // deep-linked into the run detail view at that stage via the
+  // `/runs/:id/stages/:stageId` target the timeline rows already use.
+  // A positionless record renders no stage link.
+  test("the stage column links to the recording stage in the run detail view", async () => {
+    const renderer = await flushRows(renderFeed([
+      {
+        run_id: "01M6SGVZ4V1D",
+        seq: 4,
+        stage: "planner@1",
+        category: "painpoint",
+        triage_state: "untriaged",
+        text: "a positioned painpoint",
+        recorded_at: "2026-12-11T10:38:44Z",
+        linked_work_items: [],
+      },
+      {
+        run_id: "01M6SGVZ4V1E",
+        seq: 5,
+        stage: null,
+        category: "note",
+        triage_state: "untriaged",
+        text: "a positionless note",
+        recorded_at: "2026-12-11T10:39:44Z",
+        linked_work_items: [],
+      },
+    ], "/observations?page=17"));
+    const anchors = workItemAnchors(renderer.toJSON());
+    const stageAnchor = anchors.find((a) => a.text === "planner@1");
+    expect(stageAnchor).toBeDefined();
+    // The href carries the stage id URL-encoded (the react-router route
+    // decodes its :stageId param back to `planner@1` — the same shape
+    // the run-observations view's stage links produce).
+    expect(stageAnchor!.href).toBe("/runs/01M6SGVZ4V1D/stages/planner%401");
+    expect(stageAnchor!.className).toContain("text-teal-500");
+    // The positionless record keeps no stage link — the stage cell
+    // renders the em dash, and no second stages deep link exists.
+    expect(anchors.filter((a) => (a.href ?? "").includes("/stages/"))).toHaveLength(1);
+    expect(anchors.find((a) => a.text === "a positionless note")).toBeUndefined();
   });
 });
 
