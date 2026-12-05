@@ -299,4 +299,35 @@ describe("RunSummaryPanelView", () => {
     expect(instanceText(cellAfterLabel(tree, "Sandbox"))).not.toContain(EMPTY_VALUE);
     expect(instanceText(cellAfterLabel(tree, "Artifacts"))).not.toContain(EMPTY_VALUE);
   });
+
+  // The deletion indicator (denkhaus/work#1842) is data-conditional:
+  // absent derivation fields render NO cell (fail-open display), a
+  // deletable run reads quiet mint, a blocked run the reasons in plain
+  // text.
+  test("absent derivation fields render no Deletion cell at all", () => {
+    const tree = render({ run: makeRun({ deletable: undefined, deletion_blockers: undefined }) });
+    expect(JSON.stringify(tree.toJSON())).not.toContain("Deletion");
+  });
+
+  test("a deletable run shows the quiet Deletable value", () => {
+    const tree = render({ run: makeRun({ deletable: true, deletion_blockers: [] }) });
+    expect(instanceText(cellAfterLabel(tree, "Deletion"))).toBe("Deletable");
+  });
+
+  test("a blocked run shows the reasons in plain text", () => {
+    const tree = render({
+      run: makeRun({
+        deletable:          false,
+        deletion_blockers:  ["open_linked_items", "in_progress_linked_items"],
+      }),
+    });
+    expect(instanceText(cellAfterLabel(tree, "Deletion"))).toBe(
+      "Not deletable — a linked work item is still open; a linked work item is in progress.",
+    );
+  });
+
+  test("a blocked run without readable codes names the refusal alone", () => {
+    const tree = render({ run: makeRun({ deletable: false, deletion_blockers: [] }) });
+    expect(instanceText(cellAfterLabel(tree, "Deletion"))).toBe("Not deletable.");
+  });
 });

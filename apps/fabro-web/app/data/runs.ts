@@ -44,6 +44,13 @@ export interface RunItem {
   /** The archive is an attribute of the run, never its status: an
    * archived run keeps its outcome column and wears this flag. */
   archived?: boolean;
+  /** The deletion indicator (denkhaus/work#1842): whether the delete
+   * door stands open for the run, and which blockers it names. Both
+   * absent when the indicator was not evaluated for the row — the
+   * fail-open display contract: render nothing extra, never fake data;
+   * the delete door stays the fail-closed authority. */
+  deletable?: boolean;
+  deletionBlockers?: string[];
   title: string;
   workflow: string;
   column?: BoardColumn;
@@ -140,6 +147,8 @@ export function mapRunListItem(item: Run): RunItem {
     claimedSeedId: item.claimed_seed_id ?? undefined,
     workItem: item.current_work_item ?? undefined,
     observationCounts: item.observation_counts ?? undefined,
+    deletable: item.deletable ?? undefined,
+    deletionBlockers: item.deletion_blockers ?? undefined,
     archived: item.lifecycle.archived,
     title: displayRunTitle(item.title),
     workflow: item.workflow.name ?? item.workflow.graph_name ?? item.workflow.slug ?? "unknown",

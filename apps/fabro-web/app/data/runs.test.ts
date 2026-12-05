@@ -114,6 +114,25 @@ describe("mapRunListItem", () => {
       mapRunListItem(makeRun({ usage: makeUsage({ input: 12 }) })).totalUsdMicros,
     ).toBeUndefined();
   });
+
+  // The deletion indicator (denkhaus/work#1842): present fields ride
+  // the item; absent/null fields stay undefined — the fail-open
+  // display contract (render nothing, never fake data).
+  test("carries the derivation fields through to the item", () => {
+    const item = mapRunListItem(
+      makeRun({ deletable: false, deletion_blockers: ["pr_open", "run_active"] }),
+    );
+    expect(item.deletable).toBe(false);
+    expect(item.deletionBlockers).toEqual(["pr_open", "run_active"]);
+  });
+
+  test("maps absent and null derivation fields to undefined", () => {
+    expect(mapRunListItem(makeRun()).deletable).toBeUndefined();
+    expect(mapRunListItem(makeRun()).deletionBlockers).toBeUndefined();
+    const nulled = mapRunListItem(makeRun({ deletable: null, deletion_blockers: null }));
+    expect(nulled.deletable).toBeUndefined();
+    expect(nulled.deletionBlockers).toBeUndefined();
+  });
 });
 
 describe("mapRunToRunItem", () => {

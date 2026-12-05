@@ -92,7 +92,7 @@ export function describeDeletionBlocker(code: string): string {
     : `another reason blocks it (${code})`;
 }
 
-export function describeDeletionBlockers(codes: string[]): string[] {
+export function describeDeletionBlockers(codes: readonly string[]): string[] {
   return codes.map(describeDeletionBlocker);
 }
 
