@@ -231,11 +231,15 @@ const GATE_RUNS_PAGE_LIMIT: u32 = 500;
 /// classification, computed server-side over the ledger. The run arm
 /// walks the FULL run listing (visibility all — the door classifies
 /// terminality itself through `fabro_work::gate_verdict`, never the
-/// server's `is_active` scoping); the claim arm reads the project's
-/// live claims. The classification lives in `fabro-work` beside the
-/// hold seam, so a waiting-family change lands there alone and this
-/// door re-tests it. Callers fail closed: an unreachable door is a
-/// refused gate, never an open one.
+/// server's `is_active` scoping), minus the SHELF: archived runs are
+/// shelved (work#1952 — the archive is the outcome shelf, not a flight
+/// state), so the door drops them before classification; a claim on a
+/// shelved run resolves to no row and rides to the reconciler, the
+/// same territory as a claim on a deleted run. The claim arm reads the
+/// project's live claims. The classification lives in `fabro-work`
+/// beside the hold seam, so a waiting-family change lands there alone
+/// and this door re-tests it. Callers fail closed: an unreachable door
+/// is a refused gate, never an open one.
 async fn get_gate_verdict(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -276,6 +280,18 @@ async fn get_gate_verdict(
                 )
             })?;
         for run in page.data {
+            // The SHELF exclusion (work#1952, the loop's retro sprint
+            // 108): an archived run is SHELVED — the archive is the
+            // outcome shelf, not a flight state. The gate's
+            // flight-check excludes it entirely: no active listing, and
+            // a claim on a shelved run rides to the reconciler (the
+            // same territory as a claim on a deleted run). Live
+            // evidence: the 2026-12-05 deploy window — two archived
+            // blocked parks kept the trunk gate closed while nothing
+            // was in flight.
+            if run.lifecycle.archived {
+                continue;
+            }
             kinds.insert(run.id, run.lifecycle.status.kind());
             runs.push((run.id, run.lifecycle.status));
         }
@@ -2529,6 +2545,7 @@ mod resolve_self_tests {
     use chrono::Utc;
     use fabro_api::types::WorkClaimNextRequest;
     use fabro_static::EnvVars;
+    use fabro_store::platform_records::PlatformRecord;
     use fabro_types::{GitRunTarget, Principal, RunId, RunTarget, SystemActorKind, WorkflowPath};
     use fabro_work::{TrackerProvider, WorkItem, WorkItemFilter};
 
@@ -2539,7 +2556,7 @@ mod resolve_self_tests {
     use crate::principal_middleware::{
         AuthContextSlot, RequestAuth, RequestAuthContext, RequiredRunManagementActor,
     };
-    use crate::server::AppState;
+    use crate::server::{AppState, run_records};
     use crate::test_support::TestAppStateBuilder;
     use crate::worker_token::WorkerScopeSet;
 
@@ -2937,6 +2954,88 @@ mod resolve_self_tests {
             body["blocking"].as_array().unwrap().len(),
             0,
             "no blocking claims"
+        );
+    }
+
+    /// The SHELF exclusion (work#1952, retro sprint 108): an archived
+    /// run is SHELVED — the archive is the outcome shelf, not a flight
+    /// state. The incident's exact shape (the 2026-12-05 deploy window):
+    /// a blocked park with a held claim kept the trunk gate closed; the
+    /// archive shelf opens it again — the shelved run is never active,
+    /// and a claim on it rides to the reconciler, never the gate.
+    #[tokio::test]
+    async fn the_gate_verdict_door_shelves_archived_runs() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#1".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        // The control: unarchived, the live claim refuses the gate.
+        let response = get_gate_verdict(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["open"], false, "the control: unarchived work refuses");
+
+        // The shelf: the operator archives the run — the gate opens.
+        run_records::append(state.as_ref(), run_id, PlatformRecord::RunArchived)
+            .await
+            .unwrap();
+        let response = get_gate_verdict(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["open"], true, "a shelved run opens the gate");
+        assert_eq!(
+            body["active"].as_array().unwrap().len(),
+            0,
+            "an archived run is never active"
+        );
+        assert_eq!(
+            body["blocking"].as_array().unwrap().len(),
+            0,
+            "a claim on a shelved run rides to the reconciler, never the gate"
         );
     }
 

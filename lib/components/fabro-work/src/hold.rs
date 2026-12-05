@@ -110,9 +110,11 @@ pub fn hold_reason(
 /// `GET /projects/{projectId}/gate-verdict`); `push-gate.nu` is a thin
 /// caller that prints the verdict and fails closed on unreachability.
 ///
-/// Inputs are the FULL run listing (every run, archived included — the
-/// gate classifies terminality itself, never the server's `is_active`
-/// scoping) beside the project's live claims.
+/// Inputs are the FULL run listing (every non-archived run — the door
+/// drops archived rows first (the shelf exclusion, work#1952: an
+/// archived run is SHELVED, never flight work), and classifies
+/// terminality itself, never the server's `is_active` scoping) beside
+/// the project's live claims.
 ///
 /// Run arm: a run is active unless its status is terminal.
 ///

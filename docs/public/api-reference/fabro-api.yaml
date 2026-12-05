@@ -7844,7 +7844,10 @@ paths:
         The server-owned classification the push gate consumes
         (denkhaus/work#1474, the loop→core promotion of the retired nu
         mirror): one read answers both gate conditions — the active
-        (non-terminal) runs of the FULL listing (the door classifies
+        (non-terminal) runs of the FULL listing minus the shelf
+        (archived runs are SHELVED, work#1952 — the archive is the
+        outcome shelf, not a flight state, so the door drops them
+        before classification; the door classifies
         terminality itself, never the server's `is_active` scoping, so a
         parked `human_needed` run is never active) and the project's
         live claims that hold the line. A claim blocks while its run is
