@@ -2018,7 +2018,7 @@ impl Commands {
                 VariableCommand::Rm(_) => "variable rm",
                 VariableCommand::Set(_) => "variable set",
             },
-            Self::Api(ns) => ns.command.name(),
+            Self::Api(ns) => (&ns.command).into(),
             Self::Settings(_) => "settings",
             Self::Workflow(ns) => match &ns.command {
                 WorkflowCommand::List(_) => "workflow list",
@@ -3085,18 +3085,11 @@ pub(crate) struct ApiNamespace {
     pub(crate) command: ApiCommand,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, strum::IntoStaticStr)]
 pub(crate) enum ApiCommand {
     /// GET an API path and print the raw response body (read-only; ADR-0019)
+    #[strum(serialize = "api get")]
     Get(ApiGetArgs),
-}
-
-impl ApiCommand {
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            Self::Get(_) => "api get",
-        }
-    }
 }
 
 #[derive(Args)]

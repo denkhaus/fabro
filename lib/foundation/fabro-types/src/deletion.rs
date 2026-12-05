@@ -52,10 +52,13 @@ pub enum DeletionBlocker {
 }
 
 impl DeletionBlocker {
-    /// The code's human meaning, verbatim from this module's doc
-    /// comments: the one display-facing rendering every CLI surface
-    /// shares (work#1935), so a code and its explanation cannot drift
-    /// apart.
+    /// The code's human meaning: the one display-facing rendering every
+    /// CLI surface shares (work#1935). This table is the canonical
+    /// runtime source — the doc comments above are its human reference,
+    /// kept in step by hand, and the unit test below pins every row's
+    /// exact text so an accidental edit surfaces. A wording touch to a
+    /// doc comment does not propagate by itself: adjust the table (and
+    /// the test) in the same change.
     #[must_use]
     pub fn meaning(self) -> &'static str {
         match self {
@@ -138,9 +141,10 @@ mod tests {
         ]);
     }
 
-    /// `meaning` renders each code's doc-comment sentence, verbatim:
-    /// the one human rendering every CLI surface shares (work#1935),
-    /// so a code and its explanation cannot drift apart.
+    /// Pins every `meaning` row's exact text — the table is the
+    /// canonical runtime source (work#1935), the doc comments above are
+    /// its hand-kept human reference, and this test is the guard that
+    /// surfaces an accidental edit to either side of that pairing.
     #[test]
     fn meaning_renders_each_doc_comment_sentence() {
         let expected = [
@@ -180,7 +184,7 @@ mod tests {
             ),
         ];
         for (code, meaning) in expected {
-            assert_eq!(code.meaning(), meaning, "meaning mirrors the doc comment");
+            assert_eq!(code.meaning(), meaning, "the pinned rendering of the code");
             assert!(!code.meaning().is_empty());
         }
     }

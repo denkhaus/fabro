@@ -995,10 +995,10 @@ fn ps_json_carries_the_deletion_indicator_fields() {
     assert_eq!(deletable_row["deletion_blockers"], serde_json::json!([]));
     let unevaluated_row = by_goal("Unevaluated goal");
     assert!(
-        unevaluated_row["deletable"].is_null(),
-        "a row the server did not evaluate stays absent (null), never faked"
+        unevaluated_row.get("deletable").is_none(),
+        "a row the server did not evaluate stays absent, never faked"
     );
-    assert!(unevaluated_row["deletion_blockers"].is_null());
+    assert!(unevaluated_row.get("deletion_blockers").is_none());
 }
 
 /// The trust layer's CLI pin: a state-stale verdict (the server
@@ -1073,7 +1073,11 @@ fn ps_carries_the_state_stale_mark() {
         by_goal("Fresh deletable goal")["deletion_state_stale"],
         false
     );
-    assert!(by_goal("Unevaluated goal")["deletion_state_stale"].is_null());
+    assert!(
+        by_goal("Unevaluated goal")
+            .get("deletion_state_stale")
+            .is_none()
+    );
 
     let table = context
         .ps()

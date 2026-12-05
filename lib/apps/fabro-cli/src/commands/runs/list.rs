@@ -87,9 +87,6 @@ pub(crate) async fn list_command(
                     "workflow_slug": run.workflow_slug(),
                     "status": run.status(),
                     "archived": run.archived(),
-                    "deletable": run.deletable(),
-                    "deletion_blockers": run.deletion_blockers(),
-                    "deletion_state_stale": run.deletion_state_stale(),
                     "start_time": run.start_time(),
                     "labels": run.labels(),
                     "wall_time_ms": run.wall_time_ms(),
@@ -100,6 +97,19 @@ pub(crate) async fn list_command(
                 })
             })
             .collect();
+        // The indicator rides only when the server evaluated it (the
+        // schema's contract): absent beside an unevaluated indicator,
+        // exactly like the server's own wire shape — never rendered as
+        // null, which would fake an evaluated verdict's shape.
+        for (row, run) in json_rows.iter_mut().zip(filtered.iter()) {
+            if let Some(deletable) = run.deletable() {
+                row["deletable"] = serde_json::json!(deletable);
+                row["deletion_blockers"] = serde_json::json!(run.deletion_blockers());
+            }
+            if let Some(state_stale) = run.deletion_state_stale() {
+                row["deletion_state_stale"] = serde_json::json!(state_stale);
+            }
+        }
         json_rows.extend(undecodable.iter().map(|row| {
             serde_json::json!({
                 "run_id": row.run_id(),
@@ -383,6 +393,13 @@ fn undecodable_row_cells(
     cells
 }
 
+/// The DELETE cell's two tones, named after the web badge's palette:
+/// the open door renders muted (dimmed gray, density without alarm) and
+/// a refusal renders the warning color. The undecodable-row fallback is
+/// the same muted gray — no indicator is derivable there.
+const DELETE_MUTED_COLOR: Color = Color::Ansi256(8);
+const DELETE_WARNING_COLOR: Color = Color::Yellow;
+
 /// The DELETE cell (work#1935): the deletion indicator at the web
 /// badge's density — a muted `deletable` mark when the delete door
 /// stands open, `blocked · N` with the blocker count when it refuses,
@@ -398,9 +415,12 @@ fn deletion_cell(
     use_color: bool,
 ) -> CellStruct {
     let (text, color) = deletion_indicator(deletable, blockers, state_stale);
+    // Bold marks the alarm tone: only a refusal is emphasized, the
+    // muted mark and the absent indicator stay visually quiet.
+    let is_warning = color == Some(DELETE_WARNING_COLOR);
     text.cell()
-        .bold(use_color && color == Some(Color::Yellow))
-        .foreground_color(color_if(use_color, color.unwrap_or(Color::Ansi256(8))))
+        .bold(use_color && is_warning)
+        .foreground_color(color_if(use_color, color.unwrap_or(DELETE_MUTED_COLOR)))
 }
 
 /// The DELETE cell's text and color: `("deletable", muted)` /
@@ -421,13 +441,13 @@ fn deletion_indicator(
     };
     match deletable {
         None => ("-".to_string(), None),
-        Some(true) => (mark("deletable"), Some(Color::Ansi256(8))),
+        Some(true) => (mark("deletable"), Some(DELETE_MUTED_COLOR)),
         Some(false) => match blockers {
             Some(blockers) if !blockers.is_empty() => (
                 mark(&format!("blocked · {}", blockers.len())),
-                Some(Color::Yellow),
+                Some(DELETE_WARNING_COLOR),
             ),
-            _ => (mark("blocked"), Some(Color::Yellow)),
+            _ => (mark("blocked"), Some(DELETE_WARNING_COLOR)),
         },
     }
 }
@@ -466,24 +486,24 @@ mod tests {
         assert_eq!(text, "deletable");
         assert_eq!(
             color,
-            Some(Color::Ansi256(8)),
+            Some(DELETE_MUTED_COLOR),
             "the open door renders muted"
         );
 
         let (text, color) = deletion_indicator(Some(false), Some(blockers), false);
         assert_eq!(text, "blocked · 2");
-        assert_eq!(color, Some(Color::Yellow));
+        assert_eq!(color, Some(DELETE_WARNING_COLOR));
 
         let (text, color) = deletion_indicator(Some(false), Some(&[]), false);
         assert_eq!(
             text, "blocked",
             "a refusal without readable codes still marks"
         );
-        assert_eq!(color, Some(Color::Yellow));
+        assert_eq!(color, Some(DELETE_WARNING_COLOR));
 
         let (text, color) = deletion_indicator(Some(false), None, false);
         assert_eq!(text, "blocked");
-        assert_eq!(color, Some(Color::Yellow));
+        assert_eq!(color, Some(DELETE_WARNING_COLOR));
 
         let (text, color) = deletion_indicator(None, None, false);
         assert_eq!(text, "-", "an unevaluated indicator renders nothing extra");
