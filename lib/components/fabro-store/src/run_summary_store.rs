@@ -547,6 +547,11 @@ impl RunSummaryStore {
     /// merger's worklist is the `closable` anti-join restricted to
     /// `merge = enabled`.
     ///
+    /// The PR-presence invariant (denkhaus/work#1485) holds structurally
+    /// here: a `merge = enabled` run in the closable queue must carry a
+    /// pull request — PR-less merge-enabled runs are excluded from the
+    /// closable queue build, historical verdicts included.
+    ///
     /// An ARCHIVED run never queues (denkhaus/work#1321): the archive
     /// is the operator's removal from circulation — no gear may sweep,
     /// packet, or park an archived run again.
@@ -571,6 +576,21 @@ impl RunSummaryStore {
             })
             .map(|(run_id, _verdict)| run_id.to_string())
             .collect();
+        // The merge-verdict fold is read ONCE for both consumers: the
+        // other-field requirement when it names merge (work#1126), and
+        // the PR-presence invariant on the closable queue below
+        // (denkhaus/work#1485).
+        let merge_fold = if field == OrchestrationField::Closable
+            || requirement.is_some_and(|(other, _)| other == OrchestrationField::Merge)
+        {
+            Some(
+                self.platform_records()
+                    .latest_verdicts_by_run(OrchestrationField::Merge)
+                    .await?,
+            )
+        } else {
+            None
+        };
         // The other-field requirement (work#1126): the runs whose LATEST
         // verdict on the OTHER field IS the required one — the IN half of
         // the merger's worklist. An empty required set answers empty (no
@@ -578,14 +598,18 @@ impl RunSummaryStore {
         let required: Option<Vec<String>> = match requirement {
             None => None,
             Some((other_field, required_verdict)) => {
-                let ids = self
-                    .platform_records()
-                    .latest_verdicts_by_run(other_field)
-                    .await?
-                    .into_iter()
-                    .filter(|(_run_id, latest)| *latest == required_verdict)
-                    .map(|(run_id, _latest)| run_id.to_string())
-                    .collect::<Vec<String>>();
+                let ids = match (other_field, merge_fold.as_ref()) {
+                    (OrchestrationField::Merge, Some(fold)) => fold.clone(),
+                    _ => {
+                        self.platform_records()
+                            .latest_verdicts_by_run(other_field)
+                            .await?
+                    }
+                }
+                .into_iter()
+                .filter(|(_run_id, latest)| *latest == required_verdict)
+                .map(|(run_id, _latest)| run_id.to_string())
+                .collect::<Vec<String>>();
                 if ids.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -618,6 +642,31 @@ impl RunSummaryStore {
             }
             query.push(")");
         }
+        // The PR-presence invariant at queue build (denkhaus/work#1485):
+        // a run with merge=enabled in the closable queue must carry a
+        // pull request, so the merger's resolve pass is never handed an
+        // unmergeable packet (the merge door would answer
+        // merge_no_pull_request and leave the packet parkable only). The
+        // exclusion lives in the SQL — LIMIT pages the FILTERED worklist,
+        // has_more stays honest — and queue-build filtering is the
+        // defensive point: it also catches historical verdicts already
+        // written.
+        let merge_enabled: Vec<String> = merge_fold
+            .map(|fold| {
+                fold.into_iter()
+                    .filter(|(_run_id, latest)| *latest == OrchestrationVerdict::Enabled)
+                    .map(|(run_id, _latest)| run_id.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if field == OrchestrationField::Closable && !merge_enabled.is_empty() {
+            query.push(" AND NOT (runs.id IN (");
+            let mut separated = query.separated(", ");
+            for run_id in merge_enabled {
+                separated.push_bind(run_id);
+            }
+            query.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+        }
         push_order(
             &mut query,
             RunSummarySort::CreatedAt,
@@ -634,9 +683,11 @@ impl RunSummaryStore {
     /// pass reads `closable = enabled` — runs the merger merged and
     /// enabled, whose work items may now close. Shares the terminal and
     /// workflow-filter semantics of the anti-join queue; parked and
-    /// pending runs never match a settled verdict. An ARCHIVED run
-    /// never lists (denkhaus/work#1321): the archive removes the run
-    /// from circulation on every worklist.
+    /// pending runs never match a settled verdict. The PR-presence
+    /// invariant (denkhaus/work#1485) holds here too: a PR-less
+    /// `merge = enabled` run never lists on the closable queue. An
+    /// ARCHIVED run never lists (denkhaus/work#1321): the archive removes the
+    /// run from circulation on every worklist.
     pub async fn verdict_queue(
         &self,
         field: OrchestrationField,
@@ -675,6 +726,31 @@ impl RunSummaryStore {
             separated.push_bind(run_id);
         }
         query.push(")");
+        // The PR-presence invariant at queue build (denkhaus/work#1485):
+        // the closing pass reads `closable = enabled`, and a
+        // merge=enabled run without a pull request was never mergeable —
+        // the same structural exclusion as the anti-join queue keeps it
+        // out of this worklist too (historical verdicts included).
+        if field == OrchestrationField::Closable {
+            let merge_enabled: Vec<String> = self
+                .platform_records()
+                .latest_verdicts_by_run(OrchestrationField::Merge)
+                .await?
+                .into_iter()
+                .filter(|(_run_id, latest)| *latest == OrchestrationVerdict::Enabled)
+                .map(|(run_id, _latest)| run_id.to_string())
+                .collect();
+            if !merge_enabled.is_empty() {
+                query.push(" AND NOT (runs.id IN (");
+                let mut separated = query.separated(", ");
+                for run_id in merge_enabled {
+                    separated.push_bind(run_id);
+                }
+                query.push(
+                    ") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)",
+                );
+            }
+        }
         push_order(
             &mut query,
             RunSummarySort::CreatedAt,
@@ -1785,6 +1861,14 @@ mod tests {
         let mut merged = projection(run_id(4, 1), "merged run", base);
         merged.status = sample_status(RunStatusKind::Succeeded);
         merged.spec.workflow_slug = Some("develop".to_string());
+        // The PR-presence invariant (denkhaus/work#1485): a merged run
+        // carries the pull request it was merged through.
+        merged.pull_request = Some(PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "fabro".to_string(),
+            number: 7,
+            state:  Some(PullRequestState::Merged),
+        });
         let mut parked = projection(run_id(5, 2), "conflict run", base);
         parked.status = sample_status(RunStatusKind::Succeeded);
         parked.spec.workflow_slug = Some("develop".to_string());
@@ -1995,6 +2079,15 @@ mod tests {
         let mut pending_run = projection(run_id(11, 2), "merge pending", base);
         let mut refused_run = projection(run_id(12, 3), "merge refused", base);
         let mut parked_run = projection(run_id(13, 4), "merge parked", base);
+        // The PR-presence invariant (denkhaus/work#1485): the
+        // merge-enabled run carries the pull request that lets it reach
+        // the merger's worklist.
+        enabled_run.pull_request = Some(PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "fabro".to_string(),
+            number: 10,
+            state:  Some(PullRequestState::Open),
+        });
         for run in [
             &mut enabled_run,
             &mut pending_run,
@@ -2096,6 +2189,157 @@ mod tests {
             re_driven.iter().map(|run| run.id).collect::<Vec<_>>(),
             vec![enabled_run.spec.run_id],
             "merge:enabled with an unsettled closable verdict re-enters the worklist"
+        );
+    }
+
+    /// The PR-presence invariant at queue build (denkhaus/work#1485): a
+    /// run with `merge = enabled` in the closable queue must carry a
+    /// pull request — a PR-less merge-enabled run (the run 01M7T9Q75D62…
+    /// defect: a cancelled run whose merge verdict was written without a
+    /// PR) never reaches the merger's resolve pass, on the anti-join
+    /// queue AND the settled-verdict queue, while the merge field's own
+    /// queue stays untouched.
+    #[tokio::test]
+    async fn closable_queue_excludes_prless_merge_enabled_runs() {
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-11-05T12:00:00Z");
+        // The defect shape: a FAILED (cancelled) terminal run with
+        // merge = enabled and NO pull request — two of them, one with an
+        // unsettled closable field (the anti-join side) and one settled
+        // closable = enabled (the closing-pass side).
+        let mut prless_pending = projection(run_id(8, 1), "cancelled run without a PR", base);
+        prless_pending.status = sample_status(RunStatusKind::Failed);
+        let mut prless_settled = projection(run_id(11, 4), "cancelled settled run", base);
+        prless_settled.status = sample_status(RunStatusKind::Failed);
+        // The healthy shape: a terminal run with merge = enabled and an
+        // open pull request.
+        let mut with_pr = projection(run_id(9, 2), "merged run with a PR", base);
+        with_pr.status = sample_status(RunStatusKind::Succeeded);
+        with_pr.pull_request = Some(PullRequestLink {
+            owner:  "denkhaus".to_string(),
+            repo:   "fabro".to_string(),
+            number: 4242,
+            state:  Some(PullRequestState::Open),
+        });
+        // The control: a PR-less run whose merge verdict is PARKED (an
+        // open escalation) must keep queueing — the invariant excludes
+        // only merge = enabled.
+        let mut parked = projection(run_id(10, 3), "parked merge verdict run", base);
+        parked.status = sample_status(RunStatusKind::Failed);
+        write(&store, &prless_pending).await;
+        write(&store, &prless_settled).await;
+        write(&store, &with_pr).await;
+        write(&store, &parked).await;
+
+        let mark = |field, verdict| {
+            PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                field,
+                verdict,
+                by_run: None,
+            })
+        };
+        for run in [&prless_pending, &prless_settled, &with_pr] {
+            store
+                .platform_records()
+                .append(
+                    &run.spec.run_id,
+                    &mark(OrchestrationField::Merge, OrchestrationVerdict::Enabled),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .platform_records()
+            .append(
+                &parked.spec.run_id,
+                &mark(OrchestrationField::Merge, OrchestrationVerdict::Parked),
+                None,
+            )
+            .await
+            .unwrap();
+        // A closable = enabled verdict on the settled PR-less run drives
+        // the settled-verdict queue side of the invariant.
+        store
+            .platform_records()
+            .append(
+                &prless_settled.spec.run_id,
+                &mark(OrchestrationField::Closable, OrchestrationVerdict::Enabled),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let now = dt("2026-11-05T13:00:00Z");
+        // The merger's worklist (requires merge=enabled): the PR-less
+        // run never lists — the resolve pass is never handed an
+        // unmergeable packet.
+        let merger_queue = store
+            .adjudication_queue(
+                OrchestrationField::Closable,
+                Some((OrchestrationField::Merge, OrchestrationVerdict::Enabled)),
+                None,
+                50,
+                now,
+            )
+            .await
+            .expect("the merger worklist reads");
+        assert_eq!(
+            merger_queue.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![with_pr.spec.run_id],
+            "the closable queue serves PR-carrying merge-enabled runs only"
+        );
+
+        // The plain closable anti-join (no requirement) excludes the
+        // PR-less merge-enabled runs too — the invariant is the queue's,
+        // not the requirement's — while the parked run stays queued.
+        let closable_queue = store
+            .adjudication_queue(OrchestrationField::Closable, None, None, 50, now)
+            .await
+            .expect("the closable queue reads");
+        let mut closable_ids = closable_queue.iter().map(|run| run.id).collect::<Vec<_>>();
+        closable_ids.sort();
+        let mut want = vec![with_pr.spec.run_id, parked.spec.run_id];
+        want.sort();
+        assert_eq!(
+            closable_ids, want,
+            "PR-less merge-enabled runs leave the closable queue; a parked merge \
+             verdict (not enabled) keeps queueing"
+        );
+
+        // The settled-verdict queue (the closing pass) excludes the
+        // PR-less merge-enabled run as well.
+        let closing = store
+            .verdict_queue(
+                OrchestrationField::Closable,
+                OrchestrationVerdict::Enabled,
+                None,
+                50,
+                now,
+            )
+            .await
+            .expect("the closing-pass queue reads");
+        assert!(
+            closing.is_empty(),
+            "the PR-less merge-enabled run never lists on the closing-pass worklist"
+        );
+
+        // The merge field's own queue is untouched by the invariant: the
+        // merge-enabled runs are settled on merge (they left that queue
+        // already), the parked one stays.
+        let merge_queue = store
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now)
+            .await
+            .expect("the merge queue reads");
+        assert_eq!(
+            merge_queue.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![parked.spec.run_id],
+            "the merge queue keeps its own semantics — the PR filter is the closable \
+             queue's alone"
         );
     }
 
