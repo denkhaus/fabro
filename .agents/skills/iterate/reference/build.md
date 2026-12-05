@@ -184,6 +184,18 @@ directives, and verification recipes. Edit mechanics also live in
   and the PR names the look as still owed. (Sprint 104: two table
   complaints arrived after a web PR that was tested but never looked
   at.)
+- OPERATOR-FACING UI SHAPE DECISIONS ARE GRILL-MANDATORY BEFORE THE
+  FIRST COMMIT (operator directive 2026-12-05, the deletable-badge
+  rework): column vs badge, placement, sortability, cell rendering —
+  the design record's wording ("the runs list badge") is NOT the
+  operator's final word on rendering; ask. The merge gate is the
+  operator's screenshot GO: build → screenshots → operator GO → merge.
+  Without the visual GO the feature ships twice (the #809 badge landed
+  in the title cell; the operator wanted a sortable column). The UI
+  review seat includes a whole-view pass: the changed view rendered
+  whole, the NEW elements checked against the EXISTING elements of that
+  view for redundancy (a diff-scoped seat sees the new badge, never the
+  old chip it duplicates).
 
 ## Loop assets
 
