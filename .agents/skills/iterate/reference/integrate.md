@@ -108,6 +108,13 @@ deploy windows, toolchain pins, fork releases, and bench landing.
 
 ## Deploy windows
 
+- THE PAUSE LEADS THE WINDOW (operator directive 2026-12-05): the moment
+  a deploy is PLANNED — not when the apply is staged — pause ALL gears.
+  Full-stop lead time is required: in-flight conductor passes and stray
+  gear ticks race the apply (a container recreate mid-pass orphans the
+  pass). A gear the window still needs fires MANUALLY (`fabro automations
+  fire`, on_overlap-safe), never by leaving its schedule running. The arm
+  phase re-enables the operator-decided set after the live proof.
 - Deploy only while no conductor pass runs.
 - PRE-DEPLOY BENCH GATE: before EVERY
   deploy window, refresh the local stack and run the fabro-test
