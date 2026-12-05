@@ -174,10 +174,11 @@ async fn the_merger_door_merges_a_merge_enabled_pull_request() {
         "develop",
         fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 501,
-            state:  None,
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           501,
+            state:            None,
+            merge_commit_sha: None,
         }),
     )
     .await;
@@ -188,7 +189,8 @@ async fn the_merger_door_merges_a_merge_enabled_pull_request() {
             .path("/repos/denkhaus/fabro/pulls/501/merge")
             .header("authorization", "Bearer ghu_test")
             .json_body(json!({"merge_method": "squash"}));
-        then.status(200).json_body(json!({"sha": "abc1234"}));
+        then.status(200)
+            .json_body(json!({"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}));
     });
 
     let response = merge_call(&state, &merger, &target).await;
@@ -259,10 +261,11 @@ async fn a_conflicted_merge_answers_409_with_the_conflict_code() {
             "develop",
             fabro_types::settings::run::RunGrantsSettings::default(),
             Some(fabro_types::PullRequestLink {
-                owner:  "denkhaus".to_string(),
-                repo:   "fabro".to_string(),
-                number: 501,
-                state:  None,
+                owner:            "denkhaus".to_string(),
+                repo:             "fabro".to_string(),
+                number:           501,
+                state:            None,
+                merge_commit_sha: None,
             }),
         )
         .await;
@@ -324,10 +327,11 @@ async fn a_re_drive_of_an_already_merged_pull_request_answers_200() {
         "develop",
         fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 501,
-            state:  None,
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           501,
+            state:            None,
+            merge_commit_sha: None,
         }),
     )
     .await;
@@ -491,10 +495,11 @@ async fn an_unchecked_task_list_body_no_longer_refuses_the_merge() {
         "develop",
         fabro_types::settings::run::RunGrantsSettings::default(),
         Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 501,
-            state:  None,
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           501,
+            state:            None,
+            merge_commit_sha: None,
         }),
     )
     .await;
@@ -509,7 +514,8 @@ async fn an_unchecked_task_list_body_no_longer_refuses_the_merge() {
     let merge_mock = github.mock(|when, then| {
         when.method("PUT")
             .path("/repos/denkhaus/fabro/pulls/501/merge");
-        then.status(200).json_body(json!({"sha": "abc1234"}));
+        then.status(200)
+            .json_body(json!({"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}));
     });
 
     let response = merge_call(&state, &merger, &target).await;

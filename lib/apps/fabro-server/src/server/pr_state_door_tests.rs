@@ -24,10 +24,11 @@ use crate::test_support::build_test_router;
 
 fn pull_request_link() -> PullRequestLink {
     PullRequestLink {
-        owner:  "denkhaus".to_string(),
-        repo:   "fabro".to_string(),
-        number: 501,
-        state:  None,
+        owner:            "denkhaus".to_string(),
+        repo:             "fabro".to_string(),
+        number:           501,
+        state:            None,
+        merge_commit_sha: None,
     }
 }
 

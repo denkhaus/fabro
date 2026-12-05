@@ -110,14 +110,21 @@ pub enum PullRequestState {
 /// Minimal GitHub pull request reference stored on a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestLink {
-    pub owner:  String,
-    pub repo:   String,
-    pub number: u64,
+    pub owner:            String,
+    pub repo:             String,
+    pub number:           u64,
     /// The PR's recorded outcome (denkhaus/work#1173): absent until a
     /// writer observed it. Serialized only when present (the manual
     /// Serialize impl), so stored links predate the field without a
     /// migration.
-    pub state:  Option<PullRequestState>,
+    pub state:            Option<PullRequestState>,
+    /// The PR's merge commit SHA once a writer observed the merge
+    /// (denkhaus/work#1933): the run-files fallback door resolves a
+    /// deleted branch through the merge commit's second parent — the
+    /// branch tip — so the terminal run's committed work stays readable.
+    /// Serialized only when present, so stored links predate the field
+    /// without a migration.
+    pub merge_commit_sha: Option<String>,
 }
 
 impl PullRequestLink {
@@ -139,13 +146,16 @@ impl Serialize for PullRequestLink {
     where
         S: Serializer,
     {
-        let mut serializer_state = serializer.serialize_struct("PullRequestLink", 5)?;
+        let mut serializer_state = serializer.serialize_struct("PullRequestLink", 6)?;
         serializer_state.serialize_field("owner", &self.owner)?;
         serializer_state.serialize_field("repo", &self.repo)?;
         serializer_state.serialize_field("number", &self.number)?;
         serializer_state.serialize_field("html_url", &self.html_url())?;
         if let Some(pr_state) = self.state {
             serializer_state.serialize_field("state", &pr_state)?;
+        }
+        if let Some(merge_commit_sha) = &self.merge_commit_sha {
+            serializer_state.serialize_field("merge_commit_sha", merge_commit_sha)?;
         }
         serializer_state.end()
     }
@@ -160,26 +170,39 @@ impl<'de> Deserialize<'de> for PullRequestLink {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default)]
-            html_url: Option<String>,
+            html_url:         Option<String>,
             #[serde(default)]
-            owner:    Option<String>,
+            owner:            Option<String>,
             #[serde(default)]
-            repo:     Option<String>,
+            repo:             Option<String>,
             #[serde(default)]
-            number:   Option<u64>,
+            number:           Option<u64>,
             #[serde(default)]
-            state:    Option<PullRequestState>,
+            state:            Option<PullRequestState>,
+            #[serde(default)]
+            merge_commit_sha: Option<String>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
         let (Some(owner), Some(repo), Some(number)) = (wire.owner, wire.repo, wire.number) else {
             return Err(D::Error::custom("missing pull request owner/repo/number"));
         };
+        // The stored SHA is canonical: validated and lowercased, the form
+        // every later git resolution accepts without a second pass.
+        let merge_commit_sha = wire
+            .merge_commit_sha
+            .map(|sha| {
+                crate::normalize_git_commit_sha(&sha).ok_or_else(|| {
+                    D::Error::custom("pull request merge_commit_sha must be a full hex git SHA")
+                })
+            })
+            .transpose()?;
         let link = Self {
             owner,
             repo,
             number,
             state: wire.state,
+            merge_commit_sha,
         };
 
         if let Some(html_url) = wire.html_url {
@@ -234,6 +257,7 @@ fn github_pull_request_link_from_url(raw_url: &str) -> Result<PullRequestLink, S
         repo: (*repo).to_string(),
         number,
         state: None,
+        merge_commit_sha: None,
     })
 }
 
@@ -296,31 +320,36 @@ pub struct PullRequestRef {
 /// Fields mirrored directly from GitHub's pull request REST payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestGithubDetail {
-    pub number:          u64,
-    pub title:           String,
-    pub body:            Option<String>,
-    pub state:           String,
-    pub draft:           bool,
+    pub number:           u64,
+    pub title:            String,
+    pub body:             Option<String>,
+    pub state:            String,
+    pub draft:            bool,
     #[serde(default)]
-    pub merged:          bool,
+    pub merged:           bool,
     #[serde(default)]
-    pub merged_at:       Option<String>,
-    pub mergeable:       Option<bool>,
+    pub merged_at:        Option<String>,
+    pub mergeable:        Option<bool>,
     /// Raw GitHub `mergeable_state` (`clean`, `dirty`, `blocked`,
     /// `unknown`, ...). `None` or `unknown` means GitHub is still
     /// computing mergeability — callers must not treat that as a
     /// gate-failure signal.
     #[serde(default)]
-    pub mergeable_state: Option<String>,
-    pub additions:       u64,
-    pub deletions:       u64,
-    pub changed_files:   u64,
-    pub html_url:        String,
-    pub user:            PullRequestUser,
-    pub head:            PullRequestRef,
-    pub base:            PullRequestRef,
-    pub created_at:      String,
-    pub updated_at:      String,
+    pub mergeable_state:  Option<String>,
+    /// The PR's merge commit SHA once GitHub merged it; absent while the
+    /// PR is open (work#1933: the files-fallback door resolves a deleted
+    /// branch through the merge commit's second parent).
+    #[serde(default)]
+    pub merge_commit_sha: Option<String>,
+    pub additions:        u64,
+    pub deletions:        u64,
+    pub changed_files:    u64,
+    pub html_url:         String,
+    pub user:             PullRequestUser,
+    pub head:             PullRequestRef,
+    pub base:             PullRequestRef,
+    pub created_at:       String,
+    pub updated_at:       String,
 }
 
 /// Live GitHub pull request fields returned only after a successful GitHub API
@@ -399,10 +428,11 @@ mod tests {
     #[test]
     fn pull_request_link_serializes_computed_html_url() {
         let link = PullRequestLink {
-            owner:  "fabro-sh".to_string(),
-            repo:   "fabro".to_string(),
-            number: 270,
-            state:  None,
+            owner:            "fabro-sh".to_string(),
+            repo:             "fabro".to_string(),
+            number:           270,
+            state:            None,
+            merge_commit_sha: None,
         };
 
         assert_eq!(
@@ -419,10 +449,11 @@ mod tests {
     #[test]
     fn pull_request_link_state_round_trips_when_present_and_absent() {
         let merged = PullRequestLink {
-            owner:  "fabro-sh".to_string(),
-            repo:   "fabro".to_string(),
-            number: 270,
-            state:  Some(PullRequestState::Merged),
+            owner:            "fabro-sh".to_string(),
+            repo:             "fabro".to_string(),
+            number:           270,
+            state:            Some(PullRequestState::Merged),
+            merge_commit_sha: None,
         };
         let value = serde_json::to_value(&merged).unwrap();
         assert_eq!(value["state"], json!("merged"));
@@ -442,6 +473,51 @@ mod tests {
                 .state,
             None
         );
+    }
+
+    #[test]
+    fn pull_request_link_merge_commit_sha_round_trips_and_serializes_only_when_present() {
+        let merged = PullRequestLink {
+            owner:            "fabro-sh".to_string(),
+            repo:             "fabro".to_string(),
+            number:           270,
+            state:            Some(PullRequestState::Merged),
+            merge_commit_sha: Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".to_string()),
+        };
+        let value = serde_json::to_value(&merged).unwrap();
+        assert_eq!(
+            value["merge_commit_sha"],
+            json!("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b")
+        );
+        let round_trip: PullRequestLink = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, merged);
+
+        // Links without an observed merge carry no sha on the wire
+        // (the field is absent, not null).
+        let shaless = PullRequestLink {
+            owner:            "fabro-sh".to_string(),
+            repo:             "fabro".to_string(),
+            number:           270,
+            state:            None,
+            merge_commit_sha: None,
+        };
+        let value = serde_json::to_value(&shaless).unwrap();
+        assert!(value.get("merge_commit_sha").is_none());
+        assert_eq!(
+            serde_json::from_value::<PullRequestLink>(value).unwrap(),
+            shaless
+        );
+    }
+
+    #[test]
+    fn pull_request_link_rejects_a_non_sha_merge_commit_sha() {
+        let value = json!({
+            "owner": "fabro-sh",
+            "repo": "fabro",
+            "number": 270,
+            "merge_commit_sha": "not-a-sha"
+        });
+        assert!(serde_json::from_value::<PullRequestLink>(value).is_err());
     }
 
     #[test]

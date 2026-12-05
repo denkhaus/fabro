@@ -1,3 +1,5 @@
+use std::process::Command as StdCommand;
+
 use anyhow::{Context as _, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -39,19 +41,39 @@ pub const GITHUB_CREDENTIAL_HELPER_KEY: &str = "credential.https://github.com.he
 /// test, so the probes always exercise exactly what the bridge configures.
 pub const GITHUB_CREDENTIAL_HELPER: &str = r#"!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$GITHUB_TOKEN"; fi; }; f"#;
 
+/// The `git` command builders the probe environment applies to: the
+/// credential helper rides the environment of a std command (blocking
+/// subprocess work, e.g. the delete door's branch cascade) exactly as it
+/// rides a tokio command's (the publish push). One contract, two builders.
+pub trait GitCommandEnv {
+    fn set_git_env(&mut self, key: &str, value: &str) -> &mut Self;
+}
+
+impl GitCommandEnv for StdCommand {
+    fn set_git_env(&mut self, key: &str, value: &str) -> &mut Self {
+        self.env(key, value)
+    }
+}
+
+impl GitCommandEnv for Command {
+    fn set_git_env(&mut self, key: &str, value: &str) -> &mut Self {
+        self.env(key, value)
+    }
+}
+
 /// Configure a `git` invocation to authenticate to github.com through
 /// [`GITHUB_CREDENTIAL_HELPER`] with `token`, isolated from user/system git
 /// configuration and terminal prompts. The token is passed only through the
 /// child process environment.
-pub fn apply_probe_git_env(command: &mut Command, token: &str) {
+pub fn apply_probe_git_env<C: GitCommandEnv>(command: &mut C, token: &str) {
     command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env(EnvVars::GITHUB_TOKEN, token)
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", GITHUB_CREDENTIAL_HELPER_KEY)
-        .env("GIT_CONFIG_VALUE_0", GITHUB_CREDENTIAL_HELPER);
+        .set_git_env("GIT_TERMINAL_PROMPT", "0")
+        .set_git_env("GIT_CONFIG_NOSYSTEM", "1")
+        .set_git_env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .set_git_env(EnvVars::GITHUB_TOKEN, token)
+        .set_git_env("GIT_CONFIG_COUNT", "1")
+        .set_git_env("GIT_CONFIG_KEY_0", GITHUB_CREDENTIAL_HELPER_KEY)
+        .set_git_env("GIT_CONFIG_VALUE_0", GITHUB_CREDENTIAL_HELPER);
 }
 
 /// Returns the GitHub API base URL, allowing override via `GITHUB_BASE_URL` env
@@ -2188,13 +2210,18 @@ pub async fn list_check_runs_for_ref_with_client(
 }
 
 /// Merge a pull request.
+/// Merge a pull request, returning the merge commit's SHA when GitHub's
+/// response carries it (work#1933: the run-files fallback resolves a
+/// deleted branch through the merge commit's second parent). A response
+/// body without a parseable `sha` merges all the same and returns `None`
+/// — the merged-wait's observation recovers the SHA from the PR detail.
 pub async fn merge_pull_request(
     ctx: &GitHubContext<'_>,
     owner: &str,
     repo: &str,
     number: u64,
     method: MergeStrategy,
-) -> Result<(), PullRequestApiError> {
+) -> Result<Option<String>, PullRequestApiError> {
     let client = ctx.http_client()?;
     merge_pull_request_with_client(&client, ctx, owner, repo, number, method).await
 }
@@ -2206,7 +2233,7 @@ pub async fn merge_pull_request_with_client(
     repo: &str,
     number: u64,
     method: MergeStrategy,
-) -> Result<(), PullRequestApiError> {
+) -> Result<Option<String>, PullRequestApiError> {
     tracing::debug!(owner, repo, number, method = %method, "Merging pull request");
 
     let token = ctx
@@ -2230,7 +2257,12 @@ pub async fn merge_pull_request_with_client(
         .context("Failed to merge pull request")?;
 
     match resp.status {
-        200 => Ok(()),
+        200 => {
+            let sha = serde_json::from_str::<serde_json::Value>(resp.text())
+                .ok()
+                .and_then(|merged| merged["sha"].as_str().map(str::to_string));
+            Ok(sha)
+        }
         // 405 (not mergeable — the method or the PR state refuses) and
         // 409 (a real merge conflict) are the SAME routing signal for
         // the merger: the door answers merge_conflict and the fast path
@@ -4021,7 +4053,7 @@ mod tests {
             private_key_pem: pem.to_string(),
             slug:            None,
         });
-        merge_pull_request_with_client(
+        let sha = merge_pull_request_with_client(
             &mock,
             &GitHubContext::new(&creds, ""),
             "owner",
@@ -4031,6 +4063,52 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(sha, None, "a body without a sha merges and yields None");
+    }
+
+    #[tokio::test]
+    async fn merge_pr_success_returns_the_merge_commit_sha() {
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/repos/owner/repo/installation",
+                200,
+                r#"{"id": 1}"#,
+            )
+            .on(
+                HttpMethod::Post,
+                "/app/installations/1/access_tokens",
+                201,
+                r#"{"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            )
+            .on(
+                HttpMethod::Put,
+                "/repos/owner/repo/pulls/42/merge",
+                200,
+                r#"{"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", "merged": true,
+                    "message": "Pull Request successfully merged"}"#,
+            );
+
+        let pem = test_rsa_key();
+        let creds = GitHubCredentials::App(GitHubAppCredentials {
+            app_id:          "test".to_string(),
+            private_key_pem: pem.to_string(),
+            slug:            None,
+        });
+        let sha = merge_pull_request_with_client(
+            &mock,
+            &GitHubContext::new(&creds, ""),
+            "owner",
+            "repo",
+            42,
+            MergeStrategy::Squash,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sha.as_deref(),
+            Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b")
+        );
     }
 
     #[tokio::test]

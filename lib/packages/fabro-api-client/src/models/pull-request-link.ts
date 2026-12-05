@@ -29,4 +29,8 @@ export interface PullRequestLink {
      */
     'html_url': string;
     'state'?: PullRequestState;
+    /**
+     * The pull request\'s merge commit SHA once a writer observed the merge. Absent until then. The run-files fallback resolves a deleted branch through this commit\'s second parent.
+     */
+    'merge_commit_sha'?: string;
 }

@@ -160,12 +160,13 @@ fn run_summary_json_matches_openapi_shape() {
             deletions:     4,
         }),
         pull_request: Some(PullRequestLink {
-            owner:  "fabro-sh".to_string(),
-            repo:   "fabro".to_string(),
-            number: 123,
+            owner:            "fabro-sh".to_string(),
+            repo:             "fabro".to_string(),
+            number:           123,
             // The PR outcome the projection recorded (denkhaus/work#1173):
             // the run list payload carries it for the board's PR chip.
-            state:  Some(fabro_types::PullRequestState::Merged),
+            state:            Some(fabro_types::PullRequestState::Merged),
+            merge_commit_sha: Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".to_string()),
         }),
         // The deletion indicator (ADR-0057): decorated here, absent when
         // the read was not decorated (the absence test below).
@@ -286,7 +287,8 @@ fn run_summary_json_matches_openapi_shape() {
                 "repo": "fabro",
                 "number": 123,
                 "html_url": "https://github.com/fabro-sh/fabro/pull/123",
-                "state": "merged"
+                "state": "merged",
+                "merge_commit_sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
             },
             "deletable": false,
             "deletion_blockers": ["pr_open"],

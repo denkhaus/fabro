@@ -55,8 +55,8 @@ use tracing::warn;
 use crate::error::ApiError;
 use crate::principal_middleware::RequiredUser;
 use crate::run_files_security::{RunFilesMetrics, is_sensitive};
-use crate::sandbox_access;
 use crate::server::{AppState, parse_run_id_path};
+use crate::{run_files_fallback, sandbox_access};
 
 /// Per-file cap: 256 KiB OR 20k lines (whichever comes first).
 pub(crate) const PER_FILE_BYTES_CAP: u64 = 256 * 1024;
@@ -82,7 +82,7 @@ const LIVE_DEADLINE_CODE: &str = "run_files_live_deadline";
 /// A run's sandbox as the Run Files endpoints read it: the driver handle,
 /// brought to `Running`, and the directory the run's repository is checked
 /// out in.
-struct SandboxCheckout {
+pub(crate) struct SandboxCheckout {
     /// The reactivated sandbox, behind the run's inspection guard
     /// (fabro-afab): a terminal run's sandbox is stopped again when the
     /// checkout drops; a live run keeps its sandbox.
@@ -105,7 +105,7 @@ struct SandboxCheckout {
 }
 
 impl SandboxCheckout {
-    fn new(
+    pub(crate) fn new(
         handle: Arc<dyn Sandbox>,
         working_directory: impl Into<String>,
         terminal_run: bool,
@@ -125,16 +125,16 @@ impl SandboxCheckout {
         }
     }
 
-    fn sandbox(&self) -> &dyn Sandbox {
+    pub(crate) fn sandbox(&self) -> &dyn Sandbox {
         self.handle.as_ref()
     }
 
-    fn working_directory(&self) -> &str {
+    pub(crate) fn working_directory(&self) -> &str {
         &self.working_directory
     }
 
     /// The sandbox's git facet; a provider without git cannot serve files.
-    fn git(&self) -> std::result::Result<GitFacet<'_>, ApiError> {
+    pub(crate) fn git(&self) -> std::result::Result<GitFacet<'_>, ApiError> {
         self.handle.git().ok_or_else(|| {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -144,7 +144,7 @@ impl SandboxCheckout {
     }
 
     /// Fabro's exec policy over the sandbox, in the checkout.
-    fn exec(&self) -> SandboxExec<'_> {
+    pub(crate) fn exec(&self) -> SandboxExec<'_> {
         SandboxExec::new(self.handle.exec()).with_working_dir(self.working_directory.clone())
     }
 }
@@ -396,7 +396,7 @@ async fn materialize_sandbox_range_path(
     // Same files-door deadline as the scoped path (work#1588): a live path
     // that never settles surfaces as the deadline 503 for the client to
     // retry instead of hanging the door.
-    with_live_deadline(|| async {
+    let materialized = with_live_deadline(|| async {
         let sandbox = reconnect_run_sandbox(state, run_id, &projection).await?;
         let (resolved_to_sha, to_sha_committed_at) =
             resolve_ref_sha_and_time(&sandbox, to_sha).await?;
@@ -407,12 +407,79 @@ async fn materialize_sandbox_range_path(
             &resolved_to_sha,
             to_sha_committed_at,
             RunFilesMetaScope::Range,
+            RunFilesMetaSource::Sandbox,
             run_id,
             start,
         )
         .await
     })
-    .await
+    .await;
+
+    match materialized {
+        Ok(body) => Ok(body),
+        // The sandbox is gone under a terminal run: the committed range
+        // resolves through the git fallback, branch-first
+        // (denkhaus/work#1933). A range the fallback cannot resolve
+        // keeps its error — the range path has no stored-patch net.
+        Err(err)
+            if err.code() == Some(LIVE_DEADLINE_CODE) || dead_sandbox_error(&projection, &err) =>
+        {
+            serve_range_after_sandbox_death(
+                state,
+                &projection,
+                from_sha,
+                to_sha,
+                run_id,
+                start,
+                err,
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The range path after sandbox death (denkhaus/work#1933): resolve both
+/// ends on the git fallback's checkout and materialize the range from
+/// the origin. No fallback resolution or a failed one hands the original
+/// error back.
+async fn serve_range_after_sandbox_death(
+    state: &Arc<AppState>,
+    projection: &fabro_store::RunProjection,
+    from_sha: &str,
+    to_sha: &str,
+    run_id: &RunId,
+    start: Instant,
+    original: ApiError,
+) -> ListRunFilesResult {
+    let Some(fallback) = run_files_fallback::resolve(state, projection, run_id).await else {
+        return Err(original);
+    };
+    let resolved = with_live_deadline(|| async {
+        let (resolved_to_sha, to_sha_committed_at) =
+            resolve_ref_sha_and_time(&fallback.checkout, to_sha).await?;
+        materialize_committed_range_sandbox_path(
+            &fallback.checkout,
+            None,
+            from_sha,
+            &resolved_to_sha,
+            to_sha_committed_at,
+            RunFilesMetaScope::Range,
+            RunFilesMetaSource::Origin,
+            run_id,
+            start,
+        )
+        .await
+    })
+    .await;
+    match resolved {
+        Ok(body) => Ok(body),
+        // A range the fetched closure cannot answer (an intermediate
+        // commit a shallow fetch never brought) keeps the original
+        // error; a transient failure of the fallback itself degrades to
+        // it too — the range path has no stored-patch net.
+        Err(_) => Err(original),
+    }
 }
 
 async fn materialize_run_commits(
@@ -567,8 +634,10 @@ where
 /// Materialize the response for `GET /runs/{id}/files`. Prefers the live
 /// sandbox path — bounded by [`LIVE_RESOLUTION_BUDGET`] (work#1588: a live
 /// path that never settles after a sandbox restart degrades instead of
-/// hanging the door); falls through to a `final_patch`-based degraded
-/// response when the live path fails or the base objects are gone; falls
+/// hanging the door); a dead sandbox under a terminal run falls through
+/// to the git fallback (denkhaus/work#1933: the origin branch first, the
+/// merged pull request's merge commit second); falls through to a
+/// `final_patch`-based degraded response when neither resolves; falls
 /// through to an empty envelope when neither is available.
 async fn materialize_sandbox_path(
     state: &Arc<AppState>,
@@ -590,13 +659,16 @@ async fn materialize_sandbox_path(
     let materialized = with_live_deadline(|| async {
         let sandbox = match reconnect_run_sandbox(state, run_id, &projection).await {
             Ok(sandbox) => sandbox,
-            Err(err) if sandbox_read_error_should_fallback(&err) => {
-                return Ok(build_fallback_response(
-                    &projection,
-                    RunFilesMetaDegradedReason::SandboxGone,
-                    run_id,
-                    start,
-                ));
+            // A dead sandbox is not an answer for a terminal run — the
+            // git fallback owes the door. Hand the original error to
+            // the router below.
+            Err(err) if dead_sandbox_error(&projection, &err) => {
+                warn!(
+                    run_id = %run_id,
+                    error = %display_for_log(&err, &SecretRedactor),
+                    "the run's sandbox is unreachable; resolving its committed work from the origin"
+                );
+                return Err(err);
             }
             Err(err) => return Err(err),
         };
@@ -609,16 +681,100 @@ async fn materialize_sandbox_path(
         Err(err) if err.code() == Some(LIVE_DEADLINE_CODE) => {
             warn!(
                 run_id = %run_id,
-                "live sandbox resolution exceeded the files door deadline; serving the stored final patch"
+                "live sandbox resolution exceeded the files door deadline; serving from the origin, then the stored final patch"
+            );
+            serve_after_sandbox_death(
+                state,
+                &projection,
+                &base_sha,
+                run_id,
+                start,
+                RunFilesMetaDegradedReason::SandboxUnreachable,
+            )
+            .await
+        }
+        Err(err) if dead_sandbox_error(&projection, &err) => {
+            serve_after_sandbox_death(
+                state,
+                &projection,
+                &base_sha,
+                run_id,
+                start,
+                RunFilesMetaDegradedReason::SandboxGone,
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether `err` marks the run's sandbox gone. The fallback's window is
+/// every terminal run whose sandbox cannot serve a read: the provider
+/// lost it (409, the reap's trace), resolution never settled (503), or
+/// the run's sandbox record never carried a reachable sandbox at all
+/// (404).
+fn dead_sandbox_error(projection: &fabro_store::RunProjection, err: &ApiError) -> bool {
+    projection.is_terminal()
+        && matches!(
+            err.status(),
+            StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE | StatusCode::NOT_FOUND
+        )
+}
+
+/// The committed view after sandbox death (denkhaus/work#1933): the git
+/// fallback first — the origin branch, then the merged pull request's
+/// merge commit; the stored final patch is the last resort, exactly as
+/// before the fallback existed.
+async fn serve_after_sandbox_death(
+    state: &Arc<AppState>,
+    projection: &fabro_store::RunProjection,
+    base_sha: &str,
+    run_id: &RunId,
+    start: Instant,
+    degraded_reason: RunFilesMetaDegradedReason,
+) -> ListRunFilesResult {
+    let Some(fallback) = run_files_fallback::resolve(state, projection, run_id).await else {
+        return Ok(build_fallback_response(
+            projection,
+            degraded_reason,
+            run_id,
+            start,
+        ));
+    };
+    let served = with_live_deadline(|| async {
+        // A git-time failure of the fallback's own reads degrades like
+        // any other: the envelope stays bounded.
+        let (resolved_to_sha, to_sha_committed_at) =
+            resolve_ref_sha_and_time(&fallback.checkout, &fallback.to_sha).await?;
+        materialize_committed_range_sandbox_path(
+            &fallback.checkout,
+            None,
+            base_sha,
+            &resolved_to_sha,
+            to_sha_committed_at,
+            RunFilesMetaScope::Committed,
+            RunFilesMetaSource::Origin,
+            run_id,
+            start,
+        )
+        .await
+    })
+    .await;
+    match served {
+        Ok(body) => Ok(body),
+        Err(err) => {
+            warn!(
+                run_id = %run_id,
+                error = %display_for_log(&err, &SecretRedactor),
+                "the git fallback resolved but its diff failed; serving the stored final patch"
             );
             Ok(build_fallback_response(
-                &projection,
-                RunFilesMetaDegradedReason::SandboxUnreachable,
+                projection,
+                degraded_reason,
                 run_id,
                 start,
             ))
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -660,21 +816,11 @@ async fn live_sandbox_materialization(
 
     match materialized {
         Ok(body) => Ok(body),
-        Err(err) if sandbox_read_error_should_fallback(&err) => Ok(build_fallback_response(
-            projection,
-            RunFilesMetaDegradedReason::SandboxGone,
-            run_id,
-            start,
-        )),
+        // A sandbox that dies mid-read is the router's case: the error
+        // bubbles to the dead-sandbox routing (git fallback, then the
+        // stored patch).
         Err(err) => Err(err),
     }
-}
-
-fn sandbox_read_error_should_fallback(err: &ApiError) -> bool {
-    matches!(
-        err.status(),
-        StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
-    )
 }
 
 /// Runs the live sandbox resolution under [`LIVE_RESOLUTION_BUDGET`]
@@ -714,6 +860,7 @@ async fn materialize_committed_sandbox_path(
         &to_sha,
         to_sha_committed_at,
         RunFilesMetaScope::Committed,
+        RunFilesMetaSource::Sandbox,
         run_id,
         start,
     )
@@ -727,6 +874,7 @@ async fn materialize_committed_range_sandbox_path(
     to_sha: &str,
     to_sha_committed_at: Option<chrono::DateTime<chrono::Utc>>,
     scope: RunFilesMetaScope,
+    source: RunFilesMetaSource,
     run_id: &RunId,
     start: Instant,
 ) -> ListRunFilesResult {
@@ -837,7 +985,7 @@ async fn materialize_committed_range_sandbox_path(
     Ok(PaginatedRunFileList {
         data: response_data,
         meta: RunFilesMeta {
-            source: RunFilesMetaSource::Sandbox,
+            source,
             scope,
             truncated,
             files_omitted_by_budget: (files_omitted_by_budget > 0)
@@ -1314,8 +1462,8 @@ async fn load_projection(
 }
 
 /// The run's sandbox from its record, attached and running. A sandbox the
-/// provider no longer has is a 409, which the caller degrades to the stored
-/// patch.
+/// provider no longer has is a 409, which the caller routes through the
+/// dead-sandbox chain (the git fallback, then the stored patch).
 async fn reconnect_run_sandbox(
     state: &Arc<AppState>,
     run_id: &RunId,
@@ -1870,7 +2018,10 @@ pub(crate) struct RunSandboxFilesQuery {
 /// the run's sandbox, keyed relative to the directory's parent so
 /// `<slug>/workflow.toml` entrypoints work unchanged. Every bound refuses
 /// rather than truncates: a violated cap is an error the caller can name,
-/// never a silently partial closure.
+/// never a silently partial closure. A terminal run whose sandbox is dead
+/// collects from the git fallback's worktree instead
+/// (denkhaus/work#1933) — the same validation, caps and shapes, the
+/// origin's bytes.
 pub(crate) async fn read_run_sandbox_files(
     state: &Arc<AppState>,
     run_id: &RunId,
@@ -1878,7 +2029,16 @@ pub(crate) async fn read_run_sandbox_files(
 ) -> std::result::Result<RunSandboxFileMap, ApiError> {
     let relative = validate_collection_directory(directory)?;
     let projection = load_projection(state, run_id).await?;
-    let checkout = reconnect_run_sandbox(state, run_id, &projection).await?;
+    let checkout = match reconnect_run_sandbox(state, run_id, &projection).await {
+        Ok(checkout) => checkout,
+        Err(err) if dead_sandbox_error(&projection, &err) => {
+            match run_files_fallback::resolve(state, &projection, run_id).await {
+                Some(fallback) => fallback.checkout,
+                None => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
     collect_sandbox_directory(&checkout, &relative).await
 }
 
@@ -2347,9 +2507,15 @@ diff --git a/src/live.rs b/src/live.rs
         let err = result.expect_err("the deadline settles a hanging live path");
         assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(err.code(), Some(LIVE_DEADLINE_CODE));
-        // The deadline error must ride the existing fallback net: a 503 the
-        // door's degraded path catches.
-        assert!(sandbox_read_error_should_fallback(&err));
+        // The deadline error must ride the fallback routing (work#1933):
+        // under a terminal run the 503 is a dead-sandbox signal — the git
+        // fallback, then the stored patch — and the deadline arm catches
+        // it by code regardless.
+        let mut projection = fallback_projection("patch");
+        projection.status = fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        };
+        assert!(dead_sandbox_error(&projection, &err));
     }
 
     #[tokio::test(start_paused = true)]

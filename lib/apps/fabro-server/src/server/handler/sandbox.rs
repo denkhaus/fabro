@@ -24,6 +24,7 @@ use super::super::{
     reject_if_archived,
 };
 use crate::principal_middleware::RequireRunSelfReader;
+use crate::run_files_fallback;
 use crate::run_files_security::{SUPERVISOR_READ_MAX_BYTES, is_sensitive};
 use crate::sandbox_access::{self, ProviderAccess};
 
@@ -572,10 +573,30 @@ async fn list_sandbox_files(
         Ok(id) => id,
         Err(response) => return response,
     };
+    let projection = match state.load_run_projection(&id).await {
+        Ok(projection) => projection,
+        Err(err) => return err.into_response(),
+    };
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
-            Err(response) => return response,
+            Err(response) => {
+                // A terminal run whose sandbox is dead lists from the git
+                // fallback's worktree instead (denkhaus/work#1933): the
+                // same entries, shapes and depths, the origin's tree.
+                let dead = matches!(
+                    response.status(),
+                    StatusCode::CONFLICT | StatusCode::NOT_FOUND
+                );
+                if projection.is_terminal() && dead {
+                    if let Some(fallback) =
+                        run_files_fallback::resolve(&state, &projection, &id).await
+                    {
+                        return fallback_listing(&fallback, &params).await;
+                    }
+                }
+                return response;
+            }
         };
     // To `depth` (the immediate children by default), sorted by path, with
     // sizes for files only.
@@ -588,17 +609,7 @@ async fn list_sandbox_files(
         Ok(mut entries) => {
             entries.sort_by(|left, right| left.path.cmp(&right.path));
             Json(SandboxFileListResponse {
-                data: entries
-                    .into_iter()
-                    .map(|entry| SandboxFileEntry {
-                        is_dir: entry.kind == FileKind::Directory,
-                        size:   (entry.kind == FileKind::File)
-                            .then_some(entry.size)
-                            .flatten()
-                            .map(u64::cast_signed),
-                        name:   entry.path,
-                    })
-                    .collect(),
+                data: entries.into_iter().map(sandbox_file_entry).collect(),
             })
             .into_response()
         }
@@ -607,6 +618,48 @@ async fn list_sandbox_files(
             display_for_log(&err, &SecretRedactor),
         )
         .into_response(),
+    }
+}
+
+/// The git fallback's listing for the browser door: the same directory
+/// read over the fallback's worktree, resolved against its root — the
+/// run's workspace-relative paths are the worktree's relative paths.
+async fn fallback_listing(
+    fallback: &run_files_fallback::GitFallback,
+    params: &SandboxFilesParams,
+) -> Response {
+    let path = resolve_path(&params.path, fallback.checkout.working_directory());
+    match fallback
+        .checkout
+        .sandbox()
+        .fs()
+        .list_dir(&path, params.depth.unwrap_or(1))
+        .await
+    {
+        Ok(mut entries) => {
+            entries.sort_by(|left, right| left.path.cmp(&right.path));
+            Json(SandboxFileListResponse {
+                data: entries.into_iter().map(sandbox_file_entry).collect(),
+            })
+            .into_response()
+        }
+        Err(err) => ApiError::new(
+            StatusCode::NOT_FOUND,
+            display_for_log(&err, &SecretRedactor),
+        )
+        .into_response(),
+    }
+}
+
+/// The listing entry as both sources render it.
+fn sandbox_file_entry(entry: sandbox_driver::DirEntry) -> SandboxFileEntry {
+    SandboxFileEntry {
+        is_dir: entry.kind == FileKind::Directory,
+        size:   (entry.kind == FileKind::File)
+            .then_some(entry.size)
+            .flatten()
+            .map(u64::cast_signed),
+        name:   entry.path,
     }
 }
 
@@ -714,10 +767,31 @@ async fn get_sandbox_file(
         Ok(id) => id,
         Err(response) => return response,
     };
+    let projection = match state.load_run_projection(&id).await {
+        Ok(projection) => projection,
+        Err(err) => return err.into_response(),
+    };
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
-            Err(response) => return response,
+            Err(response) => {
+                // A terminal run whose sandbox is dead reads through the
+                // git fallback's worktree (denkhaus/work#1933): the
+                // browser door's content read, like its listing, survives
+                // the sandbox.
+                let dead = matches!(
+                    response.status(),
+                    StatusCode::CONFLICT | StatusCode::NOT_FOUND
+                );
+                if projection.is_terminal() && dead {
+                    if let Some(fallback) =
+                        run_files_fallback::resolve(&state, &projection, &id).await
+                    {
+                        return fallback_file(&fallback, &params).await;
+                    }
+                }
+                return response;
+            }
         };
     let temp = match NamedTempFile::new() {
         Ok(temp) => temp,
@@ -728,6 +802,41 @@ async fn get_sandbox_file(
     };
     let path = resolve_path(&params.path, &record.runtime.working_directory);
     if let Err(err) = sandbox.fs().download(&path, temp.path()).await {
+        return ApiError::new(
+            StatusCode::NOT_FOUND,
+            display_for_log(&err, &SecretRedactor),
+        )
+        .into_response();
+    }
+    match fs::read(temp.path()).await {
+        Ok(bytes) => octet_stream_response(bytes.into()),
+        Err(err) => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+        }
+    }
+}
+
+/// The git fallback's file read for the browser door: the same bounded
+/// download over the fallback's worktree (denkhaus/work#1933).
+async fn fallback_file(
+    fallback: &run_files_fallback::GitFallback,
+    params: &SandboxFileParams,
+) -> Response {
+    let temp = match NamedTempFile::new() {
+        Ok(temp) => temp,
+        Err(err) => {
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                .into_response();
+        }
+    };
+    let path = resolve_path(&params.path, fallback.checkout.working_directory());
+    if let Err(err) = fallback
+        .checkout
+        .sandbox()
+        .fs()
+        .download(&path, temp.path())
+        .await
+    {
         return ApiError::new(
             StatusCode::NOT_FOUND,
             display_for_log(&err, &SecretRedactor),

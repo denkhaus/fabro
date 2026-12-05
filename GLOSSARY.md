@@ -134,10 +134,12 @@ terminal run's sandbox/storage after a much shorter age (hours) while
 every run record survives it. What dies when a run is DELETED (the
 operator delete door, the only reaper of the observation chain): the
 feed rows (the platform records, with the run's whole record set), the
-materialized triage states, and the observation chain in the work
+materialized triage states, the observation chain in the work
 store — `work_observation_links` and the triage decisions, keyed
 run:seq (the split ADR-0038 names: they live in the work store and die
-only through the delete door, never with the records' age). The basis
+only through the delete door, never with the records' age) — and, since
+ADR-0058, the run's published origin branch (branch lifetime = run
+lifetime). The basis
 references items carry in their BODIES (an item citing `run:seq` as its
 evidence) are tracker-side text: they survive the delete and can dangle
 by design — the tracker's prose is not the records' keeper.

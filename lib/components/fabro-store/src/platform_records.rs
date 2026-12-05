@@ -271,9 +271,10 @@ pub enum PlatformRecord {
     /// The run's pull request merged — the merge door's squash merge, or
     /// the merged-wait's observation of an external merge. Folds the
     /// recorded `state` onto the run's pull request link
-    /// (denkhaus/work#1173).
+    /// (denkhaus/work#1173) and, when the writer saw it, the merge
+    /// commit's SHA (denkhaus/work#1933).
     #[serde(rename = "pull_request.merged")]
-    PullRequestMerged,
+    PullRequestMerged(PullRequestMergedRecord),
     /// The run's pull request closed without merging — the close door, or
     /// a closed-unmerged wait observation. Folds the recorded `state`
     /// onto the run's pull request link (denkhaus/work#1173).
@@ -337,7 +338,7 @@ impl PlatformRecord {
             Self::PullRequestFailed(_) => PlatformRecordKind::PullRequestFailed,
             Self::PullRequestLinked(_) => PlatformRecordKind::PullRequestLinked,
             Self::PullRequestUnlinked(_) => PlatformRecordKind::PullRequestUnlinked,
-            Self::PullRequestMerged => PlatformRecordKind::PullRequestMerged,
+            Self::PullRequestMerged(_) => PlatformRecordKind::PullRequestMerged,
             Self::PullRequestClosed => PlatformRecordKind::PullRequestClosed,
             Self::NotificationSent(_) => PlatformRecordKind::NotificationSent,
             Self::RunPaired(_) => PlatformRecordKind::RunPaired,
@@ -378,7 +379,7 @@ impl PlatformRecord {
             | Self::PullRequestFailed(_)
             | Self::PullRequestLinked(_)
             | Self::PullRequestUnlinked(_)
-            | Self::PullRequestMerged
+            | Self::PullRequestMerged(_)
             | Self::PullRequestClosed
             | Self::RunPaired(_)
             | Self::RunBranchPublished(_)
@@ -856,14 +857,26 @@ pub struct PullRequestLinkedRecord {
     pub number: u64,
 }
 
+/// What a `pull_request.merged` writer saw. The merge commit's SHA when
+/// the writer observed it (denkhaus/work#1933): the files-fallback door
+/// resolves a deleted branch through the merge commit's second parent.
+/// Every field optional and defaulted, so records stored before the
+/// payload existed (`{"kind":"pull_request.merged"}`) still deserialize.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestMergedRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit_sha: Option<String>,
+}
+
 impl PullRequestLinkedRecord {
     #[must_use]
     pub fn link(&self) -> PullRequestLink {
         PullRequestLink {
-            owner:  self.owner.clone(),
-            repo:   self.repo.clone(),
-            number: self.number,
-            state:  None,
+            owner:            self.owner.clone(),
+            repo:             self.repo.clone(),
+            number:           self.number,
+            state:            None,
+            merge_commit_sha: None,
         }
     }
 
@@ -1847,7 +1860,9 @@ mod tests {
                     number: 7,
                 })
             }
-            PlatformRecordKind::PullRequestMerged => PlatformRecord::PullRequestMerged,
+            PlatformRecordKind::PullRequestMerged => {
+                PlatformRecord::PullRequestMerged(PullRequestMergedRecord::default())
+            }
             PlatformRecordKind::PullRequestClosed => PlatformRecord::PullRequestClosed,
             PlatformRecordKind::NotificationSent => {
                 PlatformRecord::NotificationSent(NotificationSentRecord {

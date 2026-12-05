@@ -24,14 +24,17 @@
 //! with an error, never with an empty blocker list.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use fabro_store::platform_records::{
     ObservationTriageState, PlatformRecord, PlatformRecordKind, RunBranchPublishOutcome,
 };
 use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
+use tokio::process::Command;
+use tokio::time::timeout;
 
-use super::super::AppState;
+use super::super::{AppState, run_publish};
 use crate::error::ApiError;
 use crate::server::run_records;
 
@@ -206,9 +209,8 @@ pub(in crate::server) async fn deletion_blockers_of(
     state: &AppState,
     run_id: &RunId,
 ) -> Result<Vec<DeletionBlocker>, ApiError> {
-    Ok(evaluate_deletion_blockers(
-        &deletion_facts_of(state, run_id).await?,
-    ))
+    let blockers = evaluate_deletion_blockers(&deletion_facts_of(state, run_id).await?);
+    Ok(blockers)
 }
 
 /// The gatherer's error mapping: a curated public message (the store
@@ -405,6 +407,175 @@ pub(in crate::server) async fn deletion_facts_of(
         pull_request_creation_failed,
     })
 }
+
+/// Branch lifetime = run lifetime (denkhaus/work#1933): a run's published
+/// origin branch dies with the run. The delete door cascades the
+/// `fabro/run/<id>` branch deletion after the blocker check —
+/// ADR-0057's `pr_open` blocker guarantees a deletable run has no open
+/// pull request, so the cascade never orphans one. The operator's repo
+/// setting `delete_branch_on_merge=false` (ADR-0058) is what keeps the
+/// branch alive until exactly this moment.
+///
+/// Fail-closed: a forge write that fails refuses the delete (the run
+/// stays, the operator retries when the forge answers); a branch that is
+/// already gone is success — the cascade is idempotent under retries and
+/// under a branch deleted by hand. A run with no published branch has
+/// nothing to cascade.
+pub(in crate::server) async fn delete_run_origin_branch(
+    state: &AppState,
+    run_id: &RunId,
+) -> Result<(), ApiError> {
+    let records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_kind(run_id, PlatformRecordKind::RunBranchPublished)
+        .await
+        .map_err(|err| read_failed(run_id, "publish records", &err))?;
+    let published_branches: Vec<String> = records
+        .iter()
+        .filter_map(|stored| match &stored.record {
+            PlatformRecord::RunBranchPublished(published)
+                if published.outcome == RunBranchPublishOutcome::Published =>
+            {
+                Some(published.run_branch.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    if published_branches.is_empty() {
+        return Ok(());
+    }
+    let projection = run_records::projection(state, *run_id)
+        .await
+        .map_err(|err| read_failed(run_id, "projection", &err))?;
+    let Some(origin_url) = projection.as_ref().and_then(|projection| {
+        projection
+            .spec
+            .git
+            .as_ref()
+            .map(|git| git.origin_url.clone())
+    }) else {
+        tracing::warn!(
+            run_id = %run_id,
+            branches = ?published_branches,
+            "the run published a branch without a git context; skipping the branch cascade"
+        );
+        return Ok(());
+    };
+    for branch in published_branches {
+        delete_origin_branch(state, run_id, &origin_url, &branch).await?;
+    }
+    Ok(())
+}
+
+/// Delete one branch on the origin, engine-mediated like `run_publish`'s
+/// push: the server's push credentials, the token never in argv or a
+/// URL. GitHub origins mint a push token and FAIL CLOSED when minting
+/// fails — a silent skip would strand the branch forever, since the run
+/// that owns it is being deleted. Non-GitHub origins (a local fixture, a
+/// self-hosted remote) push with git's ambient credentials.
+async fn delete_origin_branch(
+    state: &AppState,
+    run_id: &RunId,
+    origin_url: &str,
+    branch: &str,
+) -> Result<(), ApiError> {
+    let https_url = fabro_github::ssh_url_to_https(origin_url);
+    let is_github = fabro_github::parse_github_owner_repo(&https_url).is_ok();
+    // A GitHub push authenticates against the HTTPS form; every other
+    // origin pushes its raw URL with ambient credentials.
+    let push_url = if is_github {
+        https_url
+    } else {
+        origin_url.to_string()
+    };
+    let mut command = Command::new("git");
+    // `core.hooksPath=/dev/null`: the push runs with the server's working
+    // directory, and a repo there with a pre-push hook (the line's own
+    // lefthook, a developer checkout) would run that hook against the
+    // cascade — the same pattern `run_files.rs` uses for its sandbox git
+    // reads. The cascade is a forge write, never a hook's concern.
+    command
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "--delete",
+            &push_url,
+            &format!("refs/heads/{branch}"),
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if is_github {
+        let (_, token) = run_publish::mint_push_token(state, origin_url)
+            .await
+            .map_err(|mint| match mint {
+                run_publish::TokenMint::Unavailable => ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "deleting the run's origin branch needs the GitHub integration; \
+                     configure it or delete the branch by hand",
+                ),
+                run_publish::TokenMint::Failed(error) => {
+                    tracing::error!(
+                        run_id = %run_id,
+                        error = %error,
+                        "minting the branch-deletion push token failed"
+                    );
+                    ApiError::new(
+                        StatusCode::BAD_GATEWAY,
+                        "minting the branch-deletion push token failed",
+                    )
+                }
+            })?;
+        fabro_github::apply_probe_git_env(&mut command, &token);
+    }
+    let attempt = timeout(BRANCH_DELETE_TIMEOUT, command.output()).await;
+    let output = match attempt {
+        Ok(output) => output.map_err(|err| {
+            tracing::error!(run_id = %run_id, error = %err, "spawning git push failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "deleting the run's origin branch failed to run git",
+            )
+        })?,
+        Err(_elapsed) => {
+            tracing::error!(
+                run_id = %run_id,
+                branch = %branch,
+                "deleting the run's origin branch timed out"
+            );
+            return Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "deleting the run's origin branch timed out",
+            ));
+        }
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || stderr.to_lowercase().contains("remote ref does not exist") {
+        tracing::info!(
+            run_id = %run_id,
+            branch = %branch,
+            "the run's origin branch died with the run"
+        );
+        return Ok(());
+    }
+    tracing::error!(
+        run_id = %run_id,
+        branch = %branch,
+        stderr = %stderr.trim(),
+        "deleting the run's origin branch failed"
+    );
+    Err(ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "deleting the run's origin branch failed; the run stays until the forge answers",
+    ))
+}
+
+/// One branch deletion's budget: a forge push is network work.
+const BRANCH_DELETE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Remove the chain state that names the run's records: observation
 /// links, triage decisions and the materialized triage state. Claim

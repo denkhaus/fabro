@@ -615,24 +615,27 @@ mod tests {
     fn pull_request_state_retain_keeps_only_recorded_matches() {
         let mut open = run("01KRBZW5C00000000000000001", "keep", 30);
         open.pull_request = Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "seeds".to_string(),
-            number: 53,
-            state:  Some(fabro_types::PullRequestState::Open),
+            owner:            "denkhaus".to_string(),
+            repo:             "seeds".to_string(),
+            number:           53,
+            state:            Some(fabro_types::PullRequestState::Open),
+            merge_commit_sha: None,
         });
         let mut merged = run("01KRBZW5B00000000000000002", "skip", 25);
         merged.pull_request = Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "seeds".to_string(),
-            number: 52,
-            state:  Some(fabro_types::PullRequestState::Merged),
+            owner:            "denkhaus".to_string(),
+            repo:             "seeds".to_string(),
+            number:           52,
+            state:            Some(fabro_types::PullRequestState::Merged),
+            merge_commit_sha: None,
         });
         let mut unobserved = run("01KRBZW5A00000000000000003", "skip", 20);
         unobserved.pull_request = Some(fabro_types::PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "seeds".to_string(),
-            number: 51,
-            state:  None,
+            owner:            "denkhaus".to_string(),
+            repo:             "seeds".to_string(),
+            number:           51,
+            state:            None,
+            merge_commit_sha: None,
         });
         let prless = run("01KRBZW4900000000000000004", "skip", 15);
 
