@@ -432,6 +432,231 @@ fn inspect_json_omits_run_dir() {
     );
 }
 
+/// A summary the server decorated with the deletion indicator
+/// (ADR-0057): `runs inspect` names the active blocker codes with
+/// their human meanings (work#1935).
+fn summary_with_indicator(run_id: &str, status: &serde_json::Value) -> serde_json::Value {
+    let mut summary = remote_run_summary(run_id, status);
+    summary["deletable"] = serde_json::json!(false);
+    summary["deletion_blockers"] = serde_json::json!(["run_active", "pr_open"]);
+    summary
+}
+
+#[test]
+fn inspect_names_active_blockers_with_their_meanings() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let run_id = unique_run_id();
+    let summary = summary_with_indicator(
+        run_id.as_str(),
+        &json!({
+            "kind": "running",
+            "reason": "working"
+        }),
+    );
+
+    let resolve_run = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs/resolve")
+            .query_param("selector", "nightly-build");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(summary.to_string());
+    });
+    let run_state = server.mock(|when, then| {
+        when.method("GET")
+            .path(format!("/api/v1/runs/{}/state", run_id.as_str()));
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                run_projection_json(
+                    run_id.as_str(),
+                    &json!({
+                        "kind": "running",
+                        "reason": "working"
+                    }),
+                )
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .command()
+        .args([
+            "inspect",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+            "nightly-build",
+        ])
+        .output()
+        .expect("inspect should execute");
+
+    assert!(
+        output.status.success(),
+        "inspect failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let items: Value = serde_json::from_slice(&output.stdout).expect("inspect JSON should parse");
+    resolve_run.assert();
+    run_state.assert();
+    assert_eq!(items[0]["deletable"], false);
+    let blockers = items[0]["deletion_blockers"]
+        .as_array()
+        .expect("the active blockers should be listed");
+    assert_eq!(blockers.len(), 2);
+    assert_eq!(blockers[0]["code"], "run_active");
+    assert_eq!(
+        blockers[0]["meaning"], "The run is not terminal.",
+        "the meaning comes from the DeletionBlocker vocabulary, not a raw code dump"
+    );
+    assert_eq!(blockers[1]["code"], "pr_open");
+    assert_eq!(
+        blockers[1]["meaning"],
+        "The run's pull request is open, or its state is unknown."
+    );
+    // The summary fixture carries no staleness flag: the trust field
+    // rides only when the server decorated it.
+    assert!(
+        items[0].get("deletion_state_stale").is_none(),
+        "no trust mark without the server's field: {items}"
+    );
+}
+
+#[test]
+fn inspect_names_a_state_stale_verdict() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let run_id = unique_run_id();
+    let mut summary = summary_with_indicator(
+        run_id.as_str(),
+        &json!({
+            "kind": "succeeded",
+            "reason": "completed"
+        }),
+    );
+    summary["deletion_state_stale"] = json!(true);
+
+    let resolve_run = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs/resolve")
+            .query_param("selector", "nightly-build");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(summary.to_string());
+    });
+    let run_state = server.mock(|when, then| {
+        when.method("GET")
+            .path(format!("/api/v1/runs/{}/state", run_id.as_str()));
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                run_projection_json(
+                    run_id.as_str(),
+                    &json!({
+                        "kind": "succeeded",
+                        "reason": "completed"
+                    }),
+                )
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .command()
+        .args([
+            "inspect",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+            "nightly-build",
+        ])
+        .output()
+        .expect("inspect should execute");
+
+    assert!(
+        output.status.success(),
+        "inspect failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let items: Value = serde_json::from_slice(&output.stdout).expect("inspect JSON should parse");
+    resolve_run.assert();
+    run_state.assert();
+    assert_eq!(
+        items[0]["deletion_state_stale"], true,
+        "the trust mark rides the detail surface"
+    );
+}
+
+#[test]
+fn inspect_omits_the_indicator_when_the_server_did_not_evaluate_it() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let run_id = unique_run_id();
+    // No deletable/deletion_blockers fields: the undecorated shape.
+    let summary = remote_run_summary(
+        run_id.as_str(),
+        &json!({
+            "kind": "succeeded",
+            "reason": "completed"
+        }),
+    );
+
+    let resolve_run = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/runs/resolve")
+            .query_param("selector", "nightly-build");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(summary.to_string());
+    });
+    let run_state = server.mock(|when, then| {
+        when.method("GET")
+            .path(format!("/api/v1/runs/{}/state", run_id.as_str()));
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                run_projection_json(
+                    run_id.as_str(),
+                    &json!({
+                        "kind": "succeeded",
+                        "reason": "completed"
+                    }),
+                )
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .command()
+        .args([
+            "inspect",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+            "nightly-build",
+        ])
+        .output()
+        .expect("inspect should execute");
+
+    assert!(
+        output.status.success(),
+        "inspect failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let items: Value = serde_json::from_slice(&output.stdout).expect("inspect JSON should parse");
+    resolve_run.assert();
+    run_state.assert();
+    assert!(
+        items[0].get("deletable").is_none(),
+        "an unevaluated indicator must not be faked: {items}"
+    );
+    assert!(
+        items[0].get("deletion_blockers").is_none(),
+        "an unevaluated blocker list must not be faked: {items}"
+    );
+}
+
 #[test]
 fn inspect_completed_run_reads_store_without_disk_metadata_files() {
     let context = test_context!();

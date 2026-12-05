@@ -1860,6 +1860,7 @@ impl AppState {
                     if let Some(blockers) = deletion.blockers.get(&run.id) {
                         run.deletable = Some(blockers.is_empty());
                         run.deletion_blockers = Some(blockers.clone());
+                        run.deletion_state_stale = deletion.state_stale.get(&run.id).copied();
                     }
                 }
                 readiness.decorate(run)
@@ -1888,6 +1889,7 @@ impl AppState {
                 if let Some(blockers) = deletion.blockers.get(&run.id) {
                     run.deletable = Some(blockers.is_empty());
                     run.deletion_blockers = Some(blockers.clone());
+                    run.deletion_state_stale = deletion.state_stale.get(&run.id).copied();
                 }
                 run
             })

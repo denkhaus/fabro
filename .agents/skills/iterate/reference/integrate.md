@@ -147,7 +147,11 @@ deploy windows, toolchain pins, fork releases, and bench landing.
   for gate/automation changes fire the automation once (between ticks,
   on_overlap-safe) and observe the run starting; never report success
   from version strings alone (the 17:30 Berlin tick once ran 13 min
-  BEFORE the 17:43 apply and faked a 'fix does not work').
+  BEFORE the 17:43 apply and faked a 'fix does not work'). For a
+  wire-observable behavior (a new field, a read door), the proof is
+  `fabro api get <path> --server <host>` (work#1947): it seats the
+  server and refreshes the token itself and prints the raw response —
+  no curl, no auth.json archaeology, no stale-token trap.
 - FAST DEPLOY RECIPE (same lesson): warm gopass BEFORE the build, edit
   the tofu pin DURING the build, skip CLI install + prune when
   unchanged — mechanical target <=30 min from commit to live proof.

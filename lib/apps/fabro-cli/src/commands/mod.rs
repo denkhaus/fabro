@@ -1,3 +1,4 @@
+pub(crate) mod api;
 pub(crate) mod artifact;
 pub(crate) mod auth;
 pub(crate) mod automations;

@@ -1839,6 +1839,7 @@ mod tests {
             observation_counts: None,
             deletable: None,
             deletion_blockers: None,
+            deletion_state_stale: None,
             pull_request_creation_failed: false,
             title: "Reviewed run".to_string(),
             goal: "Reviewed run".to_string(),

@@ -489,6 +489,7 @@ mod tests {
             observation_counts: None,
             deletable: None,
             deletion_blockers: None,
+            deletion_state_stale: None,
             pull_request_creation_failed: false,
             title: "test".to_string(),
             goal: "test".to_string(),

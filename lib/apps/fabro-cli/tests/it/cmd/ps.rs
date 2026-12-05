@@ -57,6 +57,7 @@ fn help() {
       -q, --quiet                Only display run IDs
           --parent <RUN>         Only display runs linked to this orchestration parent
           --limit <N>            Show at most N runs (newest first). The table stops paging the server once it holds N matching rows; --json and --quiet cap the same way
+          --deletable            Only show runs the delete door stands open on (ADR-0057): rows whose derived `deletable` is true. Filtered client-side over the fetched pages; a run without an evaluated indicator never counts. Combine with `runs inspect` to read the blocked reasons
           --oldest               Print the table oldest first (the order before work#1413). The rows are still the newest N; --json and --quiet stay newest first
       -h, --help                 Print help
     ----- stderr -----
@@ -886,4 +887,345 @@ fn ps_explicit_remote_target_ignores_broken_local_storage_settings() {
     let runs: Vec<Value> = serde_json::from_slice(&output.stdout).expect("ps JSON should parse");
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["workflow_name"], "Explicit Remote");
+}
+
+/// The deletion indicator rides the ps surfaces (work#1935): the
+/// hand-picked --json projection must carry both wire fields, a
+/// deletable row muted, a blocked row with the blocker count.
+fn summary_with_indicator(
+    run_id: &str,
+    goal: &str,
+    timestamp: &str,
+    deletable: Option<bool>,
+    blockers: Option<Vec<&str>>,
+) -> Value {
+    let mut summary = remote_run_summary_json(
+        run_id,
+        "Indicator Workflow",
+        "indicator-workflow",
+        goal,
+        &serde_json::json!({
+            "kind": "succeeded",
+            "reason": "completed"
+        }),
+        timestamp,
+    );
+    match deletable {
+        Some(deletable) => summary["deletable"] = serde_json::json!(deletable),
+        None => {
+            summary["deletable"] = serde_json::Value::Null;
+        }
+    }
+    match blockers {
+        Some(codes) => summary["deletion_blockers"] = serde_json::json!(codes),
+        None => {
+            summary["deletion_blockers"] = serde_json::Value::Null;
+        }
+    }
+    summary
+}
+
+#[test]
+fn ps_json_carries_the_deletion_indicator_fields() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let blocked = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Blocked goal",
+        "2026-04-20T12:00:00Z",
+        Some(false),
+        Some(vec!["run_active", "pr_open"]),
+    );
+    let deletable = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Deletable goal",
+        "2026-04-21T12:00:00Z",
+        Some(true),
+        Some(vec![]),
+    );
+    let unevaluated = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Unevaluated goal",
+        "2026-04-19T12:00:00Z",
+        None,
+        None,
+    );
+    let list_mock = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [blocked, deletable, unevaluated],
+                    "meta": { "has_more": false }
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args([
+            "-a",
+            "--json",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let runs: Vec<Value> = serde_json::from_slice(&output.stdout).expect("ps JSON should parse");
+    list_mock.assert();
+    assert_eq!(runs.len(), 3);
+    let by_goal = |goal: &str| {
+        runs.iter()
+            .find(|run| run["title"] == goal)
+            .unwrap_or_else(|| panic!("row with title {goal} should be listed: {runs:#?}"))
+    };
+    let blocked_row = by_goal("Blocked goal");
+    assert_eq!(blocked_row["deletable"], false);
+    assert_eq!(
+        blocked_row["deletion_blockers"],
+        serde_json::json!(["run_active", "pr_open"]),
+        "the blocked row carries its blocker codes in the projection"
+    );
+    let deletable_row = by_goal("Deletable goal");
+    assert_eq!(deletable_row["deletable"], true);
+    assert_eq!(deletable_row["deletion_blockers"], serde_json::json!([]));
+    let unevaluated_row = by_goal("Unevaluated goal");
+    assert!(
+        unevaluated_row.get("deletable").is_none(),
+        "a row the server did not evaluate stays absent, never faked"
+    );
+    assert!(unevaluated_row.get("deletion_blockers").is_none());
+}
+
+/// The trust layer's CLI pin: a state-stale verdict (the server
+/// decorated the row with `deletion_state_stale`) renders the `~`
+/// suffix in the table and the field in --json; an unevaluated
+/// indicator carries neither.
+#[test]
+fn ps_carries_the_state_stale_mark() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mut stale_deletable = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Stale deletable goal",
+        "2026-04-21T12:00:00Z",
+        Some(true),
+        Some(vec![]),
+    );
+    stale_deletable["deletion_state_stale"] = serde_json::json!(true);
+    let mut fresh_deletable = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Fresh deletable goal",
+        "2026-04-21T13:00:00Z",
+        Some(true),
+        Some(vec![]),
+    );
+    fresh_deletable["deletion_state_stale"] = serde_json::json!(false);
+    let unevaluated = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Unevaluated goal",
+        "2026-04-19T12:00:00Z",
+        None,
+        None,
+    );
+    let list_mock = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [stale_deletable, fresh_deletable, unevaluated],
+                    "meta": { "has_more": false }
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args([
+            "-a",
+            "--json",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let runs: Vec<Value> = serde_json::from_slice(&output.stdout).expect("ps JSON should parse");
+    list_mock.assert();
+    let by_goal = |goal: &str| {
+        runs.iter()
+            .find(|run| run["title"] == goal)
+            .unwrap_or_else(|| panic!("row with title {goal} should be listed: {runs:#?}"))
+    };
+    assert_eq!(
+        by_goal("Stale deletable goal")["deletion_state_stale"],
+        true,
+        "the stale verdict carries the trust mark in the projection"
+    );
+    assert_eq!(
+        by_goal("Fresh deletable goal")["deletion_state_stale"],
+        false
+    );
+    assert!(
+        by_goal("Unevaluated goal")
+            .get("deletion_state_stale")
+            .is_none()
+    );
+
+    let table = context
+        .ps()
+        .args(["-a", "--server", &format!("{}/api/v1", server.base_url())])
+        .output()
+        .expect("ps table should execute");
+    assert!(table.status.success(), "ps table should succeed");
+    let stdout = console::strip_ansi_codes(&String::from_utf8_lossy(&table.stdout)).into_owned();
+    assert!(
+        stdout.contains("deletable~"),
+        "the state-stale row should carry the `~` mark:\n{stdout}"
+    );
+}
+
+#[test]
+fn ps_table_marks_deletable_and_blocked_rows() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let blocked = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Blocked goal",
+        "2026-04-20T12:00:00Z",
+        Some(false),
+        Some(vec!["run_active", "pr_open"]),
+    );
+    let deletable = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Deletable goal",
+        "2026-04-21T12:00:00Z",
+        Some(true),
+        Some(vec![]),
+    );
+    let list_mock = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [blocked, deletable],
+                    "meta": { "has_more": false }
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args(["-a", "--server", &format!("{}/api/v1", server.base_url())])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let stdout = console::strip_ansi_codes(&String::from_utf8_lossy(&output.stdout)).into_owned();
+    list_mock.assert();
+    assert!(
+        stdout.contains("DELETE"),
+        "the table should carry the DELETE column:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("blocked · 2"),
+        "the blocked row should carry the blocker count:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("deletable"),
+        "the deletable row should carry the muted mark:\n{stdout}"
+    );
+}
+
+/// The `--deletable` flag (work#1935 spot-check workflow): the fetched
+/// pages filter down to exactly the runs whose derived `deletable` is
+/// true — a blocked run and an unevaluated row (fields absent) never
+/// count. Absent fields are fail-open at display and fail-strict here.
+#[test]
+fn ps_deletable_flag_prints_only_runs_the_delete_door_stands_open_on() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let deletable = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Deletable goal",
+        "2026-04-21T12:00:00Z",
+        Some(true),
+        Some(vec![]),
+    );
+    let blocked = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Blocked goal",
+        "2026-04-20T12:00:00Z",
+        Some(false),
+        Some(vec!["run_active", "pr_open"]),
+    );
+    let unevaluated = summary_with_indicator(
+        unique_run_id().as_str(),
+        "Unevaluated goal",
+        "2026-04-19T12:00:00Z",
+        None,
+        None,
+    );
+    let list_mock = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [deletable, blocked, unevaluated],
+                    "meta": { "has_more": false }
+                })
+                .to_string(),
+            );
+    });
+
+    let output = context
+        .ps()
+        .args([
+            "-a",
+            "--deletable",
+            "--json",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let runs: Vec<Value> = serde_json::from_slice(&output.stdout).expect("ps JSON should parse");
+    list_mock.assert();
+    assert_eq!(runs.len(), 1, "only the deletable row prints: {runs:#?}");
+    assert_eq!(runs[0]["title"], "Deletable goal");
+    assert_eq!(runs[0]["deletable"], true);
+
+    // The table shows the same set: the other two rows never render.
+    let table = context
+        .ps()
+        .args([
+            "-a",
+            "--deletable",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps table should execute");
+    assert!(table.status.success(), "ps table should succeed");
+    let stdout = console::strip_ansi_codes(&String::from_utf8_lossy(&table.stdout)).into_owned();
+    assert!(
+        stdout.contains("Deletable goal"),
+        "the deletable row should render:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Blocked goal") && !stdout.contains("Unevaluated goal"),
+        "blocked and unevaluated rows must not render under --deletable:\n{stdout}"
+    );
 }

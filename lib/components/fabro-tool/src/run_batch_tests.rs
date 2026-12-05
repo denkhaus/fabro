@@ -42,6 +42,7 @@ fn kept_run() -> Run {
         observation_counts: None,
         deletable: None,
         deletion_blockers: None,
+        deletion_state_stale: None,
         pull_request_creation_failed: false,
         title: "kept".to_string(),
         goal: "kept".to_string(),
