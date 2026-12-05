@@ -18,6 +18,8 @@ import {
   cancellationActionLabel,
   cancellationSuccessMessage,
   cancelRun,
+  deleteErrorMessage,
+  deleteRun,
   deleteRuns,
   isOwnerPark,
   isTerminalCancelledRun,
@@ -519,6 +521,70 @@ describe("run lifecycle actions", () => {
     expect(mapError({ status: 409, errors: [] }, "unarchive")).toBe("Active runs can't be unarchived.");
     expect(mapError({ status: 409, errors: [] }, "park")).toBe("Only failed or needs-human runs can be parked.");
     expect(mapError({ status: 409, errors: [] }, "unpark")).toBe("This run is not parked.");
+  });
+
+  test("deleteErrorMessage names the door's blocker reasons (denkhaus/work#1842)", () => {
+    expect(
+      deleteErrorMessage({
+        status: 409,
+        errors: [{
+          status: "409",
+          title:  "Conflict",
+          detail: "run run-1 is not deletable: run_active, pr_open",
+          code:   "run_not_deletable",
+          meta:   { deletable: false, deletion_blockers: ["run_active", "pr_open"] },
+        }],
+      }),
+    ).toBe("This run can't be deleted yet — the run is still active; its pull request is open.");
+  });
+
+  test("deleteErrorMessage stays taught when a refusal carries no codes", () => {
+    expect(
+      deleteErrorMessage({
+        status: 409,
+        errors: [{
+          status: "409",
+          title:  "Conflict",
+          detail: "run run-1 is not deletable: run_active",
+          code:   "run_not_deletable",
+        }],
+      }),
+    ).toBe("This run can't be deleted right now.");
+    expect(deleteErrorMessage({ status: 409, errors: [] })).toBe(
+      "This run can't be deleted right now.",
+    );
+  });
+
+  test("deleteErrorMessage keeps the detail passthrough and the fallback", () => {
+    expect(
+      deleteErrorMessage({
+        status: 500,
+        errors: [{ status: "500", title: "Internal Server Error", detail: "boom" }],
+      }),
+    ).toBe("boom");
+    expect(deleteErrorMessage(new Error("offline"))).toBe(
+      "Couldn't delete the run right now. Try again.",
+    );
+  });
+
+  test("a delete refusal through the client maps to the taught message", async () => {
+    stubGeneratedAxiosOnce({
+      status: 409,
+      body: {
+        errors: [{
+          status: "409",
+          title:  "Conflict",
+          detail: "run run-1 is not deletable: untriaged_observations",
+          code:   "run_not_deletable",
+          meta:   { deletable: false, deletion_blockers: ["untriaged_observations"] },
+        }],
+      },
+    });
+
+    const error = await expectLifecycleError(deleteRun("run-1"));
+    expect(deleteErrorMessage(error)).toBe(
+      "This run can't be deleted yet — it has untriaged observations.",
+    );
   });
 
   test("status predicates align with the documented run statuses", () => {

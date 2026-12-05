@@ -29,6 +29,7 @@ import { EmptyState } from "../components/state";
 import { PullRequestChip } from "../components/pull-request-chip";
 import { SizeChip } from "../components/size-chip";
 import {
+  summarizeBatchDeleteRuns,
   summarizeBatchLifecycleAction,
 } from "../components/runs-list/batch-lifecycle";
 import {
@@ -711,7 +712,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
     const total = deletable.length;
     try {
       const response = await deleteRuns(deletable.map((item) => item.id));
-      push(summarizeBatchLifecycleAction("Delete", response.summary));
+      push(summarizeBatchDeleteRuns(response));
     } catch {
       push(
         summarizeBatchLifecycleAction("Delete", {
