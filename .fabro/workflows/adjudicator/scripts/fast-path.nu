@@ -285,6 +285,7 @@ def main [--smoke]: nothing -> nothing {
     mut parked_landed = []
     mut skipped_parked = []
     mut parked_waiting = []
+    mut parked_sweep = []
     for entry in $entries {
         let run_id = $entry.run.id
         let work_item = ($entry | get -o work_item | default '')
@@ -304,11 +305,25 @@ def main [--smoke]: nothing -> nothing {
             let completed_at = ($entry.run | get -o timestamps | default {} | get -o completed_at | default null)
             let item_updated = (read-item-updated $project $work_item)
             let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at))
+            let observations = (read-observations $run_id)
+            # work#1953: the parked sweep surface — EVERY parked entry
+            # the queue holds (gated AND re-entered alike) rides the
+            # adjudication record with the claim's item/project and the
+            # shape signal (the planner's `already landed:` note, the
+            # park-cause record the evidence stage and the journal
+            # carry), for the settle stage's stale-park sweep. The
+            # direct parks below (human-needed, already-landed) were
+            # PENDING at read time and join NEXT lap's sweep.
+            $parked_sweep = ($parked_sweep | append {
+                run_id: $run_id,
+                work_item: (null-if-empty $work_item),
+                project: (null-if-empty $project),
+                already_landed: (has-already-landed-note $observations),
+            })
             if $gated {
                 $parked_waiting = ($parked_waiting | append $run_id)
                 continue
             }
-            let observations = (read-observations $run_id)
             $skipped_parked = ($skipped_parked | append $run_id)
             $packets = ($packets | append (packet $run_id $work_item "parked" (distinct-painpoints $observations) (routed-notes $observations) $observations (read-radius $project $work_item | length) $has_pr))
             continue
@@ -385,7 +400,7 @@ def main [--smoke]: nothing -> nothing {
     # opening the run, the parked classes named (work#1419: the park is
     # the attention signal). Advisory (work_channel::title-own-run).
     title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting($more)"
-    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\)"
+    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\); \(($parked_sweep | length)\) parked sweep entries \(work#1953\)"
 
     # The packet-list contract (work#1615): the reconcile stage after
     # the agent pass classifies exactly THESE runs from the queue
@@ -411,10 +426,20 @@ def main [--smoke]: nothing -> nothing {
         parked_already_landed: $parked_landed,
         parked_reentered: $skipped_parked,
         parked_waiting: $parked_waiting,
+        # work#1953: the stale-park sweep surface for the settle stage —
+        # every parked entry the queue holds, with the claim's
+        # item/project and the already-landed shape signal.
+        parked_sweep: $parked_sweep,
         batch_size: $batch,
         remaining_in_queue: $remaining,
     }
-    let label = (if ($packets | is-empty) { "Queue empty" } else { "Runs pending adjudication" })
+    # work#1953: a queue holding ONLY gated parked runs (the
+    # pre-settle-era orphan shape — no packets, nothing for the agent
+    # pass) routes the sweep label: the settle stage must see the parks
+    # or they never settle. GRAPH CONTRACT, byte-for-byte.
+    let label = (if ($packets | is-empty) {
+        if ($parked_sweep | is-empty) { "Queue empty" } else { "Parks pending sweep" }
+    } else { "Runs pending adjudication" })
     emit-envelope $label 'adjudication' $adjudication $smoke
 }
 

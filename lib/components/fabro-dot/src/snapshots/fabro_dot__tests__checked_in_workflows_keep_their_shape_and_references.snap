@@ -2,7 +2,7 @@
 source: lib/components/fabro-dot/src/tests.rs
 expression: report
 ---
-.fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=8 edges=21
+.fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=8 edges=23
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/adjudicator/scripts/fast-path.nu@fast_path

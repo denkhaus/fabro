@@ -56,8 +56,17 @@ fabro_tools = true
 # `merge` verdict and closes work items through the close door. The
 # project's grant lint (scripts/lint-workflow-grants.nu) holds the
 # allow-list of this block.
+#
+# observation_triage (work#1953, the operator's sharpened design
+# 2026-12-05): the settle stage's stale-park sweep settles the
+# already-landed closed-item parks' untriaged records no_filing through
+# the manage door — the run produced nothing and is deletable
+# immediately; no triage detour. The triager stays the owner of every
+# other record's disposition (ADR-0044) — the sweep's decisions are
+# bounded to parks whose item closed.
 [run.grants]
 verdict_fields = ["merge"]
+observation_triage = true
 work_item_close = true
 
 [run.model]

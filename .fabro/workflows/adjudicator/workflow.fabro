@@ -111,14 +111,25 @@ digraph Adjudicator {
     // Queue-level behavior untouched: parked runs re-enter NEXT lap
     // (the notes live on this run only); the reconcile stage stays the
     // truth record.
+    //
+    // The stale-park sweep (work#1953, the pre-settle-era orphans): the
+    // record's `parked_sweep` surface — every parked entry the queue
+    // holds, with the claim's item/project and the already-landed shape
+    // signal — is swept here with a context-dependent decision per run:
+    // item OPEN -> untouched; item CLOSED -> merge=refused (the
+    // automatic unpark/unblock, the item's close disposition IS the
+    // answer) and, for the already-landed shape, the run's untriaged
+    // records settle no_filing so the run is deletable immediately
+    // (the real-question shape's records ride the triager). The 5m
+    // ceiling covers a parked-only backlog's door reads.
     settle [
-        label="Settle: drop the packets this lap settled",
+        label="Settle: sweep the stale parks, drop the settled packets",
         shape=parallelogram,
         script="nu .fabro/workflows/adjudicator/scripts/settle.nu",
         output_schema="routing",
         stdin_source="context.output.adjudication",
         x.context_allow_keys="output.adjudication",
-        timeout="2m",
+        timeout="5m",
         max_retries=1,
         max_visits=30
     ]
@@ -169,6 +180,11 @@ digraph Adjudicator {
     // still runs — a settled closable queue is its own worklist.
     fast_path -> closing_pass [label="Queue empty", condition="preferred_label=\"Queue empty\""]
     fast_path -> adjudicate [label="Runs pending adjudication"]
+    // work#1953: a queue holding ONLY gated parked runs (the
+    // pre-settle-era orphan shape — no packets, nothing for the agent
+    // pass) routes the sweep label: the settle stage must see the parks
+    // or they never settle. The sweep then routes onward itself.
+    fast_path -> settle [label="Parks pending sweep", condition="preferred_label=\"Parks pending sweep\""]
 
     // The pass works packets serially; a verdict on one run routes the
     // next visit THROUGH the settle filter (work#1906) — the filter
@@ -179,6 +195,10 @@ digraph Adjudicator {
     // labels the agent's list-end routes use.
     settle -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
     settle -> reconcile [label="Batch done, queue not empty", condition="preferred_label=\"Batch done, queue not empty\""]
+    // work#1953: the sweep-only lap (the fast path sent a parked-only
+    // queue — zero packets) continues like the fast path's empty route:
+    // the closing pass; the reconcile has no packets note to read.
+    settle -> closing_pass [label="Queue empty", condition="preferred_label=\"Queue empty\""]
     // Unconditional safety net (the engine requires one): an unrouted
     // settle outcome exits softly — the queue stays, the next pass
     // re-enters (the anti-join is gap-safe).
