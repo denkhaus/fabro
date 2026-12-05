@@ -17153,6 +17153,7 @@ components:
         - ask_fabro
         - diff
         - pull_request
+        - pull_request_creation_failed
         - current_question
         - superseded_by
         - retried_from
@@ -17250,6 +17251,30 @@ components:
           oneOf:
             - $ref: "#/components/schemas/PullRequestLink"
             - type: "null"
+        deletable:
+          type: ["boolean", "null"]
+          description: |
+            Whether the run may be deleted (ADR-0057, denkhaus/work#1842): no
+            deletion blocker stands on it. A read-time decoration of the list
+            and detail reads, derived through the delete door's own evaluator;
+            absent when the indicator was not evaluated or its reads failed.
+            The delete door is the authority — it re-checks every blocker at
+            delete time and refuses a blocked run with these codes.
+        deletion_blockers:
+          type: ["array", "null"]
+          description: |
+            The codes of the deletion blockers standing on the run (ADR-0057),
+            in the evaluator's fixed order. Empty when `deletable` is true;
+            absent beside it when the indicator was not evaluated.
+          items:
+            $ref: "#/components/schemas/DeletionBlocker"
+        pull_request_creation_failed:
+          type: boolean
+          description: |
+            The run's pull request creation is recorded as failed (the
+            projection's `pull_request_creation` fold stands at `failed`). The
+            projector lifts it onto the run row in the same transaction as the
+            projection; one input of the `publish_without_pr` deletion blocker.
         current_question:
           oneOf:
             - $ref: "#/components/schemas/RunQuestion"
@@ -17407,6 +17432,25 @@ components:
       enum: [XS, S, M, L, XL]
       description: Run size bucket derived from the run's current cost.
 
+    DeletionBlocker:
+      description: |
+        One fixed reason a run may not be deleted (ADR-0057,
+        denkhaus/work#1842). A run is **deletable** when no blocker stands on
+        it. The codes ride the run summary's `deletion_blockers` and the
+        delete refusal's `meta.deletion_blockers` alike; the order the summary
+        names them is the evaluator's declaration order.
+      type: string
+      enum:
+        - run_active
+        - human_needed
+        - live_claim
+        - untriaged_observations
+        - filing_blocked
+        - open_linked_items
+        - in_progress_linked_items
+        - pr_open
+        - publish_without_pr
+
     RunObservationCounts:
       type: object
       required: [total, untriaged, painpoints, notes, deferred]
@@ -17420,7 +17464,7 @@ components:
           type: integer
           format: uint64
           minimum: 0
-          description: The records linked to no work item (ADR-0038) — the backlog a triage pass still works through.
+          description: The records whose derived triage state is `untriaged` (ADR-0057) — the backlog a triage pass still works through. A reviewed or filed record no longer counts, so the list and the deletion indicator agree.
         painpoints:
           $ref: "#/components/schemas/RunObservationCategoryCounts"
         notes:
@@ -17441,7 +17485,7 @@ components:
           type: integer
           format: uint64
           minimum: 0
-          description: The category's records linked to no work item (ADR-0038).
+          description: The category's records whose derived triage state is `untriaged` (ADR-0057).
 
     RunLinks:
       type: object

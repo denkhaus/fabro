@@ -9,9 +9,9 @@ use fabro_api::types::{
 };
 use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
-    AskFabro, AskFabroUnavailableReason, AutomationRef, DiffSummary, PullRequestLink,
-    RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run, RunApproval,
-    RunApprovalState, RunId, RunLifecycle, RunLinks, RunObservationCategoryCounts,
+    AskFabro, AskFabroUnavailableReason, AutomationRef, DeletionBlocker, DiffSummary,
+    PullRequestLink, RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run,
+    RunApproval, RunApprovalState, RunId, RunLifecycle, RunLinks, RunObservationCategoryCounts,
     RunObservationCounts, RunOrigin, RunRunnableSource, RunSize, RunTimestamps, RunTiming,
     WorkflowRef, fixtures, test_support,
 };
@@ -68,12 +68,12 @@ fn run_summary_json_matches_openapi_shape() {
     let last_event_at = Utc.with_ymd_and_hms(2026, 4, 20, 12, 0, 42).unwrap();
     let archived_at = Utc.with_ymd_and_hms(2026, 4, 20, 12, 1, 0).unwrap();
     let summary = Run {
-        id:                  run_id,
-        parent_id:           None,
-        children_count:      2,
-        claimed_seed_id:     Some("fabro-9711".to_string()),
-        current_work_item:   Some("owner/repo#123".to_string()),
-        observation_counts:  Some(RunObservationCounts {
+        id: run_id,
+        parent_id: None,
+        children_count: 2,
+        claimed_seed_id: Some("fabro-9711".to_string()),
+        current_work_item: Some("owner/repo#123".to_string()),
+        observation_counts: Some(RunObservationCounts {
             total:      4,
             untriaged:  1,
             painpoints: RunObservationCategoryCounts {
@@ -89,16 +89,16 @@ fn run_summary_json_matches_openapi_shape() {
                 untriaged: 1,
             },
         }),
-        title:               "API title".to_string(),
-        goal:                String::new(),
-        workflow:            WorkflowRef {
+        title: "API title".to_string(),
+        goal: String::new(),
+        workflow: WorkflowRef {
             slug:       Some("workflow".to_string()),
             name:       Some("Ship workflow".to_string()),
             graph_name: Some("GraphName".to_string()),
             node_count: 7,
             edge_count: 9,
         },
-        automation:          Some(AutomationRef {
+        automation: Some(AutomationRef {
             id:              "nightly".to_string(),
             name:            Some("Nightly".to_string()),
             trigger_id:      Some("schedule_1".to_string()),
@@ -110,15 +110,15 @@ fn run_summary_json_matches_openapi_shape() {
                 resolved_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
             })),
         }),
-        repository:          Some(RepositoryRef {
+        repository: Some(RepositoryRef {
             name:       "fabro".to_string(),
             origin_url: None,
             provider:   RepositoryProvider::Unknown,
         }),
-        created_by:          test_support::test_principal(),
-        origin:              RunOrigin::default(),
-        labels:              HashMap::from([("team".to_string(), "core".to_string())]),
-        lifecycle:           {
+        created_by: test_support::test_principal(),
+        origin: RunOrigin::default(),
+        labels: HashMap::from([("team".to_string(), "core".to_string())]),
+        lifecycle: {
             let mut lifecycle = RunLifecycle::new(RunStatus::Succeeded {
                 reason: SuccessReason::PartialSuccess,
             });
@@ -126,18 +126,18 @@ fn run_summary_json_matches_openapi_shape() {
             lifecycle.archived_at = Some(archived_at);
             lifecycle
         },
-        sandbox:             None,
+        sandbox: None,
         workflow_version_id: None,
-        models:              vec![],
-        source_directory:    Some("/tmp/fabro".to_string()),
-        timestamps:          RunTimestamps {
+        models: vec![],
+        source_directory: Some("/tmp/fabro".to_string()),
+        timestamps: RunTimestamps {
             created_at,
             started_at: Some(created_at),
             last_event_at: Some(last_event_at),
             completed_at: None,
         },
-        timing:              Some(RunTiming::new(42_000, 12_000, 30_000)),
-        usage:               Usage {
+        timing: Some(RunTiming::new(42_000, 12_000, 30_000)),
+        usage: Usage {
             tokens: TokenCounts {
                 input: 10,
                 output: 5,
@@ -148,18 +148,18 @@ fn run_summary_json_matches_openapi_shape() {
                 source:     CostSource::Catalog,
             }),
         },
-        size:                RunSize::Xs,
-        ask_fabro:           AskFabro {
+        size: RunSize::Xs,
+        ask_fabro: AskFabro {
             available:          false,
             unavailable_reason: Some(AskFabroUnavailableReason::SandboxNotReady),
             default_model:      Some("gpt-5.4".to_string()),
         },
-        diff:                Some(DiffSummary {
+        diff: Some(DiffSummary {
             files_changed: 3,
             additions:     12,
             deletions:     4,
         }),
-        pull_request:        Some(PullRequestLink {
+        pull_request: Some(PullRequestLink {
             owner:  "fabro-sh".to_string(),
             repo:   "fabro".to_string(),
             number: 123,
@@ -167,10 +167,15 @@ fn run_summary_json_matches_openapi_shape() {
             // the run list payload carries it for the board's PR chip.
             state:  Some(fabro_types::PullRequestState::Merged),
         }),
-        current_question:    None,
-        superseded_by:       None,
-        retried_from:        Some(fixtures::RUN_2),
-        links:               RunLinks { web: None },
+        // The deletion indicator (ADR-0057): decorated here, absent when
+        // the read was not decorated (the absence test below).
+        deletable: Some(false),
+        deletion_blockers: Some(vec![DeletionBlocker::PrOpen]),
+        pull_request_creation_failed: false,
+        current_question: None,
+        superseded_by: None,
+        retried_from: Some(fixtures::RUN_2),
+        links: RunLinks { web: None },
     };
 
     assert_eq!(
@@ -283,6 +288,9 @@ fn run_summary_json_matches_openapi_shape() {
                 "html_url": "https://github.com/fabro-sh/fabro/pull/123",
                 "state": "merged"
             },
+            "deletable": false,
+            "deletion_blockers": ["pr_open"],
+            "pull_request_creation_failed": false,
             "current_question": null,
             "superseded_by": null,
             "retried_from": fixtures::RUN_2.to_string(),
@@ -368,6 +376,45 @@ fn run_summary_deserializes_when_optional_fields_are_absent() {
     assert_eq!(summary.retried_from, None);
     assert_eq!(summary.diff, None);
     assert_eq!(summary.pull_request, None);
+    // The deletion indicator (ADR-0057): absent on an undecorated
+    // summary, so a client can tell "not evaluated" from "deletable".
+    assert_eq!(summary.deletable, None);
+    assert_eq!(summary.deletion_blockers, None);
+    assert!(!summary.pull_request_creation_failed);
+}
+
+/// The wire `DeletionBlocker` schema is the shared product type
+/// (AGENTS.md API type ownership): one enum for the summary field and
+/// the delete refusal's `meta.deletion_blockers`, and the JSON spelling
+/// of every code matches the schema's enum values (ADR-0057).
+#[test]
+fn deletion_blocker_reuses_domain_type_and_matches_openapi_enum() {
+    assert_same_type::<fabro_api::types::DeletionBlocker, DeletionBlocker>();
+
+    let schema_enum = [
+        ("run_active", DeletionBlocker::RunActive),
+        ("human_needed", DeletionBlocker::HumanNeeded),
+        ("live_claim", DeletionBlocker::LiveClaim),
+        (
+            "untriaged_observations",
+            DeletionBlocker::UntriagedObservations,
+        ),
+        ("filing_blocked", DeletionBlocker::FilingBlocked),
+        ("open_linked_items", DeletionBlocker::OpenLinkedItems),
+        (
+            "in_progress_linked_items",
+            DeletionBlocker::InProgressLinkedItems,
+        ),
+        ("pr_open", DeletionBlocker::PrOpen),
+        ("publish_without_pr", DeletionBlocker::PublishWithoutPr),
+    ];
+    for (wire, variant) in schema_enum {
+        assert_eq!(serde_json::to_value(variant).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<DeletionBlocker>(json!(wire)).unwrap(),
+            variant
+        );
+    }
 }
 
 #[test]

@@ -977,6 +977,32 @@ WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
         row.as_ref().map(claim_from_row).transpose()
     }
 
+    /// The live claims of several runs in one read (ADR-0057): the
+    /// deletion indicator's page gatherer replaces one query per run
+    /// with this. Same states as [`Self::active_claim_for_run`]; a run
+    /// without a live claim has no entry, and a run with several claim
+    /// rows (never today, but the schema allows it) contributes each.
+    pub async fn active_claims_for_runs(&self, run_ids: &[RunId]) -> Result<Vec<WorkClaim>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r"
+SELECT claim_id, project_id, item_key, run_id, lane, state,
+       granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
+       label_projected_at_ms, label_cleared_at_ms
+FROM work_claims
+WHERE state IN ('granted', 'active', 'awaiting_merge') AND run_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") ORDER BY run_id, claim_id");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(claim_from_row).collect()
+    }
+
     /// The latest claim of each run, live or terminal — the run →
     /// work-item edge the adjudication queue's decoration reads
     /// (ADR-0039 stage D part 2). A released claim still names the work
@@ -1442,6 +1468,44 @@ ORDER BY seq
         .bind(run_id.to_string())
         .fetch_all(&self.pool)
         .await?;
+        rows.iter()
+            .map(|row| {
+                let decided_at = timestamp_from_row(row, "observation decision", "decided_at_ms")?;
+                Ok(ObservationDecision {
+                    run_id: parse_run_id(&row.try_get::<String, _>("run_id")?)?,
+                    seq: u64::try_from(row.try_get::<i64, _>("seq")?)
+                        .map_err(|err| Error::InvalidStoredObservationSeq(err.to_string()))?,
+                    decision: row.try_get::<String, _>("decision")?,
+                    reason: row.try_get::<String, _>("reason")?,
+                    decided_at,
+                    by_run: row
+                        .try_get::<Option<String>, _>("by_run")?
+                        .map(|raw| parse_run_id(&raw))
+                        .transpose()?,
+                })
+            })
+            .collect()
+    }
+
+    /// Several runs' triage decisions in one read, ordered by run then
+    /// seq (ADR-0057): the deletion indicator's page gatherer replaces
+    /// one query per run with this.
+    pub async fn decisions_for_runs(&self, run_ids: &[RunId]) -> Result<Vec<ObservationDecision>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r"
+SELECT run_id, seq, decision, reason, decided_at_ms, by_run
+FROM observation_triage_decisions
+WHERE run_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") ORDER BY run_id, seq");
+        let rows = query.build().fetch_all(&self.pool).await?;
         rows.iter()
             .map(|row| {
                 let decided_at = timestamp_from_row(row, "observation decision", "decided_at_ms")?;

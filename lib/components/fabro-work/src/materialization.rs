@@ -103,6 +103,63 @@ WHERE project_id = ? AND item_key = ?
         row.as_ref().map(view_from_row).transpose()
     }
 
+    /// Several materialized rows in one read, keyed `(project, item)`
+    /// (ADR-0057): the deletion indicator's page gatherer asks for every
+    /// DISTINCT directly linked item of the page at once — one query per
+    /// page, never one per item. Items the view has never seen are
+    /// absent: an item is known closed only when the view says so.
+    ///
+    /// The pairs ride per-project `OR` groups (`project_id = ? AND
+    /// item_key IN (…)`) — this workspace's SQLite rejects row-value
+    /// `IN` predicates, and the group shape keeps the query one
+    /// statement over the whole page.
+    pub async fn get_many(
+        &self,
+        items: &[(String, String)],
+    ) -> Result<std::collections::HashMap<(String, String), MaterializedItem>> {
+        let mut views = std::collections::HashMap::new();
+        if items.is_empty() {
+            return Ok(views);
+        }
+        // Group the page's items per project, deterministically.
+        let mut per_project = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        for (project_id, item_key) in items {
+            per_project.entry(project_id).or_default().push(item_key);
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r"
+SELECT project_id, item_key, title, body, state, labels_json, priority, url,
+       updated_at_ms, created_at_ms, closed_at_ms, content_hash,
+       fetched_at_ms, filed_at_ms
+FROM work_item_views
+WHERE ",
+        );
+        let mut first_project = true;
+        for (project_id, item_keys) in &per_project {
+            if !first_project {
+                query.push(" OR ");
+            }
+            first_project = false;
+            query
+                .push("project_id = ")
+                .push_bind((*project_id).to_owned())
+                .push(" AND item_key IN (");
+            let mut keys = query.separated(", ");
+            for item_key in item_keys {
+                keys.push_bind((*item_key).to_owned());
+            }
+            keys.push_unseparated(")");
+        }
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows {
+            let project_id: String = row.try_get("project_id")?;
+            let item_key: String = row.try_get("item_key")?;
+            let view = view_from_row(&row)?;
+            views.insert((project_id, item_key), view);
+        }
+        Ok(views)
+    }
+
     /// Every materialized row of one project, ordered by item key for
     /// deterministic assembly.
     pub async fn items(&self, project_id: &str) -> Result<Vec<MaterializedItem>> {

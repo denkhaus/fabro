@@ -1214,6 +1214,89 @@ impl PlatformRecordStore {
         rows.iter().map(decode_row).collect()
     }
 
+    /// Several runs' records of one kind in one read, ordered by run then
+    /// seq (ADR-0057): the deletion indicator's page gatherer reads the
+    /// page's observation records and publish records in two of these,
+    /// never one query per row. `run_id` rides the answer so the caller
+    /// can group per run.
+    pub async fn read_kind_for_runs(
+        &self,
+        run_ids: &[RunId],
+        kind: PlatformRecordKind,
+    ) -> Result<Vec<(RunId, StoredPlatformRecord)>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "SELECT run_id, seq, recorded_at, record_json, execution, firing \
+             FROM platform_records WHERE kind = ",
+        );
+        query.push_bind(kind.to_string()).push(" AND run_id IN (");
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") ORDER BY run_id, seq");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let raw_run_id: String = row.try_get("run_id")?;
+            let run = RunId::from_str(&raw_run_id)
+                .map_err(|_| crate::Error::InvalidStoredRunId { value: raw_run_id })?;
+            let stored = decode_row(&row)?;
+            records.push((run, stored));
+        }
+        Ok(records)
+    }
+
+    /// Several runs' MATERIALIZED triage states in one read, per run
+    /// ordered by `seq` (ADR-0057): the deletion indicator's page
+    /// gatherer replaces one query per run with this. Runs without rows
+    /// have no entry.
+    pub async fn observation_triage_states_for_runs(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<BTreeMap<RunId, Vec<(u64, ObservationTriageState)>>> {
+        let mut states = BTreeMap::new();
+        if run_ids.is_empty() {
+            return Ok(states);
+        }
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "SELECT run_id, seq, triage_state FROM observation_triage_state \
+             WHERE run_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(") ORDER BY run_id, seq");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows {
+            let raw: String = row.try_get("run_id")?;
+            let run_id = RunId::from_str(&raw)
+                .map_err(|_| crate::Error::InvalidStoredRunId { value: raw })?;
+            let seq_raw: i64 = row.try_get("seq")?;
+            let seq = u64::try_from(seq_raw).map_err(|_| crate::Error::InvalidStoredRecord {
+                record: "observation triage state",
+                field:  "seq",
+                value:  seq_raw.to_string(),
+            })?;
+            let state: String = row.try_get("triage_state")?;
+            let state = ObservationTriageState::from_str(&state).map_err(|_| {
+                crate::Error::InvalidStoredRecord {
+                    record: "observation triage state",
+                    field:  "triage_state",
+                    value:  state,
+                }
+            })?;
+            states
+                .entry(run_id)
+                .or_insert_with(Vec::new)
+                .push((seq, state));
+        }
+        Ok(states)
+    }
+
     /// The observation totals of several runs in one read: per run the
     /// number of `observation.recorded` records and each category's
     /// share of it. The untriaged share is derived beside it from the

@@ -23,13 +23,13 @@
 //! Fail-closed: a read the gatherer cannot complete refuses the delete
 //! with an error, never with an empty blocker list.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::http::StatusCode;
 use fabro_store::platform_records::{
     ObservationTriageState, PlatformRecord, PlatformRecordKind, RunBranchPublishOutcome,
 };
-use fabro_types::{PullRequestState, RunId, RunStatus};
+use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
 
 use super::super::AppState;
 use crate::error::ApiError;
@@ -39,42 +39,12 @@ use crate::server::run_records;
 /// deletion blocker; the codes are in the entry's `meta.deletion_blockers`.
 pub(in crate::server) const RUN_NOT_DELETABLE_CODE: &str = "run_not_deletable";
 
-/// The nine deletion blockers of ADR-0057, in the order a refusal
-/// names them (declaration order is the wire order).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    strum::Display,
-    strum::EnumString,
-    strum::IntoStaticStr,
-    strum::VariantArray,
-)]
-#[strum(serialize_all = "snake_case")]
-pub(in crate::server) enum DeletionBlocker {
-    /// The run is not terminal.
-    RunActive,
-    /// The run waits for a human answer.
-    HumanNeeded,
-    /// The run holds a claim in state granted or active.
-    LiveClaim,
-    /// A record's derived triage state is `untriaged`.
-    UntriagedObservations,
-    /// A record's derived triage state is `filing_blocked`.
-    FilingBlocked,
-    /// A directly linked item is open.
-    OpenLinkedItems,
-    /// A directly linked item is being worked.
-    InProgressLinkedItems,
-    /// The run's pull request is open, or its state is unknown.
-    PrOpen,
-    /// The run published a branch, or its pull request creation failed,
-    /// and has no pull request.
-    PublishWithoutPr,
-}
+// The nine deletion blockers of ADR-0057 live in the shared product
+// vocabulary (`fabro_types::DeletionBlocker`, imported above) so the run
+// summary's `deletion_blockers` field, the generated API type and this
+// door name the same codes in the same order — declaration order is the
+// wire order, and the indicator (denkhaus/work#1842) reuses the type
+// verbatim.
 
 /// The run's pull request as the evaluator reads it. Three states, not
 /// an `Option<Option<_>>`: no pull request passes the pull request
@@ -128,6 +98,41 @@ impl DeletionFacts {
     pub(in crate::server) fn settled() -> Self {
         Self::default()
     }
+}
+
+/// One observation record's triage state as the delete door and the
+/// indicator's page gatherer both read it: the MATERIALIZED state when
+/// the read model has a row for the record, otherwise the write doors'
+/// own derivation as a conservative fallback — a link makes the record
+/// `filed` (the item's live state is the item blockers' to name;
+/// [`super::observation_triage::LinkedItemState::Open`] is the safe
+/// reading without the item reads), linkless the decision decides.
+/// Extracted so the door and the indicator cannot drift.
+#[must_use]
+pub(in crate::server) fn record_triage_state(
+    seq: u64,
+    triage: &mut HashMap<u64, ObservationTriageState>,
+    links: &[fabro_work::ObservationLink],
+    decisions: &HashMap<u64, (String, i64)>,
+    now_ms: i64,
+) -> ObservationTriageState {
+    triage.remove(&seq).unwrap_or_else(|| {
+        let linked: [Option<super::observation_triage::LinkedItemState>; 1] =
+            [Some(super::observation_triage::LinkedItemState::Open)];
+        let item_states: &[Option<super::observation_triage::LinkedItemState>] =
+            if links.iter().any(|link| link.seq == seq) {
+                &linked
+            } else {
+                &[]
+            };
+        super::observation_triage::derive_triage(
+            item_states,
+            decisions
+                .get(&seq)
+                .map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms)),
+            now_ms,
+        )
+    })
 }
 
 /// Evaluate a run's deletion blockers from its facts. PURE.
@@ -295,27 +300,13 @@ pub(in crate::server) async fn deletion_facts_of(
     let observations = records
         .iter()
         .map(|record| {
-            triage.remove(&record.seq).unwrap_or_else(|| {
-                // A record the read model never saw derives with the
-                // rule the write doors run: a link makes it filed (the
-                // item's live state is the item blocker's to name),
-                // linkless the decision decides.
-                let linked: [Option<super::observation_triage::LinkedItemState>; 1] =
-                    [super::observation_triage::LinkedItemState::Open.into()];
-                let item_states: &[Option<super::observation_triage::LinkedItemState>] =
-                    if links.iter().any(|link| link.seq == record.seq) {
-                        &linked
-                    } else {
-                        &[]
-                    };
-                super::observation_triage::derive_triage(
-                    item_states,
-                    decisions
-                        .get(&record.seq)
-                        .map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms)),
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            })
+            record_triage_state(
+                record.seq,
+                &mut triage,
+                &links,
+                &decisions,
+                chrono::Utc::now().timestamp_millis(),
+            )
         })
         .collect();
 
@@ -446,6 +437,230 @@ pub(in crate::server) async fn delete_run_chain_state(
             )
         })?;
     Ok(())
+}
+
+/// The page gatherer's answer: the deletion indicator per run plus the
+/// derived triage states the observation counts read, so one derivation
+/// feeds both and the list cannot disagree with itself.
+pub(in crate::server) struct PageDeletion {
+    /// Per run, the blockers in [`DeletionBlocker`]'s fixed order;
+    /// empty for a deletable run. Every run passed in has an entry.
+    pub(in crate::server) blockers:      BTreeMap<RunId, Vec<DeletionBlocker>>,
+    /// Per run, per observation record, the record's derived triage
+    /// state (the same states the evaluator read).
+    pub(in crate::server) triage_states: BTreeMap<RunId, BTreeMap<u64, ObservationTriageState>>,
+}
+
+/// The deletion indicator for a PAGE of runs (denkhaus/work#1842): the
+/// same evaluator the delete door answers through
+/// ([`evaluate_deletion_blockers`]), over facts gathered in a CONSTANT
+/// number of page-batched reads — every store read here keys on the
+/// page's run ids or the page's distinct linked items, never on one row
+/// (ADR-0057 decision 4: the run row carries the run-local facts, the
+/// work store is read once per page from the materialized view, and no
+/// forge is called while paging).
+///
+/// Where the door's gatherer settles the projector and loads the fold
+/// for `pull_request_creation` (fail-closed: the delete must not miss a
+/// fact), the page reads the run row's lifted
+/// `pull_request_creation_failed` — the projector writes it in the same
+/// transaction as the projection, so the row cannot disagree with the
+/// fold. The status reads the live managed status over the row, the
+/// door's own rule. The evaluator, the record fallback derivation and
+/// the code order are THE door's; only the gathering differs.
+///
+/// Errors: a failed read fails the whole page; the decoration layer
+/// decides the display posture (fail-open) on top.
+pub(in crate::server) async fn page_deletion(
+    state: &AppState,
+    runs: &[fabro_types::Run],
+) -> anyhow::Result<PageDeletion> {
+    let run_ids: Vec<RunId> = runs.iter().map(|run| run.id).collect();
+    if run_ids.is_empty() {
+        return Ok(PageDeletion {
+            blockers:      BTreeMap::new(),
+            triage_states: BTreeMap::new(),
+        });
+    }
+
+    // Page-batched reads (local SQLite only, no forge): the page's
+    // observation records and their materialized triage states, the
+    // work store's links, decisions and claims, the page's distinct
+    // linked items' claims and view rows, and the page's publish
+    // records.
+    let records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_kind_for_runs(&run_ids, PlatformRecordKind::ObservationRecorded)
+        .await?;
+    let materialized = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .observation_triage_states_for_runs(&run_ids)
+        .await?;
+    let links = state
+        .work_store()
+        .linked_observations_for_runs(&run_ids)
+        .await?;
+    let decisions: HashMap<RunId, HashMap<u64, (String, i64)>> = state
+        .work_store()
+        .decisions_for_runs(&run_ids)
+        .await?
+        .into_iter()
+        .fold(HashMap::new(), |mut acc, decision| {
+            acc.entry(decision.run_id).or_default().insert(
+                decision.seq,
+                (decision.decision, decision.decided_at.timestamp_millis()),
+            );
+            acc
+        });
+    let branch_records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_kind_for_runs(&run_ids, PlatformRecordKind::RunBranchPublished)
+        .await?;
+    let branch_published: HashSet<RunId> = branch_records
+        .into_iter()
+        .filter(|(_, stored)| {
+            matches!(
+                &stored.record,
+                PlatformRecord::RunBranchPublished(published)
+                    if published.outcome == RunBranchPublishOutcome::Published
+            )
+        })
+        .map(|(run_id, _)| run_id)
+        .collect();
+    let live_run_claims: HashSet<RunId> = state
+        .work_store()
+        .active_claims_for_runs(&run_ids)
+        .await?
+        .into_iter()
+        .filter(|claim| {
+            matches!(
+                claim.state,
+                fabro_work::ClaimState::Granted | fabro_work::ClaimState::Active
+            )
+        })
+        .map(|claim| claim.run_id)
+        .collect();
+
+    // Every DISTINCT directly linked item of the page resolves once:
+    // one claim-ledger read and one view read for the whole set
+    // (ADR-0057 decision 3: only DIRECTLY linked items count).
+    let mut distinct: Vec<(String, String)> = links
+        .iter()
+        .map(|link| (link.project_id.clone(), link.item_key.clone()))
+        .collect();
+    distinct.sort();
+    distinct.dedup();
+    let claimed_items: HashSet<(String, String)> = state
+        .work_store()
+        .live_claims_for_items(&distinct)
+        .await?
+        .into_iter()
+        .map(|claim| (claim.project_id, claim.item_key))
+        .collect();
+    let views = state.stores.work_item_views.get_many(&distinct).await?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut blockers = BTreeMap::new();
+    let mut triage_states = BTreeMap::new();
+    for run in runs {
+        let run_id = run.id;
+        // A record the read model never saw derives with the write
+        // doors' rule — the SAME helper the delete door reads
+        // ([`record_triage_state`]).
+        let owned_links: Vec<fabro_work::ObservationLink> = links
+            .iter()
+            .filter(|link| link.run_id == run_id)
+            .cloned()
+            .collect();
+        let run_decisions = decisions.get(&run_id).cloned().unwrap_or_default();
+        let mut triage_map: HashMap<u64, ObservationTriageState> = materialized
+            .get(&run_id)
+            .map(|rows| rows.iter().copied().collect())
+            .unwrap_or_default();
+        let page_records: Vec<&fabro_store::StoredPlatformRecord> = records
+            .iter()
+            .filter(|(record_run_id, _)| *record_run_id == run_id)
+            .map(|(_, stored)| stored)
+            .collect();
+        let mut observations = BTreeMap::new();
+        for record in &page_records {
+            let state = record_triage_state(
+                record.seq,
+                &mut triage_map,
+                &owned_links,
+                &run_decisions,
+                now_ms,
+            );
+            observations.insert(record.seq, state);
+        }
+        let record_states: Vec<ObservationTriageState> = observations.values().copied().collect();
+        triage_states.insert(run_id, observations);
+
+        // The linked items' states, one level deep: a live claim makes
+        // the item in progress whatever the view last saw; an item the
+        // view has never seen counts open (known closed only when the
+        // view says so — ADR-0050).
+        let mut distinct_items: Vec<(String, String)> = owned_links
+            .iter()
+            .map(|link| (link.project_id.clone(), link.item_key.clone()))
+            .collect();
+        distinct_items.sort();
+        distinct_items.dedup();
+        let mut open_linked_items = 0usize;
+        let mut in_progress_linked_items = 0usize;
+        for item in &distinct_items {
+            if claimed_items.contains(item) {
+                in_progress_linked_items += 1;
+                continue;
+            }
+            let closed = views
+                .get(item)
+                .is_some_and(|view| view.item.state == "closed");
+            if !closed {
+                open_linked_items += 1;
+            }
+        }
+
+        // The run-local facts off the row: the live managed status is
+        // the truth the delete door reads; the pull request link and
+        // the lifted creation-failed flag are row-carried.
+        let status = state
+            .runs
+            .lock()
+            .ok()
+            .and_then(|runs| runs.get(&run_id).map(|managed_run| managed_run.status))
+            .unwrap_or(run.lifecycle.status);
+        let pull_request = match run.pull_request.as_ref() {
+            None => PullRequestFact::None,
+            Some(link) => match link.state {
+                None => PullRequestFact::Unknown,
+                Some(state) => PullRequestFact::Observed(state),
+            },
+        };
+        let facts = DeletionFacts {
+            run_active: status.requires_force_to_delete(),
+            human_needed: status == RunStatus::HumanNeeded,
+            live_claim: live_run_claims.contains(&run_id),
+            observations: record_states,
+            open_linked_items,
+            in_progress_linked_items,
+            pull_request,
+            branch_published: branch_published.contains(&run_id),
+            pull_request_creation_failed: run.pull_request_creation_failed,
+        };
+        blockers.insert(run_id, evaluate_deletion_blockers(&facts));
+    }
+
+    Ok(PageDeletion {
+        blockers,
+        triage_states,
+    })
 }
 
 /// Build the refusal: a 409 whose entry carries `run_not_deletable` and

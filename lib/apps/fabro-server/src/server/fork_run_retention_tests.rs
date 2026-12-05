@@ -566,6 +566,9 @@ fn reap_test_run(
         claimed_seed_id: None,
         current_work_item: None,
         observation_counts: None,
+        deletable: None,
+        deletion_blockers: None,
+        pull_request_creation_failed: false,
         title: "reap pin".to_owned(),
         goal: "reap pin".to_owned(),
         workflow: WorkflowRef {
