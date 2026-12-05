@@ -57,9 +57,10 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_work_item:   Option<String>,
     /// How many observation records the run carries, and how many of them
-    /// are untriaged (linked to no work item, ADR-0038). A read-time
-    /// decoration of the list and detail reads: absent on a summary that
-    /// was not decorated, and when the count read failed.
+    /// are untriaged: their derived triage state (ADR-0057, read-time) is
+    /// neither `closed` nor `reviewed`. A read-time decoration of the list
+    /// and detail reads: absent on a summary that was not decorated, and
+    /// when the count read failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_counts:  Option<RunObservationCounts>,
     pub title:               String,
@@ -110,10 +111,11 @@ pub struct Run {
 }
 
 /// The observation records of one run, counted (ADR-0038): `total` is
-/// every record the run's stages recorded; `untriaged` is the share
-/// linked to no work item — the backlog a triage pass still has to
-/// work through. `painpoints`, `notes` and `deferred` count the same
-/// way per [`ObservationCategory`], one column each on the runs table.
+/// every record the run's stages recorded; `untriaged` is the share whose
+/// derived triage state (ADR-0057, read-time) is neither `closed` nor
+/// `reviewed` — the backlog a triage pass still has to work through.
+/// `painpoints`, `notes` and `deferred` count the same way per
+/// [`ObservationCategory`], one column each on the runs table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunObservationCounts {
     pub total:      u64,
@@ -125,7 +127,8 @@ pub struct RunObservationCounts {
 
 /// One category's share of a run's observation records, counted the way
 /// [`RunObservationCounts`] counts the aggregate: the records of the
-/// category and the share of them linked to no work item.
+/// category and the share of them whose derived triage state (ADR-0057,
+/// read-time) is neither `closed` nor `reviewed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunObservationCategoryCounts {
     pub total:     u64,

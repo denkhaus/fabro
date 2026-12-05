@@ -222,7 +222,8 @@ async fn delete(
     app: &axum::Router,
     run_id: &RunId,
     force: bool,
-) -> (axum::http::StatusCode, Value) {
+    expected: axum::http::StatusCode,
+) -> Value {
     let query = if force { "?force=true" } else { "" };
     let request = axum::http::Request::builder()
         .method("DELETE")
@@ -230,15 +231,12 @@ async fn delete(
         .body(Body::empty())
         .expect("request");
     let response = app.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (status, body)
+    if expected == axum::http::StatusCode::NO_CONTENT {
+        fabro_test::assert_axum_status(response, expected, file!()).await;
+        Value::Null
+    } else {
+        fabro_test::expect_axum_json(response, expected, file!()).await
+    }
 }
 
 async fn batch_delete(app: &axum::Router, run_id: &RunId, force: bool) -> Value {
@@ -617,12 +615,7 @@ async fn assert_every_door_refuses(
     );
     let router = app(state);
     for force in [false, true] {
-        let (status, body) = delete(&router, run_id, force).await;
-        assert_eq!(
-            status,
-            StatusCode::CONFLICT,
-            "single door, force={force}: {body}"
-        );
+        let body = delete(&router, run_id, force, StatusCode::CONFLICT).await;
         assert_eq!(
             refused_codes(&body),
             vec![expected.to_string()],
@@ -810,8 +803,7 @@ async fn a_published_branch_without_a_pull_request_refuses_on_every_door() {
 async fn an_unarchived_deletable_run_is_deleted() {
     let state = test_app_state_with_isolated_storage();
     let run_id = seed_settled_run(&state).await;
-    let (status, _) = delete(&app(&state), &run_id, false).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    delete(&app(&state), &run_id, false, StatusCode::NO_CONTENT).await;
     assert!(!run_exists(&state, &run_id).await);
 }
 
@@ -827,8 +819,7 @@ async fn an_archived_deletable_run_is_deleted_without_unarchiving() {
     seed_closed_item(&state, ITEM).await;
     seed_link(&state, &run_id, seq, ITEM).await;
     settle_record(&state, &run_id, seq).await;
-    let (status, body) = delete(&app(&state), &run_id, false).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    delete(&app(&state), &run_id, false, StatusCode::NO_CONTENT).await;
     assert!(!run_exists(&state, &run_id).await);
 }
 
@@ -856,8 +847,7 @@ async fn deleting_removes_the_chain_state_and_keeps_claims_and_the_tombstone() {
     let claim_id = seed_released_claim(&state, &run_id, ITEM).await;
     let pool = state.stores.run_summaries.pool();
 
-    let (status, body) = delete(&app(&state), &run_id, false).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    delete(&app(&state), &run_id, false, StatusCode::NO_CONTENT).await;
 
     assert!(
         state
