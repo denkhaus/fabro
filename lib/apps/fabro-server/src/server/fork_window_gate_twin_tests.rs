@@ -141,6 +141,7 @@ async fn gate_line(namespace: String) -> GateLine {
                 breaker:           None,
                 provider_window:   None,
                 skip:              None,
+                quiet_cause:       None,
             })],
         })
         .await

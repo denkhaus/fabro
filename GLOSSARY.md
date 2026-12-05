@@ -299,16 +299,34 @@ interview-answer endpoint to the engine, and the question's close
 resumes the run where it stopped. The board card carries the question
 text and "Answer Question"; the detail pane renders the options.
 
+## Quiet cause
+
+The one server-side classification of "why is the schedule quiet?"
+(denkhaus/work#1459): held (the provider-window gate is holding fires),
+breaker (the trigger's breaker tripped), last_error (the automation
+recorded a scheduler error), idle (a fresh slot skip on the workflow's
+declared fire condition), drift_lag (the silent stall — no success, no
+attempt, no fresh skip within the tick window), drift (fires attempted
+but not succeeding), or disabled (the pause is authoritative). Computed
+once where the trigger facts meet the run history, stamped on every
+schedule trigger of the automations read model as `quiet_cause`, and
+consumed by the CLI's drift flags, the watchdog gear and the scheduler's
+lag watchdog instead of each re-deriving it. Known causes suppress the
+drift arms: a held line is never read as a stall. The tick-window (3x
+the cron interval) is the door's parameter
+(`fabro_automation::quiet_cause::TICK_WINDOW_INTERVALS`), the GLOSSARY's
+former prose constant.
+
 ## Watchdog
 
 The scheduler-driven dead-man watch (ADR-0039 stage F): an LLM-free
-workflow on its own hourly tick that reads every gear's automation
-state and pass history through the read doors and ALARMS by failing
-its own run — the Slack lifecycle notification carries the alarm. A
-gear stalls when its automation is ENABLED and neither a completed pass
-nor a fresh slot skip (the automation's skip record, written when the
-gear's declared fire condition found no work) sits within 3x its tick
-interval: an idle-skipping gear is healthy, a silent one is not. A
+workflow on its own hourly tick that reads every gear's quiet-cause
+verdict through the automations read door and ALARMS by failing its own
+run — the Slack lifecycle notification carries the alarm. A gear stalls
+when its automation is ENABLED and its schedule trigger's quiet cause is
+`drift_lag` (neither a completed pass nor a fresh slot skip sits within
+the tick window — the quiet-cause door's parameter, 3x the tick
+interval): an idle-skipping gear is healthy, a silent one is not. A
 disabled gear stays silent: the user
 pause is authoritative. Nothing watches the watchdog — its automation
 row and `fabro ps -a --workflow watchdog` carry the meta-stall

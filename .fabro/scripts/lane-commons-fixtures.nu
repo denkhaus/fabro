@@ -575,10 +575,12 @@ def test-consumers-use-the-predicate []: nothing -> nothing {
     # Every predicate consumer SOURCES the module through its OWN entry
     # point — the conversion shape pinned per consumer, so a re-grown
     # inline compare cannot hide behind an unused import.
+    # (stall-check.nu left the list with denkhaus/work#1459: the watchdog
+    # gear no longer classifies run terminality itself — it reads the
+    # quiet-cause verdict from the automations door.)
     let entry_points = [
         [path entry];
         ['.fabro/scripts/push-gate.nu' 'gate-classification']
-        ['.fabro/workflows/watchdog/scripts/stall-check.nu' 'is-terminal-kind']
         ['.fabro/scripts/salvage-pull.nu' 'is-terminal-kind']
         ['.fabro/scripts/fabro-work-shim.nu' 'is-terminal-kind']
         ['scripts/run_workflow.nu' 'is-success-kind']

@@ -2,7 +2,7 @@ use fabro_api::types::{
     Automation as ApiAutomation, AutomationGitWorkflowSource as ApiAutomationGitWorkflowSource,
     AutomationModelProvider as ApiModelProvider,
     AutomationProviderWindowFact as ApiProviderWindowFact,
-    AutomationProviderWindowState as ApiProviderWindowState,
+    AutomationProviderWindowState as ApiProviderWindowState, AutomationQuietCause as ApiQuietCause,
     AutomationScheduleBreakerState as ApiScheduleBreakerState,
     AutomationScheduleSkipReason as ApiScheduleSkipReason,
     AutomationScheduleSkipState as ApiScheduleSkipState, AutomationTrigger as ApiAutomationTrigger,
@@ -39,6 +39,9 @@ const _: fn(ApiScheduleSkipReason) -> ScheduleSkipReason = |value| value;
 // Fork (fabro-0611): the admission-derived model providers reuse the domain
 // type, so the gate's stored fallback and the API payload cannot drift.
 const _: fn(ApiModelProvider) -> fabro_automation::ModelProviderRequirement = |value| value;
+// denkhaus/work#1459: the quiet-cause verdict reuses the domain enum, so
+// the door's classification and the API payload cannot drift.
+const _: fn(ApiQuietCause) -> fabro_automation::QuietCause = |value| value;
 
 #[test]
 fn automation_response_round_trips_public_json_shape() {
@@ -322,4 +325,69 @@ fn the_skip_record_round_trips_the_public_json_shape() {
     };
     assert!(schedule.skip.is_none());
     assert_eq!(serde_json::to_value(api).unwrap(), without_skip);
+}
+
+#[test]
+fn the_quiet_cause_verdict_round_trips_the_public_json_shape() {
+    // The trigger read model as the door stamps it (denkhaus/work#1459):
+    // the verdict is the catalog-spelled snake_case value, optional on
+    // the schedule trigger, and absent by default.
+    for (wire, expected) in [
+        ("disabled", fabro_automation::QuietCause::Disabled),
+        ("held", fabro_automation::QuietCause::Held),
+        ("breaker", fabro_automation::QuietCause::Breaker),
+        ("last_error", fabro_automation::QuietCause::LastError),
+        ("idle", fabro_automation::QuietCause::Idle),
+        ("drift_lag", fabro_automation::QuietCause::DriftLag),
+        ("drift", fabro_automation::QuietCause::Drift),
+    ] {
+        let verdict: ApiQuietCause = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+        assert_eq!(verdict, expected);
+        assert_eq!(
+            serde_json::to_string(&verdict).unwrap(),
+            format!("\"{wire}\"")
+        );
+    }
+
+    let automation = |quiet_cause: Option<&str>| {
+        json!({
+            "id": "merger",
+            "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "name": "Merger",
+            "description": null,
+            "environment_id": "toolchain",
+            "last_error": null,
+            "target": { "kind": "git", "repo": "fabro-sh/fabro", "branch": "main" },
+            "workflow": "merger",
+            "triggers": [json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "quiet_cause": quiet_cause,
+            })]
+        })
+    };
+    let with_verdict = automation(Some("held"));
+    let api: ApiAutomation = serde_json::from_value(with_verdict.clone()).unwrap();
+    let fabro_automation::AutomationTrigger::Schedule(schedule) = &api.triggers[0] else {
+        panic!("the trigger should be a schedule");
+    };
+    assert_eq!(
+        schedule.quiet_cause,
+        Some(fabro_automation::QuietCause::Held)
+    );
+    // None stays absent (skip_serializing_if), so healthy rows keep their
+    // legacy shape byte-for-byte.
+    let without_verdict = automation(None);
+    let api: ApiAutomation = serde_json::from_value(without_verdict.clone()).unwrap();
+    let fabro_automation::AutomationTrigger::Schedule(schedule) = &api.triggers[0] else {
+        panic!("the trigger should be a schedule");
+    };
+    assert!(schedule.quiet_cause.is_none());
+    let encoded = serde_json::to_value(&api).unwrap();
+    assert!(
+        encoded["triggers"][0].get("quiet_cause").is_none(),
+        "a absent verdict must not serialize: {encoded}"
+    );
 }

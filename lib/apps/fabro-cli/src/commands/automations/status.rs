@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Style, Table};
 use fabro_api::types;
-use fabro_automation::{ProviderWindowKind, ScheduleSkipState, ScheduleTrigger};
+use fabro_automation::{
+    ProviderWindowKind, QuietCause, ScheduleSkipState, ScheduleTrigger, TICK_WINDOW_INTERVALS,
+};
 use fabro_types::{Run, RunStatus};
 use fabro_util::terminal::Styles;
 use tokio::time::sleep;
@@ -17,10 +19,6 @@ use crate::shared::print_json_pretty;
 
 /// Re-check interval for `--watch`.
 const WATCH_INTERVAL_SECS: u64 = 30;
-
-/// Fire-drift multiplier: an enabled schedule with no successful fire within
-/// 2x its cron interval has drifted.
-const DRIFT_INTERVALS: i64 = 2;
 
 pub(super) async fn status_command(
     args: &AutomationsStatusArgs,
@@ -112,51 +110,52 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
     Ok(rows)
 }
 
-/// Deterministic fire-drift rule (no LLM): an enabled schedule with no
-/// successful fire within 2x its cron interval has drifted; a non-zero
-/// breaker count or a non-null `last_error` flags drift too. A schedule
-/// the provider-window gate is holding gets its own hold state, distinct
-/// from drift (denkhaus/work#1411). A schedule whose newest slot was
-/// skipped because its declared worklist was empty is `idle`, its own
-/// state and never drift (denkhaus/work#1716) — but only while the
-/// record is fresh: the scheduler refreshes or clears it at every slot,
-/// so a record older than the drift threshold means the scheduler itself
-/// went quiet, and the drift rule applies again.
+/// The drift flag renderer (denkhaus/work#1459): the QUIET-CAUSE
+/// CLASSIFICATION is the server-side door's verdict on each schedule
+/// trigger (`quiet_cause`) — this renderer only phrases the trigger's own
+/// facts per arm. A `held` line (provider window closed) and an `idle`
+/// line (fresh skip record) are their own states, never `fire drift` (a
+/// held or idle line never counts toward the scheduler-wedge signature);
+/// `drift`/`drift_lag` lines render as fire drift, with the
+/// attempted-and-failed detail taken from the runs. Breaker counts and
+/// `last_error` render additively from their own fields.
 fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>) -> Vec<String> {
     let mut flags = Vec::new();
 
     for schedule in schedule_triggers(automation).filter(|schedule| schedule.enabled) {
-        // Provider-window hold first (denkhaus/work#1411): a closed window
-        // holds fires with no run, no error, and no drift signal — the
-        // quiet has a known cause, so it is surfaced as its own state and
-        // never read as (or counted toward) scheduler drift.
-        if let Some(held) = closed_provider_window_flag(schedule) {
-            flags.push(held);
-            continue;
-        }
-        if let Ok(Some(interval)) = cron_interval(&schedule.expression, now) {
-            let threshold = interval * DRIFT_INTERVALS;
-            // Idle before the drift rule (denkhaus/work#1716): a fresh skip
-            // record explains the quiet, so the drift rule is short-
-            // circuited exactly like the provider-window hold above.
-            if let Some(idle) = idle_flag(schedule, now, threshold) {
-                flags.push(idle);
-                continue;
+        match schedule.quiet_cause {
+            // Provider-window hold (denkhaus/work#1411): fires were never
+            // attempted, no run, no error — a known cause, never drift.
+            Some(QuietCause::Held) => {
+                if let Some(held) = closed_provider_window_flag(schedule) {
+                    flags.push(held);
+                }
             }
-            let last_success = last_success(runs);
-            let stalled = match last_success {
-                Some(success) => (now - success).num_seconds() > threshold,
-                None => true,
-            };
-            if stalled {
-                flags.push(stalled_fire_flag(
-                    schedule,
-                    runs,
-                    now,
-                    threshold,
-                    last_success,
-                ));
+            // Idle (denkhaus/work#1716): the scheduler served the slot and
+            // the workflow's declared worklist was empty — a known cause.
+            Some(QuietCause::Idle) => {
+                if let Some(idle) = idle_flag(schedule) {
+                    flags.push(idle);
+                }
             }
+            // Fire drift: `drift` attempts are failing inside the window,
+            // `drift_lag` is the never-attempted silent quiet — both count
+            // toward the wedge signature.
+            Some(QuietCause::Drift | QuietCause::DriftLag) => {
+                if let Ok(Some(interval)) = cron_interval(&schedule.expression, now) {
+                    flags.push(stalled_fire_flag(
+                        schedule,
+                        runs,
+                        now,
+                        interval * TICK_WINDOW_INTERVALS,
+                        last_success(runs),
+                    ));
+                }
+            }
+            // `disabled` never reaches here (the filter keeps enabled
+            // triggers); `breaker`/`last_error` render additively below;
+            // `None` is a healthy line.
+            Some(QuietCause::Disabled | QuietCause::Breaker | QuietCause::LastError) | None => {}
         }
     }
 
@@ -216,20 +215,10 @@ fn closed_provider_window_flag(schedule: &ScheduleTrigger) -> Option<String> {
 /// The `idle` state (denkhaus/work#1716): the workflow's declared
 /// worklist was empty at the newest slot, so the scheduler skipped it —
 /// no run, no error. Deliberately NOT prefixed `fire drift` (an idle
-/// line never counts toward the scheduler-wedge signature). `None` when
-/// the trigger carries no record, or when the record is older than
-/// `threshold_seconds` (a stale record is a silent scheduler, which the
-/// drift rule must still report).
-fn idle_flag(
-    schedule: &ScheduleTrigger,
-    now: DateTime<Utc>,
-    threshold_seconds: i64,
-) -> Option<String> {
+/// line never counts toward the scheduler-wedge signature). Rendered
+/// when the door's verdict is `idle`; the record rides the trigger.
+fn idle_flag(schedule: &ScheduleTrigger) -> Option<String> {
     let skip: &ScheduleSkipState = schedule.skip.as_ref()?;
-    let age_seconds = (now - skip.at).num_seconds();
-    if age_seconds > threshold_seconds {
-        return None;
-    }
     Some(format!(
         "idle: schedule {} skipped at {}, worklist empty",
         schedule.expression,
@@ -403,26 +392,33 @@ mod tests {
         base
     }
 
-    /// The Nightly fixture: one manual trigger plus the nightly schedule
-    /// carrying a tripped breaker.
-    fn automation_json_triggers(last_error: Option<&str>) -> Automation {
+    /// The Nightly fixture with the schedule trigger's quiet-cause verdict
+    /// set (the door's answer this renderer consumes).
+    fn automation_json_triggers_quiet(
+        last_error: Option<&str>,
+        quiet_cause: Option<serde_json::Value>,
+    ) -> Automation {
+        let mut schedule = serde_json::json!({
+            "id": "nightly",
+            "type": "schedule",
+            "enabled": true,
+            "expression": "0 3 * * *",
+            "breaker": {
+                "signature": "park|dependency-update|boundary",
+                "consecutive_count": 2,
+                "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X",
+                "paused_at": null
+            }
+        });
+        if let Some(quiet_cause) = quiet_cause {
+            schedule["quiet_cause"] = quiet_cause;
+        }
         automation_json(
             "nightly-deps",
             "Nightly",
             "dependency-update",
             last_error,
-            &serde_json::json!({
-                "id": "nightly",
-                "type": "schedule",
-                "enabled": true,
-                "expression": "0 3 * * *",
-                "breaker": {
-                    "signature": "park|dependency-update|boundary",
-                    "consecutive_count": 2,
-                    "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X",
-                    "paused_at": null
-                }
-            }),
+            &schedule,
         )
     }
 
@@ -475,9 +471,15 @@ mod tests {
     }
 
     #[test]
-    fn drift_flags_combine_breaker_last_error_and_stale_success() {
+    fn drift_flags_render_breaker_and_last_error_when_the_breaker_is_the_cause() {
         let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
-        let automation = automation_json_triggers(Some("scheduler failed"));
+        // The door's verdict for this line is `breaker` (the known cause
+        // suppresses the drift arms — denkhaus/work#1459): the renderer
+        // phrases the breaker and the recorded error, never a drift flag.
+        let automation = automation_json_triggers_quiet(
+            Some("scheduler failed"),
+            Some(serde_json::json!("breaker")),
+        );
         let runs = vec![run_json(
             "2026-09-10T03:00:00Z",
             &serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
@@ -485,23 +487,23 @@ mod tests {
 
         let flags = drift_flags(&automation, &runs, now);
 
-        assert_eq!(flags.len(), 3);
-        assert!(flags[0].contains("fire drift"));
+        assert_eq!(flags.len(), 2);
+        assert!(flags[0].contains("breaker count 2"));
+        assert!(flags[1].contains("last_error: scheduler failed"));
         assert!(
-            flags[0].contains("no fire attempted"),
-            "a drift with no run inside the window is a never-attempted quiet: {flags:?}"
+            !flags.iter().any(|flag| flag.starts_with("fire drift")),
+            "a breaker-paused line is a known cause, not drift: {flags:?}"
         );
-        assert!(flags[1].contains("breaker count 2"));
-        assert!(flags[2].contains("last_error: scheduler failed"));
     }
 
-    /// denkhaus/work#1411: the drift message distinguishes a fire that was
-    /// attempted and failed from one that was never attempted.
+    /// denkhaus/work#1411 + #1459: the drift flag distinguishes a fire that
+    /// was attempted and failed (`drift`) from one that was never attempted
+    /// (`drift_lag`) — the verdict carries the arm, the runs carry the
+    /// detail.
     #[test]
     fn drift_flags_distinguish_attempted_and_failed_from_never_attempted() {
         let now = Utc.with_ymd_and_hms(2026, 9, 20, 12, 0, 0).unwrap();
-        let automation = automation_json_triggers(None);
-        // Newest run inside the 2-day drift window failed; the last success
+        // Newest run inside the drift window failed; the last success
         // predates the window — the schedule DID attempt and failed.
         let runs = vec![
             run_json(
@@ -513,9 +515,8 @@ mod tests {
                 &serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
             ),
         ];
-
+        let automation = automation_json_triggers_quiet(None, Some(serde_json::json!("drift")));
         let flags = drift_flags(&automation, &runs, now);
-
         let drift = flags.iter().find(|flag| flag.starts_with("fire drift"));
         assert!(
             drift.is_some(),
@@ -525,6 +526,15 @@ mod tests {
         assert!(
             drift.contains("fire attempted and failed (last run failed at 2026-09-20T11:00:00"),
             "an in-window non-succeeded run is an attempted fire: {flags:?}"
+        );
+
+        // The never-attempted quiet renders the drift_lag arm: no run in
+        // the window at all.
+        let automation = automation_json_triggers_quiet(None, Some(serde_json::json!("drift_lag")));
+        let flags = drift_flags(&automation, &[], now);
+        assert!(
+            flags[0].contains("no fire attempted"),
+            "the never-attempted quiet says so: {flags:?}"
         );
     }
 
@@ -545,6 +555,7 @@ mod tests {
                 "type": "schedule",
                 "enabled": true,
                 "expression": "*/15 * * * *",
+                "quiet_cause": "held",
                 "provider_window": {
                     "providers": [
                         {
@@ -595,8 +606,9 @@ mod tests {
         );
     }
 
-    /// A schedule fixture carrying a skip record written `minutes_ago`.
-    fn automation_with_skip(minutes_ago: i64) -> Automation {
+    /// A schedule fixture carrying a skip record written `minutes_ago`
+    /// and the door's verdict for it.
+    fn automation_with_skip(minutes_ago: i64, quiet_cause: &str) -> Automation {
         automation_json(
             "merger",
             "Merger",
@@ -607,6 +619,7 @@ mod tests {
                 "type": "schedule",
                 "enabled": true,
                 "expression": "*/15 * * * *",
+                "quiet_cause": quiet_cause,
                 "skip": {
                     "at": (test_now() - chrono::Duration::minutes(minutes_ago)).to_rfc3339(),
                     "reason": "worklist_empty"
@@ -615,13 +628,13 @@ mod tests {
         )
     }
 
-    /// denkhaus/work#1716: a fresh skip record is the `idle` state — its
-    /// own flag, never `fire drift` — and short-circuits the drift rule.
+    /// denkhaus/work#1716 + #1459: an `idle` verdict renders the idle flag
+    /// from the skip record — its own flag, never `fire drift` — and idle
+    /// rows never raise the wedge alarm.
     #[test]
     fn a_fresh_skip_record_is_idle_not_drift() {
-        // Skip written one interval ago; no run inside the 30-minute
-        // drift window, so the drift rule alone would flag the schedule.
-        let automation = automation_with_skip(15);
+        // Skip written one interval ago, verdict idle.
+        let automation = automation_with_skip(15, "idle");
         let runs = vec![run_json(
             "2026-11-27T13:00:00Z",
             &serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
@@ -656,13 +669,12 @@ mod tests {
         );
     }
 
-    /// denkhaus/work#1716: a skip record must not hide a real stall. The
-    /// scheduler refreshes or clears the record at every slot, so one
-    /// older than the drift threshold means the scheduler went silent.
+    /// The renderer trusts the door's classification: a skip record the
+    /// door classified as stale (`drift_lag`) renders as drift, never as
+    /// idle (the staleness decision is the door's, work#1459).
     #[test]
-    fn a_stale_skip_record_falls_through_to_the_drift_rule() {
-        // `*/15` has a 15-minute interval, so the threshold is 30 minutes.
-        let automation = automation_with_skip(31);
+    fn a_stale_skip_record_renders_as_drift() {
+        let automation = automation_with_skip(46, "drift_lag");
         let flags = drift_flags(&automation, &[], test_now());
 
         assert_eq!(flags.len(), 1, "exactly the drift flag: {flags:?}");
@@ -676,18 +688,9 @@ mod tests {
         );
     }
 
-    /// denkhaus/work#1716: a record exactly at the threshold is still
-    /// fresh (the rule is strictly older-than), so the boundary is pinned.
-    #[test]
-    fn a_skip_record_at_the_drift_threshold_is_still_idle() {
-        let automation = automation_with_skip(30);
-        let flags = drift_flags(&automation, &[], test_now());
-
-        assert_eq!(flags.len(), 1, "exactly the idle flag: {flags:?}");
-        assert!(flags[0].starts_with("idle"), "{flags:?}");
-    }
-
-    /// denkhaus/work#1716: without a record the drift rule is unchanged.
+    /// A schedule the door classified `drift_lag` (no skip record, no
+    /// success in the window) renders the drift rule's never-attempted
+    /// quiet.
     #[test]
     fn no_skip_record_keeps_the_drift_rule() {
         let now = Utc.with_ymd_and_hms(2026, 11, 17, 16, 25, 0).unwrap();
@@ -700,7 +703,8 @@ mod tests {
                 "id": "schedule",
                 "type": "schedule",
                 "enabled": true,
-                "expression": "*/15 * * * *"
+                "expression": "*/15 * * * *",
+                "quiet_cause": "drift_lag"
             }),
         );
         let flags = drift_flags(&automation, &[], now);

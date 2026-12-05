@@ -18,6 +18,9 @@
 import type { AutomationProviderWindowState } from './automation-provider-window-state';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AutomationQuietCause } from './automation-quiet-cause';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AutomationScheduleBreakerState } from './automation-schedule-breaker-state';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -50,6 +53,10 @@ export interface AutomationScheduleTrigger {
      * The newest slot the scheduler skipped, and why (denkhaus/work#1716): a quiet with a known cause, surfaced as the `idle` state and never as fire drift. The scheduler refreshes or clears it at every slot. Read-only; input values are stripped.
      */
     'skip'?: AutomationScheduleSkipState;
+    /**
+     * The one quiet-cause verdict for this schedule\'s line (denkhaus/work#1459): why the schedule is quiet, classified once server-side where the provider window, breaker, skip record and run history meet. Known causes (`held`, `breaker`, `last_error`, `idle`, `disabled`) suppress the drift arms, so a held or breaker-paused line is never read as a stall; `drift_lag` is the silent stall and `drift` a line whose fires are attempted but not succeeding. Null when the line is not quiet (a success within the watchdog tick window). Read-only; input values are stripped; never persisted.
+     */
+    'quiet_cause'?: AutomationQuietCause;
 }
 
 export const AutomationScheduleTriggerTypeEnum = {

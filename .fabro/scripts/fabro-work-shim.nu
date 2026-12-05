@@ -495,7 +495,10 @@ def main [
             # disabled gear stays silent — the pause is authoritative). The
             # optional skipSkippedMinutesAgo renders the real door's
             # schedule-trigger `skip` record (the newest slot skipped by a
-            # declared fire condition) so a smoke can pin an idle gear.
+            # declared fire condition) so a smoke can pin an idle gear,
+            # and the optional quietCause renders the door's
+            # schedule-trigger `quiet_cause` verdict (denkhaus/work#1459)
+            # so a smoke can pin the stall-check's verdict-driven arms.
             let logged = (enter (arm-spec "automations" "list") $p $s $argv $stdin_text $provided)
             let rows = ($logged | get -o automations | default [] | each {|a|
                 let skip = (if ($a | get -o skipSkippedMinutesAgo | default null) == null {
@@ -504,7 +507,7 @@ def main [
                     let at = ((date now) - (($a.skipSkippedMinutesAgo) * 1min))
                     {at: ($at | format date "%+"), reason: 'worklist_empty'}
                 })
-                let trigger = {type: "schedule", id: "schedule", enabled: $a.scheduleEnabled, skip: $skip}
+                let trigger = {type: "schedule", id: "schedule", enabled: $a.scheduleEnabled, skip: $skip, quiet_cause: ($a | get -o quietCause | default null)}
                 let trigger = (if $skip == null { $trigger | reject skip } else { $trigger })
                 {workflow: $a.workflow, triggers: [$trigger]}
             })

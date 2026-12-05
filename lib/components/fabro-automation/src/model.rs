@@ -315,6 +315,14 @@ pub struct ScheduleTrigger {
     /// strip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip:              Option<crate::ScheduleSkipState>,
+    /// Why this schedule's line is quiet (denkhaus/work#1459): the one
+    /// server-side quiet-cause verdict — held, breaker, last_error,
+    /// idle, drift, drift_lag, or disabled — computed by
+    /// [`crate::QuietCause::stamp_automation`] where the run history
+    /// meets the trigger facts. Read-only through the API; input paths
+    /// strip it; the store never persists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_cause:       Option<crate::QuietCause>,
 }
 
 /// Why a scheduled slot was skipped.
@@ -582,6 +590,9 @@ fn normalize_replace(
         schedule.provider_window = None;
         // The skip record rides the same rule (denkhaus/work#1716).
         schedule.skip = None;
+        // The quiet-cause verdict rides the same rule (denkhaus/work#1459):
+        // it is derived at read time, never accepted as input.
+        schedule.quiet_cause = None;
     }
     schedules.sort_by(|left, right| left.id.cmp(&right.id));
 
@@ -725,6 +736,7 @@ mod tests {
             breaker: None,
             provider_window: None,
             skip: None,
+            quiet_cause: None,
         })
     }
 
