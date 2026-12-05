@@ -17,6 +17,7 @@ import {
   requestSignalOptions,
   runsApi,
 } from "./api-client";
+import { deletionRefusalBlockers, deletionRefusalMessage } from "./deletion-blockers";
 import type { RunItem, RunStatus } from "../data/runs";
 
 export type LifecycleAction =
@@ -297,7 +298,14 @@ export function cancellationActionLabel(pending: boolean): string {
 export function deleteErrorMessage(error: unknown): string {
   if (isLifecycleActionError(error)) {
     if (error.status === 409) {
-      return "Active runs can't be deleted.";
+      // The door refuses with 409 run_not_deletable and the active
+      // codes in the entry's meta.deletion_blockers (ADR-0057): the
+      // taught error names the reasons in plain text, never a raw dump.
+      const blockers = error.errors
+        .map((entry) => deletionRefusalBlockers(entry))
+        .find((codes) => codes !== null);
+      if (blockers != null) return deletionRefusalMessage(blockers);
+      return "This run can't be deleted right now.";
     }
     const detail = error.errors[0]?.detail?.trim();
     if (detail) return detail;

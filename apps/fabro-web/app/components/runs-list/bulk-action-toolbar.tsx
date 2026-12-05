@@ -27,8 +27,10 @@ import { plural } from "../../lib/plural";
 import { useToast } from "../toast";
 import { ConfirmDialog } from "../ui";
 import {
+  summarizeBatchDeleteRuns,
   summarizeBatchLifecycleAction,
   type BatchLifecycleLabel,
+  type BatchLifecycleToast,
 } from "./batch-lifecycle";
 
 export function BulkActionToolbar({
@@ -67,6 +69,8 @@ export function BulkActionToolbar({
     label: BatchLifecycleLabel,
     eligible: RunWithStatus[],
     action: (ids: string[]) => Promise<{ summary: BatchRunLifecycleSummary }>,
+    summarize: (response: { summary: BatchRunLifecycleSummary }) => BatchLifecycleToast
+      = (response) => summarizeBatchLifecycleAction(label, response.summary),
   ) {
     if (pending) return;
     if (eligible.length === 0) {
@@ -79,7 +83,7 @@ export function BulkActionToolbar({
     setPending(true);
     try {
       const response = await action(eligible.map((r) => r.id));
-      push(summarizeBatchLifecycleAction(label, response.summary));
+      push(summarize(response));
       if (response.summary.failed === 0) {
         onClear();
       }
@@ -110,7 +114,9 @@ export function BulkActionToolbar({
   }
 
   async function onConfirmDelete() {
-    await runBulk("Delete", deletable, (ids) => deleteRuns(ids));
+    // The delete batch carries per-item refusals: the taught toast
+    // names the blocker reasons instead of a bare failure count.
+    await runBulk("Delete", deletable, (ids) => deleteRuns(ids), summarizeBatchDeleteRuns);
     setDeleteDialogOpen(false);
   }
 

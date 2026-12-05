@@ -908,4 +908,39 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     );
     act(() => total.unmount());
   });
+
+  test("a refused Remove-all names the blocker reasons, never a raw dump", async () => {
+    deleteRunsMock.mockResolvedValueOnce({
+      results: [
+        {
+          run_id:  "blocked-1",
+          ok:      false,
+          outcome: "conflict",
+          error: {
+            status: "409",
+            title:  "Conflict",
+            detail: "run blocked-1 is not deletable: open_linked_items, pr_open",
+            code:   "run_not_deletable",
+            meta:   { deletable: false, deletion_blockers: ["open_linked_items", "pr_open"] },
+          },
+        },
+        { run_id: "gone-1", ok: true, outcome: "deleted" },
+      ],
+      summary: { requested: 2, succeeded: 1, failed: 1 },
+    });
+    const renderer = renderMenu(
+      menuColumn([menuItem("blocked-1", "succeeded"), menuItem("gone-1", "archived")]),
+    );
+    await clickButton(buttonByLabelPrefix(renderer, "Remove all"));
+    await clickButton(buttonByLabelPrefix(renderer, "Delete runs"));
+    await flushSonnerUpdates();
+
+    const json = JSON.stringify(renderer.toJSON());
+    expect(json).toContain(
+      "Deleted 1 of 2 runs. 1 blocked — a linked work item is still open; its pull request is open.",
+    );
+    // The raw envelope never reaches the surface.
+    expect(json).not.toContain("run_not_deletable");
+    expect(json).not.toContain("deletion_blockers");
+  });
 });
