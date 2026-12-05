@@ -154,7 +154,18 @@ function useInstallFetchMock(fetchMock: typeof fetch) {
   }) as AxiosAdapter;
 }
 
-async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
+/**
+ * Polls an assertion until it holds or the wall-clock budget expires.
+ *
+ * Determinism contract (denkhaus/work#1516): the poll sleep runs inside `act`
+ * so React updates that land while waiting (SWR session fetch -> dispatch ->
+ * re-render) are flushed as act updates instead of racing the next poll, and
+ * the default budget is generous enough (5s) that a cold-install-starved
+ * event loop cannot expire it before the async chain settles. The budget
+ * stays wall-clock so a genuinely failing assertion still fails in bounded
+ * time instead of hanging.
+ */
+async function waitFor(assertion: () => void, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
@@ -163,7 +174,9 @@ async function waitFor(assertion: () => void, timeoutMs = 1000): Promise<void> {
       return;
     } catch (error) {
       lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
     }
   }
   throw lastError;
@@ -1169,6 +1182,78 @@ describe("InstallApp", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           ),
         );
+      });
+      useInstallFetchMock(fetchMock as typeof fetch);
+
+      const testWindow = createTestWindow("https://fabro.example.com/install/review");
+      testWindow.sessionStorage.setItem("fabro-install-token", "test-install-token");
+      (globalThis as { window?: unknown }).window = testWindow;
+
+      let renderer: TestRenderer.ReactTestRenderer | null = null;
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <MemoryRouter initialEntries={["/install/review"]}>
+            <Routes>
+              <Route path="/install/*" element={<InstallApp />} />
+            </Routes>
+          </MemoryRouter>,
+        );
+      });
+
+      await waitFor(() => {
+        const text = renderTreeText(renderer!.toJSON());
+        expect(text).toContain("LLM providers");
+        expect(text).toContain("Not configured");
+      });
+      expect(renderTreeText(renderer!.toJSON())).not.toContain("Skipped");
+
+      await act(async () => {
+        renderer?.unmount();
+      });
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  // Regression pin for denkhaus/work#1516: the session fetch settles LATER
+  // than the pre-fix waitFor budget (1000ms), which under cold-install load
+  // produced a spurious red. The deterministic waitFor must absorb a slow
+  // settle instead of expiring before the SWR -> dispatch -> render chain.
+  test("still shows the LLM review summary when the session fetch settles slowly", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const originalConsoleError = console.error;
+    console.error = ((...args: unknown[]) => {
+      if (
+        typeof args[0] === "string" &&
+        args[0].startsWith("react-test-renderer is deprecated")
+      ) {
+        return;
+      }
+      originalConsoleError(...args);
+    }) as typeof console.error;
+    try {
+      const fetchMock = mock((input: RequestInfo | URL) => {
+        expect(String(input)).toBe("/install/session");
+        // 1500ms: deliberately above the pre-fix 1000ms waitFor budget and
+        // far below the current one, pinning the flake class exactly.
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(
+              new Response(
+                JSON.stringify({
+                  completed_steps: ["server", "object_store", "sandbox", "github"],
+                  llm: null,
+                  server: { canonical_url: "https://fabro.example.com" },
+                  object_store: { provider: "local" },
+                  sandbox: { provider: "docker" },
+                  github: { strategy: "token", username: "octocat" },
+                  prefill: INSTALL_PREFILL,
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }, 1500);
+        });
       });
       useInstallFetchMock(fetchMock as typeof fetch);
 
