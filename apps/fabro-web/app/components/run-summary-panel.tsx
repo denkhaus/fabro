@@ -20,6 +20,7 @@ import {
   sandboxLifecycleKind,
 } from "../lib/run-sandbox-lifecycle";
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
+import { DeletionIndicatorValue } from "./deletion-indicator";
 import { Tooltip } from "./ui";
 import { WorkItemLink } from "./work-item-link";
 
@@ -216,6 +217,19 @@ export function RunSummaryPanelView({
             >
               {run.retried_from.slice(0, 8)}
             </Link>
+          </Cell>
+        )}
+
+        {/* The deletion indicator (denkhaus/work#1842) is data-conditional
+            like retried_from: absent fields (the derivation was not
+            evaluated — fail-open) render no cell at all, never a fake
+            value. */}
+        {run?.deletable != null && (
+          <Cell label="Deletion">
+            <DeletionIndicatorValue
+              deletable={run.deletable}
+              blockers={run.deletion_blockers}
+            />
           </Cell>
         )}
       </div>

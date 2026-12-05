@@ -227,3 +227,32 @@ describe("RunTableRow painpoints and notes columns", () => {
     expect(cells.join(" ")).not.toMatch(/\d\s*\/\s*\d/);
   });
 });
+
+// The deletion indicator (denkhaus/work#1842) rides the TITLE cell
+// beside the lifecycle chip — fail-open: absent derivation fields add
+// nothing to the row, never fake data.
+describe("RunTableRow deletion badge", () => {
+  test("absent indicator fields add nothing to the row", () => {
+    const text = renderRow(row({ deletable: undefined, deletionBlockers: undefined }));
+    expect(text).not.toContain("Deletable");
+    expect(text).not.toContain("Delete blocked");
+  });
+
+  test("a deletable run wears the subtle Deletable chip in the title cell", () => {
+    const cells = renderCells(row({ deletable: true, deletionBlockers: [] }));
+    const titleCell = cells.find((cell) => cell.includes("A run"));
+    expect(titleCell).toBeDefined();
+    expect(titleCell).toContain("Deletable");
+    expect(cells.join(" ")).not.toContain("Delete blocked");
+  });
+
+  test("a blocked run carries the count chip beside the title", () => {
+    const cells = renderCells(
+      row({ deletable: false, deletionBlockers: ["pr_open", "live_claim"] }),
+    );
+    const titleCell = cells.find((cell) => cell.includes("A run"));
+    expect(titleCell).toBeDefined();
+    expect(titleCell).toContain("Delete blocked · 2");
+    expect(titleCell).not.toContain("Deletable");
+  });
+});

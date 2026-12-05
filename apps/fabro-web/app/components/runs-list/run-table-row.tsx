@@ -5,6 +5,7 @@ import type { RunWithStatus } from "../../data/runs";
 import { formatRelativeTime } from "../../lib/format";
 import { principalDisplay } from "../../lib/principal-display";
 import { InlineMarkdown } from "../inline-markdown";
+import { DeletionBadge } from "../deletion-indicator";
 import { PullRequestChip } from "../pull-request-chip";
 import { SizeChip } from "../size-chip";
 import { Tooltip } from "../ui";
@@ -140,6 +141,7 @@ export function RunTableRow({
               {lifecycleLabel}
             </span>
           )}
+          <DeletionBadge deletable={run.deletable} blockers={run.deletionBlockers} />
           {run.comments != null && run.comments > 0 && (
             <span className="relative z-10 inline-flex shrink-0 items-center gap-1 font-mono text-xs text-fg-muted">
               <svg viewBox="0 0 16 16" fill="currentColor" className="size-3" aria-hidden="true">
