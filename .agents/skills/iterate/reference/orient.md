@@ -38,6 +38,17 @@ index (`incidents.md`) carries the full stories.
   reads the uncommitted-or-WIP diff plus the tracker item body, then
   continues — it does not discard the predecessor's state and does not
   re-derive what the diff already carries.
+- TAKEOVER DISPATCHES CHECK FOR ORPHAN ACTIVITY AT START (sprint-109):
+  the dead parent's subagent sessions can survive as processes and keep
+  editing the SAME worktree the takeover works in (sprint-109: the
+  publish-retry orphan committed mid-flight; the files-fallback orphan
+  worked 40 minutes in parallel). Every takeover dispatch prompt
+  therefore carries: "at start, check the worktree for foreign
+  activity (fresh mtimes, commits beyond the recorded base) and REPORT
+  it — two writers in one tree invalidate each other's verification";
+  and the dispatcher asks the operator to abort the orphan sessions
+  (the operator stops them via the old parent — subagent tool calls
+  with the orphan sessionID from a fresh session refuse).
 
 ## Sibling sessions (the roster protocol)
 
