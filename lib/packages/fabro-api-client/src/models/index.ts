@@ -149,6 +149,8 @@ export * from './fork-origin';
 export * from './fork-request';
 export * from './fork-response';
 export * from './fork-source-ref';
+export * from './gate-active-run';
+export * from './gate-verdict-response';
 export * from './git-author-settings';
 export * from './git-context';
 export * from './git-identity';

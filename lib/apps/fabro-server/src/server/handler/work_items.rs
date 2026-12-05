@@ -9,11 +9,13 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use axum_extra::extract::Query as ExtraQuery;
+use chrono::Utc;
 use fabro_api::types::{
-    WorkClaim as ApiWorkClaim, WorkClaimEvent as ApiWorkClaimEvent, WorkClaimEventListResponse,
-    WorkClaimGrantOutcome, WorkClaimGrantRequest, WorkClaimGrantResponse, WorkClaimListResponse,
-    WorkClaimNextOutcome, WorkClaimNextRequest, WorkClaimNextResponse, WorkClaimReleaseRequest,
-    WorkClaimState, WorkClaimTransitionRequest, WorkItem as ApiWorkItem, WorkItemCloseRequest,
+    GateActiveRun, GateVerdictResponse, WorkClaim as ApiWorkClaim,
+    WorkClaimEvent as ApiWorkClaimEvent, WorkClaimEventListResponse, WorkClaimGrantOutcome,
+    WorkClaimGrantRequest, WorkClaimGrantResponse, WorkClaimListResponse, WorkClaimNextOutcome,
+    WorkClaimNextRequest, WorkClaimNextResponse, WorkClaimReleaseRequest, WorkClaimState,
+    WorkClaimTransitionRequest, WorkItem as ApiWorkItem, WorkItemCloseRequest,
     WorkItemCloseResponse, WorkItemCommentList, WorkItemCreateRequest, WorkItemLaneRequest,
     WorkItemListResponse, WorkItemLockRequest, WorkItemRadiusResponse, WorkItemRefreshRequest,
     WorkItemRefreshResponse, WorkItemUpdateRequest, WorkObservationLinkOutcome,
@@ -23,6 +25,7 @@ use fabro_api::types::{
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, WorkClaimedRecord, WorkLandedRecord, WorkReleasedRecord,
 };
+use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{RunId, SortDirection};
 use fabro_work::{
     ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent, WorkItem,
@@ -50,6 +53,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             "/projects/{projectId}/claims",
             get(list_claims).post(grant_claim),
         )
+        .route("/projects/{projectId}/gate-verdict", get(get_gate_verdict))
         .route(
             "/projects/{projectId}/work-items",
             get(list_work_items).post(create_work_item),
@@ -211,6 +215,90 @@ async fn list_claims(
         .map_err(store_error)?;
     let response = WorkClaimListResponse {
         data: claims
+            .into_iter()
+            .map(api_claim)
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Json(response).into_response())
+}
+
+/// How many run rows one gate-verdict page reads. The listing is paged
+/// only to bound one request's memory; the verdict walks EVERY page —
+/// the full listing is the door's input, never a sample.
+const GATE_RUNS_PAGE_LIMIT: u32 = 500;
+
+/// The claim-hold verdict door (denkhaus/work#1474): the push gate's
+/// classification, computed server-side over the ledger. The run arm
+/// walks the FULL run listing (visibility all — the door classifies
+/// terminality itself through `fabro_work::gate_verdict`, never the
+/// server's `is_active` scoping); the claim arm reads the project's
+/// live claims. The classification lives in `fabro-work` beside the
+/// hold seam, so a waiting-family change lands there alone and this
+/// door re-tests it. Callers fail closed: an unreachable door is a
+/// refused gate, never an open one.
+async fn get_gate_verdict(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let project_id = caller.project().project_id.clone();
+    let claims = state
+        .work_store()
+        .active_claims(&project_id)
+        .await
+        .map_err(store_error)?;
+    let mut runs = Vec::new();
+    let mut kinds = HashMap::new();
+    let mut offset = 0;
+    loop {
+        let query = RunSummaryListQuery {
+            visibility: RunSummaryVisibility::All,
+            limit: GATE_RUNS_PAGE_LIMIT,
+            offset,
+            ..RunSummaryListQuery::default()
+        };
+        let page = state
+            .stores
+            .run_summaries
+            .list(&query, Utc::now())
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = ?err,
+                    project_id = %project_id,
+                    "gate verdict run listing read failed"
+                );
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Reading the run listing for the gate verdict failed.",
+                )
+            })?;
+        for run in page.data {
+            kinds.insert(run.id, run.lifecycle.status.kind());
+            runs.push((run.id, run.lifecycle.status));
+        }
+        if !page.has_more {
+            break;
+        }
+        offset += GATE_RUNS_PAGE_LIMIT;
+    }
+    let verdict = fabro_work::gate_verdict(&runs, &claims);
+    let response = GateVerdictResponse {
+        open:     verdict.active.is_empty() && verdict.blocking.is_empty(),
+        active:   verdict
+            .active
+            .iter()
+            .map(|run_id| GateActiveRun {
+                run_id:      run_id.to_string(),
+                status_kind: kinds
+                    .get(run_id)
+                    .map_or_else(|| "unknown".to_string(), ToString::to_string),
+            })
+            .collect(),
+        blocking: verdict
+            .blocking
             .into_iter()
             .map(api_claim)
             .collect::<Result<_, _>>()?,
@@ -2445,8 +2533,8 @@ mod resolve_self_tests {
     use fabro_work::{TrackerProvider, WorkItem, WorkItemFilter};
 
     use super::{
-        WorkCaller, bind_claim_to_caller, bind_granted_run_id, require_claim_held_by_run,
-        resolve_caller_project, resolve_project,
+        WorkCaller, bind_claim_to_caller, bind_granted_run_id, get_gate_verdict,
+        require_claim_held_by_run, resolve_caller_project, resolve_project,
     };
     use crate::principal_middleware::{
         AuthContextSlot, RequestAuth, RequestAuthContext, RequiredRunManagementActor,
@@ -2746,6 +2834,110 @@ mod resolve_self_tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["outcome"], "granted", "the unlocked item grants again");
+    }
+
+    /// THE CLAIM-HOLD VERDICT DOOR (denkhaus/work#1474): a live run with
+    /// a granted claim refuses the gate — the run arm and the claim arm
+    /// both name it, computed server-side over the ledger.
+    #[tokio::test]
+    async fn the_gate_verdict_door_blocks_on_live_line_work() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#1".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+
+        let response = get_gate_verdict(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["open"], false, "live line work refuses the gate");
+        let active: Vec<String> = body["active"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["run_id"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            active.contains(&run_id.to_string()),
+            "the run arm names the live run: {active:?}"
+        );
+        let blocking = body["blocking"].as_array().unwrap();
+        assert_eq!(blocking.len(), 1, "the claim arm names the live claim");
+        assert_eq!(blocking[0]["itemKey"], "denkhaus/work#1");
+        assert_eq!(blocking[0]["runId"], run_id.to_string());
+    }
+
+    /// The idle line: no runs, no claims — the door answers open.
+    #[tokio::test]
+    async fn the_gate_verdict_door_opens_on_an_idle_line() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::User(fabro_types::UserPrincipal {
+            identity:    fabro_types::IdpIdentity::new("https://issuer.test", "user-1")
+                .expect("issuer and subject are non-empty"),
+            login:       "tester".to_string(),
+            auth_method: fabro_types::AuthMethod::DevToken,
+            avatar_url:  None,
+        }));
+
+        let response = get_gate_verdict(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["open"], true, "an idle line opens the gate");
+        assert_eq!(
+            body["active"].as_array().unwrap().len(),
+            0,
+            "no active runs"
+        );
+        assert_eq!(
+            body["blocking"].as_array().unwrap().len(),
+            0,
+            "no blocking claims"
+        );
     }
 
     /// One open candidate item, static fixture — the shape the original
