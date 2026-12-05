@@ -622,7 +622,11 @@ pub const MAX_OBSERVATION_TEXT_CHARS: usize = 2000;
 /// doors (the server layer holds both stores the derivation reads).
 /// The tracker-side-change corner is by design: an item closing in the
 /// tracker outside the write doors keeps its materialized state until a
-/// write touches the record.
+/// write touches the record. One state never materializes:
+/// [`ObservationTriageState::Archived`] is the READ-TIME archive rule
+/// (work#1372) — the feed's filter derives it from the `runs` archive
+/// overlay, so the materialized column of an archived run's records
+/// keeps its pre-archive state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -645,6 +649,15 @@ pub enum ObservationTriageState {
     /// `untriaged`, so the record re-serves; the materialized column
     /// keeps the parked state until a write touches the record.
     FilingBlocked,
+    /// The recording run is archived (work#1372, Option B): the operator
+    /// archive IS a review decision, so every record of an archived run
+    /// derives this TERMINAL state — at READ time, never as a
+    /// migration: the materialized column keeps the record's pre-archive
+    /// state, and the feed's filter overrides it through the `runs`
+    /// archive overlay instead of the side table. No write door ever
+    /// materializes it; a filing made before the archive stays visible
+    /// beside the state.
+    Archived,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1029,7 +1042,10 @@ impl PlatformRecordStore {
     /// side table current, so the filter — page and total alike — rides
     /// an indexed `EXISTS` probe instead of a read-time derivation. The
     /// caller re-resolves the returned page's live states and drops rows
-    /// whose live derivation drifted from the filter.
+    /// whose live derivation drifted from the filter. The archive
+    /// overlay (work#1372) rides the same filter through the `runs`
+    /// table: the `archived` state selects archived runs' records, and
+    /// every other state excludes them.
     pub async fn read_kind_global(
         &self,
         kind: PlatformRecordKind,
@@ -1071,37 +1087,65 @@ impl PlatformRecordStore {
                     .push(") > 0");
             }
             if let Some(triage) = triage {
-                // The untriaged filter's membership is WIDENED to the
-                // parked rows (work#1585): a `filing_blocked` decision
-                // materializes `filing_blocked` for the park's whole
-                // TTL — nothing rewrites the column until a write door
-                // touches the record — so an exact match would never
-                // offer an expired park to the page again. The widened
-                // membership rides the SQL; the TTL judgment stays in
-                // the derivation: the page's live overlay drops young
-                // parks (they derive filing_blocked) and keeps
-                // past-TTL rows (they derive untriaged again). The
-                // queried `filing_blocked` state itself stays an exact
-                // match — the park page shows young parks only.
-                let matches: &[ObservationTriageState] = match &triage {
-                    ObservationTriageState::Untriaged => &[
-                        ObservationTriageState::Untriaged,
-                        ObservationTriageState::FilingBlocked,
-                    ],
-                    other => std::slice::from_ref(other),
-                };
-                query.push(
-                    " AND EXISTS (SELECT 1 FROM observation_triage_state t \
-                       WHERE t.run_id = platform_records.run_id \
-                       AND t.seq = platform_records.seq AND t.triage_state IN (",
-                );
-                for (index, state) in matches.iter().enumerate() {
-                    if index > 0 {
-                        query.push(", ");
+                // The read-time archive overlay (work#1372, Option B):
+                // the operator archive IS a review decision, so records
+                // of a run with `archived_at_ms` set derive the terminal
+                // `archived` state at read time — a derivation, never a
+                // migration. The filter mirrors that rule in SQL
+                // through the `runs` archive overlay (same pool as the
+                // records): the archived state's membership IS the
+                // overlay, and every OTHER state excludes archived
+                // runs' rows — page and total alike, so the triager
+                // sweep (the untriaged filter) and its convergence
+                // metric never see a dead run's records. The
+                // materialized column of an archived run's records
+                // keeps its pre-archive state; the overlay outranks it.
+                match triage {
+                    ObservationTriageState::Archived => {
+                        query.push(
+                            " AND EXISTS (SELECT 1 FROM runs r \
+                             WHERE r.id = platform_records.run_id \
+                             AND r.archived_at_ms IS NOT NULL)",
+                        );
                     }
-                    query.push_bind(state.to_string());
+                    live => {
+                        // The untriaged filter's membership is WIDENED to the
+                        // parked rows (work#1585): a `filing_blocked` decision
+                        // materializes `filing_blocked` for the park's whole
+                        // TTL — nothing rewrites the column until a write door
+                        // touches the record — so an exact match would never
+                        // offer an expired park to the page again. The widened
+                        // membership rides the SQL; the TTL judgment stays in
+                        // the derivation: the page's live overlay drops young
+                        // parks (they derive filing_blocked) and keeps
+                        // past-TTL rows (they derive untriaged again). The
+                        // queried `filing_blocked` state itself stays an exact
+                        // match — the park page shows young parks only.
+                        let matches: &[ObservationTriageState] = match &live {
+                            ObservationTriageState::Untriaged => &[
+                                ObservationTriageState::Untriaged,
+                                ObservationTriageState::FilingBlocked,
+                            ],
+                            other => std::slice::from_ref(other),
+                        };
+                        query.push(
+                            " AND EXISTS (SELECT 1 FROM observation_triage_state t \
+                               WHERE t.run_id = platform_records.run_id \
+                               AND t.seq = platform_records.seq AND t.triage_state IN (",
+                        );
+                        for (index, state) in matches.iter().enumerate() {
+                            if index > 0 {
+                                query.push(", ");
+                            }
+                            query.push_bind(state.to_string());
+                        }
+                        query.push(
+                            ")) AND NOT EXISTS (SELECT 1 FROM runs r \
+                             WHERE r.id = platform_records.run_id \
+                             AND r.archived_at_ms IS NOT NULL)",
+                        );
+                    }
                 }
-                query.push("))");
             }
         }
 
@@ -1514,6 +1558,9 @@ mod tests {
     fn store() -> PlatformRecordStore {
         PlatformRecordStore::new(test_support::in_memory_pool_with(&[
             fabro_db::PETRI_PROJECTION_MIGRATION_SQL,
+            // The runs row the archive overlay (work#1372) joins: the
+            // triage filter's archive arms read `runs.archived_at_ms`.
+            fabro_db::RUNS_MIGRATION_SQL,
             // The triage read model's write doors run against the record
             // append (work#1385); the side table and the tables its
             // migration's backfill joins install beside the records.
@@ -2271,6 +2318,148 @@ mod tests {
             .await
             .expect("the filed feed reads");
         assert_eq!(total, 0, "the widening never leaks into other states");
+    }
+
+    /// Seed one `runs` row and return whether it is archived: the
+    /// archive overlay's fixture (work#1372). The row carries the
+    /// minimum the join reads — the id and `archived_at_ms`.
+    async fn seed_runs_row(store: &PlatformRecordStore, run: &RunId, archived: bool) {
+        sqlx::query(
+            "INSERT INTO runs (id, source_last_seq, created_at_ms, last_event_at_ms, status, \
+             title, summary_json) VALUES (?, 1, 1, 1, 'succeeded', 't', '{}')",
+        )
+        .bind(run.to_string())
+        .execute(&store.pool)
+        .await
+        .expect("the runs row seeds");
+        if archived {
+            sqlx::query("UPDATE runs SET archived_at_ms = 2 WHERE id = ?")
+                .bind(run.to_string())
+                .execute(&store.pool)
+                .await
+                .expect("the runs row archives");
+        }
+    }
+
+    /// The read-time archive overlay (work#1372, Option B): the operator
+    /// archive IS a review decision, so the triage filter's membership
+    /// rides the `runs` archive overlay INSTEAD of the materialized
+    /// column — page and total alike. The archived state selects an
+    /// archived run's records whatever the column says; every other
+    /// state — the triager sweep's untriaged filter included — excludes
+    /// them, so a dead run's untriaged records never re-enter the
+    /// sweep's worklist or its convergence count. The materialized
+    /// column keeps its pre-archive state (a derivation, never a
+    /// migration): the unfiltered read still serves the row.
+    #[tokio::test]
+    async fn the_triage_filter_derives_archived_runs_terminal_at_read_time() {
+        use ObservationTriageState as State;
+
+        let store = store();
+        let live = fixtures::RUN_1;
+        let dead = fixtures::RUN_2;
+        let observation = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Painpoint,
+            text:      "one painpoint per run".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        let live_record = store
+            .append(&live, &observation, None)
+            .await
+            .expect("the live run's record stores");
+        let dead_record = store
+            .append(&dead, &observation, None)
+            .await
+            .expect("the archived run's record stores");
+        seed_runs_row(&store, &live, false).await;
+        seed_runs_row(&store, &dead, true).await;
+        // The archived run's record carries a pre-archive FILING: the
+        // materialized column reads `filed` — the filing stays visible,
+        // and the overlay still outranks the column.
+        store
+            .materialize_observation_triage(&dead, dead_record.seq, State::Filed)
+            .await
+            .expect("the pre-archive filing materializes");
+
+        // The untriaged filter — the triager sweep's worklist — sees the
+        // live run's record alone; the archived run's untriaged rows
+        // never enter it, and the total agrees (the convergence metric
+        // counts no zombie).
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(State::Untriaged),
+            )
+            .await
+            .expect("the untriaged feed reads");
+        assert_eq!((entries.len(), total), (1, 1));
+        assert_eq!(entries[0].0, live);
+        assert_eq!(entries[0].1.seq, live_record.seq);
+
+        // The archived state selects the archived run's records — page
+        // and total — whatever the materialized column says.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(State::Archived),
+            )
+            .await
+            .expect("the archived feed reads");
+        assert_eq!((entries.len(), total), (1, 1));
+        assert_eq!(entries[0].0, dead);
+        assert_eq!(entries[0].1.seq, dead_record.seq);
+
+        // The filed filter — the pre-archive filing's own state —
+        // excludes the archived run's row: the archive outranks the
+        // column for every non-archived state.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(State::Filed),
+            )
+            .await
+            .expect("the filed feed reads");
+        assert_eq!(
+            (entries.len(), total),
+            (0, 0),
+            "the overlay rules every non-archived state, the materialized filing included"
+        );
+
+        // The unfiltered read keeps serving the archived run's record:
+        // the read-time derivation colors it; the row itself stays.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("the unfiltered feed reads");
+        assert_eq!((entries.len(), total), (2, 2));
     }
 
     /// The migration's backfill (work#1385): records that predate the

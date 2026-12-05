@@ -2,7 +2,9 @@
 //! read, written by a Petri run's projector from its projection, beside
 //! the platform records and the projection tables over the same pool.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::str::FromStr as _;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
@@ -394,6 +396,33 @@ impl RunSummaryStore {
             .push_bind(run_id.to_string());
         let row = query.build().fetch_optional(&self.pool).await?;
         row.map(|row| decode_run_row(&row, now)).transpose()
+    }
+
+    /// The archived subset of `run_ids` (work#1372, Option B): the feed's
+    /// read-time archive rule keys on these — one read for a page's
+    /// distinct runs, never one read per row. The caller owns the
+    /// degradation posture when the read fails.
+    pub async fn archived_runs_among(&self, run_ids: &[RunId]) -> Result<HashSet<RunId>> {
+        let mut archived = HashSet::with_capacity(run_ids.len());
+        if run_ids.is_empty() {
+            return Ok(archived);
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT id FROM runs WHERE archived_at_ms IS NOT NULL AND id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for run_id in run_ids {
+            separated.push_bind(run_id.to_string());
+        }
+        separated.push_unseparated(")");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows {
+            let raw: String = row.try_get("id")?;
+            if let Ok(run_id) = RunId::from_str(&raw) {
+                archived.insert(run_id);
+            }
+        }
+        Ok(archived)
     }
 
     /// Every current run row, without the bounded HTTP-list visibility or
@@ -1138,7 +1167,7 @@ fn overlay_live_wall_time(run: &mut Run, now: DateTime<Utc>) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
     use chrono::{DateTime, Utc};
@@ -2104,6 +2133,39 @@ mod tests {
             .unwrap();
         assert_eq!(archived.data.len(), 1);
         assert_eq!(archived.data[0].id, archived_id);
+    }
+
+    /// The archived subset read (work#1372): the feed's read-time archive
+    /// rule keys on it — one read answers a page's distinct runs, an
+    /// unknown id reads as not archived, and the empty ask reads empty.
+    #[tokio::test]
+    async fn archived_runs_among_names_the_archived_subset() {
+        let (_directory, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let live_id = run_id(created_at.timestamp_millis().cast_unsigned(), 1);
+        let dead_id = run_id(created_at.timestamp_millis().cast_unsigned() + 1, 2);
+        let mut live = projection(live_id, "live", created_at);
+        live.archived_at = None;
+        let mut dead = projection(dead_id, "dead", created_at);
+        dead.archived_at = Some(created_at);
+        for projected in [live, dead] {
+            write(&store, &projected).await;
+        }
+        let unknown = run_id(created_at.timestamp_millis().cast_unsigned() + 2, 3);
+
+        let archived = store
+            .archived_runs_among(&[live_id, dead_id, unknown])
+            .await
+            .unwrap();
+        assert_eq!(
+            archived,
+            HashSet::from([dead_id]),
+            "the archived run alone is named; an unknown id reads as not archived"
+        );
+        assert!(
+            store.archived_runs_among(&[]).await.unwrap().is_empty(),
+            "the empty ask reads empty"
+        );
     }
 
     /// Archiving hides a run whatever its status (ADR-0057, decision

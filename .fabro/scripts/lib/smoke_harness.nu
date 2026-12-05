@@ -71,9 +71,15 @@ export const SHIM = (path self | path dirname | path join '..' 'fabro-work-shim.
 # observation-record smoke arms), optional stdin (the closeout/evidence
 # packet arms), optional extra args. The caller asserts the record.
 export def drive [script: string, state: string, args: list<string> = [], run_id: string = '', stdin_text: string = '']: nothing -> any {
+    # Run identity is HERMETIC: an ambient FABRO_RUN_ID (the engine binds
+    # the identity quartet into every command-stage shell, so smokes run
+    # inside a run always carry one) is hidden first; the explicit
+    # run_id argument is the only source. A drive with no run_id tests
+    # the script's missing-identity refusal, not the caller's env.
     let extra = (if ($run_id | is-empty) { {} } else { {FABRO_RUN_ID: $run_id} })
     do {
         with-env (shim-env $SHIM $state) {
+            hide-env FABRO_RUN_ID --ignore-errors
             with-env $extra {
                 $stdin_text | ^nu $script ...$args
             }

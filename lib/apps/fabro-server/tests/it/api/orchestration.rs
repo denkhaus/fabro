@@ -1655,6 +1655,170 @@ async fn the_global_observations_feed_derives_and_filters_triage() {
     }
 }
 
+/// The read-time archive rule (work#1372, Option B): the operator
+/// archive IS a review decision — a run with `lifecycle.archived_at`
+/// set has EVERY observation record derive the terminal `archived`
+/// state at read time. The untriaged filter (the triager sweep's
+/// worklist) never matches an archived run's records — page or total
+/// (the convergence metric counts no zombie) — the `archived` filter
+/// selects them, and a filing made BEFORE the archive stays visible
+/// beside the terminal state. The materialized column keeps its
+/// pre-archive state: a derivation, never a migration.
+#[tokio::test]
+async fn archived_runs_derive_a_terminal_triage_state_at_read_time() {
+    let (app, state, store) = orchestration_app();
+    let live = RunId::new();
+    let dead = RunId::new();
+    seed_run(
+        &store,
+        live,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        dead,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (run, text) in [
+        (live, "live run's painpoint"),
+        (dead, "archived run's painpoint"),
+    ] {
+        records
+            .append(
+                &run,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      text.to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    // The filing precedes the archive: the link door materializes
+    // `filed` against the open item, and the operator archives the run
+    // afterwards.
+    seed_work_project(&state).await;
+    link_record(&state, "denkhaus/work#9", &dead, 1).await;
+    assert_eq!(
+        materialized_triage(&store, &dead, 1).await.as_deref(),
+        Some("filed"),
+        "the pre-archive filing materializes filed"
+    );
+    sqlx::query("UPDATE runs SET archived_at_ms = ? WHERE id = ?")
+        .bind(2)
+        .bind(dead.to_string())
+        .execute(&store.run_summary_store().pool())
+        .await
+        .expect("the run archives");
+    assert_eq!(
+        materialized_triage(&store, &dead, 1).await.as_deref(),
+        Some("filed"),
+        "the archive rewrites nothing — a read-time derivation, never a migration"
+    );
+
+    let token = state.test_issue_worker_token_with_run_tools(&live);
+    // The sweep's worklist: the untriaged filter offers the live run's
+    // record alone — page AND total (the archived run's untriaged rows
+    // never enter it).
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?triage=untriaged"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("feed request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "untriaged feed").await;
+    let feed = body["observations"].as_array().expect("feed array");
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(1),
+        "the total counts no zombie: {body}"
+    );
+    assert!(
+        feed.iter()
+            .any(|item| item["text"].as_str() == Some("live run's painpoint")),
+        "the live record is in the untriaged feed: {body}"
+    );
+    assert!(
+        !feed
+            .iter()
+            .any(|item| item["text"].as_str() == Some("archived run's painpoint")),
+        "the archived run's record never enters the sweep: {body}"
+    );
+
+    // The archived filter selects the dead run's records, and the
+    // pre-archive filing stays VISIBLE beside the terminal state.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?triage=archived"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("feed request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "archived feed").await;
+    let feed = body["observations"].as_array().expect("feed array");
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(1),
+        "the archived feed counts one: {body}"
+    );
+    assert_eq!(feed.len(), 1, "the archived page serves one: {body}");
+    assert_eq!(
+        feed[0]["triage_state"].as_str(),
+        Some("archived"),
+        "the archived record derives the terminal state: {body}"
+    );
+    let links: Vec<&str> = feed[0]["linked_work_items"]
+        .as_array()
+        .expect("linked items")
+        .iter()
+        .filter_map(|link| link["item_key"].as_str())
+        .collect();
+    assert_eq!(
+        links,
+        vec!["denkhaus/work#9"],
+        "the filing written before the archive stays visible: {body}"
+    );
+
+    // The unfiltered feed keeps the record with the terminal state —
+    // evidence stays readable.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("feed request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "unfiltered feed").await;
+    let feed = body["observations"].as_array().expect("feed array");
+    assert_eq!(feed.len(), 2, "both records stay readable: {body}");
+    assert!(
+        feed.iter().any(
+            |item| item["text"].as_str() == Some("archived run's painpoint")
+                && item["triage_state"].as_str() == Some("archived")
+        ),
+        "the unfiltered feed colors the archived record terminal: {body}"
+    );
+    assert!(
+        feed.iter()
+            .any(|item| item["text"].as_str() == Some("live run's painpoint")
+                && item["triage_state"].as_str() == Some("untriaged")),
+        "the live record keeps its derivation: {body}"
+    );
+}
+
 /// Link one record to a work item through the user surface (the
 /// seeding route the other feed tests use).
 async fn link_record(

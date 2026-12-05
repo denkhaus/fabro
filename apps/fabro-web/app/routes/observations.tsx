@@ -16,7 +16,9 @@ import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } fro
  * — the page-window estimate is only the skew fallback for an older
  * server. The linked items color by their LIVE state (#1298). The
  * triage filter carries `reviewed`, the State badge never wraps, and a
- * pager change skeletons (denkhaus/work#1423).
+ * pager change skeletons (denkhaus/work#1423). The filter and badge
+ * carry `archived` (work#1372): every record of an archived run derives
+ * that terminal state at read time, filings included.
  */
 
 export const handle = { wide: true };
@@ -41,6 +43,10 @@ const TRIAGE_STYLE: Record<string, string> = {
   // The park (work#1585) shares the untriaged amber family — the record
   // returns to the untriaged feed once the park TTL passes.
   filing_blocked: "border-amber/40 text-amber",
+  // The archive (work#1372) is terminal like closed — the operator
+  // archive IS the review decision, and the filings made before it stay
+  // visible beside the state.
+  archived: "border-line text-fg-muted",
 };
 
 const COLUMNS: Array<DataTableColumn<FeedRow>> = [
@@ -143,6 +149,7 @@ const FILTERS: DataTableFilter[] = [
       { value: "closed", label: "closed" },
       { value: "reviewed", label: "reviewed" },
       { value: "filing_blocked", label: "filing blocked" },
+      { value: "archived", label: "archived" },
     ],
   },
   { key: "q", label: "Search", kind: "text", placeholder: "Text contains…" },
@@ -164,7 +171,8 @@ export default function ObservationsFeedView() {
             | "in_progress"
             | "closed"
             | "reviewed"
-            | "filing_blocked") ?? undefined,
+            | "filing_blocked"
+            | "archived") ?? undefined,
           undefined,
           filters.q || undefined,
           (sort === "recorded" ? "recorded" : "-recorded") as "-recorded" | "recorded",

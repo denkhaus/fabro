@@ -1679,6 +1679,20 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn unremovable_stale_lock_names_the_file_and_the_remedy() {
+        // Root ignores directory write permissions (DAC override), so the
+        // read-only bare directory below cannot make the lock unremovable
+        // and the refusal is unobservable. `id` is probed instead of a libc
+        // call to avoid a new dependency; a missing `id` runs the test.
+        if std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|output| {
+                output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "0"
+            })
+        {
+            // Skipped: an unremovable lock is not expressible as root.
+            return;
+        }
         let temp = TempDir::new().unwrap();
         let upstream = temp.path().join("upstream.git");
         seed_upstream(&upstream);

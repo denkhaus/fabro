@@ -172,6 +172,30 @@ describe("ObservationsFeedView", () => {
     expect(JSON.stringify(renderer.toJSON())).toContain("border-amber/40");
   });
 
+  // work#1372: the archive renders terminal (the muted family, like
+  // closed) with its own filter option — the operator archive IS the
+  // review decision, and the filings made before it stay visible
+  // beside the state.
+  test("renders an archived record in the muted family and offers the filter", async () => {
+    const renderer = await flushRows(renderFeed([
+      {
+        run_id: "01M6SGVZ4V1D",
+        seq: 3,
+        category: "painpoint",
+        triage_state: "archived",
+        text: "the operator took this run out of circulation",
+        recorded_at: "2026-12-11T11:38:44Z",
+        linked_work_items: [],
+      },
+    ], "/observations?page=22"));
+    const json = renderer.toJSON();
+    const text = textFromNode(json);
+    expect(text).toContain("archived");
+    const tree = JSON.stringify(json);
+    expect(tree).toContain("border-line text-fg-muted");
+    expect(tree).toContain('"value":"archived"');
+  });
+
   // denkhaus/work#1296: the pager's total is the server's EXACT count,
   // never the page-window estimate — a short first page over a 25-record
   // feed renders 25 items and 3 pages (the estimate showed 2 items).

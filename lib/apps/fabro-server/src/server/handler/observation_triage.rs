@@ -60,6 +60,16 @@ pub(super) const FILING_BLOCKED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 /// unresolved item (the tracker answered not-found, or the read failed)
 /// counts as not-closed: the record keeps `filed` rather than guessing
 /// a terminal state.
+///
+/// This derivation never returns [`ObservationTriageState::Archived`]:
+/// that state is the READ-TIME archive rule (work#1372, Option B) —
+/// the operator archive IS a review decision, so the feed read derives
+/// the terminal `archived` state for EVERY record of a run whose
+/// `lifecycle.archived_at` is set, links and decisions notwithstanding
+/// (filings made before the archive stay visible beside the state).
+/// The feed's SQL filter mirrors the rule through the `runs` archive
+/// overlay; the write doors keep materializing THIS derivation's
+/// states, so the archive never rides a write or a migration.
 pub(super) fn derive_triage(
     linked_items: &[Option<LinkedItemState>],
     decision: Option<(&str, i64)>,
@@ -104,6 +114,7 @@ pub(super) fn wire_triage_state(triage: ObservationTriageState) -> GlobalObserva
         ObservationTriageState::Closed => GlobalObservationTriageState::Closed,
         ObservationTriageState::Reviewed => GlobalObservationTriageState::Reviewed,
         ObservationTriageState::FilingBlocked => GlobalObservationTriageState::FilingBlocked,
+        ObservationTriageState::Archived => GlobalObservationTriageState::Archived,
     }
 }
 
