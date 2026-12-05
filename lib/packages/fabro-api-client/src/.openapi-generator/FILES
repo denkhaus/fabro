@@ -78,6 +78,7 @@ models/automation-model-provider.ts
 models/automation-overlap-policy.ts
 models/automation-provider-window-fact.ts
 models/automation-provider-window-state.ts
+models/automation-quiet-cause.ts
 models/automation-ref.ts
 models/automation-schedule-breaker-state.ts
 models/automation-schedule-skip-reason.ts
@@ -180,6 +181,8 @@ models/fork-origin.ts
 models/fork-request.ts
 models/fork-response.ts
 models/fork-source-ref.ts
+models/gate-active-run.ts
+models/gate-verdict-response.ts
 models/git-author-settings.ts
 models/git-context.ts
 models/git-identity-source.ts

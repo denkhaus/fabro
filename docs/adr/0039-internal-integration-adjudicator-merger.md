@@ -145,6 +145,16 @@ will not use.
 
 ## Consequences
 
+- **Stage F strengthened (2026-12-05, denkhaus/work#1459):** the
+  watchdog gear reads ONE door — the quiet-cause verdict (`quiet_cause`
+  on each schedule trigger of the automations read model, classified
+  server-side where the provider window, breaker, skip record and run
+  history meet) — instead of re-deriving stall windows from the cron
+  shapes. The tick-window (3x the tick interval, formerly this stage's
+  prose constant) is the door's parameter; the CLI's drift flags and
+  the scheduler's in-loop lag watchdog consume the same verdict, so a
+  held line (provider window closed) no longer WARNs a stall anywhere.
+
 - The fork.30 window carries no server payload (all server-side
   commits since fork.29 are hook substance) and slips until the
   adjudicator chain is ready; the stage-4 live proof and the

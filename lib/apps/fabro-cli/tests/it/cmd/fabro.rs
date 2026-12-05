@@ -57,6 +57,7 @@ fn help() {
       work         Read and write work items and read their claims (ADR-0032)
       observation  Record stage observations (the script-stage door, ADR-0038)
       variable     Manage server-owned variables
+      api          Authenticated read-only access to the server API (ADR-0019: GET only)
       settings     Inspect effective settings
       workflow     Workflow operations
       discord      Open the Discord community in the browser

@@ -37,6 +37,7 @@ mod petri_runs;
 mod principal_middleware;
 mod request_id;
 mod run_files;
+mod run_files_diff_model;
 mod run_files_fallback;
 mod run_files_security;
 mod run_selector;

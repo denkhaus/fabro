@@ -128,6 +128,10 @@ export interface Run {
      */
     'deletion_blockers'?: Array<DeletionBlocker> | null;
     /**
+     * Whether the deletion verdict rests on potentially stale state (ADR-0057 trust layer): a directly linked item\'s materialized view row was last fetched before the evaluator\'s mirror-freshness threshold, so a foreign move the mirror has not seen could change the verdict. `false` is a fresh verdict; absent beside an unevaluated indicator. The same verdict either way — this marks confidence, never the blockers themselves.
+     */
+    'deletion_state_stale'?: boolean | null;
+    /**
      * The run\'s pull request creation is recorded as failed (the projection\'s `pull_request_creation` fold stands at `failed`). The projector lifts it onto the run row in the same transaction as the projection; one input of the `publish_without_pr` deletion blocker.
      */
     'pull_request_creation_failed': boolean;

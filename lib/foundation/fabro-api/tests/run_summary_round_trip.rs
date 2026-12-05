@@ -172,6 +172,9 @@ fn run_summary_json_matches_openapi_shape() {
         // the read was not decorated (the absence test below).
         deletable: Some(false),
         deletion_blockers: Some(vec![DeletionBlocker::PrOpen]),
+        // The trust mark rides an evaluated verdict (ADR-0057): fresh
+        // here, absent beside an unevaluated indicator (below).
+        deletion_state_stale: Some(false),
         pull_request_creation_failed: false,
         current_question: None,
         superseded_by: None,
@@ -292,6 +295,7 @@ fn run_summary_json_matches_openapi_shape() {
             },
             "deletable": false,
             "deletion_blockers": ["pr_open"],
+            "deletion_state_stale": false,
             "pull_request_creation_failed": false,
             "current_question": null,
             "superseded_by": null,
@@ -382,6 +386,7 @@ fn run_summary_deserializes_when_optional_fields_are_absent() {
     // summary, so a client can tell "not evaluated" from "deletable".
     assert_eq!(summary.deletable, None);
     assert_eq!(summary.deletion_blockers, None);
+    assert_eq!(summary.deletion_state_stale, None);
     assert!(!summary.pull_request_creation_failed);
 }
 

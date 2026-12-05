@@ -33,7 +33,7 @@ const DIR = (path self | path dirname)
 
 use lib/run_anchor.nu
 use lib/work_channel.nu
-use lib/terminal_status.nu [TERMINAL_KINDS, is-terminal-kind, is-success-kind, gate-classification, HUMAN_NEEDED_KIND, is-human-needed-kind]
+use lib/terminal_status.nu [TERMINAL_KINDS, is-terminal-kind, is-success-kind, HUMAN_NEEDED_KIND, is-human-needed-kind]
 use ../workflows/develop/scripts/check-transcript.nu
 
 # The consumers whose mirrors retired into the lib (#1108): the develop
@@ -426,116 +426,6 @@ def test-terminal-kind-spellings []: nothing -> nothing {
     assert-false (is-success-kind 'human_needed') 'a parked run is not a green run'
 }
 
-# A captured-ps-row fixture (the real `ps -a --json` row shape).
-def ps-row [run_id: string, kind: string]: nothing -> record {
-    {run_id: $run_id, workflow_slug: 'develop', status: {kind: $kind}, start_time: ''}
-}
-
-# A captured-claims-row fixture (the claims view: camelCase runId).
-def claim-row [run_id: string, state: string]: nothing -> record {
-    {claimId: $"cl-($run_id)", itemKey: 'denkhaus/work#1', runId: $run_id, lane: 'develop', state: $state}
-}
-
-def test-gate-classification-parked []: nothing -> nothing {
-    # THE DECIDED SEMANTICS (work#1446, terminal_not_blocking): a run
-    # parked human_needed never blocks pushes BY ITSELF; a held claim on
-    # it still blocks through the claim arm (the reconciler releases only
-    # a refused verdict, work#1072/#1419).
-    let parked = '01PARKED0000000000000000AA'
-    let held = (gate-classification [(ps-row $parked 'human_needed')] [(claim-row $parked 'granted')])
-    assert-eq ($held.active | length) 0 'a parked run is terminal for the run arm (work#1446)'
-    assert-eq ($held.blocking | length) 1 'parked-with-held-claim still blocks via the claim arm'
-    # parked-without-claim: nothing holds — the gate opens.
-    let free = (gate-classification [(ps-row $parked 'human_needed')] [])
-    assert-eq ($free.active | length) 0 'parked-without-claim: no active run'
-    assert-eq ($free.blocking | length) 0 'parked-without-claim does not block'
-    # Any live claim state holds on a parked run (granted/active are the
-    # work states, awaiting_merge the merger handoff).
-    let awaiting = (gate-classification [(ps-row $parked 'human_needed')] [(claim-row $parked 'awaiting_merge')])
-    assert-eq ($awaiting.blocking | length) 1 'an awaiting_merge claim on a parked run still blocks'
-    # A released claim does not hold.
-    let released = (gate-classification [(ps-row $parked 'human_needed')] [(claim-row $parked 'released')])
-    assert-eq ($released.blocking | length) 0 'a released claim never blocks'
-}
-
-def test-gate-classification-live []: nothing -> nothing {
-    # A live run blocks through the run arm; its claim blocks through the
-    # claim arm (work genuinely in flight).
-    let live = '01LIVERUN000000000000000AA'
-    let running = (gate-classification [(ps-row $live 'running')] [(claim-row $live 'active')])
-    assert-eq ($running.active | length) 1 'a running run is active for the run arm'
-    assert-eq ($running.blocking | length) 1 'a claim on a running run blocks'
-    # The blocked/paused/quota family stays active (fail closed posture).
-    let blocked = (gate-classification [(ps-row $live 'blocked')] [])
-    assert-eq ($blocked.active | length) 1 'a blocked run is active'
-    let unknown = (gate-classification [(ps-row $live 'some_future_kind')] [])
-    assert-eq ($unknown.active | length) 1 'an unknown kind fails the run arm CLOSED'
-}
-
-def test-gate-classification-healed []: nothing -> nothing {
-    # Terminal-run orphan claims are the RECONCILER's to heal, never the
-    # gate's to wait on (work_reconciler: run status is the truth; the
-    # 2026-11-13 incident: a failed run's orphan claim held the trunk).
-    for kind in [succeeded failed dead] {
-        let done = '01DONERUN0000000000000000AA'
-        let healed = (gate-classification [(ps-row $done $kind)] [(claim-row $done 'granted')])
-        assert-eq ($healed.active | length) 0 $"a ($kind) run is terminal for the run arm"
-        assert-eq ($healed.blocking | length) 0 $"a claim on a ($kind) run is the reconciler's to heal"
-    }
-    # An unresolvable run id (absent from the full ps listing — deleted or
-    # archived run) stays reconciler territory, NOT a block.
-    let ghost = (gate-classification [(ps-row '01DONERUN0000000000000000AA' 'succeeded')] [(claim-row '01GHOSTRUN000000000000000AA' 'granted')])
-    assert-eq ($ghost.blocking | length) 0 'a claim on an unresolvable run id does not block'
-    # FAIL-CLOSED posture untouched: a claim with NO run id blocks.
-    let blind = (gate-classification [] [{claimId: 'cl-1', itemKey: 'denkhaus/work#1', runId: '', lane: 'develop', state: 'granted'}])
-    assert-eq ($blind.blocking | length) 1 'a claim without a run id fails CLOSED'
-    # The prefix truncation holds: `str substring 0..26` is INCLUSIVE on
-    # this nu (a 27-char prefix), the retired consumer shape verbatim —
-    # ids sharing the 27-char prefix resolve as the same run even where
-    # they differ past it. Pinned so the truncation cannot silently
-    # become exact-matching (which would strand real claims).
-    let long = (gate-classification
-        [(ps-row '01LIVE00000000000000000000AA' 'running')]
-        [(claim-row '01LIVE00000000000000000000AB' 'granted')])
-    assert-eq ($long.blocking | length) 1 'ids sharing the 27-char substring prefix resolve as the same run'
-}
-
-def undecodable-row [run_id: string, error: string]: nothing -> record {
-    {run_id: $run_id, undecodable: true, error: $error, raw: {run_id: $run_id, status: {kind: 'succeeded'}}}
-}
-
-def test-gate-classification-skew []: nothing -> nothing {
-    # denkhaus/work#1833: under CLI/server skew every ps row comes back
-    # undecodable (the tip CLI cannot decode the older server's rows).
-    # That is ITS OWN verdict — never counted as active runs, never
-    # their claims as live line work, and never open (fail closed).
-    const FIELD: string = 'missing field `painpoints`'
-    const OTHER: string = 'unknown variant `queued`, expected one of ...'
-    let done = '01DONERUN0000000000000000AA'
-    let parked = '01PARKED0000000000000000AA'
-    let live = '01LIVERUN000000000000000AA'
-    # (a) undecodable rows: a skew verdict, no active runs, no blocking claims.
-    let skew = (gate-classification
-        [(undecodable-row $done $FIELD) (undecodable-row $parked $FIELD) (undecodable-row $live $OTHER)]
-        [(claim-row $parked 'granted') (claim-row $done 'active')])
-    assert-eq ($skew.active | length) 0 'an undecodable row is NOT an active run'
-    assert-eq ($skew.blocking | length) 0 'a claim on an undecodable row is NOT live line work'
-    assert-true ($skew.skew != null) 'undecodable rows yield a skew verdict (never open)'
-    assert-eq $skew.skew.count 3 'the skew verdict counts the undecodable rows'
-    assert-eq ($skew.skew.errors | length) 2 'the skew verdict names the distinct decode errors'
-    assert-true ($FIELD in $skew.skew.errors) 'the skew verdict names the missing-field error'
-    assert-true ($OTHER in $skew.skew.errors) 'the skew verdict names the unknown-variant error'
-    # (b) a decodable active run beside an undecodable one stays active.
-    let mixed = (gate-classification [(ps-row $live 'running') (undecodable-row $done $FIELD)] [(claim-row $live 'active')])
-    assert-eq ($mixed.active | length) 1 'a decodable active run is still active'
-    assert-eq ($mixed.blocking | length) 1 'a claim on a decodable active run still blocks'
-    assert-eq $mixed.skew.count 1 'the undecodable row is still reported as skew'
-    # (c) no undecodable row: no skew verdict — today's behaviour verbatim.
-    let clean = (gate-classification [(ps-row $parked 'human_needed')] [(claim-row $parked 'granted')])
-    assert-eq ($clean.active | length) 0 'decodable all-terminal rows: no active run'
-    assert-eq ($clean.blocking | length) 1 'a held claim on a decodable parked run still blocks'
-    assert-eq $clean.skew null 'no undecodable rows: no skew verdict'
-}
 
 def test-consumers-use-the-predicate []: nothing -> nothing {
     # The kind-spelling scan: NO quoted kind literal may regrow inside a
@@ -575,10 +465,14 @@ def test-consumers-use-the-predicate []: nothing -> nothing {
     # Every predicate consumer SOURCES the module through its OWN entry
     # point — the conversion shape pinned per consumer, so a re-grown
     # inline compare cannot hide behind an unused import.
+    # (stall-check.nu left the list with denkhaus/work#1459: the watchdog
+    # gear no longer classifies run terminality itself — it reads the
+    # quiet-cause verdict from the automations door.)
+    # (push-gate.nu left the list with denkhaus/work#1474: the gate's
+    # classification moved server-side — it reads the claim-hold verdict
+    # door and carries no local rule.)
     let entry_points = [
         [path entry];
-        ['.fabro/scripts/push-gate.nu' 'gate-classification']
-        ['.fabro/workflows/watchdog/scripts/stall-check.nu' 'is-terminal-kind']
         ['.fabro/scripts/salvage-pull.nu' 'is-terminal-kind']
         ['.fabro/scripts/fabro-work-shim.nu' 'is-terminal-kind']
         ['scripts/run_workflow.nu' 'is-success-kind']
@@ -588,6 +482,22 @@ def test-consumers-use-the-predicate []: nothing -> nothing {
         assert-contains (repo-src $row.path) 'terminal_status.nu' $"($row.path) sources the terminal-status module"
         assert-contains (repo-src $row.path) $row.entry $"($row.path) classifies through ($row.entry)"
     }
+}
+
+def test-push-gate-reads-the-door []: nothing -> nothing {
+    # The claim-hold verdict door (denkhaus/work#1474): push-gate.nu is a
+    # THIN caller — it reads `/gate-verdict` from the server, prints the
+    # verdict, and fails closed on unreachability. The nu mirror may not
+    # regrow: no `gate-classification` def anywhere, no terminal_status
+    # import in the gate, no local ps/claims re-derivation.
+    let gate = (repo-src '.fabro/scripts/push-gate.nu')
+    assert-contains $gate 'gate-verdict' 'push-gate reads the claim-hold verdict door'
+    assert-contains $gate 'fails closed' 'push-gate names its fail-closed posture'
+    assert-false ($gate | str contains 'gate-classification') 'push-gate carries no local claim classification'
+    assert-false ($gate | str contains 'fabro ps') 'push-gate re-derives no run listing'
+    assert-false ($gate | str contains 'use lib') 'push-gate imports no local classification module'
+    let vocabulary = (repo-src '.fabro/scripts/lib/terminal_status.nu')
+    assert-false ($vocabulary | str contains 'gate-classification') 'the gate-classification mirror stays retired'
 }
 
 def test-human-needed-kind []: nothing -> nothing {
@@ -632,11 +542,8 @@ def main []: nothing -> nothing {
     test-no-inline-server-argv
     test-recorded-check-quote-guard
     test-terminal-kind-spellings
-    test-gate-classification-parked
-    test-gate-classification-live
-    test-gate-classification-healed
-    test-gate-classification-skew
     test-consumers-use-the-predicate
+    test-push-gate-reads-the-door
     test-human-needed-kind
     test-observations-prompts-note-rule
     print 'lane-commons: all pins green'

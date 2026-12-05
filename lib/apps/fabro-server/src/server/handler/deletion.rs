@@ -43,6 +43,15 @@ use crate::server::run_records;
 /// deletion blocker; the codes are in the entry's `meta.deletion_blockers`.
 pub(in crate::server) const RUN_NOT_DELETABLE_CODE: &str = "run_not_deletable";
 
+/// The mirror-freshness threshold of the deletion verdict's trust mark
+/// (ADR-0057): a directly linked item's materialized view row last
+/// fetched further back than this makes the run's verdict state-stale —
+/// a foreign move (a close, a reopen) the mirror has not yet seen could
+/// change the verdict. The mark never moves the blockers themselves:
+/// the SAME verdict, only the confidence flag differs. 24 hours — the
+/// mirror's catch-up window; a row younger than this is fresh.
+pub(in crate::server) const LINKED_ITEM_STATE_STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
 // The nine deletion blockers of ADR-0057 live in the shared product
 // vocabulary (`fabro_types::DeletionBlocker`, imported above) so the run
 // summary's `deletion_blockers` field, the generated API type and this
@@ -92,6 +101,11 @@ pub(in crate::server) struct DeletionFacts {
     pub(in crate::server) branch_published:             bool,
     /// The run's pull request creation is recorded as failed.
     pub(in crate::server) pull_request_creation_failed: bool,
+    /// A directly linked item's materialized view row was last fetched
+    /// before [`LINKED_ITEM_STATE_STALE_AFTER_MS`] ago: the verdict's
+    /// linked-item inputs may be outdated. Rides the facts but is NOT
+    /// an evaluator input — the blockers derive identically either way.
+    pub(in crate::server) state_stale:                  bool,
 }
 
 #[cfg(test)]
@@ -102,6 +116,19 @@ impl DeletionFacts {
     pub(in crate::server) fn settled() -> Self {
         Self::default()
     }
+}
+
+/// Whether a linked item's materialized view row is older than the
+/// mirror-freshness threshold: stale only when the row EXISTS and its
+/// fetch age passed [`LINKED_ITEM_STATE_STALE_AFTER_MS`]. A row the
+/// view has never seen is an honest absence (the wire's not-found
+/// distinction), not a stale one — and the verdict's conservative
+/// `open` default is not an aged observation.
+#[must_use]
+pub(in crate::server) fn linked_state_stale(fetched_at_ms: Option<i64>, now_ms: i64) -> bool {
+    fetched_at_ms.is_some_and(|fetched_at_ms| {
+        now_ms.saturating_sub(fetched_at_ms) >= LINKED_ITEM_STATE_STALE_AFTER_MS
+    })
 }
 
 /// One observation record's triage state as the delete door and the
@@ -333,6 +360,7 @@ pub(in crate::server) async fn deletion_facts_of(
         .collect();
     let mut open_linked_items = 0;
     let mut in_progress_linked_items = 0;
+    let mut state_stale = false;
     for item in &distinct {
         if claimed_items.contains(item) {
             in_progress_linked_items += 1;
@@ -344,7 +372,15 @@ pub(in crate::server) async fn deletion_facts_of(
             .get(&item.0, &item.1)
             .await
             .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
-        let closed = view.is_some_and(|view| view.item.state == "closed");
+        let closed = view
+            .as_ref()
+            .is_some_and(|view| view.item.state == "closed");
+        if linked_state_stale(
+            view.as_ref().map(|view| view.fetched_at.timestamp_millis()),
+            chrono::Utc::now().timestamp_millis(),
+        ) {
+            state_stale = true;
+        }
         if !closed {
             open_linked_items += 1;
         }
@@ -406,6 +442,7 @@ pub(in crate::server) async fn deletion_facts_of(
         pull_request,
         branch_published,
         pull_request_creation_failed,
+        state_stale,
     })
 }
 
@@ -632,6 +669,11 @@ pub(in crate::server) struct PageDeletion {
     /// Per run, per observation record, the record's derived triage
     /// state (the same states the evaluator read).
     pub(in crate::server) triage_states: BTreeMap<RunId, BTreeMap<u64, ObservationTriageState>>,
+    /// Per run, whether the verdict's linked-item inputs are
+    /// potentially stale (a view row older than the mirror-freshness
+    /// threshold). Every run passed in has an entry; the mark never
+    /// moves the blockers.
+    pub(in crate::server) state_stale:   BTreeMap<RunId, bool>,
 }
 
 /// The deletion indicator for a PAGE of runs (denkhaus/work#1842): the
@@ -663,6 +705,7 @@ pub(in crate::server) async fn page_deletion(
         return Ok(PageDeletion {
             blockers:      BTreeMap::new(),
             triage_states: BTreeMap::new(),
+            state_stale:   BTreeMap::new(),
         });
     }
 
@@ -751,6 +794,7 @@ pub(in crate::server) async fn page_deletion(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut blockers = BTreeMap::new();
     let mut triage_states = BTreeMap::new();
+    let mut state_stale = BTreeMap::new();
     for run in runs {
         let run_id = run.id;
         // A record the read model never saw derives with the write
@@ -797,14 +841,17 @@ pub(in crate::server) async fn page_deletion(
         distinct_items.dedup();
         let mut open_linked_items = 0usize;
         let mut in_progress_linked_items = 0usize;
+        let mut run_state_stale = false;
         for item in &distinct_items {
             if claimed_items.contains(item) {
                 in_progress_linked_items += 1;
                 continue;
             }
-            let closed = views
-                .get(item)
-                .is_some_and(|view| view.item.state == "closed");
+            let view = views.get(item);
+            let closed = view.is_some_and(|view| view.item.state == "closed");
+            if linked_state_stale(view.map(|view| view.fetched_at.timestamp_millis()), now_ms) {
+                run_state_stale = true;
+            }
             if !closed {
                 open_linked_items += 1;
             }
@@ -836,13 +883,16 @@ pub(in crate::server) async fn page_deletion(
             pull_request,
             branch_published: branch_published.contains(&run_id),
             pull_request_creation_failed: run.pull_request_creation_failed,
+            state_stale: run_state_stale,
         };
         blockers.insert(run_id, evaluate_deletion_blockers(&facts));
+        state_stale.insert(run_id, facts.state_stale);
     }
 
     Ok(PageDeletion {
         blockers,
         triage_states,
+        state_stale,
     })
 }
 

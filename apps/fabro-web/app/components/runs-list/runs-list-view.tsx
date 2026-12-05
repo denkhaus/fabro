@@ -9,16 +9,43 @@ import type {
 
 import { toRunWithStatus } from "../../data/runs";
 import type { RunWithStatus } from "../../data/runs";
+import { TableSkeletonRows } from "../data-table";
+import type { DeletableSortState } from "./preferences";
 import { EmptyState } from "../state";
 import { BulkActionToolbar } from "./bulk-action-toolbar";
 import { ListPager } from "./list-pager";
 import { RunTableRow } from "./run-table-row";
 import { SelectionCheckbox } from "./selection-checkbox";
 import { SortHeader } from "./sort-header";
+import { TOGGLEABLE_COLUMNS } from "./toggleable-column";
 import type { ToggleableColumn } from "./toggleable-column";
 
 const EMPTY_SELECTION = new Set<string>();
 const EMPTY_STATUS_FILTER: ReadonlySet<BoardColumn> = new Set();
+
+/**
+ * The deletable column's three-state sort (work#1950): blocked-first,
+ * then deletable-first, then null — the natural (server-delivered)
+ * order. A stable partition: rows within each group and the
+ * unevaluated rows (fields absent, the fail-open contract) keep the
+ * underlying order.
+ *
+ * This is a CLIENT-side overlay. On the main runs list the loaded set is
+ * the full run set (work#1764), so the overlay covers everything the
+ * server sort ordered; a server-side deletable key (ListRunsSortEnum)
+ * does not exist.
+ */
+export function applyDeletableSort(
+  rows: RunWithStatus[],
+  state: DeletableSortState,
+): RunWithStatus[] {
+  if (state == null) return rows;
+  const rank = (run: RunWithStatus): number => {
+    if (state === "blocked") return run.deletable === false ? 0 : 1;
+    return run.deletable === true ? 0 : 1;
+  };
+  return rows.slice().sort((a, b) => rank(a) - rank(b));
+}
 
 export type RunsListViewProps = {
   /** `PaginatedRunList` covers both shapes handed in: the runs board
@@ -29,10 +56,17 @@ export type RunsListViewProps = {
   emptyState:       ReactNode;
   sort:             ListRunsSortEnum;
   direction:        ListRunsDirectionEnum;
+  /** The deletable column's client-side three-state sort (work#1950);
+   * omit where the state is not wired (children, automation lists) —
+   * those render the column without the sortable header. */
+  deletableSort?:   DeletableSortState;
   page:             number;
   pageSize:         number;
   hiddenColumns:    Set<ToggleableColumn>;
   onSortClick:      (key: ListRunsSortEnum) => void;
+  /** Cycles blocked-first → deletable-first → natural (work#1950).
+   * Omit together with `deletableSort` for unsortable instances. */
+  onDeletableSortClick?: () => void;
   onPageChange:     (page: number) => void;
   onPageSizeChange: (size: number) => void;
   query:            string;
@@ -53,10 +87,12 @@ export function RunsListView({
   emptyState,
   sort,
   direction,
+  deletableSort,
   page,
   pageSize,
   hiddenColumns,
   onSortClick,
+  onDeletableSortClick,
   onPageChange,
   onPageSizeChange,
   query,
@@ -68,7 +104,9 @@ export function RunsListView({
 }: RunsListViewProps) {
   const show = (col: ToggleableColumn) => !hiddenColumns.has(col);
   // The filter runs over the whole of `data` — the FULL run set in the
-  // client-pagination mode (work#1764), the server window otherwise.
+  // client-pagination mode (work#1764), the server window otherwise. The
+  // deletable overlay re-orders the FILTERED set before the page slice
+  // takes its window from it (work#1950).
   const rows: RunWithStatus[] = useMemo(() => {
     const apiRuns = data?.data ?? [];
     const next: RunWithStatus[] = [];
@@ -92,8 +130,8 @@ export function RunsListView({
         next.push(item);
       }
     }
-    return next;
-  }, [data, repoFilter, workflowFilter, statusFilter, createdCutoffMs, query]);
+    return applyDeletableSort(next, deletableSort ?? null);
+  }, [data, repoFilter, workflowFilter, statusFilter, createdCutoffMs, query, deletableSort]);
 
   // Client-pagination mode (work#1764): slice the FILTERED full set by
   // page, so page 1 always fills up to `pageSize` matching rows and the
@@ -160,6 +198,14 @@ export function RunsListView({
     [pageRows, selectedIds],
   );
 
+  // The busy skeleton (denkhaus/work#1344) mirrors the rendered header's
+  // column count so the loading state keeps the table's shape: the fixed
+  // checkbox, status, deletion and actions columns plus whichever
+  // toggleable columns survive the current hidden-columns set.
+  const skeletonColumnCount =
+    4 +
+    TOGGLEABLE_COLUMNS.filter((column) => !hiddenColumns.has(column)).length;
+
   if (isEmptyRunSet && !isLoading) {
     return <>{emptyState}</>;
   }
@@ -168,7 +214,7 @@ export function RunsListView({
     <div className="space-y-3">
       <div className="-mx-4 -my-2 overflow-x-auto whitespace-nowrap sm:-mx-6 lg:-mx-8">
         <div className="inline-block min-w-full px-4 py-2 align-middle sm:px-6 lg:px-8">
-          <table className="w-full text-sm">
+          <table className="w-full text-sm" aria-busy={isLoading}>
             <thead>
               <tr className="border-b border-line text-xs font-medium text-fg-3">
                 <th scope="col" className="w-8 whitespace-nowrap px-3 py-2.5">
@@ -181,6 +227,24 @@ export function RunsListView({
                   />
                 </th>
                 <SortHeader label="Status" sortKey="status" activeSort={sort} direction={direction} onClick={onSortClick} />
+                {/*
+                  The deletable column (work#1950): the list's only
+                  indicator surface, directly after the status column.
+                  Sortable through the three-state cycle where the state
+                  is wired (the main runs list); blocked-first rides the
+                  desc chevron, deletable-first the asc one.
+                */}
+                {onDeletableSortClick != null ? (
+                  <SortHeader
+                    label="Deletion"
+                    sortKey="deletable"
+                    activeSort={deletableSort != null ? "deletable" : ""}
+                    direction={deletableSort === "deletable" ? "asc" : "desc"}
+                    onClick={() => onDeletableSortClick()}
+                  />
+                ) : (
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium" title="Whether the delete door stands open for each run">Deletion</th>
+                )}
                 {show("archived") && (
                   <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Archived</th>
                 )}
@@ -232,15 +296,19 @@ export function RunsListView({
               </tr>
             </thead>
             <tbody>
-              {pageRows.map((run) => (
-                <RunTableRow
-                  key={run.id}
-                  run={run}
-                  hiddenColumns={hiddenColumns}
-                  selected={selectedIds.has(run.id)}
-                  onToggleSelected={toggleOne}
-                />
-              ))}
+              {isLoading ? (
+                <TableSkeletonRows columnCount={skeletonColumnCount} />
+              ) : (
+                pageRows.map((run) => (
+                  <RunTableRow
+                    key={run.id}
+                    run={run}
+                    hiddenColumns={hiddenColumns}
+                    selected={selectedIds.has(run.id)}
+                    onToggleSelected={toggleOne}
+                  />
+                ))
+              )}
             </tbody>
           </table>
         </div>

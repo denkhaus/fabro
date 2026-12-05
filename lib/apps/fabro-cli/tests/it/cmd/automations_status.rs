@@ -10,6 +10,7 @@ fn automation_json(
     expression: &str,
     last_error: Option<&str>,
     breaker_count: u64,
+    quiet_cause: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({
         "id": "conductor-fabro",
@@ -28,6 +29,9 @@ fn automation_json(
                 "type": "schedule",
                 "enabled": true,
                 "expression": expression,
+                // The mocked server answers the quiet-cause door
+                // (denkhaus/work#1459): the CLI consumes the verdict.
+                "quiet_cause": quiet_cause,
                 "breaker": (breaker_count > 0).then(|| serde_json::json!({
                     "signature": "api_transient|zai|rate_limited",
                     "consecutive_count": breaker_count,
@@ -65,15 +69,16 @@ fn status_flags_fire_drift_breaker_and_last_error() {
             .header("Content-Type", "application/json")
             .body(
                 serde_json::json!({
-                    "data": [automation_json("*/5 * * * *", Some("scheduler failed"), 2)],
+                    // The door classified the line drift_lag past the
+                    // tick window: the drift flag renders from it.
+                    "data": [automation_json("*/5 * * * *", Some("scheduler failed"), 2, Some("drift_lag"))],
                     "meta": { "total": 1 }
                 })
                 .to_string(),
             );
     });
-    // Five-minute cron with the last success in 2026 is always older than
-    // the 2x-interval (10-minute) threshold, so the drift rule stays
-    // deterministic regardless of when the test runs.
+    // The door's drift_lag verdict makes the rendering deterministic
+    // regardless of when the test runs; the runs feed the detail.
     server.mock(|when, then| {
         when.method("GET")
             .path("/api/v1/automations/conductor-fabro/runs");
@@ -116,7 +121,7 @@ fn status_renders_a_worklist_empty_skip_as_idle() {
     let context = test_context!();
     let server = MockServer::start();
     let skipped_at = (Utc::now() - Duration::minutes(2)).to_rfc3339();
-    let mut automation = automation_json("*/5 * * * *", None, 0);
+    let mut automation = automation_json("*/5 * * * *", None, 0, Some("idle"));
     automation["triggers"][1]["skip"] = serde_json::json!({
         "at": skipped_at,
         "reason": "worklist_empty"
@@ -180,7 +185,7 @@ fn status_reports_healthy_automations_as_ok() {
             .header("Content-Type", "application/json")
             .body(
                 serde_json::json!({
-                    "data": [automation_json("0 3 * * *", None, 0)],
+                    "data": [automation_json("0 3 * * *", None, 0, None)],
                     "meta": { "total": 1 }
                 })
                 .to_string(),

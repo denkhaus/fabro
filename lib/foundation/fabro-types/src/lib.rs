@@ -193,8 +193,8 @@ pub use stage_handler::StageHandler;
 pub use stage_id::{InvalidStageVisit, ParallelBranchId, StageId};
 pub use start::StartRecord;
 pub use status::{
-    BlockedReason, FailureReason, InvalidTransition, PendingReason, RunControlAction,
-    RunRunnableSource, RunStatus, RunStatusKind, SuccessReason, TerminalStatus,
+    BlockedReason, FailureReason, InvalidTransition, PUBLISH_SWEEP_SOURCE, PendingReason,
+    RunControlAction, RunRunnableSource, RunStatus, RunStatusKind, SuccessReason, TerminalStatus,
 };
 pub use steering::SteeringMessage;
 pub use system_integrations::{

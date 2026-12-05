@@ -29,6 +29,15 @@ index (`incidents.md`) carries the full stories.
   building subagent its OWN worktree via worktrunk (`wt switch --create
   <branch> --no-cd`, operator directive 2026-11-17) so the trees are
   isolated by construction.
+- SUBAGENT SESSIONS ARE NOT REVIVABLE (sprint-108): a subagent session
+  is a child of its parent's session tree — when the parent dies, the
+  recorded sessionID is unaddressable from any later session ("not a
+  child of the current session"). The durable transport is the
+  WORKTREE, never the conversation: dispatched subagents commit
+  work-in-progress EARLY (small WIP commits), and a takeover session
+  reads the uncommitted-or-WIP diff plus the tracker item body, then
+  continues — it does not discard the predecessor's state and does not
+  re-derive what the diff already carries.
 
 ## Sibling sessions (the roster protocol)
 

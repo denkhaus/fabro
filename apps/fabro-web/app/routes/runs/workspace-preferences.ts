@@ -8,6 +8,7 @@ import type { BoardColumn, ListRunsSortEnum } from "@qltysh/fabro-api-client";
 import {
   hiddenColumnsFromSearchParams,
   parseCreatedFilter,
+  parseDeletableSort,
   parseDirection,
   parsePage,
   parsePageSize,
@@ -18,6 +19,7 @@ import {
   runsWorkspacePreferencesFromSearchParams,
   runsWorkspacePreferencesToSearchParams,
   type CreatedFilter,
+  type DeletableSortState,
   type RunsWorkspacePreferences,
   type ViewMode,
 } from "../../components/runs-list/preferences";
@@ -45,6 +47,7 @@ export function useRunsWorkspacePreferences() {
   const view = parseView(searchParams.get("view"));
   const sort = parseSort(searchParams.get("sort"));
   const direction = parseDirection(searchParams.get("direction"));
+  const deletableSort = parseDeletableSort(searchParams.get("deletable"));
   const page = parsePage(searchParams.get("page"));
   const pageSize = parsePageSize(searchParams.get("size"));
   const hiddenColumns = useMemo(
@@ -97,9 +100,27 @@ export function useRunsWorkspacePreferences() {
     (key: ListRunsSortEnum) =>
       updatePreferences((prev) =>
         prev.sort === key
-          ? { ...prev, direction: prev.direction === "asc" ? "desc" : "asc", page: 1 }
-          : { ...prev, sort: key, direction: "desc", page: 1 },
+          ? { ...prev, direction: prev.direction === "asc" ? "desc" : "asc", deletableSort: null, page: 1 }
+          : { ...prev, sort: key, direction: "desc", deletableSort: null, page: 1 },
       ),
+    [updatePreferences],
+  );
+  // The deletable header's three-state cycle (work#1950): blocked-first,
+  // then deletable-first, then back to the natural order. It is an
+  // overlay on the server sort, so prev.sort stays untouched; a click on
+  // any other column's header (handleSortClick) ends the overlay.
+  const handleDeletableSortClick = useCallback(
+    () =>
+      updatePreferences((prev) => ({
+        ...prev,
+        deletableSort:
+          prev.deletableSort == null
+            ? "blocked"
+            : prev.deletableSort === "blocked"
+              ? "deletable"
+              : null,
+        page: 1,
+      })),
     [updatePreferences],
   );
 
@@ -114,6 +135,7 @@ export function useRunsWorkspacePreferences() {
     view,
     sort,
     direction,
+    deletableSort,
     page,
     pageSize,
     hiddenColumns,
@@ -128,5 +150,6 @@ export function useRunsWorkspacePreferences() {
     setPageSize,
     setHiddenColumns,
     handleSortClick,
+    handleDeletableSortClick,
   };
 }

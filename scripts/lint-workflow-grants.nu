@@ -41,7 +41,12 @@ const ALLOWED = [
     {
         workflow: 'adjudicator'
         verdict_fields: ['merge']
-        observation_triage: false
+        # work#1953 (the operator's sharpened design, 2026-12-05): the
+        # settle stage's stale-park sweep settles the already-landed
+        # closed-item parks' untriaged records no_filing — the run
+        # produced nothing and is deletable immediately, no triage
+        # detour. The triager keeps every other record (ADR-0044).
+        observation_triage: true
         work_item_close: true
         merge: false
         resolve_push: false

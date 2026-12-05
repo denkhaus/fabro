@@ -113,8 +113,15 @@ Before diagnosing 404s or "Invalid run ID" answers from a long-running local sta
 themselves and enforce the validation doors; a hand-rolled `curl` hits
 stale-token 401s and can bypass both (incidents: the sprint-86 session
 401s, and a 2026-11-13 raw `PUT /automations` replace where
-`fabro automations unpause` existed all along). Read the OpenAPI spec to
+`fabro automations unpause` existed all along). Read verbs in agent and
+script contexts carry `--json` (or set `FABRO_JSON=1`): the table render
+is the human format, never the parsing format. Read the OpenAPI spec to
 understand a door — drive it through the verb.
+The targeted build uses the goal override:
+`fabro run develop --goal "Work denkhaus/work#<n>: claim it, implement,
+gate, review, exit"` names the item verbatim (the planner reads the goal
+as its spec and claims exactly that item; `--goal-file` reads longer
+goals from a file). The automation fire stays item-blind.
 
 - Always pass `--server https://mirtuell.net` explicitly (bench hygiene
   rule; never rely on `FABRO_SERVER`). If the installed CLI is older than

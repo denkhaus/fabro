@@ -486,6 +486,7 @@ impl StoredAutomation {
             breaker: stored_breaker_state(row, &self.id)?,
             provider_window: stored_provider_window(row, &self.id)?,
             skip: stored_skip_state(row, &self.id)?,
+            quiet_cause: None,
         });
         Ok(())
     }

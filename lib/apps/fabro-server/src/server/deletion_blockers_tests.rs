@@ -350,6 +350,43 @@ fn each_of_the_nine_blockers_is_named_alone() {
     ]);
 }
 
+/// The trust layer's mutation pin (ADR-0057): `state_stale` rides the
+/// facts but is NOT an evaluator input — flipping it must leave the
+/// verdict untouched, over blocker-less and blocked facts alike. If a
+/// change ever makes the evaluator read the flag, this test goes red.
+#[test]
+fn the_state_stale_mark_never_moves_the_verdict() {
+    let mut facts = DeletionFacts::settled();
+    facts.state_stale = true;
+    assert_eq!(
+        evaluate_deletion_blockers(&facts),
+        evaluate_deletion_blockers(&DeletionFacts::settled()),
+        "stale-but-settled facts stay deletable: the mark is confidence, not a blocker"
+    );
+
+    let mut blocked = DeletionFacts {
+        run_active: true,
+        open_linked_items: 2,
+        pull_request: PullRequestFact::Observed(PullRequestState::Open),
+        ..DeletionFacts::settled()
+    };
+    assert_eq!(evaluate_deletion_blockers(&blocked), vec![
+        DeletionBlocker::RunActive,
+        DeletionBlocker::OpenLinkedItems,
+        DeletionBlocker::PrOpen
+    ]);
+    blocked.state_stale = true;
+    assert_eq!(
+        evaluate_deletion_blockers(&blocked),
+        vec![
+            DeletionBlocker::RunActive,
+            DeletionBlocker::OpenLinkedItems,
+            DeletionBlocker::PrOpen
+        ],
+        "the same blocked verdict under the stale mark"
+    );
+}
+
 #[test]
 fn the_codes_have_their_wire_spelling() {
     assert_eq!(DeletionBlocker::RunActive.to_string(), "run_active");
@@ -483,6 +520,7 @@ fn the_blockers_are_reported_in_a_fixed_order() {
         pull_request:                 PullRequestFact::Observed(PullRequestState::Open),
         branch_published:             true,
         pull_request_creation_failed: false,
+        state_stale:                  false,
     };
     // An open pull request and a publish-without-pr are exclusive: the
     // run HAS a pull request, so the publish condition does not apply.
@@ -577,6 +615,85 @@ async fn the_gatherer_counts_a_live_claim() {
             .await
             .expect("the gatherer reads the run"),
         vec![DeletionBlocker::LiveClaim]
+    );
+}
+
+/// Backdates a materialized view row's `fetched_at_ms` directly on the
+/// shared pool — the mirror's own write is the fact the trust mark
+/// reads, so the fixture moves that fact.
+async fn backdate_item_view(state: &AppState, item: &str, fetched_at_ms: i64) {
+    sqlx::query(
+        "UPDATE work_item_views SET fetched_at_ms = ? WHERE project_id = ? AND item_key = ?",
+    )
+    .bind(fetched_at_ms)
+    .bind(PROJECT)
+    .bind(item)
+    .execute(&state.db_pool)
+    .await
+    .expect("backdate the view row");
+}
+
+/// The trust mark's gatherer pin (work#1935 trust layer): a settled run
+/// whose linked item's view row was fetched beyond the mirror-freshness
+/// threshold derives the SAME (empty) verdict with
+/// `state_stale == true`; a freshly fetched row stays `false`.
+#[tokio::test]
+async fn a_view_row_past_the_freshness_threshold_marks_the_verdict_stale() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_settled_run(&state).await;
+
+    let facts = super::handler::deletion::deletion_facts_of(&state, &run_id)
+        .await
+        .expect("the gatherer reads the run");
+    assert!(!facts.state_stale, "a fresh view row is not state-stale");
+    assert!(
+        evaluate_deletion_blockers(&facts).is_empty(),
+        "the settled run stays deletable"
+    );
+
+    backdate_item_view(
+        &state,
+        ITEM,
+        Utc::now().timestamp_millis()
+            - super::handler::deletion::LINKED_ITEM_STATE_STALE_AFTER_MS
+            - 1_000,
+    )
+    .await;
+
+    let stale = super::handler::deletion::deletion_facts_of(&state, &run_id)
+        .await
+        .expect("the gatherer reads the run");
+    assert!(
+        stale.state_stale,
+        "the aged view row marks the verdict's input stale"
+    );
+    assert_eq!(
+        evaluate_deletion_blockers(&stale),
+        Vec::<DeletionBlocker>::new(),
+        "the SAME verdict under the mark — the stale input moved nothing"
+    );
+}
+
+#[test]
+fn the_state_stale_threshold_has_a_fresh_side_and_an_absent_side() {
+    use super::handler::deletion::{LINKED_ITEM_STATE_STALE_AFTER_MS, linked_state_stale};
+    let now = 10_000_000_000i64;
+
+    assert!(
+        !linked_state_stale(None, now),
+        "a row the view never saw is an honest absence, not a stale one"
+    );
+    assert!(
+        !linked_state_stale(Some(now - LINKED_ITEM_STATE_STALE_AFTER_MS + 1), now),
+        "just inside the threshold is fresh"
+    );
+    assert!(
+        linked_state_stale(Some(now - LINKED_ITEM_STATE_STALE_AFTER_MS), now),
+        "at the threshold the mark turns on"
+    );
+    assert!(
+        linked_state_stale(Some(now - LINKED_ITEM_STATE_STALE_AFTER_MS - 60_000), now),
+        "beyond the threshold is stale"
     );
 }
 

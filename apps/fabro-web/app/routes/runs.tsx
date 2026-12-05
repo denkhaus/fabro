@@ -992,6 +992,7 @@ export default function Runs() {
     view,
     sort,
     direction,
+    deletableSort,
     page,
     pageSize,
     hiddenColumns,
@@ -1006,6 +1007,7 @@ export default function Runs() {
     setPageSize,
     setHiddenColumns,
     handleSortClick,
+    handleDeletableSortClick,
   } = useRunsWorkspacePreferences();
 
   // One data basis for both views (work#1764): the full run set from
@@ -1193,10 +1195,12 @@ export default function Runs() {
                 }
                 sort={sort}
                 direction={direction}
+                deletableSort={deletableSort}
                 page={page}
                 pageSize={pageSize}
                 hiddenColumns={hiddenColumns}
                 onSortClick={handleSortClick}
+                onDeletableSortClick={handleDeletableSortClick}
                 onPageChange={setPage}
                 onPageSizeChange={setPageSize}
                 query={lowerQuery}

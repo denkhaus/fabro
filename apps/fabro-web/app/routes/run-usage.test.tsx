@@ -18,6 +18,8 @@ function stageTiming(wall_time_ms = 0, inference_time_ms = 0, tool_time_ms = 0):
 }
 
 let currentUsage: RunUsage | undefined;
+let currentLoading = false;
+let currentError: unknown = undefined;
 
 // Partial-mock: bun's mock.module is process-wide (restore does not
 // undo it) — spread the REAL module so every export stays available
@@ -25,7 +27,11 @@ let currentUsage: RunUsage | undefined;
 const realQueries = await import("../lib/queries");
 mock.module("../lib/queries", () => ({
   ...realQueries,
-  useRunUsage: () => ({ data: currentUsage }),
+  useRunUsage: () => ({
+    data: currentUsage,
+    isLoading: currentLoading,
+    error: currentError,
+  }),
 }));
 
 const { default: RunUsageRoute } = await import("./run-usage");
@@ -69,6 +75,8 @@ function textFromInstance(node: TestRenderer.ReactTestInstance): string {
 describe("RunUsage", () => {
   afterEach(() => {
     currentUsage = undefined;
+    currentLoading = false;
+    currentError = undefined;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -239,6 +247,35 @@ describe("RunUsage", () => {
     const text = textFromNode(renderer.toJSON());
     expect(text).toContain("No stages yet");
     expect(text).toContain("Stages will appear as soon as the run starts executing.");
+  });
+
+  // denkhaus/work#1344: the stage table adopts the shared busy
+  // skeleton while its rows fetch (the old path flashed the
+  // "No stages yet" empty state), and a failed fetch renders its own
+  // visible error state.
+  test("an in-flight fetch shows skeleton rows on an aria-busy table, not the empty state", () => {
+    currentLoading = true;
+    currentUsage = undefined;
+    const renderer = renderUsage(runUsage());
+    const jsonText = JSON.stringify(renderer.toJSON());
+    const text = textFromNode(renderer.toJSON());
+    expect(jsonText).toContain("animate-pulse");
+    expect(text).not.toContain("No stages yet");
+    expect(text).toContain("Stage");
+    const tables = renderer.root.findAll((node) => node.type === "table");
+    expect(tables).toHaveLength(1);
+    expect((tables[0]!.props as Record<string, unknown>)["aria-busy"]).toBe(true);
+  });
+
+  test("a failed fetch renders its own error state, not a stuck skeleton", () => {
+    currentError = new Error("the usage feed exploded");
+    currentUsage = undefined;
+    const renderer = renderUsage(runUsage());
+    const jsonText = JSON.stringify(renderer.toJSON());
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("Usage failed to load");
+    expect(text).toContain("the usage feed exploded");
+    expect(jsonText).not.toContain("animate-pulse");
   });
 
   test("renders an in-flight row with live usage and includes its elapsed time in the footer", () => {

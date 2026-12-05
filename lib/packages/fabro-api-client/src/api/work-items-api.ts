@@ -24,6 +24,8 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
+import type { GateVerdictResponse } from '../models';
+// @ts-ignore
 import type { WorkClaim } from '../models';
 // @ts-ignore
 import type { WorkClaimEventListResponse } from '../models';
@@ -233,6 +235,46 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             }
 
             const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing (the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked run holds the park pin (the operator\'s disposition releases it, work#1072/#1419); a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when both arrays are empty. Callers fail closed: an unreachable door is a refused gate, never an open one.
+         * @summary The claim-hold verdict door (push gate classification)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getProjectGateVerdict: async (projectId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('getProjectGateVerdict', 'projectId', projectId)
+            const localVarPath = `/api/v1/projects/{projectId}/gate-verdict`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
@@ -1193,6 +1235,19 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing (the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked run holds the park pin (the operator\'s disposition releases it, work#1072/#1419); a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when both arrays are empty. Callers fail closed: an unreachable door is a refused gate, never an open one.
+         * @summary The claim-hold verdict door (push gate classification)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getProjectGateVerdict(projectId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<GateVerdictResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getProjectGateVerdict(projectId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.getProjectGateVerdict']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1514,6 +1569,16 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.deleteWorkProject(projectId, options).then((request) => request(axios, basePath));
         },
         /**
+         * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing (the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked run holds the park pin (the operator\'s disposition releases it, work#1072/#1419); a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when both arrays are empty. Callers fail closed: an unreachable door is a refused gate, never an open one.
+         * @summary The claim-hold verdict door (push gate classification)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getProjectGateVerdict(projectId: string, options?: RawAxiosRequestConfig): AxiosPromise<GateVerdictResponse> {
+            return localVarFp.getProjectGateVerdict(projectId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
@@ -1777,6 +1842,17 @@ export class WorkItemsApi extends BaseAPI {
      */
     public deleteWorkProject(projectId: string, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).deleteWorkProject(projectId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing (the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked run holds the park pin (the operator\'s disposition releases it, work#1072/#1419); a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when both arrays are empty. Callers fail closed: an unreachable door is a refused gate, never an open one.
+     * @summary The claim-hold verdict door (push gate classification)
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getProjectGateVerdict(projectId: string, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).getProjectGateVerdict(projectId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

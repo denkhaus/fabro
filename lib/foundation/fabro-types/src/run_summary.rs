@@ -78,6 +78,14 @@ pub struct Run {
     /// indicator was not evaluated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_blockers: Option<Vec<DeletionBlocker>>,
+    /// Whether the deletion verdict above rests on potentially stale
+    /// state (ADR-0057 trust layer): a directly linked item's
+    /// materialized view row was last fetched before the evaluator's
+    /// mirror-freshness threshold, so a foreign move the mirror has not
+    /// seen could change the verdict. `false` is a fresh verdict;
+    /// absent beside an unevaluated indicator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_state_stale: Option<bool>,
     /// The run's pull request creation is recorded as failed: the
     /// projection's `pull_request_creation` fold stands at `Failed`. The
     /// projector lifts it onto the row in the same transaction as the

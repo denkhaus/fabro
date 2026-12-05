@@ -961,6 +961,7 @@ mod tests {
             observation_counts: None,
             deletable: None,
             deletion_blockers: None,
+            deletion_state_stale: None,
             pull_request_creation_failed: false,
             title: title.to_string(),
             goal: "the workflow goal".to_string(),

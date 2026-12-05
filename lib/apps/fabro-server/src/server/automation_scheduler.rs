@@ -7,7 +7,8 @@ use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use croner::errors::CronError;
 use fabro_automation::{
-    Automation, AutomationId, AutomationRevision, AutomationTriggerId, parse_schedule_expression,
+    Automation, AutomationId, AutomationRevision, AutomationTriggerId, QuietCause, QuietCauseFacts,
+    QuietCauseParams, parse_schedule_expression,
 };
 use fabro_types::{AutomationRef, Principal, RunId, SystemActorKind};
 use fabro_util::error as error_util;
@@ -347,12 +348,17 @@ impl AutomationSchedulePlanner {
 /// run for several slot intervals — is only visible by diffing
 /// automation_runs against the trigger's cron. This watchdog runs inside the
 /// scheduler loop and turns that lag into one WARN event per stall episode.
+/// denkhaus/work#1459: the stall decision is the quiet-cause door's
+/// `drift_lag` verdict — a held line (provider window closed), a tripped
+/// breaker, a recorded scheduler error or a fresh skip are known causes the
+/// watchdog stays silent for, exactly like the CLI's drift flags and the
+/// watchdog gear read them.
 #[derive(Debug, Default)]
 struct AutomationLagWatchdog {
     /// Automations already alerted in the current stall episode. One alert
-    /// per episode; the latch re-arms when the automation catches up (a new
-    /// run refreshes the newest-run timestamp and the missed count drops
-    /// back to <= 2 slots).
+    /// per episode; the latch re-arms when the automation catches up (the
+    /// verdict leaves `drift_lag`: a new run or skip refreshes the
+    /// activity the door measures).
     alerted: std::collections::HashSet<AutomationId>,
 }
 
@@ -371,7 +377,8 @@ struct AutomationLagAlert {
 
 impl AutomationLagWatchdog {
     /// Count the cron boundaries that should have produced a run since the
-    /// newest automation-created run; > 2 missed slots is a stall.
+    /// anchor (the newest run or slot skip). Only the WARN payload's
+    /// detail — the stall DECISION is the quiet-cause verdict.
     fn missed_slot_count(
         trigger_expression: &str,
         newest_run_at: DateTime<Utc>,
@@ -396,70 +403,70 @@ impl AutomationLagWatchdog {
     }
 
     /// Pure decision pass over the current automation set. `newest_run_at`
-    /// maps automation id -> newest automation-created run's created_at.
+    /// maps automation id -> the newest automation-created run or slot
+    /// skip (the lag anchor); `facts` carries the run-history facts the
+    /// quiet-cause door classifies on.
     fn check(
         &mut self,
         automations: &[Automation],
         newest_run_at: &HashMap<String, DateTime<Utc>>,
-        now: DateTime<Utc>,
+        facts: &HashMap<String, QuietCauseFacts>,
     ) -> Vec<AutomationLagAlert> {
+        let params = QuietCauseParams::default();
         let mut alerts = Vec::new();
         for automation in automations {
-            // The env-update arm (fabro-79d8): there is no durable
-            // "environment update in flight" marker server-side, so the
-            // watchdog proxies it with `automation.last_error` — a recorded
-            // scheduler error (environment not runnable, materialization
-            // failure, ...) means the line is already loud through the
-            // existing error path, which is exactly the arm the watchdog
-            // must not double-report. A silent stall has last_error clear.
-            if automation.last_error.is_some() {
-                self.alerted.remove(&automation.id);
-                continue;
-            }
-            let Some(&newest_run_at) = newest_run_at.get(automation.id.as_str()) else {
-                // No automation-created run yet: nothing to diff against
-                // (fresh automations and post-restart re-arm intentionally
-                // have no backfill).
+            let Some(facts) = facts.get(automation.id.as_str()) else {
                 continue;
             };
+            let now = facts.now;
             for trigger in automation.enabled_schedule_triggers() {
-                // A tripped breaker disables the trigger, so
-                // enabled_schedule_triggers() is empty on that arm and the
-                // watchdog stays silent for it by construction.
-                let Some(missed) = Self::missed_slot_count(&trigger.expression, newest_run_at, now)
-                else {
-                    continue;
-                };
-                if missed > 2 {
-                    if self.alerted.insert(automation.id.clone()) {
-                        // The most recent boundary the schedule missed: walk
-                        // forward from the first slot after the newest run.
-                        let mut expected_at = now;
-                        let mut slot = newest_run_at;
-                        for _ in 0..missed {
-                            match next_occurrence(&trigger.expression, slot) {
-                                Ok(next) if next <= now => {
-                                    slot = next;
-                                    expected_at = next;
-                                }
-                                _ => break,
-                            }
-                        }
-                        alerts.push(AutomationLagAlert {
-                            automation_id: automation.id.clone(),
-                            trigger_id: trigger.id.clone(),
-                            expression: trigger.expression.clone(),
-                            newest_run_at,
-                            expected_at,
-                            lag: now - newest_run_at,
-                            missed_slots: missed,
-                        });
-                    }
+                // One verdict per trigger, classified once at the door: the
+                // known-cause arms (held, breaker, last_error, idle) and the
+                // healthy case all re-arm the latch — only `drift_lag` is
+                // the silent stall this watchdog reports.
+                if QuietCause::classify(trigger, automation.last_error.as_deref(), facts, &params)
+                    != Some(QuietCause::DriftLag)
+                {
+                    self.alerted.remove(&automation.id);
                     continue;
                 }
-                // Caught up (or never stalled): re-arm the latch so a future
-                // stall alerts again.
-                self.alerted.remove(&automation.id);
+                // The lag payload needs an anchor to measure from: a line
+                // that never ran and never skipped has none (fresh
+                // automations and post-restart re-arm intentionally have no
+                // backfill), so a never-fired quiet stays unalerted until
+                // its first fire or skip records one.
+                let Some(&newest_run_at) = newest_run_at.get(automation.id.as_str()) else {
+                    continue;
+                };
+                if self.alerted.insert(automation.id.clone()) {
+                    // The most recent boundary the schedule missed: walk
+                    // forward from the first slot after the anchor.
+                    let mut expected_at = now;
+                    let mut slot = newest_run_at;
+                    for _ in 0.. {
+                        match next_occurrence(&trigger.expression, slot) {
+                            Ok(next) if next <= now => {
+                                slot = next;
+                                expected_at = next;
+                            }
+                            _ => break,
+                        }
+                    }
+                    alerts.push(AutomationLagAlert {
+                        automation_id: automation.id.clone(),
+                        trigger_id: trigger.id.clone(),
+                        expression: trigger.expression.clone(),
+                        newest_run_at,
+                        expected_at,
+                        lag: now - newest_run_at,
+                        missed_slots: Self::missed_slot_count(
+                            &trigger.expression,
+                            newest_run_at,
+                            now,
+                        )
+                        .unwrap_or_default(),
+                    });
+                }
             }
         }
         // Drop latches for automations that no longer exist.
@@ -498,10 +505,10 @@ fn newest_activity_at(
     newest
 }
 
-/// Drive one watchdog pass against the live stores: newest automation-run
-/// timestamps plus the pure decision pass, emitting one WARN per new stall
-/// episode so log-ingesting monitors (rootprint-class) see it — unlike the
-/// INFO scheduler ticks.
+/// Drive one watchdog pass against the live stores: the run-history facts
+/// (newest attempt, last success) plus the pure decision pass, emitting
+/// one WARN per new stall episode so log-ingesting monitors
+/// (rootprint-class) see it — unlike the INFO scheduler ticks.
 async fn check_automation_lag(
     state: &AppState,
     watchdog: &mut AutomationLagWatchdog,
@@ -516,19 +523,45 @@ async fn check_automation_lag(
         }
     };
     let mut newest_run_at: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut last_success: HashMap<String, DateTime<Utc>> = HashMap::new();
     for run in &runs {
         let Some(automation_ref) = &run.automation else {
             continue;
         };
+        let created_at = run.timestamps.created_at;
         let entry = newest_run_at
             .entry(automation_ref.id.clone())
-            .or_insert(run.timestamps.created_at);
-        if run.timestamps.created_at > *entry {
-            *entry = run.timestamps.created_at;
+            .or_insert(created_at);
+        if created_at > *entry {
+            *entry = created_at;
+        }
+        if matches!(
+            run.lifecycle.status,
+            fabro_types::RunStatus::Succeeded { .. }
+        ) {
+            let success = last_success
+                .entry(automation_ref.id.clone())
+                .or_insert(created_at);
+            if created_at > *success {
+                *success = created_at;
+            }
         }
     }
-    let newest_activity_at = newest_activity_at(automations, newest_run_at);
-    let alerts = watchdog.check(automations, &newest_activity_at, now);
+    let newest_activity_at = newest_activity_at(automations, newest_run_at.clone());
+    // The door's facts: one per automation, from the same run history the
+    // anchor map is built on.
+    let facts: HashMap<String, QuietCauseFacts> = automations
+        .iter()
+        .map(|automation| {
+            let key = automation.id.to_string();
+            (key.clone(), QuietCauseFacts {
+                now,
+                last_success: last_success.get(&key).copied(),
+                newest_attempt: newest_run_at.get(&key).copied(),
+            })
+        })
+        .collect();
+    let alerts = watchdog.check(automations, &newest_activity_at, &facts);
     for alert in &alerts {
         warn!(
             automation_id = %alert.automation_id,
@@ -538,7 +571,7 @@ async fn check_automation_lag(
             expected_at = %alert.expected_at,
             lag_seconds = alert.lag.num_seconds(),
             missed_slots = alert.missed_slots,
-            "Automation schedule stall: lag exceeds two slot intervals (fabro-79d8 watchdog)"
+            "Automation schedule stall: quiet-cause verdict drift_lag beyond the tick window (fabro-79d8 watchdog, denkhaus/work#1459)"
         );
     }
     alerts
@@ -1186,6 +1219,7 @@ pub(crate) mod tests {
             breaker: None,
             provider_window: None,
             skip: None,
+            quiet_cause: None,
         })
     }
 
@@ -1649,12 +1683,19 @@ pub(crate) mod tests {
             std::slice::from_ref(&idle),
             HashMap::from([("idle".to_string(), ran_at)]),
         );
+        let facts_at = |now| {
+            HashMap::from([("idle".to_string(), QuietCauseFacts {
+                now,
+                last_success: None,
+                newest_attempt: Some(ran_at),
+            })])
+        };
         assert!(
             watchdog
                 .check(
                     std::slice::from_ref(&idle),
                     &fresh,
-                    skipped_at + chrono::Duration::minutes(1)
+                    &facts_at(skipped_at + chrono::Duration::minutes(1))
                 )
                 .is_empty(),
             "a freshly refreshed skip record is not a stall"
@@ -1662,7 +1703,7 @@ pub(crate) mod tests {
         let stale = watchdog.check(
             std::slice::from_ref(&idle),
             &fresh,
-            skipped_at + chrono::Duration::minutes(10),
+            &facts_at(skipped_at + chrono::Duration::minutes(10)),
         );
         assert!(
             !stale.is_empty(),
@@ -2973,6 +3014,7 @@ dockerfile = { path = "Dockerfile" }
             breaker:           None,
             provider_window:   None,
             skip:              None,
+            quiet_cause:       None,
         };
         seed_work_project(state).await;
         state
@@ -3297,6 +3339,49 @@ dockerfile = { path = "Dockerfile" }
             .await
             .len(),
             1
+        );
+    }
+
+    /// denkhaus/work#1459 (red-first): a held line — the provider-window
+    /// gate closed — records no run and no `last_error` by design (the
+    /// work#1162 contract), so the lag watchdog WARNs a schedule stall
+    /// for a quiet whose cause is known. The quiet-cause verdict
+    /// classifies the line `held` first, and the watchdog stays silent.
+    #[tokio::test]
+    async fn automation_lag_watchdog_stays_silent_for_a_provider_window_hold() {
+        let (state, _planner) = lag_watchdog_primed_state().await;
+        let newest_run_at = newest_run_at(state.as_ref()).await;
+        state
+            .automation_store()
+            .apply_schedule_provider_window(
+                &fabro_automation::AutomationId::new("lagging").unwrap(),
+                &fabro_automation::AutomationTriggerId::new("schedule").unwrap(),
+                Some(&fabro_automation::ProviderWindowState {
+                    providers: vec![fabro_automation::ProviderWindowFact {
+                        provider:      "zai".to_string(),
+                        window:        fabro_automation::ProviderWindowKind::Closed,
+                        last_probe_at: newest_run_at,
+                        next_probe_at: newest_run_at + chrono::Duration::minutes(10),
+                    }],
+                }),
+            )
+            .await
+            .unwrap();
+        let mut watchdog = AutomationLagWatchdog::default();
+        let automations = lag_watchdog_automations(state.as_ref()).await;
+
+        // Four missed boundaries: the lag math alone would alert, but the
+        // hold explains the quiet — the watchdog must not WARN.
+        let alerts = check_automation_lag(
+            state.as_ref(),
+            &mut watchdog,
+            &automations,
+            newest_run_at + chrono::Duration::minutes(4),
+        )
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "a held line must not WARN a schedule stall: {alerts:?}"
         );
     }
 

@@ -175,6 +175,7 @@ use crate::{
 };
 
 pub(crate) mod acceptance;
+mod ask_fabro_runtime;
 pub(crate) mod automation_breaker;
 mod automation_scheduler;
 #[cfg(test)]
@@ -1247,6 +1248,10 @@ pub struct AppState {
     /// (denkhaus/work#1857): when each project last collected its
     /// orphaned run-id labels, and when the next collection may run.
     pub(crate) work_label_gc: work_reconciler::LabelGcSchedule,
+    /// The publish sweep's per-run breaker bookkeeping
+    /// (denkhaus/work#1952): each stranded run's consecutive failed
+    /// re-drives and its next allowed re-drive (the parked cadence).
+    pub(crate) run_publish_sweep: run_publish::PublishSweepSchedule,
     max_concurrent_runs: usize,
     pub(crate) worker_control_bus: Arc<dyn WorkerControlBus>,
     /// The auth mode the server resolved at startup (ADR-0035): the
@@ -1859,6 +1864,7 @@ impl AppState {
                     if let Some(blockers) = deletion.blockers.get(&run.id) {
                         run.deletable = Some(blockers.is_empty());
                         run.deletion_blockers = Some(blockers.clone());
+                        run.deletion_state_stale = deletion.state_stale.get(&run.id).copied();
                     }
                 }
                 readiness.decorate(run)
@@ -1887,6 +1893,7 @@ impl AppState {
                 if let Some(blockers) = deletion.blockers.get(&run.id) {
                     run.deletable = Some(blockers.is_empty());
                     run.deletion_blockers = Some(blockers.clone());
+                    run.deletion_state_stale = deletion.state_stale.get(&run.id).copied();
                 }
                 run
             })
@@ -3274,6 +3281,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         resource_sampler: resource_sampler::ResourceSampler::new(),
         last_reap_pass: std::sync::RwLock::new(None),
         work_label_gc: work_reconciler::LabelGcSchedule::default(),
+        run_publish_sweep: run_publish::PublishSweepSchedule::default(),
         max_concurrent_runs,
         worker_control_bus,
         auth_mode,

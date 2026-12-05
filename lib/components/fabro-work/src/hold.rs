@@ -28,7 +28,7 @@
 //! decision 2) — this module is vocabulary over a claim row, never a
 //! second ledger.
 
-use fabro_types::{OrchestrationVerdict, RunStatus};
+use fabro_types::{OrchestrationVerdict, RunId, RunStatus};
 
 use crate::store::{ClaimState, WorkClaim};
 
@@ -103,12 +103,92 @@ pub fn hold_reason(
     }
 }
 
+/// The push gate's blocking classification (denkhaus/work#1474, the
+/// loop→core promotion of terminal_status.nu's `gate-classification`):
+/// which runs are still working, and which claims hold the line. The
+/// server computes it once over its own stores (the door
+/// `GET /projects/{projectId}/gate-verdict`); `push-gate.nu` is a thin
+/// caller that prints the verdict and fails closed on unreachability.
+///
+/// Inputs are the FULL run listing (every non-archived run — the door
+/// drops archived rows first (the shelf exclusion, work#1952: an
+/// archived run is SHELVED, never flight work), and classifies
+/// terminality itself, never the server's `is_active` scoping) beside
+/// the project's live claims.
+///
+/// Run arm: a run is active unless its status is terminal.
+///
+/// Claim arm — a claim blocks while its work is genuinely in flight:
+/// - live states only (granted / active / awaiting_merge);
+/// - a claim on an ACTIVE run blocks;
+/// - a claim on a parked (`human_needed`) run blocks — the same park pin
+///   [`hold_reason`] names `ParkPinned`: the claim holds until the operator's
+///   disposition, never to a fresh lap's grant;
+/// - a claim on another terminal run (succeeded / failed / dead) does NOT
+///   block: the reconciler heals it (run status is the truth; the 2026-11-13
+///   incident class — an orphan claim holding the trunk for an hour with
+///   nothing in flight);
+/// - a claim whose run id resolves to no row of the listing (deleted run) stays
+///   reconciler territory, never a block.
+///
+/// The nu mirror's prefix table and undecodable-row skew arm retired
+/// with the promotion: run ids compare EXACTLY here (the 26-char
+/// prefix compare was a wire-shape workaround over JSON strings), and
+/// the server decodes its own rows — the CLI/server-skew class
+/// (denkhaus/work#1833) has no local classification left to hit.
+///
+/// ADR-0045's waiting-family future (its P2/P3, reshaped by the
+/// work#1908 flip) lands HERE alone: change the park semantics in this
+/// seam and the door's tests re-run — no nu edit, no fixture battery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateVerdict {
+    /// The runs still working (non-terminal), the gate's condition (a).
+    pub active:   Vec<RunId>,
+    /// The live claims that hold the line, the gate's condition (b).
+    pub blocking: Vec<WorkClaim>,
+}
+
+/// Classify the push gate's two conditions over the captured inputs
+/// (see [`GateVerdict`] for the arms). Deterministic in input order.
+#[must_use]
+pub fn gate_verdict(runs: &[(RunId, RunStatus)], claims: &[WorkClaim]) -> GateVerdict {
+    let active = runs
+        .iter()
+        .filter(|(_, status)| !status.is_terminal())
+        .map(|(id, _)| *id)
+        .collect();
+    let blocking = claims
+        .iter()
+        .filter(|claim| {
+            // Live states only — landed and released claims hold nothing.
+            if claim.state.is_terminal() {
+                return false;
+            }
+            let Some((_, status)) = runs.iter().find(|(id, _)| *id == claim.run_id) else {
+                // No row resolves the claim's run (deleted run): the
+                // reconciler's grace window owns it, never the gate.
+                return false;
+            };
+            if matches!(status, RunStatus::HumanNeeded) {
+                // The park pin: a parked run's live claim holds until the
+                // operator's disposition (work#1072/#1419).
+                return true;
+            }
+            // A live state on a live run blocks; on any other terminal
+            // run it is the reconciler's to heal.
+            !status.is_terminal()
+        })
+        .cloned()
+        .collect();
+    GateVerdict { active, blocking }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use fabro_types::{OrchestrationVerdict, RunStatus};
+    use fabro_types::{OrchestrationVerdict, RunId, RunStatus};
 
-    use super::{HoldReason, hold_reason};
+    use super::{HoldReason, gate_verdict, hold_reason};
     use crate::store::{ClaimState, WorkClaim};
 
     fn claim(state: ClaimState) -> WorkClaim {
@@ -299,6 +379,145 @@ mod tests {
     fn terminal_claim_states_hold_nothing() {
         for state in [ClaimState::Landed, ClaimState::Released] {
             assert_eq!(hold_reason(&claim(state), failed(), None), None);
+        }
+    }
+
+    /// A claim on a given run, for the gate classification tests.
+    fn claim_on_run(state: ClaimState, run_id: RunId) -> WorkClaim {
+        let mut held = claim(state);
+        held.run_id = run_id;
+        held
+    }
+
+    fn entry(run_id: RunId, status: RunStatus) -> (RunId, RunStatus) {
+        (run_id, status)
+    }
+
+    /// A valid 26-char ULID from a Crockford-safe tag (I, L, O and U are
+    /// not ULID alphabet), zero-padded.
+    fn rid(tag: &str) -> RunId {
+        let mut raw = tag.to_string();
+        while raw.len() < 26 {
+            raw.push('0');
+        }
+        raw.parse().unwrap()
+    }
+
+    fn parked_id() -> RunId {
+        rid("PARKED")
+    }
+
+    fn live_id() -> RunId {
+        rid("ACT10N")
+    }
+
+    fn done_id() -> RunId {
+        rid("D0NE")
+    }
+
+    fn ghost_id() -> RunId {
+        rid("GH0ST")
+    }
+
+    /// The gate's run arm: a live run is active; a parked run is not
+    /// (terminal_not_blocking, work#1446 — a parked run never blocks
+    /// pushes BY ITSELF).
+    #[test]
+    fn gate_run_arm_classifies_terminality_itself() {
+        let verdict = gate_verdict(
+            &[
+                entry(live_id(), running()),
+                entry(parked_id(), parked()),
+                entry(done_id(), failed()),
+            ],
+            &[],
+        );
+        assert_eq!(
+            verdict.active,
+            vec![live_id()],
+            "only the live run is active"
+        );
+        assert!(verdict.blocking.is_empty());
+        // The post-flip park (work#1908): `blocked(parked)` is
+        // non-terminal — an active run through the run arm.
+        let verdict = gate_verdict(&[entry(parked_id(), blocked_parked())], &[]);
+        assert_eq!(verdict.active, vec![parked_id()]);
+    }
+
+    /// The gate's claim arm mirrors hold_reason's park pin: a live claim
+    /// on a parked run blocks; the parked run without a claim does not.
+    #[test]
+    fn gate_claim_arm_pins_the_park() {
+        let held = claim_on_run(ClaimState::Active, parked_id());
+        let verdict = gate_verdict(&[entry(parked_id(), parked())], std::slice::from_ref(&held));
+        assert_eq!(verdict.active, Vec::<RunId>::new());
+        assert_eq!(verdict.blocking, vec![held], "the parked claim blocks");
+        let verdict = gate_verdict(&[entry(parked_id(), parked())], &[]);
+        assert!(
+            verdict.blocking.is_empty(),
+            "a parked run without a claim never blocks"
+        );
+        // Any live claim state holds on the parked run.
+        for state in [ClaimState::Granted, ClaimState::AwaitingMerge] {
+            let verdict = gate_verdict(&[entry(parked_id(), parked())], &[claim_on_run(
+                state,
+                parked_id(),
+            )]);
+            assert_eq!(verdict.blocking.len(), 1, "{state:?} holds on the park");
+        }
+    }
+
+    /// A live run blocks through both arms — work genuinely in flight.
+    #[test]
+    fn gate_blocks_on_live_run_work() {
+        let held = claim_on_run(ClaimState::Granted, live_id());
+        let verdict = gate_verdict(&[entry(live_id(), running())], std::slice::from_ref(&held));
+        assert_eq!(verdict.active, vec![live_id()]);
+        assert_eq!(verdict.blocking, vec![held]);
+    }
+
+    /// Terminal-run orphan claims are the RECONCILER's to heal, never
+    /// the gate's to wait on (the 2026-11-13 incident class).
+    #[test]
+    fn gate_leaves_terminal_orphans_to_the_reconciler() {
+        let succeeded = RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        };
+        let dead = RunStatus::Dead;
+        for status in [failed(), succeeded, dead] {
+            let verdict = gate_verdict(&[entry(done_id(), status)], &[claim_on_run(
+                ClaimState::Granted,
+                done_id(),
+            )]);
+            assert!(
+                verdict.blocking.is_empty(),
+                "an orphan claim on a {status:?} run is the reconciler's"
+            );
+        }
+        // A claim whose run id resolves to no row (deleted run) is
+        // reconciler territory too — never a block.
+        let verdict = gate_verdict(&[entry(done_id(), failed())], &[claim_on_run(
+            ClaimState::Granted,
+            ghost_id(),
+        )]);
+        assert!(
+            verdict.blocking.is_empty(),
+            "a claim on an unresolvable run id does not block"
+        );
+    }
+
+    /// Terminal claim states never block the gate — the item is free.
+    #[test]
+    fn gate_terminal_claim_states_never_block() {
+        for state in [ClaimState::Landed, ClaimState::Released] {
+            let verdict = gate_verdict(&[entry(live_id(), running())], &[claim_on_run(
+                state,
+                live_id(),
+            )]);
+            assert!(
+                verdict.blocking.is_empty(),
+                "{state:?} holds nothing at the gate"
+            );
         }
     }
 }

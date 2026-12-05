@@ -1,15 +1,17 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum_extra::extract::Query as ExtraQuery;
+use chrono::{DateTime, Utc};
 use fabro_admission::run_manifest;
 use fabro_automation::{
     Automation, AutomationDraft, AutomationId, AutomationOverlapPolicy, AutomationReplace,
-    AutomationStoreError,
+    AutomationStoreError, QuietCause, QuietCauseFacts, QuietCauseParams,
 };
 use fabro_environment::EnvironmentId;
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
-use fabro_types::{AutomationRef, RunId};
+use fabro_types::{AutomationRef, RunId, RunStatus};
 use fabro_util::error as error_util;
 use serde::Serialize;
 
@@ -69,7 +71,8 @@ async fn list_automations(
     _auth: RequiredRunManagementActor,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
-    let data = state.automation_store().list().await?;
+    let mut data = state.automation_store().list().await?;
+    stamp_quiet_causes(state.as_ref(), &mut data).await;
     let total = data.len();
     Ok((
         StatusCode::OK,
@@ -79,6 +82,60 @@ async fn list_automations(
         }),
     )
         .into_response())
+}
+
+/// Stamp every automation's schedule triggers with the one quiet-cause
+/// verdict (denkhaus/work#1459): the classification of "why is the
+/// schedule quiet" computed ONCE server-side where the trigger facts
+/// (provider window, breaker, skip) meet the run history — the CLI drift
+/// flags, the watchdog gear and the scheduler's lag watchdog consume the
+/// verdict instead of each re-deriving it. A failed run read leaves the
+/// verdicts unstamped (`None`, healthy-shaped) rather than refusing the
+/// listing: the definition rows stay readable even when the history door
+/// is down.
+async fn stamp_quiet_causes(state: &AppState, automations: &mut [Automation]) {
+    let now = Utc::now();
+    let runs = match state.stores.run_summaries.list_all(now).await {
+        Ok(runs) => runs,
+        Err(err) => {
+            tracing::warn!(
+                error = ?err,
+                "Quiet-cause verdicts skipped: run history could not be listed"
+            );
+            return;
+        }
+    };
+    let mut last_success: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut newest_attempt: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for run in &runs {
+        let Some(automation_ref) = &run.automation else {
+            continue;
+        };
+        let created_at = run.timestamps.created_at;
+        let attempt = newest_attempt
+            .entry(automation_ref.id.clone())
+            .or_insert(created_at);
+        if created_at > *attempt {
+            *attempt = created_at;
+        }
+        if matches!(run.lifecycle.status, RunStatus::Succeeded { .. }) {
+            let success = last_success
+                .entry(automation_ref.id.clone())
+                .or_insert(created_at);
+            if created_at > *success {
+                *success = created_at;
+            }
+        }
+    }
+    for automation in automations.iter_mut() {
+        let key = automation.id.to_string();
+        let facts = QuietCauseFacts {
+            now,
+            last_success: last_success.get(&key).copied(),
+            newest_attempt: newest_attempt.get(&key).copied(),
+        };
+        QuietCause::stamp_automation(automation, &facts, &QuietCauseParams::default());
+    }
 }
 
 async fn list_automation_runs(
@@ -283,7 +340,10 @@ async fn get_automation(
 ) -> Result<Response, ApiError> {
     let id = parse_path_id(id)?;
     match state.automation_store().get(&id).await? {
-        Some(automation) => Ok(automation_with_etag_response(StatusCode::OK, automation)),
+        Some(mut automation) => {
+            stamp_quiet_causes(state.as_ref(), std::slice::from_mut(&mut automation)).await;
+            Ok(automation_with_etag_response(StatusCode::OK, automation))
+        }
         None => Err(ApiError::not_found(format!("automation not found: {id}"))),
     }
 }
@@ -671,6 +731,51 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["meta"]["total"], 1, "{body}");
         assert_eq!(body["data"][0]["id"], "watched", "{body}");
+    }
+
+    /// The quiet-cause verdict rides the list read model
+    /// (denkhaus/work#1459): an enabled schedule with no run history
+    /// carries `drift_lag`, a disabled one `disabled`, and a manual-only
+    /// automation nothing (api triggers carry no verdict).
+    #[tokio::test]
+    async fn list_automations_carries_the_quiet_cause_verdict() {
+        let (state, app) = app_with_projects(&["fabro"]).await;
+        let schedule_body = |id: &str, enabled: bool| {
+            let mut body = create_body(id, Some("fabro"));
+            body["triggers"] = json!([
+                { "id": "manual", "type": "api", "enabled": true },
+                { "id": "schedule", "type": "schedule", "enabled": enabled, "expression": "*/15 * * * *" }
+            ]);
+            body
+        };
+        let (status, _body) = send(&app, post(&schedule_body("watched", true))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _body) = send(&app, post(&schedule_body("paused", false))).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, body) = send(
+            &app,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/automations")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", run_worker_bearer(&state, true)),
+                )
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body["data"].as_array().expect("the list carries rows");
+        let quiet_cause = |id: &str| {
+            rows.iter()
+                .find(|row| row["id"] == json!(id))
+                .expect("the row exists")["triggers"][1]["quiet_cause"]
+                .clone()
+        };
+        assert_eq!(quiet_cause("watched"), json!("drift_lag"));
+        assert_eq!(quiet_cause("paused"), json!("disabled"));
     }
 
     #[tokio::test]

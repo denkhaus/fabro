@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use fabro_types::PUBLISH_SWEEP_SOURCE;
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval};
@@ -37,6 +38,9 @@ use crate::server::AppState;
 const PASS_INTERVAL: Duration = Duration::seconds(30);
 const ORPHAN_GRACE: Duration = Duration::minutes(30);
 const OUTBOX_BATCH: u32 = 20;
+/// How many stranded runs the publish arm offers to a re-drive at most
+/// per pass (denkhaus/work#1952); the set is ordered newest first.
+const PUBLISH_STRAND_BATCH: u32 = 64;
 /// Age at which a claim's projection marker counts as stale and the
 /// sweep re-asserts the label (denkhaus/work#1857).
 const LABEL_GRACE: Duration = Duration::hours(1);
@@ -125,20 +129,30 @@ impl LabelGcSchedule {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReconcileReport {
-    pub projects:         usize,
+    pub projects:           usize,
     /// Outbox jobs completed this pass (each leaves its claim marker).
-    pub outbox_applied:   usize,
-    pub outbox_failed:    usize,
+    pub outbox_applied:     usize,
+    pub outbox_failed:      usize,
     /// Live claims whose MISSING or STALE marker the sweep healed
     /// (denkhaus/work#1857) — no longer a count of every live claim.
-    pub labels_set:       usize,
+    pub labels_set:         usize,
     /// Awaiting-merge claims the sweep cleared because no clear marker
     /// was recorded.
-    pub labels_cleared:   usize,
-    pub orphans_released: usize,
-    pub terminal_moved:   usize,
+    pub labels_cleared:     usize,
+    pub orphans_released:   usize,
+    pub terminal_moved:     usize,
     /// Run-id labels deleted by the label collections that ran.
-    pub labels_gc:        u64,
+    pub labels_gc:          u64,
+    /// Runs the publish arm found stranded this pass — the
+    /// unpublished-run listing (denkhaus/work#1952).
+    pub publish_stranded:   usize,
+    /// Stranded publishes the arm re-drove onto the origin (a push, or
+    /// an out-of-band branch the record healed).
+    pub publishes_redriven: usize,
+    /// Runs the breaker flipped to the publish park this pass.
+    pub publishes_parked:   usize,
+    /// Publish-parked runs the sweep resumed to succeeded this pass.
+    pub publishes_resumed:  usize,
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
@@ -158,6 +172,10 @@ pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
 
 pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
     let mut report = ReconcileReport::default();
+    // The publish-strand sweep first (denkhaus/work#1952): it reads the
+    // runs store, not the work store, so a work-store read failure must
+    // not strand publishes behind it.
+    reconcile_run_publish(state, &mut report).await;
     let Ok(projects) = state.work_store().projects().await else {
         tracing::warn!("work reconciler: project read failed");
         return report;
@@ -547,6 +565,50 @@ async fn drain_outbox(
     applied
 }
 
+/// The publish-strand arm (denkhaus/work#1952): every pass, the runs
+/// whose branch publish is stranded — a terminal success whose latest
+/// publish outcome is a failure, and the runs the sweep's breaker
+/// parked — are offered to [`super::run_publish::redrive_stranded_run`],
+/// run_publish's own machinery. The forge read bounds every pass to the
+/// sweep's cadence; the arm owns the cadence and the report, and the
+/// strand naming (the `run.notice` record per episode) lands in the
+/// machinery beside the push it complements.
+async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
+    let candidates = match state
+        .stores
+        .run_summaries
+        .list_run_publish_stranded_run_ids(PUBLISH_STRAND_BATCH, PUBLISH_SWEEP_SOURCE)
+        .await
+    {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            tracing::warn!(
+                error = ?error,
+                "work reconciler: publish strand read failed"
+            );
+            return;
+        }
+    };
+    report.publish_stranded = candidates.len();
+    for run_id in candidates {
+        match super::run_publish::redrive_stranded_run(state, run_id).await {
+            Ok(super::run_publish::PublishRedrive::Published { restored }) => {
+                report.publishes_redriven += 1;
+                if restored {
+                    report.publishes_resumed += 1;
+                }
+            }
+            Ok(super::run_publish::PublishRedrive::Parked) => report.publishes_parked += 1,
+            Ok(super::run_publish::PublishRedrive::Idle) => {}
+            Err(error) => tracing::warn!(
+                run_id = %run_id,
+                error = ?error,
+                "work reconciler: publish re-drive failed"
+            ),
+        }
+    }
+}
+
 /// Run-status truth for a live claim: terminal runs move to
 /// `awaiting_merge` (PR) or release (no PR); a missing run releases after
 /// the grace window. The no-PR decision reads the acceptance fold
@@ -708,16 +770,116 @@ pub(crate) async fn merge_verdict_of_run(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use async_trait::async_trait;
     use chrono::{DateTime, Duration, Utc};
+    use fabro_store::platform_records::StoredPlatformRecord;
     use fabro_work::{WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
     use tokio::sync::Mutex;
 
     use super::*;
     use crate::server::AppState;
     use crate::test_support::TestAppStateBuilder;
+
+    /// The publish-strand fixtures build on a host git helper: the
+    /// arrangement is synchronous on purpose, the code under test uses
+    /// tokio (the `run_publish` tests' precedent).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn fixture_git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.test")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.test")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A bare origin repository at `dir/origin.git`, its path.
+    fn bare_origin(dir: &Path) -> PathBuf {
+        let origin = dir.join("origin.git");
+        fixture_git(dir, &["init", "--bare", "-q", &origin.to_string_lossy()]);
+        origin
+    }
+
+    /// A pre-receive hook that rejects every push with `message`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn rejecting_hook(origin: &Path, message: &str) {
+        std::fs::write(
+            origin.join("hooks").join("pre-receive"),
+            format!("#!/bin/sh\necho '{message}' >&2\nexit 1\n"),
+        )
+        .expect("hook written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                origin.join("hooks").join("pre-receive"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .expect("hook made executable");
+        }
+    }
+
+    /// The origin branch's head as the origin stores it (the assertion
+    /// reads the bare repo directly).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn origin_head(origin: &Path, run_branch: &str) -> Option<String> {
+        let output = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(origin)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{run_branch}"),
+            ])
+            .output()
+            .expect("git runs");
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Delete the origin's branch ref (the re-strand fixture: the forge
+    /// loses the branch again after a healed episode).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn delete_origin_branch(origin: &Path, run_branch: &str) {
+        let output = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(origin)
+            .args(["update-ref", "-d", &format!("refs/heads/{run_branch}")])
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "branch delete failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[derive(Default)]
     struct ScriptedTracker {
@@ -1913,5 +2075,650 @@ mod tests {
                 .is_empty(),
             "outbox drained"
         );
+    }
+
+    // ── The publish-strand arm (denkhaus/work#1952) ────────────────────
+
+    /// The app state for the publish pins: the scripted tracker plus the
+    /// server's GitHub token, so the sweep mints a push token the way
+    /// production does. Static tokens resolve against any origin, which
+    /// is what the local bare repositories rely on.
+    async fn publish_state_with_token(
+        tracker: Arc<ScriptedTracker>,
+        token: &str,
+    ) -> (Arc<AppState>, fabro_work::WorkStore) {
+        let state = TestAppStateBuilder::new()
+            .vault_entries([(fabro_static::EnvVars::GITHUB_TOKEN, token)])
+            .work_tracker(tracker as Arc<dyn fabro_work::TrackerProvider>)
+            .build();
+        let store = fabro_work::WorkStore::new(state.db_pool.clone());
+        store
+            .upsert_project(&fabro_work::WorkProject {
+                project_id:               "fabro".to_string(),
+                display_name:             "Fabro".to_string(),
+                tracker_provider:         "github".to_string(),
+                tracker_repo:             "denkhaus/work".to_string(),
+                target_repo:              None,
+                project_label:            "project:fabro".to_string(),
+                lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                    .into_iter()
+                    .collect(),
+                claim_label_prefix:       "fabro:run:".to_string(),
+                claim_comment_enabled:    false,
+                backpressure_open_pr_cap: 0,
+            })
+            .await
+            .expect("project upserts");
+        (state, store)
+    }
+
+    /// The publish state with a working static token.
+    async fn publish_state(
+        tracker: Arc<ScriptedTracker>,
+    ) -> (Arc<AppState>, fabro_work::WorkStore) {
+        publish_state_with_token(tracker, "test-publish-pat").await
+    }
+
+    /// The publish state whose credential resolution always fails (an
+    /// installation-scoped token cannot serve as a static one): every
+    /// re-drive fails fast at the mint, which drives the breaker's
+    /// repeated-failure arms without any git.
+    async fn publish_state_invalid_token(
+        tracker: Arc<ScriptedTracker>,
+    ) -> (Arc<AppState>, fabro_work::WorkStore) {
+        publish_state_with_token(tracker, "ghs_test-expiring-installation-token").await
+    }
+
+    /// The snapshot repository under the run's scratch holding one
+    /// commit: the work the publish pushes. Returns the commit's sha.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture arrangement; the code under test uses tokio"
+    )]
+    fn snapshot_with_commit(snapshots: &Path, work: &Path) -> String {
+        std::fs::create_dir_all(snapshots).expect("snapshots dir created");
+        fixture_git(snapshots, &["init", "--bare", "-q", "holding.git"]);
+        std::fs::create_dir_all(work).expect("work dir created");
+        fixture_git(work, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("answer.txt"), "42").expect("fixture writes");
+        fixture_git(work, &["add", "."]);
+        fixture_git(work, &["commit", "-q", "-m", "the final commit"]);
+        fixture_git(work, &[
+            "push",
+            "-q",
+            snapshots.join("holding.git").to_string_lossy().as_ref(),
+            "main",
+        ]);
+        fixture_git(work, &["rev-parse", "HEAD"])
+    }
+
+    /// Seed one terminal-SUCCESS run wired for a publish push, already
+    /// carrying its run-branch record and the failed publish outcome the
+    /// first drive left behind: the stranded shape the arm sweeps.
+    async fn seed_stranded_run(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        origin_url: &str,
+        run_branch: &str,
+        head_sha: &str,
+        first_error: &str,
+    ) {
+        let mut spec = fabro_types::RunSpec {
+            run_id,
+            settings: fabro_types::WorkflowSettings::default(),
+            graph: fabro_types::RunGraph::new("test"),
+            graph_source: None,
+            workflow_slug: Some("develop".to_string()),
+            workflow_version_id: None,
+            target: None,
+            automation: None,
+            source_directory: None,
+            labels: std::collections::HashMap::new(),
+            provenance: fabro_types::test_support::test_run_provenance(),
+            definition_blob: None,
+            spec_blob: None,
+            git: Some(fabro_types::GitContext {
+                origin_url: origin_url.to_string(),
+                branch:     "main".to_string(),
+                sha:        None,
+                dirty:      fabro_types::DirtyStatus::Clean,
+            }),
+            fork_source_ref: None,
+            admission: fabro_types::PetriAdmission::default(),
+        };
+        spec.settings.run.run_branch.push = true;
+        let mut projection =
+            fabro_types::RunProjection::new("stranded run".to_string(), spec, chrono::Utc::now());
+        projection.status = fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        };
+        projection.start = Some(fabro_types::StartRecord {
+            start_time: chrono::Utc::now(),
+            run_branch: Some(run_branch.to_string()),
+            base_sha:   Some("base".to_string()),
+        });
+        projection.conclusion = Some(fabro_types::Conclusion {
+            timestamp:            chrono::Utc::now(),
+            status:               fabro_types::outcome::StageOutcome::Succeeded,
+            timing:               fabro_types::RunTiming::wall_only(1_000),
+            failure:              None,
+            final_git_commit_sha: Some(head_sha.to_string()),
+            stages:               Vec::new(),
+            usage:                None,
+            total_retries:        0,
+            diff:                 fabro_types::RunDiff {
+                patch:   Some("diff --git a/x b/x".to_string()),
+                summary: None,
+            },
+        });
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+
+        let records = state.stores.run_summaries.platform_records();
+        records
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunBranch(
+                    fabro_store::platform_records::RunBranchRecord {
+                        run_branch: Some(run_branch.to_string()),
+                        base_sha:   Some("base".to_string()),
+                        workspace:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("run branch record seed");
+        records
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunBranchPublished(
+                    fabro_store::platform_records::RunBranchPublishedRecord {
+                        run_branch: run_branch.to_string(),
+                        head_sha:   head_sha.to_string(),
+                        outcome:
+                            fabro_store::platform_records::RunBranchPublishOutcome::Failed {
+                                error: first_error.to_string(),
+                            },
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("failed publish record seed");
+    }
+
+    /// The run's stored records of one kind, oldest first.
+    async fn records_of_kind(
+        state: &AppState,
+        run_id: &fabro_types::RunId,
+        kind: fabro_store::platform_records::PlatformRecordKind,
+    ) -> Vec<StoredPlatformRecord> {
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .read_kind(run_id, kind)
+            .await
+            .expect("records read")
+    }
+
+    /// The run's committed projection, settled.
+    async fn projection_of(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+    ) -> std::sync::Arc<fabro_store::RunProjection> {
+        crate::server::run_records::projection(state, run_id)
+            .await
+            .expect("projection read")
+            .expect("the run projects")
+    }
+
+    /// Plant the durable state the breaker's flip leaves behind: the
+    /// `publish_sweep` blocked lifecycle record, folded by the projector
+    /// onto the run (the tests exercise the resume arms from exactly the
+    /// state a real flip produces).
+    async fn seed_publish_park(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        run_branch: &str,
+        cause: &str,
+    ) {
+        let mut record = fabro_store::platform_records::RunLifecycleRecord::new(
+            fabro_store::platform_records::RunLifecycleKind::Blocked,
+        );
+        record.status = Some(fabro_types::RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        });
+        record.reason = Some(format!(
+            "the run branch {run_branch} could not be published after 3 re-drives: {cause}"
+        ));
+        record.source = Some("publish_sweep".to_string());
+        crate::server::run_records::lifecycle(state, run_id, record)
+            .await
+            .expect("flip record seed");
+    }
+
+    /// THE REPUBLISH PIN (denkhaus/work#1952): a terminal-success run
+    /// with a run-branch record whose origin branch is missing gets
+    /// re-published by the pass — the final commit lands on the origin
+    /// under the run branch, the outcome record settles the debt, and
+    /// the strand is named on the run's stream.
+    #[tokio::test]
+    async fn a_stranded_run_gets_republished_by_the_pass() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let head = snapshot_with_commit(
+            &crate::server::run_publish::snapshots_dir(&state, &run_id),
+            &dir.path().join("work"),
+        );
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first drive gave up",
+        )
+        .await;
+        assert_eq!(origin_head(&origin, &run_branch), None, "the strand holds");
+
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            report.publish_stranded, 1,
+            "the arm names the unpublished run"
+        );
+        assert_eq!(report.publishes_redriven, 1, "the arm re-drove the publish");
+        assert_eq!(
+            origin_head(&origin, &run_branch),
+            Some(head),
+            "the final commit landed on the origin under the run branch"
+        );
+        let published = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunBranchPublished,
+        )
+        .await;
+        assert!(matches!(
+            published.last().expect("an outcome record").record,
+            fabro_store::platform_records::PlatformRecord::RunBranchPublished(ref record)
+                if record.outcome == fabro_store::platform_records::RunBranchPublishOutcome::Published
+        ));
+        let notices = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunNotice,
+        )
+        .await;
+        assert_eq!(
+            notices.len(),
+            1,
+            "the strand is named once, even when the same pass heals it"
+        );
+        assert!(matches!(
+            &notices[0].record,
+            fabro_store::platform_records::PlatformRecord::RunNotice(notice)
+                if notice.code == fabro_types::RunNoticeCode::PublishStranded.to_string()
+        ));
+        let projection = projection_of(&state, run_id).await;
+        assert_eq!(
+            projection.status,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            "a re-published run is not parked"
+        );
+        assert_eq!(report.publishes_parked, 0);
+    }
+
+    /// THE EPISODE PIN (denkhaus/work#1952, review round 2): the strand
+    /// notice is once per EPISODE, not once per lifetime — a heal resets
+    /// the marker, so a run that strands again after a healed publish
+    /// warns again on its stream.
+    #[tokio::test]
+    async fn a_restranded_run_warns_again_after_a_heal() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let head = snapshot_with_commit(
+            &crate::server::run_publish::snapshots_dir(&state, &run_id),
+            &dir.path().join("work"),
+        );
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first episode",
+        )
+        .await;
+
+        // Episode one: the pass heals the strand and names it once.
+        let first = run_pass(&state).await;
+        assert_eq!(first.publishes_redriven, 1);
+        let notices = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunNotice,
+        )
+        .await;
+        assert_eq!(notices.len(), 1, "episode one is named once");
+
+        // The forge loses the branch again, and the latest publish
+        // outcome is a failure once more: a fresh episode.
+        delete_origin_branch(&origin, &run_branch);
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunBranchPublished(
+                    fabro_store::platform_records::RunBranchPublishedRecord {
+                        run_branch: run_branch.clone(),
+                        head_sha:   head.clone(),
+                        outcome:
+                            fabro_store::platform_records::RunBranchPublishOutcome::Failed {
+                                error: "git push failed (exit 1): the forge stumbled again"
+                                    .to_string(),
+                            },
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("failed outcome seed");
+
+        // Episode two: the pass re-drives AND warns again.
+        let second = run_pass(&state).await;
+        assert_eq!(second.publishes_redriven, 1, "the second episode re-drives");
+        let notices = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunNotice,
+        )
+        .await;
+        assert_eq!(
+            notices.len(),
+            2,
+            "a re-strand after a heal names the strand again"
+        );
+        let fabro_store::platform_records::PlatformRecord::RunNotice(second_notice) =
+            &notices[1].record
+        else {
+            panic!("the episode-two notice is a run.notice record");
+        };
+        assert!(
+            second_notice.message.contains("the forge stumbled again"),
+            "the second notice quotes the new episode's cause: {}",
+            second_notice.message
+        );
+    }
+
+    /// THE BLOCKED FLIP PIN (denkhaus/work#1952): a strand whose
+    /// re-drives keep failing opens the breaker on the third failure —
+    /// the run flips to the publish park (`Blocked { parked }`, the
+    /// failure as the cause) so the blocked column carries it. The
+    /// failing re-drive here is the credential failure — the same
+    /// breaker any publish failure counts on — so the drives are fast.
+    /// The parked run then waits out the low cadence: a pass that is
+    /// not due touches nothing.
+    #[tokio::test]
+    async fn a_repeatedly_failing_republish_flips_the_run_to_the_publish_park() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state_invalid_token(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let head = snapshot_with_commit(
+            &crate::server::run_publish::snapshots_dir(&state, &run_id),
+            &dir.path().join("work"),
+        );
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first drive gave up",
+        )
+        .await;
+
+        let first = run_pass(&state).await;
+        assert_eq!(
+            first.publishes_parked, 0,
+            "the breaker holds for one failure"
+        );
+        let second = run_pass(&state).await;
+        assert_eq!(second.publishes_parked, 0, "and for the second");
+
+        let third = run_pass(&state).await;
+        assert_eq!(
+            third.publishes_parked, 1,
+            "the third failure opens the breaker"
+        );
+        let projection = projection_of(&state, run_id).await;
+        assert_eq!(
+            projection.status,
+            fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            },
+            "the run stands in the publish park"
+        );
+        let flips = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunLifecycle,
+        )
+        .await
+        .into_iter()
+        .filter(|stored| {
+            matches!(
+                &stored.record,
+                fabro_store::platform_records::PlatformRecord::RunLifecycle(record)
+                    if record.source.as_deref() == Some("publish_sweep")
+            )
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(flips.len(), 1, "the flip is one record");
+        let fabro_store::platform_records::PlatformRecord::RunLifecycle(flip) = &flips[0].record
+        else {
+            panic!("the flip is a lifecycle record");
+        };
+        assert_eq!(
+            flip.transition,
+            fabro_store::platform_records::RunLifecycleKind::Blocked
+        );
+        assert!(
+            flip.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("re-drives")),
+            "the flip names the publish failure as the cause"
+        );
+
+        // The parked run waits out the low cadence: a not-due pass
+        // changes nothing.
+        let records_before = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunBranchPublished,
+        )
+        .await
+        .len();
+        let fourth = run_pass(&state).await;
+        assert_eq!(
+            fourth.publishes_redriven + fourth.publishes_parked + fourth.publishes_resumed,
+            0,
+            "the parked run's re-drive is not due yet"
+        );
+        assert_eq!(
+            records_of_kind(
+                &state,
+                &run_id,
+                fabro_store::platform_records::PlatformRecordKind::RunBranchPublished,
+            )
+            .await
+            .len(),
+            records_before,
+            "the not-due pass appended nothing"
+        );
+        let projection = projection_of(&state, run_id).await;
+        assert_eq!(
+            projection.status,
+            fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            },
+            "the park holds across the idle pass"
+        );
+    }
+
+    /// THE RESUME PIN (denkhaus/work#1952): a publish park is
+    /// resumable — once the origin accepts pushes again, the parked
+    /// run's re-drive lands the branch and restores the succeeded
+    /// verdict the park deferred, through the publish channel.
+    #[tokio::test]
+    async fn a_publish_parked_run_resumes_to_succeeded_when_the_republish_lands() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        rejecting_hook(&origin, "reject: the forge refuses this push");
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let head = snapshot_with_commit(
+            &crate::server::run_publish::snapshots_dir(&state, &run_id),
+            &dir.path().join("work"),
+        );
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first drive gave up",
+        )
+        .await;
+        seed_publish_park(&state, run_id, &run_branch, "the forge refuses this push").await;
+        assert!(matches!(
+            projection_of(&state, run_id).await.status,
+            fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            }
+        ));
+
+        // The forge recovers: pushes are accepted again, and the parked
+        // run's re-drive comes due (a fresh process is due at once).
+        std::fs::remove_file(origin.join("hooks").join("pre-receive")).expect("hook removed");
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            report.publishes_redriven, 1,
+            "the due re-drive ran for the parked run"
+        );
+        assert_eq!(report.publishes_resumed, 1, "the run resumed");
+        assert_eq!(
+            origin_head(&origin, &run_branch),
+            Some(head),
+            "the re-drive landed the branch"
+        );
+        let projection = projection_of(&state, run_id).await;
+        assert_eq!(
+            projection.status,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            "the publish park resumed to the succeeded verdict"
+        );
+    }
+
+    /// The out-of-band bridge (work#1459's recovery): a publish-parked
+    /// run whose origin branch already carries the expected head — a
+    /// human pushed it by hand — gets its debt settled and its park
+    /// resumed without a second push.
+    #[tokio::test]
+    async fn an_origin_branch_a_human_healed_settles_the_record_and_resumes_the_park() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, _store) = publish_state(tracker).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = bare_origin(dir.path());
+        let run_id = fabro_types::RunId::new();
+        let run_branch = format!("fabro/run/{run_id}");
+        let snapshots = crate::server::run_publish::snapshots_dir(&state, &run_id);
+        let work = dir.path().join("work");
+        let head = snapshot_with_commit(&snapshots, &work);
+        seed_stranded_run(
+            &state,
+            run_id,
+            &origin.to_string_lossy(),
+            &run_branch,
+            &head,
+            "git push failed (exit 1): the first drive gave up",
+        )
+        .await;
+        seed_publish_park(&state, run_id, &run_branch, "the forge refuses this push").await;
+
+        // The human bridge: the branch lands on the origin by hand.
+        fixture_git(&work, &[
+            "push",
+            "-q",
+            origin.to_string_lossy().as_ref(),
+            &format!("{head}:refs/heads/{run_branch}"),
+        ]);
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            report.publishes_redriven, 1,
+            "the healed branch settles the run"
+        );
+        assert_eq!(report.publishes_resumed, 1, "the park resumed");
+        let projection = projection_of(&state, run_id).await;
+        assert_eq!(
+            projection.status,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            "the park resumed to the succeeded verdict"
+        );
+        let published = records_of_kind(
+            &state,
+            &run_id,
+            fabro_store::platform_records::PlatformRecordKind::RunBranchPublished,
+        )
+        .await;
+        assert!(matches!(
+            published.last().expect("an outcome record").record,
+            fabro_store::platform_records::PlatformRecord::RunBranchPublished(ref record)
+                if record.outcome == fabro_store::platform_records::RunBranchPublishOutcome::Published
+        ));
     }
 }

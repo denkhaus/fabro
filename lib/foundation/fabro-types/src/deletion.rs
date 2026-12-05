@@ -51,6 +51,33 @@ pub enum DeletionBlocker {
     PublishWithoutPr,
 }
 
+impl DeletionBlocker {
+    /// The code's human meaning: the one display-facing rendering every
+    /// CLI surface shares (work#1935). This table is the canonical
+    /// runtime source — the doc comments above are its human reference,
+    /// kept in step by hand, and the unit test below pins every row's
+    /// exact text so an accidental edit surfaces. A wording touch to a
+    /// doc comment does not propagate by itself: adjust the table (and
+    /// the test) in the same change.
+    #[must_use]
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Self::RunActive => "The run is not terminal.",
+            Self::HumanNeeded => "The run waits for a human answer.",
+            Self::LiveClaim => "The run holds a claim in state granted or active.",
+            Self::UntriagedObservations => "A record's derived triage state is `untriaged`.",
+            Self::FilingBlocked => "A record's derived triage state is `filing_blocked`.",
+            Self::OpenLinkedItems => "A directly linked item is open.",
+            Self::InProgressLinkedItems => "A directly linked item is being worked.",
+            Self::PrOpen => "The run's pull request is open, or its state is unknown.",
+            Self::PublishWithoutPr => {
+                "The run published a branch, or its pull request creation failed, and has no \
+                 pull request."
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::DeletionBlocker;
@@ -112,5 +139,53 @@ mod tests {
             DeletionBlocker::PrOpen,
             DeletionBlocker::PublishWithoutPr,
         ]);
+    }
+
+    /// Pins every `meaning` row's exact text — the table is the
+    /// canonical runtime source (work#1935), the doc comments above are
+    /// its hand-kept human reference, and this test is the guard that
+    /// surfaces an accidental edit to either side of that pairing.
+    #[test]
+    fn meaning_renders_each_doc_comment_sentence() {
+        let expected = [
+            (DeletionBlocker::RunActive, "The run is not terminal."),
+            (
+                DeletionBlocker::HumanNeeded,
+                "The run waits for a human answer.",
+            ),
+            (
+                DeletionBlocker::LiveClaim,
+                "The run holds a claim in state granted or active.",
+            ),
+            (
+                DeletionBlocker::UntriagedObservations,
+                "A record's derived triage state is `untriaged`.",
+            ),
+            (
+                DeletionBlocker::FilingBlocked,
+                "A record's derived triage state is `filing_blocked`.",
+            ),
+            (
+                DeletionBlocker::OpenLinkedItems,
+                "A directly linked item is open.",
+            ),
+            (
+                DeletionBlocker::InProgressLinkedItems,
+                "A directly linked item is being worked.",
+            ),
+            (
+                DeletionBlocker::PrOpen,
+                "The run's pull request is open, or its state is unknown.",
+            ),
+            (
+                DeletionBlocker::PublishWithoutPr,
+                "The run published a branch, or its pull request creation failed, and has no \
+                 pull request.",
+            ),
+        ];
+        for (code, meaning) in expected {
+            assert_eq!(code.meaning(), meaning, "the pinned rendering of the code");
+            assert!(!code.meaning().is_empty());
+        }
     }
 }

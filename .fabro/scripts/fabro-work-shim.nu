@@ -118,7 +118,8 @@ const ARMS = [
     ["pr" "merge-by-id" [server repo method json] [server repo method json]]
     ["observation" "record" [server run_id category text execution firing json] [server run_id category text]]
     ["observation" "list" [server run_id json] [server run_id json]]
-    ["observation" "feed" [server category triage run_id sort limit page json] [server category triage sort limit page]]
+    ["observation" "manage" [server run_id seq action reason json] [server run_id seq action reason]]
+    ["observation" "feed" [server category triage run_id sort limit page json] [server category triage run_id sort limit page]]
     ["automations" "list" [server json] [server json]]
     ["ps" "" [server workflow json all] [server workflow json all]]
 ]
@@ -173,7 +174,7 @@ def main [
     --method: string,             # pr merge-by-id (how the merge lands)
     --all,                        # ps (the dead-man watch's pass read, stage F)
     # observation
-    --run-id: string,             # binds $run_id (observation list/record/feed)
+    --run-id: string,             # binds $run_id (observation list/record/feed/manage)
     --category: string,           # observation record/feed
     --text: string,               # observation record
     --execution: string,          # observation record
@@ -181,6 +182,8 @@ def main [
     --triage: string,             # observation feed (the triage-state filter)
     --sort: string,               # observation feed (recorded = oldest first)
     --page: string,               # observation feed (1-based page)
+    --seq: string,                # binds $seq (observation manage — the record's identity)
+    --action: string,             # observation manage (no-filing | link-existing | filing-blocked)
     --json,
     ...argv: string               # the subcommand chain and positionals
 ]: nothing -> nothing {
@@ -197,7 +200,7 @@ def main [
     # parse at the top level, so the second slot is ''.
     let sub = ($argv | get -o 1 | default '')
     let positional = ($argv | skip 2)
-    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, repo: $repo, method: $method, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, json: $json, all: $all}
+    let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, repo: $repo, method: $method, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, seq: $seq, action: $action, json: $json, all: $all}
 
     match [$facade $sub] {
         ["work" "show"] => {
@@ -461,15 +464,45 @@ def main [
             let hits = ($logged | get -o observations | default [] | where {|o| $o.runId == $wanted_run} | each {|o| {seq: $o.seq, category: $o.category, text: $o.text}})
             {observations: $hits} | to json --raw | print
         }
+        ["observation" "manage"] => {
+            # The triage decision door's fake (ADR-0044): the settle
+            # stage's stale-park sweep (work#1953) and the triager drive
+            # it through the CLI twin. Only `no-filing` is faked — the
+            # decision row flips the record's derived state to
+            # `reviewed` at the state (the write door's
+            # materialization, collapsed).
+            let logged = (enter (arm-spec "observation" "manage") $p $s $argv $stdin_text $provided)
+            let wanted_run = ($run_id | default '')
+            let wanted_seq = (if ($seq | is-empty) { -1 } else { $seq | into int })
+            let record = ($logged | get -o observations | default [] | where {|o| $o.runId == $wanted_run and $o.seq == $wanted_seq} | get -o 0 | default null)
+            if $record == null {
+                print -e $"fabro-work-shim: no observation record seq ($wanted_seq) on run '($wanted_run)'"
+                exit 1
+            }
+            if ($action | default '') != 'no-filing' {
+                print -e $"fabro-work-shim: only the no-filing decision is faked, got '($action)'"
+                exit 2
+            }
+            if (($reason | default '' | str trim) | is-empty) {
+                print -e "fabro-work-shim: the decision reason must not be blank"
+                exit 1
+            }
+            let decided = ($logged | update observations ($logged | get -o observations | default [] | each {|o|
+                if $o.runId == $wanted_run and $o.seq == $wanted_seq { $o | upsert triage 'reviewed' } else { $o }
+            }))
+            save-state $p $decided
+            {run_id: $wanted_run, seq: $wanted_seq, action: "no_filing", reason: ($reason | str trim), decided_at: (date now | format date "%+"), by_run: ($env.FABRO_RUN_ID? | default null)} | to json --raw | print
+        }
         ["observation" "feed"] => {
             # The GlobalObservationList fake (ADR-0044): the state's
             # records in the CLI's --json wire form, filtered by
-            # category/triage, sorted by seq (recorded = oldest first,
-            # the sweep's worklist order), paged. A record without a
-            # triage field reads untriaged (the derived state's floor).
+            # category/triage/run, sorted by seq (recorded = oldest
+            # first, the sweep's worklist order), paged. A record without
+            # a triage field reads untriaged (the derived state's floor).
             let logged = (enter (arm-spec "observation" "feed") $p $s $argv $stdin_text $provided)
             let filtered = ($logged | get -o observations | default []
                 | where {|o| ($category | is-empty) or ($o.category == $category)}
+                | where {|o| ($run_id | is-empty) or ($o.runId == $run_id)}
                 | where {|o| ($triage | is-empty) or (($o | get -o triage | default 'untriaged') == $triage)}
                 | each {|o|
                     {
@@ -495,7 +528,10 @@ def main [
             # disabled gear stays silent — the pause is authoritative). The
             # optional skipSkippedMinutesAgo renders the real door's
             # schedule-trigger `skip` record (the newest slot skipped by a
-            # declared fire condition) so a smoke can pin an idle gear.
+            # declared fire condition) so a smoke can pin an idle gear,
+            # and the optional quietCause renders the door's
+            # schedule-trigger `quiet_cause` verdict (denkhaus/work#1459)
+            # so a smoke can pin the stall-check's verdict-driven arms.
             let logged = (enter (arm-spec "automations" "list") $p $s $argv $stdin_text $provided)
             let rows = ($logged | get -o automations | default [] | each {|a|
                 let skip = (if ($a | get -o skipSkippedMinutesAgo | default null) == null {
@@ -504,7 +540,7 @@ def main [
                     let at = ((date now) - (($a.skipSkippedMinutesAgo) * 1min))
                     {at: ($at | format date "%+"), reason: 'worklist_empty'}
                 })
-                let trigger = {type: "schedule", id: "schedule", enabled: $a.scheduleEnabled, skip: $skip}
+                let trigger = {type: "schedule", id: "schedule", enabled: $a.scheduleEnabled, skip: $skip, quiet_cause: ($a | get -o quietCause | default null)}
                 let trigger = (if $skip == null { $trigger | reject skip } else { $trigger })
                 {workflow: $a.workflow, triggers: [$trigger]}
             })

@@ -117,6 +117,7 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
             .is_some_and(|creation| creation.status == PullRequestCreationStatus::Failed),
         deletable: None,
         deletion_blockers: None,
+        deletion_state_stale: None,
         current_question,
         superseded_by: state.superseded_by,
         retried_from: state.retried_from,
