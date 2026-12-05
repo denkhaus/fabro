@@ -36,6 +36,7 @@ use tokio::time::timeout;
 
 use super::super::{AppState, run_publish};
 use crate::error::ApiError;
+use crate::run_files_fallback::redact;
 use crate::server::run_records;
 
 /// The refusal's error code: the run stands under at least one
@@ -491,6 +492,11 @@ async fn delete_origin_branch(
         origin_url.to_string()
     };
     let mut command = Command::new("git");
+    // Values that must never reach the log: the push authenticates
+    // through the minted token, and git stderr routinely embeds
+    // credential-bearing URLs, so every stderr use below scrubs these
+    // first (the same scrub the files-fallback fetch applies).
+    let mut sensitive: Vec<String> = Vec::new();
     // `core.hooksPath=/dev/null`: the push runs with the server's working
     // directory, and a repo there with a pre-push hook (the line's own
     // lefthook, a developer checkout) would run that hook against the
@@ -510,7 +516,7 @@ async fn delete_origin_branch(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     if is_github {
-        let (_, token) = run_publish::mint_push_token(state, origin_url)
+        let token_pair = run_publish::mint_push_token(state, origin_url)
             .await
             .map_err(|mint| match mint {
                 run_publish::TokenMint::Unavailable => ApiError::new(
@@ -530,6 +536,8 @@ async fn delete_origin_branch(
                     )
                 }
             })?;
+        let (_, token) = token_pair;
+        sensitive.push(token.clone());
         fabro_github::apply_probe_git_env(&mut command, &token);
     }
     let attempt = timeout(BRANCH_DELETE_TIMEOUT, command.output()).await;
@@ -553,7 +561,11 @@ async fn delete_origin_branch(
             ));
         }
     };
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let raw_stderr = String::from_utf8_lossy(&output.stderr);
+    // The credentials leave with the scrub: the log and the error path
+    // see only redacted text (the strategy prohibits raw git stderr —
+    // it routinely embeds credential-bearing URLs).
+    let stderr = redact(&raw_stderr, Some(&sensitive));
     if output.status.success() || stderr.to_lowercase().contains("remote ref does not exist") {
         tracing::info!(
             run_id = %run_id,

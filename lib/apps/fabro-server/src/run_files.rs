@@ -712,7 +712,11 @@ async fn materialize_sandbox_path(
 /// every terminal run whose sandbox cannot serve a read: the provider
 /// lost it (409, the reap's trace), resolution never settled (503), or
 /// the run's sandbox record never carried a reachable sandbox at all
-/// (404).
+/// (404). Deliberately wider than the sandbox-browser door's dead class
+/// (`handler/sandbox.rs`, CONFLICT | NOT_FOUND): this door's sandbox
+/// resolution runs under [`LIVE_RESOLUTION_BUDGET`], so an unreachable
+/// sandbox can additionally surface as the deadline 503, and the files
+/// door must not strand a run on it.
 fn dead_sandbox_error(projection: &fabro_store::RunProjection, err: &ApiError) -> bool {
     projection.is_terminal()
         && matches!(

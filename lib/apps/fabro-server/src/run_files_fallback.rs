@@ -233,11 +233,13 @@ async fn fetch_merge_commit_sha_from_forge(
 /// receives exactly the commits the committed diff reads, and the
 /// worktree the doors read through.
 struct FetchSession {
-    bare:       tempfile::TempDir,
-    worktree:   tempfile::TempDir,
-    clone_url:  String,
-    auth:       Option<GitAuthConfig>,
-    origin_url: String,
+    bare:      tempfile::TempDir,
+    worktree:  tempfile::TempDir,
+    /// The URL the fetch rides: the HTTPS form when the auth env is
+    /// built for it, the raw origin otherwise (a local fixture, a
+    /// self-hosted remote with ambient credentials).
+    fetch_url: String,
+    auth:      Option<GitAuthConfig>,
 }
 
 impl FetchSession {
@@ -250,19 +252,26 @@ impl FetchSession {
         // already-HTTPS URL passes through `ssh_url_to_https` unchanged.
         let clone_url = fabro_github::ssh_url_to_https(origin_url);
         let auth = read_auth(state, &clone_url).await;
+        // The remote MUST carry the same URL the auth env is built for:
+        // with auth resolved for the HTTPS form, a remote left at an SSH
+        // origin would ride SSH and silently drop the token env.
+        let fetch_url = if auth.is_some() {
+            clone_url
+        } else {
+            origin_url.to_string()
+        };
         let session = Self {
             bare,
             worktree,
-            clone_url: clone_url.clone(),
+            fetch_url,
             auth,
-            origin_url: origin_url.to_string(),
         };
         session
             .git(&["init", "--bare", "."], session.bare.path())
             .await?;
         session
             .git(
-                &["remote", "add", "origin", &session.origin_url],
+                &["remote", "add", "origin", &session.fetch_url],
                 session.bare.path(),
             )
             .await?;
@@ -358,7 +367,7 @@ impl FetchSession {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(auth) = &self.auth {
-            for (key, value) in auth.git_env(&self.clone_url) {
+            for (key, value) in auth.git_env(&self.fetch_url) {
                 command.env(key, value);
             }
         }
@@ -409,8 +418,9 @@ fn first_arg<'a>(args: &[&'a str]) -> &'a str {
 }
 
 /// Scrub the authentication values out of a git failure before it is
-/// stored or logged.
-fn redact(message: &str, sensitive: Option<&[String]>) -> String {
+/// stored or logged. Crate-visible so the delete door's branch cascade
+/// scrubs its push stderr through the same scrub (work#1933 review).
+pub(crate) fn redact(message: &str, sensitive: Option<&[String]>) -> String {
     let mut scrubbed = message.to_string();
     if let Some(values) = sensitive {
         for value in values {

@@ -584,10 +584,7 @@ async fn list_sandbox_files(
                 // A terminal run whose sandbox is dead lists from the git
                 // fallback's worktree instead (denkhaus/work#1933): the
                 // same entries, shapes and depths, the origin's tree.
-                let dead = matches!(
-                    response.status(),
-                    StatusCode::CONFLICT | StatusCode::NOT_FOUND
-                );
+                let dead = dead_sandbox_for_browser(&response);
                 if projection.is_terminal() && dead {
                     if let Some(fallback) =
                         run_files_fallback::resolve(&state, &projection, &id).await
@@ -619,6 +616,21 @@ async fn list_sandbox_files(
         )
         .into_response(),
     }
+}
+
+/// The sandbox-browser door's dead-sandbox class, deliberately narrower
+/// than the files door's (`run_files.rs::dead_sandbox_error`, which adds
+/// SERVICE_UNAVAILABLE): this door's reconnect
+/// (`reconnect_run_sandbox_for_inspection`) runs under no live-resolution
+/// budget, so a dead sandbox can only surface as CONFLICT (the provider
+/// lost it — the reap's trace) or NOT_FOUND (the run's sandbox record
+/// never carried a reachable sandbox). Its provider-access failures are
+/// 500s and are never treated as "sandbox gone".
+fn dead_sandbox_for_browser(response: &Response) -> bool {
+    matches!(
+        response.status(),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND
+    )
 }
 
 /// The git fallback's listing for the browser door: the same directory
@@ -779,10 +791,7 @@ async fn get_sandbox_file(
                 // git fallback's worktree (denkhaus/work#1933): the
                 // browser door's content read, like its listing, survives
                 // the sandbox.
-                let dead = matches!(
-                    response.status(),
-                    StatusCode::CONFLICT | StatusCode::NOT_FOUND
-                );
+                let dead = dead_sandbox_for_browser(&response);
                 if projection.is_terminal() && dead {
                     if let Some(fallback) =
                         run_files_fallback::resolve(&state, &projection, &id).await

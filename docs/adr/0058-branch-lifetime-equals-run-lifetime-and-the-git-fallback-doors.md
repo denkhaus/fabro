@@ -91,3 +91,9 @@ forever. Neither half is acceptable alone.
 - Legacy merged runs whose branch is already deleted resolve through
   their merge commit; runs predating `merge_commit_sha` recover the SHA
   from the forge's pull request read.
+- The degraded-envelope window narrows to terminal runs: before this
+  ADR, ANY run whose sandbox answered 409/503 degraded to the stored
+  final patch; now a NON-terminal run's dead-sandbox read surfaces as
+  the error instead. More truthful — a running run has no final patch
+  to degrade to, and its sandbox coming back is the real resolution —
+  but the behavior change beyond the terminal window is recorded here.
