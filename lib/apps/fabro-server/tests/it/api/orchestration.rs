@@ -848,6 +848,11 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
     )
     .await;
     response_json(response, StatusCode::OK, "seed closable verdict").await;
+    // The PR-presence invariant (denkhaus/work#1485): a merge-enabled
+    // run reaches the merger's worklist only with a pull request, so
+    // the enabled run carries one (attached after the verdict writes —
+    // the record append re-derives the summary off the projection).
+    attach_pull_request(&store, &enabled, 4242).await;
 
     let request = Request::builder()
         .method(Method::GET)
@@ -924,6 +929,144 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
             "the refusal carries its teaching code: {body}"
         );
     }
+}
+
+/// Attach a pull request link to a seeded run's stored summary
+/// (denkhaus/work#1485 ITs): the queue's PR-presence invariant reads
+/// the link off the run row, exactly as the merge door does.
+async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId, number: u64) {
+    let link = fabro_types::PullRequestLink {
+        owner: "denkhaus".to_string(),
+        repo: "fabro".to_string(),
+        number,
+        state: Some(fabro_types::PullRequestState::Open),
+    };
+    let link_json = serde_json::to_string(&link).expect("PR link serializes"); // Both surfaces carry the link: the queue reads runs.summary_json,
+    // and the projector re-derives that summary off
+    // petri_projection.projection_json — a link on only one surface is
+    // clobbered on the next re-derivation.
+    let pool = store.run_summary_store().pool();
+    let result = sqlx::query(
+        "UPDATE runs SET summary_json = json_set(summary_json, '$.pull_request', json(?)) \
+         WHERE id = ?",
+    )
+    .bind(&link_json)
+    .bind(run_id.to_string())
+    .execute(&pool)
+    .await
+    .expect("PR link attaches to the run summary");
+    assert_eq!(
+        result.rows_affected(),
+        1,
+        "the PR link attaches to exactly one seeded run row"
+    );
+    let result = sqlx::query(
+        "UPDATE petri_projection SET projection_json = json_set(projection_json, \
+         '$.pull_request', json(?)) WHERE run_id = ?",
+    )
+    .bind(&link_json)
+    .bind(run_id.to_string())
+    .execute(&pool)
+    .await
+    .expect("PR link attaches to the projection");
+    assert_eq!(
+        result.rows_affected(),
+        1,
+        "the PR link attaches to exactly one seeded projection row"
+    );
+}
+
+/// The PR-presence invariant at the queue door (denkhaus/work#1485): a
+/// merge-enabled run WITHOUT a pull request (the run
+/// 01M7T9Q75D621NKEZE8W4865TZ defect — a cancelled run the merger's
+/// resolve pass was handed and the merge door bounced with
+/// merge_no_pull_request) never lists on the merger's worklist nor the
+/// plain closable queue; the PR-carrying merge-enabled run lists on
+/// both.
+#[tokio::test]
+async fn the_queue_excludes_prless_merge_enabled_runs() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let prless = RunId::new();
+    let with_pr = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    for run in [&prless, &with_pr] {
+        seed_run(
+            &store,
+            *run,
+            "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
+            true,
+        )
+        .await;
+    }
+    let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+
+    for target in [&prless, &with_pr] {
+        let response = mark_call(
+            &app,
+            &token,
+            target,
+            json!({"field": "merge", "verdict": "enabled"}),
+        )
+        .await;
+        response_json(response, StatusCode::OK, "seed merge verdict").await;
+    }
+    // Attach AFTER the verdict writes: the mark door's record append
+    // re-derives the run summary off the stored projection, so a link
+    // attached earlier would be clobbered back to PR-less.
+    attach_pull_request(&store, &with_pr, 4242).await;
+
+    let read_queue = |query: &str| {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(query))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("queue request builds");
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.expect("queue request runs");
+            response_json(response, StatusCode::OK, "queue read").await
+        }
+    };
+    let queue_ids = |body: &Value| {
+        body["data"]
+            .as_array()
+            .expect("queue entries")
+            .iter()
+            .map(|entry| {
+                entry["run"]["id"]
+                    .as_str()
+                    .expect("run id inside the entry")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let merger_worklist =
+        read_queue("/runs/queue?field=closable&requires=merge=enabled&workflow=develop").await;
+    assert_eq!(
+        queue_ids(&merger_worklist),
+        vec![with_pr.to_string()],
+        "the merger's worklist serves the PR-carrying merge-enabled run only — the \
+         PR-less one never reaches the resolve pass: {merger_worklist}"
+    );
+
+    let closable_queue = read_queue("/runs/queue?field=closable&workflow=develop").await;
+    let closable_ids = queue_ids(&closable_queue);
+    assert!(
+        closable_ids.contains(&with_pr.to_string()) && !closable_ids.contains(&prless.to_string()),
+        "the plain closable queue excludes the PR-less merge-enabled run too — the \
+         invariant is the queue's, not the requirement's: {closable_queue}"
+    );
 }
 
 /// The merge door's refusal arms (stage E): every non-merger shape
@@ -2442,6 +2585,10 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
     )
     .await;
     response_json(response, StatusCode::OK, "seed enabled verdict").await;
+    // The PR-presence invariant (denkhaus/work#1485): the merge-enabled
+    // run carries the pull request its claim awaits (number 7) — a
+    // PR-less merge-enabled run would leave the closable queue.
+    attach_pull_request(&store, &enabled, 7).await;
 
     let request = Request::builder()
         .method(Method::GET)
