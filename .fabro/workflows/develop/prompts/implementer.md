@@ -14,6 +14,8 @@ The claimed item reaches you in the BRIEF's first bullets (item key + title, wri
 
 Review feedback: when the Reviewer's minor verdict re-enters this node directly (its own edge — no Planner re-plan), the bullet arrives in the context as its own `review_feedback` key — fixing exactly that bullet IS this pass's job. On Planner re-entries the feedback is folded into the brief instead, so act on whichever carrier the context shows.
 
+No-op re-entry: when the Evidence stage routes you back (its `output.no_op_recovery` note in the context — the changed-file set was empty and no deferral was named), execute that note FIRST, before any re-derivation: the previous pass's work likely sits in a `git stash` from a verify base-probe (inspect `git stash show -p`, pop the stash that carries the item's work), and tracked file modes the harness tools reset need re-applying. Only re-implement what remains missing after the recovery. If the scope legitimately moved, file the deferral (`fabro_observation_record`, category `deferred`) and route Blocked — a second empty pass takes the soft exit and this run ends without review.
+
 Tracker mechanics (the run tools are the only tracker surface — ADR-0032):
 - The item is ALREADY claimed — the Planner's `fabro_work_next` grant holds it for THIS run. Do NOT claim, close, release, or edit items; the Planner owns the item tools, and NO run role closes — the chain (adjudicator, merger, closing pass) lands every closure.
 - You hold exactly two read tools: `fabro_work_show` (one item by key) and `fabro_work_list` (with `query`, a title+body search including closed items). Never parse tracker files, never call forge clients or raw APIs.

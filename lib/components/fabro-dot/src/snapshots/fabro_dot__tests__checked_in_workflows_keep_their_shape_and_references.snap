@@ -2,14 +2,15 @@
 source: lib/components/fabro-dot/src/tests.rs
 expression: report
 ---
-.fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=7 edges=18
+.fabro/workflows/adjudicator/workflow.fabro: Adjudicator nodes=8 edges=21
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/adjudicator/scripts/fast-path.nu@fast_path
   file:prompt:prompts/adjudicate.md@adjudicate
+  script-argument:.fabro/workflows/adjudicator/scripts/settle.nu@settle
   script-argument:.fabro/workflows/adjudicator/scripts/closing-pass.nu@closing_pass
   script-argument:.fabro/workflows/adjudicator/scripts/reconcile.nu@reconcile
-.fabro/workflows/develop/workflow.fabro: Develop nodes=13 edges=29
+.fabro/workflows/develop/workflow.fabro: Develop nodes=13 edges=30
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/develop/scripts/planner-preflight.nu@preflight

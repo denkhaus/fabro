@@ -770,6 +770,15 @@ digraph Develop {
     // edge and exits to the human instead of another round (`&&`
     // composition as on the reviewer's Verification-blocked edge).
     tester -> implementer [label="Gate red", condition="outcome=failed && nodes.tester.generation < 2"]
+    // The no-op loop (retro sprint 108, K2's recovery half): an empty
+    // changed-file set without a deferral reds the evidence stage and
+    // routes BACK to the implementer ONCE — the lost-work class
+    // (work#1459's run 01M930MCX: the verify base-probe stash ate the
+    // lap) is recoverable in-place, and the stage's routing directive
+    // carries the recovery recipe as output.no_op_recovery (the
+    // engine's last-routing-object-wins contract). The generation cap
+    // bounds it: the second no-op takes the soft exit below.
+    evidence -> implementer [label="No-op: empty diff without deferral", condition="outcome=failed && preferred_label=\"No-op\" && nodes.evidence.generation < 2"]
 
     evidence -> reviewer [label="Evidence ready", condition="outcome=succeeded"]
     // Explicit outcome condition: an unconditional fallback edge makes the
