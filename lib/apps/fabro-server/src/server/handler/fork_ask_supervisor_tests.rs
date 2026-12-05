@@ -2,14 +2,15 @@
 //! denkhaus/work#1451): the capability-stateful tool policy, the widened
 //! supervisor registry, and the supervisor prompt. Fork-only: these pins
 //! prove the feature survives an upstream merge that rewrites
-//! `handler/sessions.rs`.
+//! `handler/sessions.rs`. The pins import the ask-fabro RUNTIME module
+//! (work#1473), not the handler — the capability vocabulary lives there.
 
 use fabro_types::{AskFabroCapability, ToolCategory, ToolSource, ToolSummary};
 use pebble_coding_agent::extensions::EnvContext;
 use pebble_coding_agent::tools::{ToolPermission, ToolPermissionPolicy};
 
-use super::sessions::{
-    ASK_FABRO_RUN_TOOL_NAMES, ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES, AskFabroToolPolicy,
+use super::super::ask_fabro_runtime::{
+    ASK_FABRO_RUN_TOOL_NAMES, ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES, AskFabroGrant,
     ask_fabro_allows_tool, build_ask_fabro_supervisor_global_system_prompt,
     build_ask_fabro_supervisor_system_prompt, build_ask_fabro_system_prompt,
 };
@@ -101,9 +102,7 @@ fn run_mark_is_denied_at_read_only_and_is_a_dead_letter_at_full_access() {
         pebble_coding_agent::SessionScope::root(pebble_coding_agent::SessionId::new("ses_test"));
     let run_mark = descriptor(fabro_tool::FABRO_RUN_MARK_TOOL_NAME);
 
-    let read_only_policy = AskFabroToolPolicy {
-        capability: AskFabroCapability::ReadOnly,
-    };
+    let read_only_policy = AskFabroGrant::new(AskFabroCapability::ReadOnly, false).tool_policy();
     match read_only_policy.permission(&scope, &run_mark) {
         ToolPermission::Deny { reason } => {
             assert!(
@@ -114,9 +113,8 @@ fn run_mark_is_denied_at_read_only_and_is_a_dead_letter_at_full_access() {
         other => panic!("read-only run_mark should be denied, got {other:?}"),
     }
 
-    let full_access_policy = AskFabroToolPolicy {
-        capability: AskFabroCapability::FullAccess,
-    };
+    let full_access_policy =
+        AskFabroGrant::new(AskFabroCapability::FullAccess, false).tool_policy();
     match full_access_policy.permission(&scope, &run_mark) {
         ToolPermission::Deny { reason } => {
             assert!(
@@ -320,9 +318,7 @@ fn session_read_is_denied_at_read_only_with_the_audited_posture() {
         pebble_coding_agent::SessionScope::root(pebble_coding_agent::SessionId::new("ses_test"));
     let session_read = descriptor(fabro_tool::FABRO_SESSION_READ_TOOL_NAME);
 
-    let read_only_policy = AskFabroToolPolicy {
-        capability: AskFabroCapability::ReadOnly,
-    };
+    let read_only_policy = AskFabroGrant::new(AskFabroCapability::ReadOnly, false).tool_policy();
     match read_only_policy.permission(&scope, &session_read) {
         ToolPermission::Deny { reason } => {
             assert!(
@@ -378,9 +374,7 @@ fn run_files_is_denied_at_read_only_with_the_audited_posture() {
         pebble_coding_agent::SessionScope::root(pebble_coding_agent::SessionId::new("ses_test"));
     let run_files = descriptor(fabro_tool::FABRO_RUN_FILES_TOOL_NAME);
 
-    let read_only_policy = AskFabroToolPolicy {
-        capability: AskFabroCapability::ReadOnly,
-    };
+    let read_only_policy = AskFabroGrant::new(AskFabroCapability::ReadOnly, false).tool_policy();
     match read_only_policy.permission(&scope, &run_files) {
         ToolPermission::Deny { reason } => {
             assert!(
