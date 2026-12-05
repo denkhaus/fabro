@@ -13,7 +13,7 @@ mod completions;
 pub(super) mod deletion;
 mod environments;
 pub(in crate::server) mod events;
-mod fork_ask_docs;
+pub(in crate::server) mod fork_ask_docs;
 #[cfg(test)]
 mod fork_ask_supervisor_tests;
 pub(in crate::server) mod graph;

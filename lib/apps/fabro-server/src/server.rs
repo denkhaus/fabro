@@ -175,6 +175,7 @@ use crate::{
 };
 
 pub(crate) mod acceptance;
+mod ask_fabro_runtime;
 pub(crate) mod automation_breaker;
 mod automation_scheduler;
 #[cfg(test)]
