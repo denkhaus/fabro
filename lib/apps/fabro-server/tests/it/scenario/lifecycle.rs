@@ -66,22 +66,25 @@ async fn wait_for_question(app: &axum::Router, run_id: &str) -> serde_json::Valu
     panic!("question should have appeared");
 }
 
-async fn wait_for_run_state(
-    app: &axum::Router,
-    run_id: &str,
-    expected_status: &str,
-    expected_reason: &str,
-) -> serde_json::Value {
+/// Wait for the post-#1908 cancel-at-interview convergence: the run freezes
+/// at the `human_needed` kind (the interview shape) with a `cancelled`
+/// failure conclusion — Petri records "human interaction interrupted before
+/// an answer was provided" as the conclusion, so the cancelled reason lives
+/// in `conclusion_failure`, not in a status `reason` field.
+async fn wait_for_cancelled_interview(app: &axum::Router, run_id: &str) -> serde_json::Value {
     for _ in 0..POLL_ATTEMPTS {
         let body = run_json(app, run_id).await;
-        if body["lifecycle"]["status"]["kind"].as_str() == Some(expected_status)
-            && body["lifecycle"]["status"]["reason"].as_str() == Some(expected_reason)
+        if body["lifecycle"]["status"]["kind"].as_str() == Some("human_needed")
+            && body["lifecycle"]["conclusion_failure"]["reason"].as_str() == Some("cancelled")
         {
             return body;
         }
         sleep(POLL_INTERVAL).await;
     }
-    panic!("run {run_id} did not reach status={expected_status} reason={expected_reason}");
+    panic!(
+        "run {run_id} did not converge to a cancelled interview (kind=human_needed, \
+            conclusion_failure.reason=cancelled)"
+    );
 }
 
 const GATE_DOT: &str = r#"digraph GateTest {
@@ -256,16 +259,16 @@ async fn full_http_lifecycle_cancel() {
     )
     .await;
     // Both fields below are read from the same post-signal projection, so both
-    // race the worker the same way. `status.kind` is "blocked" while the worker
-    // still sits at the gate and "running" once it has been notified and
-    // resumed to process the cancel. What matters here is that cancel reached a
-    // live run rather than racing the in-memory queue transition, so this
-    // asserts "not queued" via the two live states. Durable convergence is
-    // asserted below.
+    // race the worker the same way. `status.kind` is "human_needed" while the
+    // worker still sits at the gate (the post-#1908 interview shape) and
+    // "running" once it has been notified and resumed to process the cancel.
+    // What matters here is that cancel reached a live run rather than racing
+    // the in-memory queue transition, so this asserts "not queued" via the
+    // two live states. Durable convergence is asserted below.
     let status_kind = &body["lifecycle"]["status"]["kind"];
     assert!(
-        status_kind == "blocked" || status_kind == "running",
-        "expected status.kind to be \"blocked\" or \"running\", got {status_kind}"
+        status_kind == "human_needed" || status_kind == "running",
+        "expected status.kind to be \"human_needed\" or \"running\", got {status_kind}"
     );
     // `pending_control` is computed from the store projection after the cancel
     // event is appended AND the worker is signaled. The worker is sitting at a
@@ -279,9 +282,15 @@ async fn full_http_lifecycle_cancel() {
         "expected pending_control to be \"cancel\" or null, got {pending_control}"
     );
 
-    // Verify the durable store view converges to cancelled failure.
-    let body = wait_for_run_state(&app, &run_id, "failed", "cancelled").await;
-    assert_eq!(body["lifecycle"]["status"]["reason"], "cancelled");
+    // Verify the durable store view converges to the cancelled interview: the
+    // run freezes at the `human_needed` kind with a `cancelled` failure
+    // conclusion (post-#1908 shape — Petri interrupts the human interaction
+    // rather than flipping the run to `failed`).
+    let body = wait_for_cancelled_interview(&app, &run_id).await;
+    assert_eq!(
+        body["lifecycle"]["conclusion_failure"]["reason"],
+        "cancelled"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -335,22 +344,18 @@ async fn cancel_at_human_gate_persists_cancelled_terminal_event() {
     )
     .await;
 
-    let status = wait_for_run_status(&app, &run_id, &["failed"]).await;
-    assert_eq!(status, "failed");
-
-    // The run's record says it was cancelled: Petri's finish, and the
-    // terminal lifecycle record Fabro wrote after it, both name the reason.
-    let req = Request::builder()
-        .method("GET")
-        .uri(api(&format!("/runs/{run_id}")))
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(req).await.unwrap();
-    let body = response_json(
-        response,
-        StatusCode::OK,
-        format!("GET /api/v1/runs/{run_id}"),
-    )
-    .await;
-    assert_eq!(body["lifecycle"]["status"]["reason"], "cancelled", "{body}");
+    // The run's record says it was cancelled at the interview: Petri's
+    // finish freezes the run at the `human_needed` kind (the interview
+    // shape, immutable post-#1908) and carries the cancel in its failure
+    // conclusion ("human interaction interrupted before an answer was
+    // provided", reason `cancelled`).
+    let body = wait_for_cancelled_interview(&app, &run_id).await;
+    assert_eq!(
+        body["lifecycle"]["status"]["kind"], "human_needed",
+        "{body}"
+    );
+    assert_eq!(
+        body["lifecycle"]["conclusion_failure"]["reason"], "cancelled",
+        "{body}"
+    );
 }
