@@ -114,15 +114,24 @@ export def gate-classification [runs: list<any>, claims: list<any>]: nothing -> 
     } else {
         {count: ($undecodable | length), errors: ($undecodable | get -o error | default [] | uniq)}
     })
-    let active = ($decodable | where {|r|
+    # The FLIGHT set (retro sprint 108): archived runs are SHELVED — the
+    # archive is the outcome shelf, not a flight state. The gate's
+    # flight-check excludes them entirely: no active listing, and claims
+    # on shelved runs ride to the reconciler (the same territory as
+    # claims on deleted runs). Live evidence: the deploy window
+    # 2026-12-05 - two archived blocked parks kept the trunk gate closed
+    # while nothing was in flight (work#1952's stranded-park class).
+    let decodable_flight = ($decodable | where {|r| ($r | get -o archived | default false) != true })
+    let active = ($decodable_flight | where {|r|
         (is-terminal-kind ($r | get -o status | get -o kind | default 'unknown')) == false
     })
     # The 26-char prefix table (run ids are ULIDs; both doors prefix-
     # compare — the retired consumer behavior, pinned in the fixtures).
     # Undecodable rows carry no kind: they stay out of the table, so a
     # claim on one resolves to no row (reconciler territory) and never
-    # blocks as live line work — the skew verdict owns it.
-    let kinds = ($decodable | each {|r|
+    # blocks as live line work — the skew verdict owns it. Shelved rows
+    # stay out the same way.
+    let kinds = ($decodable_flight | each {|r|
         {
             id: ($r | get -o run_id | default '' | str substring 0..26),
             kind: ($r | get -o status | get -o kind | default 'unknown'),

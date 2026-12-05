@@ -427,8 +427,8 @@ def test-terminal-kind-spellings []: nothing -> nothing {
 }
 
 # A captured-ps-row fixture (the real `ps -a --json` row shape).
-def ps-row [run_id: string, kind: string]: nothing -> record {
-    {run_id: $run_id, workflow_slug: 'develop', status: {kind: $kind}, start_time: ''}
+def ps-row [run_id: string, kind: string, --archived]: nothing -> record {
+    {run_id: $run_id, workflow_slug: 'develop', status: {kind: $kind}, start_time: '', archived: (if $archived { true } else { false })}
 }
 
 # A captured-claims-row fixture (the claims view: camelCase runId).
@@ -470,6 +470,27 @@ def test-gate-classification-live []: nothing -> nothing {
     assert-eq ($blocked.active | length) 1 'a blocked run is active'
     let unknown = (gate-classification [(ps-row $live 'some_future_kind')] [])
     assert-eq ($unknown.active | length) 1 'an unknown kind fails the run arm CLOSED'
+}
+
+def test-gate-classification-archived []: nothing -> nothing {
+    # The SHELF exclusion (retro sprint 108): archived runs are SHELVED
+    # (the archive is the outcome shelf, not a flight state) - the gate's
+    # flight-check excludes them entirely: no active listing, and claims
+    # on shelved runs ride to the reconciler (the same territory as
+    # claims on deleted runs). Live evidence: the deploy window
+    # 2026-12-05 - two archived blocked parks kept the trunk gate closed
+    # while nothing was in flight.
+    let shelf = '01SHELFED000000000000000AA'
+    let live = '01LIVERUN000000000000000AA'
+    let rows = [(ps-row $shelf 'blocked' --archived) (ps-row $live 'running')]
+    let claims = [(claim-row $shelf 'granted')]
+    let verdict = (gate-classification $rows $claims)
+    assert-eq ($verdict.active | length) 1 'an archived run is not active - only the live run is'
+    assert-eq ($verdict.active | get 0 | get run_id) $live 'the live run is the only active row'
+    assert-eq ($verdict.blocking | length) 0 'a claim on an archived run rides to the reconciler'
+    # The control: the same blocked run NOT archived stays active.
+    let not_archived = (gate-classification [(ps-row $shelf 'blocked')] [])
+    assert-eq ($not_archived.active | length) 1 'the control: an unarchived blocked run stays active'
 }
 
 def test-gate-classification-healed []: nothing -> nothing {
@@ -636,6 +657,7 @@ def main []: nothing -> nothing {
     test-terminal-kind-spellings
     test-gate-classification-parked
     test-gate-classification-live
+    test-gate-classification-archived
     test-gate-classification-healed
     test-gate-classification-skew
     test-consumers-use-the-predicate
