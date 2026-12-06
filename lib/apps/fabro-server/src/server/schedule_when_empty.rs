@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use chrono::Utc;
 use fabro_automation::{Automation, AutomationTriggerId, ScheduleSkipReason, ScheduleSkipState};
 use fabro_github::pull_request_forge::GitHubPullRequestForge;
-use fabro_store::platform_records::{ObservationTriageState, PlatformRecordKind};
+use fabro_store::platform_records::{ObservationState, PlatformRecordKind};
 use fabro_types::SortDirection;
 use fabro_types::run_projection::{OrchestrationField, OrchestrationVerdict};
 use fabro_types::settings::schedule::{ScheduleNamespace, VerdictRequirement, WhenEmptyCondition};
@@ -299,7 +299,7 @@ async fn read_worklist(
         }
         WhenEmptyCondition::ObservationFeed { category, triage } => {
             let triage = match triage.as_deref() {
-                None => ObservationTriageState::Untriaged,
+                None => ObservationState::Untriaged,
                 Some(triage) => triage
                     .parse()
                     .map_err(|source| WorklistError::TriageState {
@@ -473,7 +473,7 @@ async fn read_label_door(
 #[cfg(test)]
 mod tests {
     use fabro_automation::{AutomationId, AutomationRevision, AutomationTrigger};
-    use fabro_store::platform_records::{ObservationTriageState, PlatformRecord};
+    use fabro_store::platform_records::{ObservationState, PlatformRecord};
     use fabro_types::settings::schedule::WhenEmptyCondition;
 
     use super::*;
@@ -659,7 +659,7 @@ mod tests {
             .await
             .expect("park decision writes");
         records
-            .materialize_observation_triage(&run, stored.seq, ObservationTriageState::FilingBlocked)
+            .materialize_observation_triage(&run, stored.seq, ObservationState::FilingBlocked)
             .await
             .expect("parked state materializes");
 

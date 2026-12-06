@@ -80,9 +80,8 @@ use fabro_slack::threads::ThreadRegistry;
 use fabro_slack::{blocks as slack_blocks, connection as slack_connection};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{
-    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals,
-    ObservationTriageState, PlatformRecord, PlatformRecordKind, RunLifecycleKind,
-    RunLifecycleRecord,
+    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals, ObservationState,
+    PlatformRecord, PlatformRecordKind, RunLifecycleKind, RunLifecycleRecord,
 };
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
@@ -1943,7 +1942,7 @@ impl AppState {
             let mut run_untriaged = 0u64;
             let mut by_category = ObservationCategoryTotals::default();
             for (seq, state) in states {
-                if *state != ObservationTriageState::Untriaged {
+                if *state != ObservationState::Untriaged {
                     continue;
                 }
                 run_untriaged += 1;

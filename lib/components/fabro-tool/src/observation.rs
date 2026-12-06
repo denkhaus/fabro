@@ -318,8 +318,9 @@ pub fn manage_observation_text(result: &ObservationManageResponse) -> String {
 pub struct FabroObservationFeedParams {
     /// The record category; absent lists all.
     pub category: Option<FabroObservationCategory>,
-    /// The derived triage state; absent lists all. The triager's
-    /// worklist is `untriaged`.
+    /// The observation's state; absent lists all. The triager's
+    /// worklist is `untriaged` — a note is born `none` and never
+    /// serves into it (work#2000).
     pub triage:   Option<String>,
     /// Exact run id; narrows the feed to one run.
     pub run:      Option<String>,
@@ -364,7 +365,7 @@ pub async fn observation_feed(
 }
 
 /// The feed rendering: count and total, then one line per record with
-/// its run, seq, triage state and fact head — the full text rides the
+/// its run, seq, state and fact head — the full text rides the
 /// JSON payload.
 pub fn observation_feed_text(result: &GlobalObservationList) -> String {
     if result.observations.is_empty() {
@@ -380,7 +381,7 @@ pub fn observation_feed_text(result: &GlobalObservationList) -> String {
         let _ = write!(
             listed,
             "\n{} seq {} [{}]: {head}",
-            observation.run_id, observation.seq, observation.triage_state
+            observation.run_id, observation.seq, observation.state
         );
     }
     listed

@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
-use fabro_api::types::{GlobalObservationTriageState, ObservationWorkItemLinkItemState};
-use fabro_store::platform_records::ObservationTriageState;
+use fabro_api::types::{GlobalObservationState, ObservationWorkItemLinkItemState};
+use fabro_store::platform_records::ObservationState;
 use fabro_types::RunId;
 use futures_util::future::join_all;
 
@@ -47,21 +47,25 @@ pub(super) const RESOLVE_CONCURRENCY: usize = 16;
 /// as a cutoff in SQL.
 pub(super) const FILING_BLOCKED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 
-/// The derivation (work#1385): one observation record's triage state
-/// from its linked items' resolved live states and its decision row.
-/// Link presence beats the decision row (ADR-0044): a filing overrides
-/// wherever both exist. Linkless, a `no_filing` decision reads
-/// `reviewed` — the triager judged and no item was warranted — and
-/// everything else reads `untriaged`. A `filing_blocked` decision
-/// (work#1585) reads `filing_blocked` while it is YOUNGER than the park
-/// TTL ([`FILING_BLOCKED_TTL_MS`], clocked against `now_ms` on the
-/// decision's `decided_at`) and re-derives `untriaged` once the park
-/// expires — the record comes back without a write touching it. An
-/// unresolved item (the tracker answered not-found, or the read failed)
-/// counts as not-closed: the record keeps `filed` rather than guessing
-/// a terminal state.
+/// The derivation (work#1385): one observation record's state from its
+/// category, its linked items' resolved live states and its decision
+/// row. Link presence beats the decision row (ADR-0044): a filing
+/// overrides wherever both exist. Linkless WITHOUT a decision, the
+/// record is at its birth state — per category (work#2000), the ONE
+/// rule [`ObservationState::birth_state`] owns: a note reads `none` (a
+/// note cannot be triaged; nothing was owed, nothing was decided),
+/// painpoints and deferred entries read `untriaged`. Linkless, a
+/// `no_filing` decision reads `reviewed` — the triager judged and no
+/// item was warranted — and everything else reads `untriaged`. A
+/// `filing_blocked` decision (work#1585) reads `filing_blocked` while
+/// it is YOUNGER than the park TTL ([`FILING_BLOCKED_TTL_MS`], clocked
+/// against `now_ms` on the decision's `decided_at`) and re-derives
+/// `untriaged` once the park expires — the record comes back without a
+/// write touching it. An unresolved item (the tracker answered
+/// not-found, or the read failed) counts as not-closed: the record
+/// keeps `filed` rather than guessing a terminal state.
 ///
-/// This derivation never returns [`ObservationTriageState::Archived`]:
+/// This derivation never returns [`ObservationState::Archived`]:
 /// that state is the READ-TIME archive rule (work#1372, Option B) —
 /// the operator archive IS a review decision, so the feed read derives
 /// the terminal `archived` state for EVERY record of a run whose
@@ -71,16 +75,19 @@ pub(super) const FILING_BLOCKED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 /// overlay; the write doors keep materializing THIS derivation's
 /// states, so the archive never rides a write or a migration.
 pub(super) fn derive_triage(
+    category: fabro_types::ObservationCategory,
     linked_items: &[Option<LinkedItemState>],
     decision: Option<(&str, i64)>,
     now_ms: i64,
-) -> ObservationTriageState {
+) -> ObservationState {
     if linked_items.is_empty() {
         let Some((decision, decided_at_ms)) = decision else {
-            return ObservationTriageState::Untriaged;
+            // No links and no decision: the record sits at its birth
+            // state (work#2000) — per category, the append door's rule.
+            return ObservationState::birth_state(category);
         };
         if decision == NO_FILING_DECISION {
-            return ObservationTriageState::Reviewed;
+            return ObservationState::Reviewed;
         }
         // The park arm (work#1585): a young `filing_blocked` decision
         // keeps the record parked; past the TTL the record re-derives
@@ -88,33 +95,34 @@ pub(super) fn derive_triage(
         // the clock, each retry re-parks fresh. A negative age (clock
         // skew after the park) still parks.
         if decision == FILING_BLOCKED_DECISION && now_ms - decided_at_ms < FILING_BLOCKED_TTL_MS {
-            return ObservationTriageState::FilingBlocked;
+            return ObservationState::FilingBlocked;
         }
-        return ObservationTriageState::Untriaged;
+        return ObservationState::Untriaged;
     }
     if linked_items.contains(&Some(LinkedItemState::InProgress)) {
-        return ObservationTriageState::InProgress;
+        return ObservationState::InProgress;
     }
     if linked_items
         .iter()
         .any(|state| *state != Some(LinkedItemState::Closed))
     {
-        return ObservationTriageState::Filed;
+        return ObservationState::Filed;
     }
-    ObservationTriageState::Closed
+    ObservationState::Closed
 }
 
-/// The wire triage state for a derived one (the API type stays the
-/// generated enum — no parallel DTO, no bridge beyond this match).
-pub(super) fn wire_triage_state(triage: ObservationTriageState) -> GlobalObservationTriageState {
-    match triage {
-        ObservationTriageState::Untriaged => GlobalObservationTriageState::Untriaged,
-        ObservationTriageState::Filed => GlobalObservationTriageState::Filed,
-        ObservationTriageState::InProgress => GlobalObservationTriageState::InProgress,
-        ObservationTriageState::Closed => GlobalObservationTriageState::Closed,
-        ObservationTriageState::Reviewed => GlobalObservationTriageState::Reviewed,
-        ObservationTriageState::FilingBlocked => GlobalObservationTriageState::FilingBlocked,
-        ObservationTriageState::Archived => GlobalObservationTriageState::Archived,
+/// The wire state for a derived one (the API type stays the generated
+/// enum — no parallel DTO, no bridge beyond this match).
+pub(super) fn wire_state(state: ObservationState) -> GlobalObservationState {
+    match state {
+        ObservationState::None => GlobalObservationState::None,
+        ObservationState::Untriaged => GlobalObservationState::Untriaged,
+        ObservationState::Filed => GlobalObservationState::Filed,
+        ObservationState::InProgress => GlobalObservationState::InProgress,
+        ObservationState::Closed => GlobalObservationState::Closed,
+        ObservationState::Reviewed => GlobalObservationState::Reviewed,
+        ObservationState::FilingBlocked => GlobalObservationState::FilingBlocked,
+        ObservationState::Archived => GlobalObservationState::Archived,
     }
 }
 
@@ -399,6 +407,17 @@ async fn try_rederive_and_materialize(
     run_id: &RunId,
     seq: u64,
 ) -> anyhow::Result<()> {
+    // The birth rule is per category (work#2000), so the derivation
+    // reads the record's category off the stored payload — the links and
+    // decisions below do not carry it. A vanished record derives the
+    // conservative owes-a-decision default (the pre-work#2000 reading).
+    let category = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .observation_category(run_id, seq)
+        .await?
+        .unwrap_or(fabro_types::ObservationCategory::Painpoint);
     let work = state.work_store();
     let links: Vec<fabro_work::ObservationLink> = work
         .linked_items_for_run(run_id)
@@ -420,7 +439,7 @@ async fn try_rederive_and_materialize(
         // Linkless records derive from the decision row alone — no
         // tracker I/O (the presence short-circuit, work#1379, holds at
         // write time too).
-        derive_triage(&[], decision, now_ms)
+        derive_triage(category, &[], decision, now_ms)
     } else {
         // The distinct linked items resolve once each, in bounded
         // concurrent joins; the resolver memoizes across the record.
@@ -444,7 +463,7 @@ async fn try_rederive_and_materialize(
             .iter()
             .map(LinkedItemResolution::state)
             .collect();
-        derive_triage(&states, decision, now_ms)
+        derive_triage(category, &states, decision, now_ms)
     };
     state
         .stores
@@ -455,8 +474,8 @@ async fn try_rederive_and_materialize(
     tracing::debug!(
         run_id = %run_id,
         seq,
-        triage_state = %derived,
-        "observation triage state materialized"
+        state = %derived,
+        "observation state materialized"
     );
     Ok(())
 }
@@ -683,34 +702,55 @@ mod link_resolution_tests {
     }
 
     /// The derivation's truth table (work#1385): the linkless arms key
-    /// on the decision row, the linked arms rank in_progress over
-    /// filed over closed, and an unresolved item keeps the record
-    /// `filed` rather than guessing a terminal state.
+    /// on the decision row and, absent one, on the record's birth state
+    /// per category (work#2000 — a note reads `none`, a painpoint reads
+    /// `untriaged`), the linked arms rank in_progress over filed over
+    /// closed, and an unresolved item keeps the record `filed` rather
+    /// than guessing a terminal state.
     #[test]
     fn the_derivation_ranks_links_over_decisions_and_states_over_presence() {
+        use fabro_store::platform_records::ObservationState as State;
+
         use super::derive_triage;
 
+        let painpoint = fabro_types::ObservationCategory::Painpoint;
+        let note = fabro_types::ObservationCategory::Note;
+
         assert_eq!(
-            derive_triage(&[], None, 0),
-            fabro_store::platform_records::ObservationTriageState::Untriaged,
-            "a linkless record without a decision reads untriaged"
+            derive_triage(painpoint, &[], None, 0),
+            State::Untriaged,
+            "a linkless painpoint without a decision reads its birth state untriaged"
         );
         assert_eq!(
-            derive_triage(&[], Some((super::NO_FILING_DECISION, 0)), 0),
-            fabro_store::platform_records::ObservationTriageState::Reviewed,
+            derive_triage(note, &[], None, 0),
+            State::None,
+            "a linkless note without a decision reads its birth state none (work#2000) — \
+             no judgment was made and none is owed"
+        );
+        assert_eq!(
+            derive_triage(note, &[], Some((super::NO_FILING_DECISION, 0)), 0),
+            State::Reviewed,
+            "a no_filing decision reads reviewed regardless of category — \
+             the triager judged"
+        );
+        assert_eq!(
+            derive_triage(painpoint, &[], Some((super::NO_FILING_DECISION, 0)), 0),
+            State::Reviewed,
             "a linkless no_filing decision reads reviewed"
         );
         assert_eq!(
             derive_triage(
+                note,
                 &[Some(LinkedItemState::Open)],
                 Some((super::NO_FILING_DECISION, 0)),
                 0
             ),
-            fabro_store::platform_records::ObservationTriageState::Filed,
-            "link rows beat the decision row — a filing overrides (ADR-0044)"
+            State::Filed,
+            "link rows beat the decision row — a filing overrides (ADR-0044), notes included"
         );
         assert_eq!(
             derive_triage(
+                painpoint,
                 &[
                     Some(LinkedItemState::Open),
                     Some(LinkedItemState::InProgress)
@@ -718,29 +758,30 @@ mod link_resolution_tests {
                 None,
                 0
             ),
-            fabro_store::platform_records::ObservationTriageState::InProgress,
+            State::InProgress,
             "a live claim outranks the plain open state"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Open)], None, 0),
-            fabro_store::platform_records::ObservationTriageState::Filed
+            derive_triage(painpoint, &[Some(LinkedItemState::Open)], None, 0),
+            State::Filed
         );
         assert_eq!(
             derive_triage(
+                painpoint,
                 &[Some(LinkedItemState::Closed), Some(LinkedItemState::Merged)],
                 None,
                 0
             ),
-            fabro_store::platform_records::ObservationTriageState::Filed,
+            State::Filed,
             "a merged item is not a plain close — the record keeps filed"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Closed)], None, 0),
-            fabro_store::platform_records::ObservationTriageState::Closed
+            derive_triage(painpoint, &[Some(LinkedItemState::Closed)], None, 0),
+            State::Closed
         );
         assert_eq!(
-            derive_triage(&[None], None, 0),
-            fabro_store::platform_records::ObservationTriageState::Filed,
+            derive_triage(painpoint, &[None], None, 0),
+            State::Filed,
             "an unresolved item counts as not-closed, never a guessed terminal state"
         );
     }
@@ -755,7 +796,7 @@ mod link_resolution_tests {
     /// no real time.
     #[test]
     fn the_filing_blocked_park_derives_by_the_decision_clock() {
-        use fabro_store::platform_records::ObservationTriageState as State;
+        use fabro_store::platform_records::ObservationState as State;
 
         use super::{FILING_BLOCKED_DECISION, FILING_BLOCKED_TTL_MS, derive_triage};
 
@@ -764,39 +805,50 @@ mod link_resolution_tests {
         let boundary = decided_at + FILING_BLOCKED_TTL_MS;
         let past = decided_at + FILING_BLOCKED_TTL_MS + 1;
         let park = Some((FILING_BLOCKED_DECISION, decided_at));
+        let painpoint = fabro_types::ObservationCategory::Painpoint;
 
         assert_eq!(
-            derive_triage(&[], park, young),
+            derive_triage(painpoint, &[], park, young),
             State::FilingBlocked,
             "a linkless young park reads filing_blocked"
         );
         assert_eq!(
-            derive_triage(&[], park, boundary),
+            derive_triage(painpoint, &[], park, boundary),
             State::Untriaged,
             "the TTL boundary is exclusive — an age of exactly the TTL releases the park"
         );
         assert_eq!(
-            derive_triage(&[], park, past),
+            derive_triage(painpoint, &[], park, past),
             State::Untriaged,
             "a past-TTL park re-derives untriaged — the record re-serves"
         );
         assert_eq!(
-            derive_triage(&[], Some((FILING_BLOCKED_DECISION, young)), decided_at),
+            derive_triage(
+                painpoint,
+                &[],
+                Some((FILING_BLOCKED_DECISION, young)),
+                decided_at
+            ),
             State::FilingBlocked,
             "a negative age (clock skew after the park) still parks"
         );
         assert_eq!(
-            derive_triage(&[Some(LinkedItemState::Open)], park, young),
+            derive_triage(painpoint, &[Some(LinkedItemState::Open)], park, young),
             State::Filed,
             "link presence beats the park decision — a filing overrides (ADR-0044)"
         );
         assert_eq!(
-            derive_triage(&[], Some((super::NO_FILING_DECISION, decided_at)), young),
+            derive_triage(
+                painpoint,
+                &[],
+                Some((super::NO_FILING_DECISION, decided_at)),
+                young
+            ),
             State::Reviewed,
             "no_filing is unchanged by the park arm"
         );
         assert_eq!(
-            derive_triage(&[], Some(("something_else", decided_at)), young),
+            derive_triage(painpoint, &[], Some(("something_else", decided_at)), young),
             State::Untriaged,
             "any other decision keeps the record untriaged"
         );

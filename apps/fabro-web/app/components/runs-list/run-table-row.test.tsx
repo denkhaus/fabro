@@ -269,9 +269,12 @@ describe("RunTableRow painpoints and notes columns", () => {
     expect(cells).not.toContain("2 / 4");
   });
 
-  test("the notes cell carries the note category's triaged share before its total", () => {
+  test("the notes cell carries the plain total — a note is born none, it cannot be triaged, so no triage fraction (work#2000)", () => {
     const cells = renderCells(row({ observationCounts: counts }));
-    expect(cells).toContain("0 / 1");
+    expect(cells).not.toContain("0 / 1");
+    // The row reads painpoints `2 / 3`, then the notes PLAIN TOTAL (the
+    // cell ignores the untriaged count entirely), then deferred `2 / 2`.
+    expect(renderRow(row({ observationCounts: counts }))).toContain("2 / 3 1 2 / 2");
   });
 
   test("the deferred cell carries the deferred category's triaged share before its total (work#1775)", () => {

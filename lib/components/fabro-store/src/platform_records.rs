@@ -615,23 +615,28 @@ pub struct SessionCapabilityRecord {
 /// ergonomics, applied to the platform surface).
 pub const MAX_OBSERVATION_TEXT_CHARS: usize = 2000;
 
-/// The derived triage state of one observation record, MATERIALIZED
-/// beside the record (work#1385): the write doors (record append, link,
-/// unlink, decision) re-derive and store it, and the global feed's
-/// triage filter matches this column in SQL. The vocabulary matches the
-/// wire's `triage_state` enum; the derivation rules live with the write
-/// doors (the server layer holds both stores the derivation reads).
-/// The tracker-side-change corner is by design: an item closing in the
-/// tracker outside the write doors keeps its materialized state until a
-/// write touches the record. One state never materializes:
-/// [`ObservationTriageState::Archived`] is the READ-TIME archive rule
+/// One observation record's state, MATERIALIZED beside the record
+/// (work#1385): the write doors (record append, link, unlink, decision)
+/// re-derive and store it, and the global feed's filter matches this
+/// column in SQL. The vocabulary matches the wire's `state` enum; the
+/// derivation rules live with the write doors (the server layer holds
+/// both stores the derivation reads). The tracker-side-change corner is
+/// by design: an item closing in the tracker outside the write doors
+/// keeps its materialized state until a write touches the record. One
+/// state never materializes through the derivation:
+/// [`ObservationState::Archived`] is the READ-TIME archive rule
 /// (work#1372) — the feed's filter derives it from the `runs` archive
 /// overlay, so the materialized column of an archived run's records
 /// keeps its pre-archive state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
-pub enum ObservationTriageState {
+pub enum ObservationState {
+    /// The birth state of a category=note record (work#2000): a note
+    /// cannot be triaged — the triager sweep reads painpoints only — so
+    /// the observation carries no handling state: nothing owed, nothing
+    /// decided. It never re-serves into the untriaged worklist.
+    None,
     /// No linked item and no decision.
     Untriaged,
     /// Linked, no live item state contradicts it.
@@ -659,6 +664,25 @@ pub enum ObservationTriageState {
     /// materializes it; a filing made before the archive stays visible
     /// beside the state.
     Archived,
+}
+
+impl ObservationState {
+    /// The birth state of an observation record (work#2000), per
+    /// category: a note cannot be triaged — the sweep reads painpoints
+    /// only — so it is born `none` and never re-serves into the
+    /// untriaged worklist; painpoints and deferred entries owe a triage
+    /// decision and are born `untriaged`. The ONE birth rule — the
+    /// record append's initial materialization and the derivation's
+    /// linkless-without-decision default both read it, so they cannot
+    /// disagree.
+    #[must_use]
+    pub fn birth_state(category: fabro_types::ObservationCategory) -> Self {
+        match category {
+            fabro_types::ObservationCategory::Note => Self::None,
+            fabro_types::ObservationCategory::Painpoint
+            | fabro_types::ObservationCategory::Deferred => Self::Untriaged,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -994,21 +1018,28 @@ impl PlatformRecordStore {
         .await?;
         // The record append is the first write door of the observation
         // triage read model (work#1385): the initial derivation rides the
-        // same transaction so a triage-filtered feed can never miss a
-        // stored record. A fresh `(run_id, seq)` identity cannot carry a
-        // link or decision yet — both key on the identity and their doors
-        // refuse absent records — so the initial derivation is always
-        // `untriaged`. `DO NOTHING` keeps a row a door materialized for a
-        // pre-linked sequence (a user link written before the record
-        // existed) — it is more truthful than the default.
-        if record.kind() == PlatformRecordKind::ObservationRecorded {
+        // same transaction so a state-filtered feed can never miss a
+        // stored record. The birth state is PER CATEGORY (work#2000): a
+        // note cannot be triaged — the sweep reads painpoints only — so
+        // it is born `none` and never re-serves into the untriaged
+        // worklist; painpoints and deferred entries owe a triage decision
+        // and are born `untriaged` (the one birth rule lives on
+        // [`ObservationState::birth_state`]). A fresh `(run_id, seq)`
+        // identity cannot carry a link or decision yet — both key on the
+        // identity and their doors refuse absent records. `DO NOTHING`
+        // keeps a row a door materialized for a pre-linked sequence (a
+        // user link written before the record existed) — it is more
+        // truthful than the default.
+        if let PlatformRecord::ObservationRecorded(observation) = record {
+            let initial = ObservationState::birth_state(observation.category);
             sqlx::query(
-                "INSERT INTO observation_triage_state (run_id, seq, triage_state, \
-                 derived_at_ms) VALUES (?, ?, 'untriaged', ?) \
+                "INSERT INTO observation_triage_state (run_id, seq, state, \
+                 derived_at_ms) VALUES (?, ?, ?, ?) \
                  ON CONFLICT (run_id, seq) DO NOTHING",
             )
             .bind(run_id.to_string())
             .bind(column(seq))
+            .bind(initial.to_string())
             .bind(column(recorded_at))
             .execute(&mut *connection)
             .await?;
@@ -1051,7 +1082,7 @@ impl PlatformRecordStore {
     /// total (denkhaus/work#1296).
     ///
     /// `triage` matches the MATERIALIZED triage state
-    /// ([`ObservationTriageState`], work#1385): the write doors keep the
+    /// ([`ObservationState`], work#1385): the write doors keep the
     /// side table current, so the filter — page and total alike — rides
     /// an indexed `EXISTS` probe instead of a read-time derivation. The
     /// caller re-resolves the returned page's live states and drops rows
@@ -1068,7 +1099,7 @@ impl PlatformRecordStore {
         run_id: Option<&RunId>,
         text_contains: Option<&str>,
         category: Option<&str>,
-        triage: Option<ObservationTriageState>,
+        triage: Option<ObservationState>,
     ) -> Result<(Vec<(RunId, StoredPlatformRecord)>, u64)> {
         use sqlx::QueryBuilder;
 
@@ -1081,7 +1112,7 @@ impl PlatformRecordStore {
             run_id: Option<&RunId>,
             text_contains: Option<&str>,
             category: Option<&str>,
-            triage: Option<ObservationTriageState>,
+            triage: Option<ObservationState>,
         ) {
             query.push(" WHERE kind = ").push_bind(kind_tag);
             if let Some(id) = run_id {
@@ -1114,7 +1145,7 @@ impl PlatformRecordStore {
                 // materialized column of an archived run's records
                 // keeps its pre-archive state; the overlay outranks it.
                 match triage {
-                    ObservationTriageState::Archived => {
+                    ObservationState::Archived => {
                         query.push(
                             " AND EXISTS (SELECT 1 FROM runs r \
                              WHERE r.id = platform_records.run_id \
@@ -1134,17 +1165,16 @@ impl PlatformRecordStore {
                         // past-TTL rows (they derive untriaged again). The
                         // queried `filing_blocked` state itself stays an exact
                         // match — the park page shows young parks only.
-                        let matches: &[ObservationTriageState] = match &live {
-                            ObservationTriageState::Untriaged => &[
-                                ObservationTriageState::Untriaged,
-                                ObservationTriageState::FilingBlocked,
-                            ],
+                        let matches: &[ObservationState] = match &live {
+                            ObservationState::Untriaged => {
+                                &[ObservationState::Untriaged, ObservationState::FilingBlocked]
+                            }
                             other => std::slice::from_ref(other),
                         };
                         query.push(
                             " AND EXISTS (SELECT 1 FROM observation_triage_state t \
                                WHERE t.run_id = platform_records.run_id \
-                               AND t.seq = platform_records.seq AND t.triage_state IN (",
+                               AND t.seq = platform_records.seq AND t.state IN (",
                         );
                         for (index, state) in matches.iter().enumerate() {
                             if index > 0 {
@@ -1269,13 +1299,13 @@ impl PlatformRecordStore {
     pub async fn observation_triage_states_for_runs(
         &self,
         run_ids: &[RunId],
-    ) -> Result<BTreeMap<RunId, Vec<(u64, ObservationTriageState)>>> {
+    ) -> Result<BTreeMap<RunId, Vec<(u64, ObservationState)>>> {
         let mut states = BTreeMap::new();
         if run_ids.is_empty() {
             return Ok(states);
         }
         let mut query = sqlx::QueryBuilder::<Sqlite>::new(
-            "SELECT run_id, seq, triage_state FROM observation_triage_state \
+            "SELECT run_id, seq, state FROM observation_triage_state \
              WHERE run_id IN (",
         );
         let mut separated = query.separated(", ");
@@ -1294,11 +1324,11 @@ impl PlatformRecordStore {
                 field:  "seq",
                 value:  seq_raw.to_string(),
             })?;
-            let state: String = row.try_get("triage_state")?;
-            let state = ObservationTriageState::from_str(&state).map_err(|_| {
+            let state: String = row.try_get("state")?;
+            let state = ObservationState::from_str(&state).map_err(|_| {
                 crate::Error::InvalidStoredRecord {
                     record: "observation triage state",
-                    field:  "triage_state",
+                    field:  "state",
                     value:  state,
                 }
             })?;
@@ -1444,12 +1474,12 @@ impl PlatformRecordStore {
         &self,
         run_id: &RunId,
         seq: u64,
-        triage: ObservationTriageState,
+        triage: ObservationState,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO observation_triage_state (run_id, seq, triage_state, derived_at_ms) \
+            "INSERT INTO observation_triage_state (run_id, seq, state, derived_at_ms) \
              VALUES (?, ?, ?, ?) ON CONFLICT (run_id, seq) DO UPDATE SET \
-             triage_state = excluded.triage_state, derived_at_ms = excluded.derived_at_ms",
+             state = excluded.state, derived_at_ms = excluded.derived_at_ms",
         )
         .bind(run_id.to_string())
         .bind(column(seq))
@@ -1468,9 +1498,9 @@ impl PlatformRecordStore {
     pub async fn observation_triage_states_for_run(
         &self,
         run_id: &RunId,
-    ) -> Result<Vec<(u64, ObservationTriageState)>> {
+    ) -> Result<Vec<(u64, ObservationState)>> {
         let rows: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT seq, triage_state FROM observation_triage_state \
+            "SELECT seq, state FROM observation_triage_state \
              WHERE run_id = ? ORDER BY seq",
         )
         .bind(run_id.to_string())
@@ -1478,13 +1508,12 @@ impl PlatformRecordStore {
         .await?;
         rows.into_iter()
             .map(|(seq, raw)| {
-                let state = ObservationTriageState::from_str(&raw).map_err(|_| {
-                    Error::InvalidStoredRecord {
+                let state =
+                    ObservationState::from_str(&raw).map_err(|_| Error::InvalidStoredRecord {
                         record: "observation triage state",
-                        field:  "triage_state",
+                        field:  "state",
                         value:  raw,
-                    }
-                })?;
+                    })?;
                 let seq = u64::try_from(seq).map_err(|_| Error::InvalidStoredRecord {
                     record: "observation triage state",
                     field:  "seq",
@@ -1513,9 +1542,9 @@ impl PlatformRecordStore {
         &self,
         run_id: &RunId,
         seq: u64,
-    ) -> Result<Option<ObservationTriageState>> {
+    ) -> Result<Option<ObservationState>> {
         let state: Option<String> = sqlx::query_scalar(
-            "SELECT triage_state FROM observation_triage_state \
+            "SELECT state FROM observation_triage_state \
                                 WHERE run_id = ? AND seq = ?",
         )
         .bind(run_id.to_string())
@@ -1524,13 +1553,45 @@ impl PlatformRecordStore {
         .await?;
         state
             .map(|raw| {
-                ObservationTriageState::from_str(&raw).map_err(|_| Error::InvalidStoredRecord {
+                ObservationState::from_str(&raw).map_err(|_| Error::InvalidStoredRecord {
                     record: "observation triage state",
-                    field:  "triage_state",
+                    field:  "state",
                     value:  raw,
                 })
             })
             .transpose()
+    }
+
+    /// One observation record's category, read straight off the stored
+    /// payload (work#2000): the write-door re-derivation applies the
+    /// birth rule, and the links and decisions it already reads do not
+    /// carry the category. `None` when no observation record sits at the
+    /// `(run_id, seq)` identity — the caller falls back to the
+    /// conservative default.
+    pub async fn observation_category(
+        &self,
+        run_id: &RunId,
+        seq: u64,
+    ) -> Result<Option<fabro_types::ObservationCategory>> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(record_json, '$.category') FROM platform_records \
+             WHERE run_id = ? AND seq = ? AND kind = ?",
+        )
+        .bind(run_id.to_string())
+        .bind(column(seq))
+        .bind(PlatformRecordKind::ObservationRecorded.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        raw.map(|category| {
+            category
+                .parse::<fabro_types::ObservationCategory>()
+                .map_err(|_| Error::InvalidStoredRecord {
+                    record: "observation record",
+                    field:  "category",
+                    value:  category,
+                })
+        })
+        .transpose()
     }
 
     /// The last seq stored for the run, or `None` when it has none.
@@ -1666,6 +1727,7 @@ mod tests {
             fabro_db::OBSERVATION_TRIAGE_DECISIONS_MIGRATION_SQL,
             fabro_db::OBSERVATION_TRIAGE_STATE_MIGRATION_SQL,
             fabro_db::OBSERVATION_TRIAGE_FILING_BLOCKED_MIGRATION_SQL,
+            fabro_db::OBSERVATION_TRIAGE_NONE_MIGRATION_SQL,
         ]))
     }
 
@@ -2202,6 +2264,53 @@ mod tests {
         );
     }
 
+    /// The observation state is per category at birth (work#2000): a note
+    /// cannot be triaged — it is born `none` and never re-serves into the
+    /// untriaged worklist; painpoints and deferred entries owe a triage
+    /// decision and stay born `untriaged`.
+    #[tokio::test]
+    async fn observation_state_derives_per_category_at_birth() {
+        let store = store();
+        let run = fixtures::RUN_1;
+        let observation = |category: fabro_types::ObservationCategory| {
+            PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+                category,
+                text: "the stage's entry".to_string(),
+                execution: 0,
+                firing: 1,
+            })
+        };
+        let cases = [
+            (
+                fabro_types::ObservationCategory::Painpoint,
+                ObservationState::Untriaged,
+            ),
+            (
+                fabro_types::ObservationCategory::Note,
+                ObservationState::None,
+            ),
+            (
+                fabro_types::ObservationCategory::Deferred,
+                ObservationState::Untriaged,
+            ),
+        ];
+        for (category, expected) in &cases {
+            let stored = store
+                .append(&run, &observation(*category), None)
+                .await
+                .expect("the observation stores");
+            let state = store
+                .observation_triage_state(&run, stored.seq)
+                .await
+                .expect("the state reads")
+                .expect("the append materializes the birth state");
+            assert_eq!(
+                state, *expected,
+                "a {category:?} observation births the wrong state"
+            );
+        }
+    }
+
     /// The materialized triage read model (work#1385): the record append
     /// materializes `untriaged` in its own transaction; a write door's
     /// upsert replaces it; the triage filter matches the column and its
@@ -2209,7 +2318,7 @@ mod tests {
     /// semantics (denkhaus/work#1296) survive as SQL semantics.
     #[tokio::test]
     async fn the_triage_filter_matches_the_materialized_state() {
-        use ObservationTriageState as State;
+        use ObservationState as State;
 
         let store = store();
         let run = fixtures::RUN_1;
@@ -2334,7 +2443,7 @@ mod tests {
     /// match: the park page shows young parks only.
     #[tokio::test]
     async fn the_untriaged_filter_matches_parked_rows_too() {
-        use ObservationTriageState as State;
+        use ObservationState as State;
 
         let store = store();
         let run = fixtures::RUN_1;
@@ -2451,7 +2560,7 @@ mod tests {
     /// migration): the unfiltered read still serves the row.
     #[tokio::test]
     async fn the_triage_filter_derives_archived_runs_terminal_at_read_time() {
-        use ObservationTriageState as State;
+        use ObservationState as State;
 
         let store = store();
         let live = fixtures::RUN_1;

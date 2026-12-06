@@ -264,7 +264,7 @@ export function RunsListView({
                   <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged painpoint observations (linked to a work item) and the category's total">Painpoints</th>
                 )}
                 {show("notes") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged note observations (linked to a work item) and the category's total">Notes</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Note observations (context worth keeping, no action demand)">Notes</th>
                 )}
                 {show("deferred") && (
                   <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged deferred observations (linked to a work item) and the category's total">Deferred</th>

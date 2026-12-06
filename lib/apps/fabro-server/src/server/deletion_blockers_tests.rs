@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use chrono::Utc;
-use fabro_store::platform_records::ObservationTriageState;
+use fabro_store::platform_records::ObservationState;
 use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -172,7 +172,7 @@ async fn settle_record(state: &AppState, run_id: &RunId, seq: u64) {
         .materialize_observation_triage(
             run_id,
             seq,
-            fabro_store::platform_records::ObservationTriageState::Filed,
+            fabro_store::platform_records::ObservationState::Filed,
         )
         .await
         .expect("materialize filed");
@@ -302,7 +302,7 @@ fn each_of_the_nine_blockers_is_named_alone() {
     ]);
 
     let untriaged = DeletionFacts {
-        observations: vec![ObservationTriageState::Untriaged],
+        observations: vec![ObservationState::Untriaged],
         ..DeletionFacts::settled()
     };
     assert_eq!(evaluate_deletion_blockers(&untriaged), vec![
@@ -310,7 +310,7 @@ fn each_of_the_nine_blockers_is_named_alone() {
     ]);
 
     let blocked = DeletionFacts {
-        observations: vec![ObservationTriageState::FilingBlocked],
+        observations: vec![ObservationState::FilingBlocked],
         ..DeletionFacts::settled()
     };
     assert_eq!(evaluate_deletion_blockers(&blocked), vec![
@@ -416,9 +416,9 @@ fn the_codes_have_their_wire_spelling() {
 #[test]
 fn settled_records_pass_and_settled_ones_do_not() {
     for settled in [
-        ObservationTriageState::Closed,
-        ObservationTriageState::Reviewed,
-        ObservationTriageState::Filed,
+        ObservationState::Closed,
+        ObservationState::Reviewed,
+        ObservationState::Filed,
     ] {
         let facts = DeletionFacts {
             observations: vec![settled],
@@ -429,10 +429,7 @@ fn settled_records_pass_and_settled_ones_do_not() {
             "{settled:?} is settled"
         );
     }
-    for unsettled in [
-        ObservationTriageState::Untriaged,
-        ObservationTriageState::FilingBlocked,
-    ] {
+    for unsettled in [ObservationState::Untriaged, ObservationState::FilingBlocked] {
         let facts = DeletionFacts {
             observations: vec![unsettled],
             ..DeletionFacts::settled()
@@ -442,7 +439,7 @@ fn settled_records_pass_and_settled_ones_do_not() {
     // The in_progress triage state is the ITEM's state, named by its own
     // blocker; the record itself is settled.
     let in_progress = DeletionFacts {
-        observations: vec![ObservationTriageState::InProgress],
+        observations: vec![ObservationState::InProgress],
         in_progress_linked_items: 1,
         ..DeletionFacts::settled()
     };
@@ -512,8 +509,8 @@ fn the_blockers_are_reported_in_a_fixed_order() {
         human_needed:                 true,
         live_claim:                   true,
         observations:                 vec![
-            ObservationTriageState::Untriaged,
-            ObservationTriageState::FilingBlocked,
+            ObservationState::Untriaged,
+            ObservationState::FilingBlocked,
         ],
         open_linked_items:            1,
         in_progress_linked_items:     1,
@@ -569,7 +566,7 @@ async fn seed_settled_run(state: &AppState) -> RunId {
         .materialize_observation_triage(
             &run_id,
             seq,
-            fabro_store::platform_records::ObservationTriageState::Closed,
+            fabro_store::platform_records::ObservationState::Closed,
         )
         .await
         .expect("materialize closed");
@@ -830,7 +827,7 @@ async fn a_filing_blocked_observation_refuses_the_delete_on_every_door() {
         .materialize_observation_triage(
             &run_id,
             seq,
-            fabro_store::platform_records::ObservationTriageState::FilingBlocked,
+            fabro_store::platform_records::ObservationState::FilingBlocked,
         )
         .await
         .expect("materialize filing_blocked");
@@ -1062,7 +1059,7 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
             .materialize_observation_triage(
                 &blocked,
                 seq,
-                fabro_store::platform_records::ObservationTriageState::FilingBlocked,
+                fabro_store::platform_records::ObservationState::FilingBlocked,
             )
             .await
             .expect("materialize filing_blocked");
@@ -1340,7 +1337,7 @@ async fn a_reviewed_record_no_longer_counts_as_untriaged_in_the_list() {
             .materialize_observation_triage(
                 &reviewed_run,
                 seq,
-                fabro_store::platform_records::ObservationTriageState::Reviewed,
+                fabro_store::platform_records::ObservationState::Reviewed,
             )
             .await
             .expect("materialize reviewed");

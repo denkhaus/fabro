@@ -24,18 +24,41 @@ function listLifecycleStatusLabel(
   return run.lifecycleStatusLabel;
 }
 
-/** One category column's counts (the painpoints, notes and deferred
+/** One category column's counts (the painpoints and deferred
  * columns): the triaged share before the total, the triaged count in
  * the coral tone while untriaged work remains (the attention the old
- * untriaged count carried), muted otherwise. */
+ * untriaged count carried), muted otherwise. The notes column passes
+ * `totalOnly`: a note is born `none` — it cannot be triaged (work#2000)
+ * — so its untriaged share is structurally zero and a triage fraction
+ * would be a meaningless quantity. */
 function ObservationCategoryCell({
   counts,
   noun,
+  totalOnly = false,
 }: {
   counts: { total: number; untriaged: number } | undefined;
   noun:   string;
+  totalOnly?: boolean;
 }) {
   const triaged = counts ? counts.total - counts.untriaged : 0;
+  if (totalOnly) {
+    return (
+      <td
+        className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums"
+        title={
+          counts
+            ? `${counts.total} ${noun}(s) (context worth keeping, no action demand)`
+            : undefined
+        }
+      >
+        {counts ? (
+          <span className="text-fg-muted">{counts.total}</span>
+        ) : (
+          <span className="text-fg-muted">—</span>
+        )}
+      </td>
+    );
+  }
   return (
     <td
       className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums"
@@ -167,7 +190,7 @@ export function RunTableRow({
         <ObservationCategoryCell counts={run.observationCounts?.painpoints} noun="painpoint" />
       )}
       {show("notes") && (
-        <ObservationCategoryCell counts={run.observationCounts?.notes} noun="note" />
+        <ObservationCategoryCell counts={run.observationCounts?.notes} noun="note" totalOnly />
       )}
       {show("deferred") && (
         <ObservationCategoryCell counts={run.observationCounts?.deferred} noun="deferred" />
