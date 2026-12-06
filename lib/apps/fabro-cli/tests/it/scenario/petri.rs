@@ -37,7 +37,7 @@ use fabro_store::{PlatformRecord, PlatformRecordKind, PlatformRecordStore};
 use fabro_test::{
     apply_test_isolation, expect_reqwest_json, fabro_snapshot, isolated_storage_dir, test_context,
 };
-use fabro_types::RunId;
+use fabro_types::{RunId, RunLifecycleKind, RunLifecycleRecord, RunStreamItem};
 use fabro_vault::{SecretType, Vault};
 
 use crate::cmd::support::created_run_id;
@@ -558,6 +558,15 @@ pub(super) async fn run_stream(server: &RunningServer, run_id: &str) -> Vec<serd
     items
 }
 
+/// The typed `run.lifecycle` record a raw stream line carries, when it is
+/// one: the line decoded as its envelope, then the record through the
+/// vocabulary, so a transition rename is a compile error here.
+fn lifecycle_of(line: &serde_json::Value) -> Option<RunLifecycleRecord> {
+    serde_json::from_value::<RunStreamItem>(line.clone())
+        .ok()?
+        .lifecycle_record()
+}
+
 /// What each stream item is, for an assertion: a Petri event by its
 /// `<subject>.<verb>` name (`question` and `question_expired` for the parsed
 /// progress payloads), a platform lifecycle record as
@@ -568,13 +577,11 @@ pub(super) fn stream_names(items: &[serde_json::Value]) -> Vec<String> {
         .map(|line| {
             let item = &line["item"];
             if line["kind"] == "platform" {
+                if let Some(record) = lifecycle_of(line) {
+                    return format!("lifecycle:{}", record.transition);
+                }
                 let record = &item["record"];
-                return match record["kind"].as_str().unwrap_or("?") {
-                    "run.lifecycle" => {
-                        format!("lifecycle:{}", record["transition"].as_str().unwrap_or("?"))
-                    }
-                    kind => kind.to_string(),
-                };
+                return record["kind"].as_str().unwrap_or("?").to_string();
             }
             if let Some(kind) = item["derived"]["parsed"]["kind"].as_str() {
                 if matches!(kind, "question" | "question_expired") {
@@ -603,10 +610,13 @@ pub(super) async fn settled_stream(server: &RunningServer, run_id: &str) -> Vec<
     loop {
         let items = run_stream(server, run_id).await;
         let names = stream_names(&items);
-        if names
-            .iter()
-            .any(|name| matches!(name.as_str(), "lifecycle:succeeded" | "lifecycle:failed"))
-        {
+        let settled = items.iter().filter_map(lifecycle_of).any(|record| {
+            matches!(
+                record.transition,
+                RunLifecycleKind::Succeeded | RunLifecycleKind::Failed
+            )
+        });
+        if settled {
             return items;
         }
         assert!(
@@ -782,11 +792,10 @@ async fn a_petri_run_resumes_in_a_new_worker_after_the_server_restarts() {
     let resume_request = items
         .iter()
         .position(|line| {
-            let record = &line["item"]["record"];
-            line["kind"] == "platform"
-                && record["kind"] == "run.lifecycle"
-                && record["transition"] == "start_requested"
-                && record["source"] == "resume"
+            lifecycle_of(line).is_some_and(|record| {
+                record.transition == RunLifecycleKind::StartRequested
+                    && record.source.as_deref() == Some("resume")
+            })
         })
         .expect("the restart asked for a resume");
     assert!(resume_request > first_running, "{names:?}");
@@ -1660,11 +1669,9 @@ async fn a_failed_checkpoint_fails_the_run_and_a_restart_leaves_it_failed() {
         .await
         .iter()
         .filter_map(|line| {
-            let record = &line["item"]["record"];
-            (line["kind"] == "platform"
-                && record["kind"] == "run.lifecycle"
-                && record["transition"] == "failed")
-                .then(|| record["reason"].as_str().unwrap_or_default().to_string())
+            lifecycle_of(line)
+                .filter(|record| record.transition == RunLifecycleKind::Failed)
+                .and_then(|record| record.reason)
         })
         .collect();
     assert_eq!(failures.len(), 1, "{failures:?}");

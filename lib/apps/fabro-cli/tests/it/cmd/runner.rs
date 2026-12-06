@@ -15,7 +15,7 @@ use fabro_client::ServerTarget;
 use fabro_test::{
     assert_reqwest_status, expect_reqwest_json, fabro_json_snapshot, fabro_snapshot, test_context,
 };
-use fabro_types::{FailureReason, RunStreamItem, StageId};
+use fabro_types::{FailureReason, RunStatus, RunStreamItem, StageId, SuccessReason};
 use httpmock::MockServer;
 
 use super::support::{
@@ -45,14 +45,11 @@ fn platform_record(item: &RunStreamItem) -> Option<&serde_json::Value> {
 }
 
 /// Whether `item` is the `run.lifecycle` record that moved the run to
-/// `status` (`succeeded`, `failed`, ...) for `reason`.
-fn is_lifecycle(item: &RunStreamItem, status: &str, reason: &str) -> bool {
-    let Some(record) = platform_record(item) else {
-        return false;
-    };
-    record["kind"] == "run.lifecycle"
-        && record["status"]["kind"] == status
-        && record["status"]["reason"] == reason
+/// `status` for its reason: typed through the stream vocabulary, so a
+/// transition or status rename is a compile error here.
+fn is_lifecycle(item: &RunStreamItem, status: RunStatus) -> bool {
+    item.lifecycle_record()
+        .is_some_and(|record| record.status == Some(status))
 }
 
 fn assert_worker_succeeded(run_dir: &std::path::Path, stdout: &[u8]) {
@@ -64,7 +61,9 @@ fn assert_worker_succeeded(run_dir: &std::path::Path, stdout: &[u8]) {
     assert!(
         events
             .iter()
-            .any(|item| is_lifecycle(item, "succeeded", "completed"))
+            .any(|item| is_lifecycle(item, RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            }))
     );
 }
 
@@ -869,7 +868,9 @@ fn detached_run_cancel_reaches_worker_over_control_websocket() {
     assert!(
         events
             .iter()
-            .any(|item| is_lifecycle(item, "failed", "cancelled")),
+            .any(|item| is_lifecycle(item, RunStatus::Failed {
+                reason: FailureReason::Cancelled,
+            })),
         "no failed/cancelled lifecycle record\nstored events:\n{}\nrun state:\n{}",
         events
             .iter()

@@ -98,12 +98,12 @@ export function RunTableRow({
   const statusDisplay = columnStatusDisplay[run.status];
   const creator = principalDisplay(run.createdBy);
   const show = (col: ToggleableColumn) => !hiddenColumns.has(col);
-  // With the Archived column visible, the column carries the mark; the
-  // title chip keeps it when the column is hidden.
-  const lifecycleLabel =
-    show("archived") && run.lifecycleStatusLabel === "Archived"
-      ? null
-      : listLifecycleStatusLabel(run);
+  // The archive mark (work#1546): the Archived column carries it when
+  // visible; hidden, the title chip keeps it. Keyed on the archived
+  // flag, never the lifecycle label — the state is the label.
+  const lifecycleLabel = run.archived
+    ? (show("archived") ? null : "Archived")
+    : listLifecycleStatusLabel(run);
 
   return (
     <tr className={`group relative border-b border-line transition-colors last:border-b-0 ${selected ? "bg-overlay/30" : "hover:bg-overlay/40"}`}>

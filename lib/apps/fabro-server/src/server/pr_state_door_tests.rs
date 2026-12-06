@@ -18,9 +18,8 @@ use tower::ServiceExt;
 
 use super::merge_door_tests::seed_run;
 use super::run_records;
-use super::tests::create_github_token_app_state;
 use crate::server::AppState;
-use crate::test_support::build_test_router;
+use crate::test_support::{build_test_router, create_github_token_app_state};
 
 fn pull_request_link() -> PullRequestLink {
     PullRequestLink {

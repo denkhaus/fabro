@@ -10,8 +10,8 @@ use std::sync::Arc;
 use chrono::{Duration as ChronoDuration, Utc};
 use fabro_types::RunId;
 
-use super::tests::test_app_state_with_isolated_storage;
 use super::{fork_run_retention, *};
+use crate::test_support::test_app_state_with_isolated_storage;
 
 /// The reap arm's age floor (and the brake off: the HOST disk on a busy
 /// build host would otherwise widen the window under test).

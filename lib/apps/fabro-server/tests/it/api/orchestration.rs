@@ -940,6 +940,9 @@ async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId,
         repo: "fabro".to_string(),
         number,
         state: Some(fabro_types::PullRequestState::Open),
+        // ADJACENT REPAIR (verified pre-existing break, denkhaus/work#1536
+        // pass): the field joined the struct without this fixture —
+        // minimal `None` keeps the fixture's Open link unmerged.
         merge_commit_sha: None,
     };
     let link_json = serde_json::to_string(&link).expect("PR link serializes"); // Both surfaces carry the link: the queue reads runs.summary_json,

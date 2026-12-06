@@ -1903,8 +1903,9 @@ mod admission_refusal_tests {
     /// `error_chain=["Validation failed"]` with nothing to fix).
     #[tokio::test]
     async fn validation_refusals_log_their_diagnostics() {
-        let (_guard, events) =
-            crate::server::tests::capture_server_logs_matching("Run intent admission rejected");
+        let (_guard, events) = crate::server::http_logging_tests::capture_server_logs_matching(
+            "Run intent admission rejected",
+        );
         let diagnostic = Diagnostic {
             rule: "unsupported.workflow_toml.environments.image.dockerfile".to_string(),
             severity: Severity::Error,
@@ -1924,11 +1925,11 @@ mod admission_refusal_tests {
         let event = events
             .iter()
             .find(|event| {
-                crate::server::tests::captured_field(event, "message")
+                crate::server::http_logging_tests::captured_field(event, "message")
                     == Some("Run intent admission rejected")
             })
             .expect("the rejection warn fired");
-        let detail = crate::server::tests::captured_field(event, "detail")
+        let detail = crate::server::http_logging_tests::captured_field(event, "detail")
             .expect("the warn carries the diagnostics detail");
         assert!(
             detail.contains("persist-time inlining"),

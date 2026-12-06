@@ -25,7 +25,7 @@ const SCRIPTS_DIR = (path self | path dirname)
 # The harness's drive (the residual-boilerplate extraction, #1131):
 # evidence keeps its own local fail and negative arm (it predates the
 # harness's fail gate), but the drive idiom is shared.
-use ($SCRIPTS_DIR | path join '..' '..' '..' 'scripts' 'lib' 'smoke_harness.nu') [drive]
+use ($SCRIPTS_DIR | path join '..' '..' '..' 'scripts' 'lib' 'smoke_harness.nu') [drive pin-argvs]
 source $EVIDENCE
 
 def fail [what: string]: nothing -> nothing {
@@ -567,6 +567,7 @@ try {
     let ok_state = ($erepo | path join 'ok-state.json')
     {items: [{itemKey: "denkhaus/work#1", title: "Channel resolved title", body: "Edit lib/a.rs", state: "open", labels: []}],
      claims: [{claimId: "c1", itemKey: "denkhaus/work#1", runId: $RUN_ID, lane: "", state: "granted"}],
+     observations: [{runId: $RUN_ID, seq: 1, category: "deferred", text: "scope move"}],
      nextKey: 8001, log: []} | to json --raw | save -f $ok_state
     let ev_ok = (drive ($SCRIPTS_DIR | path join "evidence.nu") $ok_state [--work-item] '' '{"itemKey":"denkhaus/work#1"}')
     if $ev_ok.exit_code != 0 {
@@ -587,6 +588,25 @@ try {
     # stage failure.
     if not ($ev_ok.stderr | str contains "brief read failed") {
         fail $"work#1759: the refused brief read must degrade advisory: ($ev_ok.stderr | str substring 0..200)"
+    }
+
+    # (a2) The no-op guard trips END TO END (work#1978 closes-when: the
+    # guard trip provable): an empty diff (the erepo is clean at HEAD)
+    # with NO deferred observation must red the stage BEFORE review —
+    # the routing JSON with the stable failure reason on stdout, exit 1.
+    # Under the pre-fix guard this arm stayed green: the work-wrapped
+    # read failed and the fail-open convention skipped the guard.
+    let noop_state = ($erepo | path join 'noop-state.json')
+    {items: [{itemKey: "denkhaus/work#1", title: "T", body: "b", state: "open", labels: []}],
+     claims: [{claimId: "c1", itemKey: "denkhaus/work#1", runId: $RUN_ID, lane: "", state: "granted"}],
+     observations: [],
+     nextKey: 8001, log: []} | to json --raw | save -f $noop_state
+    let ev_noop = (drive ($SCRIPTS_DIR | path join "evidence.nu") $noop_state [--work-item] '' '{"itemKey":"denkhaus/work#1"}')
+    if $ev_noop.exit_code == 0 {
+        fail "work#1978: an empty diff with no deferred observation must red the stage through the no-op guard (the routing JSON, a non-zero exit)"
+    }
+    if not ($ev_noop.stdout | str contains "no_op_empty_diff") {
+        fail $"work#1978: the red must carry the stable failure reason: ($ev_noop.stdout | str substring 0..240)"
     }
 
     # (b) Foreign claim: another run holds the item -> hard-fail.
@@ -661,7 +681,169 @@ if (no-op-verdict [] [] []) != 'red' {
     fail 'an empty diff without a deferral must red the no-op guard'
 }
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2) verified"
+# ---------------------------------------------------------------------------
+# The no-op guard's IO wrapper (work#1978): the observation read rides
+# the OBSERVATION facade (facade-level --server, the registry's
+# observation-list-argv), feature-detects the verb FIRST, and parses
+# the CLI's {observations: [...]} envelope. Run 01M946Z8D2's guard was
+# skipped on EVERY CLI version because its read went through the
+# work-wrapped `call` shape — `fabro work --server X observation ...`
+# is clap-rejected ("unrecognized subcommand 'observation'") regardless
+# of the verb's presence, and the release-coupled sandbox CLI actually
+# carries the verb. These arms drive the sourced no-op-guard against a
+# capture-argv stand-in (the judgment-shadow legacy-CLI shape). The
+# stand-in APPENDS every invocation to the capture file (probe, read,
+# skip-painpoint record each land as their own block of lines), so the
+# arms assert the whole call SEQUENCE, not just the last argv.
+# ---------------------------------------------------------------------------
+let guard_tmp = (mktemp -d -t evidence-guard.XXXXXX)
+# The stand-in: APPENDS argv blocks to the capture file, then scripted
+# responses — the minimal fake CLI the feature-detect + painpoint
+# contract needs.
+let standin_src = '#!/bin/sh
+# work#1978 smoke stand-in: append argv, then scripted responses.
+printf "%s\n" "$@" >> "$FABRO_GUARD_CAPTURE"
+printf -- "---\n" >> "$FABRO_GUARD_CAPTURE"
+if [ "${FABRO_GUARD_HELP_EXIT:-0}" != "0" ]; then
+    exit 1
+fi
+case " $* " in
+    *" --help "*) exit 0 ;;
+esac
+printf "%s" "${FABRO_GUARD_RESPONSE:-}"
+exit 0
+'
+let standin = ($guard_tmp | path join 'fabro')
+$standin_src | save -f $standin
+^chmod +x $standin
+
+# The capture's invocation BLOCKS: the stand-in separates argvs with a
+# '---' marker line; one block = one CLI call's argv. Grouping walks
+# the LINES explicitly — split row with a separator carrying a newline
+# silently fails to match on file-pipeline input (index-of finds the
+# marker, split row does not; the battery-authoring notes name the
+# trap).
+def capture-blocks [capture: string]: nothing -> list<any> {
+    mut blocks = []
+    mut cur = []
+    for line in (open --raw $capture | lines) {
+        if ($line | str trim) == '---' {
+            if ($cur | is-not-empty) {
+                let done = [$cur]
+                $blocks = ($blocks ++ $done)
+            }
+            $cur = []
+        } else {
+            $cur = ($cur | append $line)
+        }
+    }
+    if ($cur | is-not-empty) {
+        let done = [$cur]
+        $blocks = ($blocks ++ $done)
+    }
+    $blocks
+}
+
+# (a) The read argv must ride the observation facade: probe first
+# (--help exit 0), then the registry shape — observation, facade-level
+# --server, list, --run-id, --json; never the work wrapper, never
+# --project (the read is run-scoped). The envelope parse must honor the
+# deferred observation (the guard passes: it returns, no routing, and
+# NO painpoint record fires on a pass).
+let capture_a = ($guard_tmp | path join 'argv-a.txt')
+with-env {
+    FABRO_BIN: $standin
+    FABRO_SERVER: 'http://127.0.0.1:1'
+    FABRO_GUARD_CAPTURE: $capture_a
+    FABRO_GUARD_RESPONSE: '{"observations": [{"category": "deferred", "text": "scope move"}]}'
+} {
+    no-op-guard [] []
+}
+let blocks_a = (capture-blocks $capture_a)
+if ($blocks_a | length) != 2 {
+    fail $"work#1978: a passing guard calls exactly probe + read, no record: ($blocks_a | length) invocations"
+}
+let read_argv = ($blocks_a | last)
+if ($read_argv | is-empty) or (($read_argv | get 0) != 'observation') {
+    fail $"work#1978: the guard's observation read must ride the observation facade, got: ($read_argv | str join ' ')"
+}
+if ($read_argv | any {|t| $t == 'work'}) {
+    fail $"work#1978: the read must not wrap in the work facade \(call\): ($read_argv | str join ' ')"
+}
+if ($read_argv | any {|t| $t == '--project'}) {
+    fail $"work#1978: the observation list read is run-scoped, no --project: ($read_argv | str join ' ')"
+}
+if ($read_argv | get 1) != '--server' {
+    fail $"work#1978: --server seats at the FACADE level for observation: ($read_argv | str join ' ')"
+}
+for want in ['list' '--run-id' '--json'] {
+    if ($want not-in $read_argv) {
+        fail $"work#1978: the read must carry ($want): ($read_argv | str join ' ')"
+    }
+}
+
+# (b) The feature-detect: a verb-less CLI (the judgment-shadow legacy
+# shape) must be probed FIRST — the read never fires, and the loud skip
+# must ALSO land a queryable painpoint record on the observation
+# channel (work#1978 review fold: a skip nobody could query is the
+# archaeology class; stderr keeps printing beside the record). The
+# record is advisory: the stand-in answers it, the guard still returns.
+let capture_b = ($guard_tmp | path join 'argv-b.txt')
+with-env {
+    FABRO_BIN: $standin
+    FABRO_SERVER: 'http://127.0.0.1:1'
+    FABRO_GUARD_CAPTURE: $capture_b
+    FABRO_GUARD_HELP_EXIT: '1'
+} {
+    no-op-guard [] []
+}
+let blocks_b = (capture-blocks $capture_b)
+if ($blocks_b | is-empty) {
+    fail 'work#1978: the guard must feature-detect the verb before reading (no probe ran)'
+}
+if (($blocks_b | get 0 | length) != 2) or (($blocks_b | get 0 | get 1) != '--help') {
+    fail $"work#1978: a verb-less CLI must see the --help probe FIRST: ($blocks_b | str join ' | ')"
+}
+if (($blocks_b | any {|blk| '--run-id' in $blk })) {
+    fail $"work#1978: the read must never fire on a verb-less CLI: ($blocks_b | str join ' | ')"
+}
+let rec_blk = ($blocks_b | where {|blk| '--category' in $blk })
+if ($rec_blk | is-empty) {
+    fail $"work#1978: the loud skip must record a painpoint on the observation channel: ($blocks_b | str join ' | ')"
+}
+if ($rec_blk | get 0 | any {|t| $t == 'painpoint' }) {
+    # the category value rides argv verbatim
+} else {
+    fail $"work#1978: the skip record must carry category painpoint: ($rec_blk | str join ' | ')"
+}
+
+# (c) The unparsable branch: help passes, the read answers garbage —
+# the guard takes the loud unparsable skip AND records its painpoint.
+let capture_c = ($guard_tmp | path join 'argv-c.txt')
+with-env {
+    FABRO_BIN: $standin
+    FABRO_SERVER: 'http://127.0.0.1:1'
+    FABRO_GUARD_CAPTURE: $capture_c
+    FABRO_GUARD_RESPONSE: 'not-json-at-all'
+} {
+    no-op-guard [] []
+}
+let blocks_c = (capture-blocks $capture_c)
+if (($blocks_c | where {|blk| '--run-id' in $blk } | is-empty)) {
+    fail $"work#1978: the unparsable arm must have fired the read: ($blocks_c | str join ' | ')"
+}
+if (($blocks_c | where {|blk| '--category' in $blk } | is-empty)) {
+    fail $"work#1978: the unparsable skip must also record its painpoint: ($blocks_c | str join ' | ')"
+}
+
+# (c) The registry builder's grammar against the REAL clap parser (the
+# shim is position-blind): observation-list-argv's shape must parse.
+pin-argvs 'http://127.0.0.1:1' [
+    (work_channel observation-list-argv 'http://127.0.0.1:1' '01SMOKE0000000000000000000')
+]
+rm -rf $guard_tmp
+
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978) verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

@@ -938,7 +938,7 @@ pub(crate) fn command_log_text(run_dir: &Path, stage_id: &StageId) -> String {
 /// Wait until the run's stream holds the terminal lifecycle record.
 pub(crate) fn wait_for_run_finished(run_dir: &Path) {
     wait_for_stream_item(run_dir, "the terminal lifecycle record", |item| {
-        crate::support::is_terminal_lifecycle(item)
+        item.is_terminal_lifecycle()
     });
 }
 

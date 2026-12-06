@@ -17,8 +17,8 @@ use tower::ServiceExt;
 use super::handler::deletion::{
     DeletionFacts, PullRequestFact, deletion_blockers_of, evaluate_deletion_blockers,
 };
-use super::tests::test_app_state_with_isolated_storage;
 use super::*;
+use crate::test_support::test_app_state_with_isolated_storage;
 
 const PROJECT: &str = "fabro";
 const ITEM: &str = "denkhaus/work#1";

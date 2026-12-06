@@ -69,6 +69,12 @@ const SMOKES = [
     # real work, journal-only bookkeeping, the green-lie, a diff-less
     # run, and a clean green run — with no live server in reach.
     '.fabro/scripts/salvage-sweep-smoke.nu'
+    # The toolchain image's fabro-fetch layer (work#1978): the four
+    # tag-resolution modes of .fabro/Dockerfile.toolchain's RUN block,
+    # extracted verbatim and driven against stubbed curl/jq — the tag
+    # pin skips the latest call, the ahead-checkout FATALs loud, the
+    # matching checkout fetches, the bare tag resolves.
+    '.fabro/scripts/toolchain-cli-fetch-smoke.nu'
     # reporter fact logic (ADR-0039 stages C+G): Dockerfile detection,
     # demand tokens, visibility verdicts, fact heads, and the facts-only
     # run through the channel shim (no close, no filings — the closeout

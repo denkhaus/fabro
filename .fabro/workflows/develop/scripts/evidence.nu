@@ -276,18 +276,58 @@ def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list]: nothing -
 # observation read failing is NOT the guard's red: the reviewer loop
 # stays the net when the evidence read itself is broken (fail-open, the
 # script's own convention for broken reads).
+#
+# work#1978 (run 01M946Z8D2DER35QWWBSNKQS9Q seq 19): the guard was
+# SKIPPED in production — but not by CLI staleness. The read went
+# through the work-wrapped `call` shape (`fabro work --server X
+# observation ...`), clap-rejected as "unrecognized subcommand
+# 'observation'" on EVERY CLI version; the release-coupled sandbox CLI
+# actually carries the verb (the verb landed 2026-11-01, every release
+# since fork.45 ships it). The read now rides the observation facade
+# (the registry's observation-list-argv), feature-detects the verb
+# FIRST (the release-coupled CLI may genuinely lack a trunk-newer
+# facade), and parses the CLI's {observations: [...]} envelope.
+# The loud-skip painpoint (work#1978 review fold): a skipped guard was
+# invisible until archaeology — run 01M946Z8D2's skip surfaced only in
+# the reviewer's painpoint, one layer removed. Every loud-skip branch
+# records its reason as a `painpoint` observation on the run's channel
+# (the stderr print stays beside it). The record is ADVISORY: it rides
+# the same channel that just failed, so its own failure never fails the
+# already-skipping stage.
+def skip-painpoint [reason: string]: nothing -> nothing {
+    print -e $reason
+    let rec = (try {
+        work_channel observation-record 'evidence' 'painpoint' $reason
+    } catch { null })
+    if ($rec == null) or ($rec.exit_code != 0) {
+        print -e 'evidence: the skip painpoint record failed (advisory) — the stderr line above stays the record of note'
+    }
+}
+
 def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
     if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { return }
+    # The loop-asset feature-detect FIRST (work#1978): the sandbox CLI
+    # is the release-coupled pinned binary, so a trunk-newer facade can
+    # be absent here. Detect up front and take the loud skip — never
+    # fail the read mid-guard.
+    if not (work_channel verb-supported 'observation') {
+        skip-painpoint 'evidence: no-op guard skipped — the sandbox CLI has no observation facade (release-coupled binary predates the verb); the reviewer loop stays the net for this pass'
+        return
+    }
     let rid = (run_anchor run-id 'local')
-    let res = (work_channel call 'evidence' [observation --project fabro list --run-id $rid --json])
+    let srv = (work_channel server 'evidence')
+    # The observation facade seats --server at the FACADE level — the
+    # registry's observation-list-argv, never the work-wrapped `call`
+    # shape (that shape is clap-rejected on every CLI version).
+    let res = (work_channel cli 'evidence' (work_channel observation-list-argv $srv $rid))
     if $res.exit_code != 0 {
-        print -e $"evidence: no-op guard skipped — the observation read failed \(($res.stderr | str trim)\): the reviewer loop stays the net for this pass"
+        skip-painpoint $"evidence: no-op guard skipped — the observation read failed \(($res.stderr | str trim)\): the reviewer loop stays the net for this pass"
         return
     }
     let deferred = (try {
-        $res.stdout | from json | where {|o| ($o | get -o category | default '') == 'deferred' }
+        $res.stdout | from json | get -o observations | default [] | where {|o| ($o | get -o category | default '') == 'deferred' }
     } catch {
-        print -e 'evidence: no-op guard skipped — the observation list was unparsable: the reviewer loop stays the net'
+        skip-painpoint 'evidence: no-op guard skipped — the observation list was unparsable: the reviewer loop stays the net'
         null
     })
     if $deferred == null { return }
