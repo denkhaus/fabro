@@ -57,6 +57,14 @@ const LOOP_ROOTS = ["justfile" "AGENTS.md" "CLAUDE.md" ".gitignore"]
 # (reviewer@3 painpoint, run 01M0T2GW). Stable within each group by path.
 const DOC_EXTENSIONS = ["md" "markdown" "txt" "rst" "adoc" "ad"]
 
+# The no-code-change planner labels (denkhaus/work#1994): a claim whose
+# work needs no code change ends with an EMPTY diff by nature. Beside
+# one of these labels the evidence no-op guard treats the empty diff as
+# legitimate and passes it; every other label keeps the genuine no-op
+# contract (red without a deferral). Exact matches only — the planner's
+# routing directive carries the label verbatim.
+const NO_CODE_CHANGE_LABELS = ["Verification-only" "Stale basis"]
+
 # ---------------------------------------------------------------------------
 # helpers — resolve facts
 # ---------------------------------------------------------------------------
@@ -144,14 +152,61 @@ def spec-names-path [spec_paths: list<string>, path: string]: nothing -> bool {
 # arm): any read or parse failure prints a notice and degrades the
 # classification to the tracker body alone — the pre-work#1759 behavior,
 # never a stage failure, never a wrong promotion.
-def planner-brief [run_id: string]: nothing -> string {
+# The run stream's `fabro events --json` stdout, "" when the read
+# fails (advisory, the fail-open contract): ONE read serves both
+# stream consumers — the planner brief (work#1759) and the planner
+# label (work#1994).
+def planner-stream [run_id: string]: nothing -> string {
     let srv = (work_channel server 'evidence')
     let res = (work_channel cli 'evidence' (work_channel events-argv $srv $run_id))
     if $res.exit_code != 0 {
-        print -e $"evidence: run stream brief read failed \(advisory — the classification degrades to the tracker body\): ($res.stderr | str trim | str substring 0..160)"
+        print -e $"evidence: run stream brief read failed \(advisory — the classification degrades to the tracker body, the no-op guard stays fully armed\): ($res.stderr | str trim | str substring 0..160)"
         return ""
     }
-    brief-from-stream $res.stdout
+    $res.stdout
+}
+
+def planner-brief [stream: string]: nothing -> string {
+    brief-from-stream $stream
+}
+
+# Pure: the routing label of one stream record's visit, "" when the
+# record carries none. The planner's routing directive rides the
+# visit.completed projection as item.derived.outcome.output.preferred_label
+# over the planner's own subject node; every level guards — a record
+# kind drift reads as no label (fail-closed: the no-op guard stays
+# armed).
+def label-of-record [rec: any]: nothing -> string {
+    if not ($rec | describe | str starts-with "record") { return "" }
+    let item = ($rec | get -o item | default {})
+    if not ($item | describe | str starts-with "record") { return "" }
+    let subject = ($item | get -o subject | default {})
+    if not ($subject | describe | str starts-with "record") { return "" }
+    let node = ($subject | get -o node | default {})
+    if not ($node | describe | str starts-with "record") { return "" }
+    if ($node | get -o name | default "") != "planner" { return "" }
+    let derived = ($item | get -o derived | default {})
+    if not ($derived | describe | str starts-with "record") { return "" }
+    if ($derived | get -o event | default "") != "visit.completed" { return "" }
+    let outcome = ($derived | get -o outcome | default {})
+    if not ($outcome | describe | str starts-with "record") { return "" }
+    if ($outcome | get -o status | default "") != "success" { return "" }
+    let output = ($outcome | get -o output | default {})
+    if not ($output | describe | str starts-with "record") { return "" }
+    let label = ($output | get -o preferred_label | default "")
+    if ($label | describe) == "string" and ($label | str trim | is-not-empty) { $label | str trim } else { "" }
+}
+
+# Pure: the LATEST successful planner visit's routing label across the
+# stream (JSON Lines, chronological). A re-plan's label supersedes the
+# earlier one — the active label is the one that routed the lap into
+# this stage. Every line parses defensively: a malformed line yields no
+# label, never an error.
+def planner-label-from-stream [stdout: string]: nothing -> string {
+    let labels = ($stdout | lines | each {|l|
+        label-of-record (try { $l | from json } catch { null })
+    } | where {|b| $b != "" })
+    if ($labels | is-empty) { "" } else { $labels | last }
 }
 
 # Pure: one stream record's brief, "" when the record carries none. The
@@ -260,9 +315,11 @@ def verify-run-claim [item_key: string]: nothing -> nothing {
 
 # The pure decision under the no-op guard: 'pass' keeps the stage green,
 # 'red' stops it before review. Pulled out of the IO wrapper so the smoke
-# can table it without git or the work channel.
-def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list]: nothing -> string {
-    if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { 'pass' } else if ($deferred | is-not-empty) { 'pass' } else { 'red' }
+# can table it without git or the work channel. The fourth row is the
+# legitimate-empty-diff arm (work#1994): beside a no-code-change planner
+# label an empty diff is the lap's nature, not a lost-work signal.
+def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list, planner_label: string = ""]: nothing -> string {
+    if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { 'pass' } else if ($planner_label in $NO_CODE_CHANGE_LABELS) { 'pass' } else if ($deferred | is-not-empty) { 'pass' } else { 'red' }
 }
 
 # The no-op guard (retro sprint 108 K2; the run's own painpoint, SEQ 25
@@ -294,6 +351,15 @@ def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list]: nothing -
 # (the stderr print stays beside it). The record is ADVISORY: it rides
 # the same channel that just failed, so its own failure never fails the
 # already-skipping stage.
+#
+# work#1994 (the verification-only/stale-basis arm): the planner label
+# rides --planner-label. A lap the planner routed as "Verification-only"
+# or "Stale basis" needs no code change, so its empty diff is
+# LEGITIMATE: the guard passes it through before any observation read
+# and the routing proceeds to the park. The no-op guard's contract for
+# the GENUINE no-op — an empty diff with NO such planner label — is
+# unchanged: red without a deferral, the recovery recipe, the soft
+# exit. An unreadable label reads as "" and arms the genuine contract.
 def skip-painpoint [reason: string]: nothing -> nothing {
     print -e $reason
     let rec = (try {
@@ -304,8 +370,12 @@ def skip-painpoint [reason: string]: nothing -> nothing {
     }
 }
 
-def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
+def no-op-guard [seed_rows: list, churn_rows: list, --planner-label: string = ""]: nothing -> nothing {
     if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { return }
+    if ($planner_label in $NO_CODE_CHANGE_LABELS) {
+        print -e $"evidence: no-op guard passed — the planner routed this lap \"($planner_label)\" \(no code change\); the empty diff is legitimate \(work#1994\)"
+        return
+    }
     # The loop-asset feature-detect FIRST (work#1978): the sandbox CLI
     # is the release-coupled pinned binary, so a trunk-newer facade can
     # be absent here. Detect up front and take the loud skip — never
@@ -331,7 +401,7 @@ def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
         null
     })
     if $deferred == null { return }
-    if (no-op-verdict $seed_rows $churn_rows $deferred) == 'pass' { return }
+    if (no-op-verdict $seed_rows $churn_rows $deferred $planner_label) == 'pass' { return }
     # The recovery half of the guard (the operator's challenge: detection
     # alone lets the run die - route it back instead). The routing
     # directive (the engine's last-routing-object-wins contract) marks the
@@ -538,11 +608,12 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     # split reads BOTH sources; the read is advisory (planner-brief's
     # fail-open contract).
     let wip_paths = (spec-named-paths $wip)
-    let brief_paths = (brief-named-paths (planner-brief (run_anchor run-id 'local')))
+    let stream = (planner-stream (run_anchor run-id 'local'))
+    let brief_paths = (brief-named-paths (planner-brief $stream))
     let split = (classify-rows $rows $lane ($wip_paths | append $brief_paths))
     let seed_rows = $split.seed
     let churn_rows = $split.churn
-    no-op-guard $seed_rows $churn_rows
+    no-op-guard $seed_rows $churn_rows --planner-label (planner-label-from-stream $stream)
 
     let wt = (worktree-state)
     let seed_desc = (if $wip == null { "none-in-progress" } else { $"($wip.id): ($wip.title)" })
