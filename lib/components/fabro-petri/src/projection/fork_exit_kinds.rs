@@ -651,6 +651,97 @@ digraph Develop {
         );
     }
 
+    /// The regression pin for denkhaus/work#1994: a planner
+    /// "Verification-only" finish parks blocked(parked), never
+    /// `failed(soft_stop)`. The incident route was `planner -> evidence
+    /// [label="Verification-only"]`: nothing changed since the run base
+    /// (the criteria were already met), so the evidence no-op guard
+    /// fired `no_op_empty_diff` twice and the lap took the soft exit —
+    /// item open, claim released, the treadmill burned a lap per slot
+    /// and marched the gear breaker. The fix routes the label through
+    /// the `already_landed_park` pass-through node (work#1419): a
+    /// criteria-already-met claim is the already-landed verdict without
+    /// a referencing commit, so the run parks needs-human with the
+    /// claim pinned. This pin is red against the old graph shape.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the regression test reads the checked-in develop graph synchronously"
+    )]
+    #[test]
+    fn the_verification_only_route_parks_blocked_parked() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.fabro/workflows/develop/workflow.fabro");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let kinds = ExitKinds::parse(&source);
+        assert!(
+            kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "already_landed_park".to_string())),
+            "the planner's park labels must route through the already_landed_park hop (work#1994)"
+        );
+        assert!(
+            !kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "evidence".to_string())),
+            "the Verification-only route must no longer reach evidence: an empty diff there is the no-op soft exit (work#1994)"
+        );
+        assert_eq!(
+            kinds.classify("success", Some("already_landed_park"), "exit"),
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "a verification-only finish parks blocked(parked), never failed(soft_stop) (work#1994)"
+        );
+    }
+
+    /// The regression pin for denkhaus/work#1994: a planner "Stale
+    /// basis" finish parks blocked(parked), never plain-succeeded. The
+    /// incident route was a PLAIN edge `planner -> exit [label="Stale
+    /// basis"]` beside the planner's plain exit siblings: the exit
+    /// stage succeeded, the lap concluded SUCCEEDED with an empty diff,
+    /// the adjudicator released the claim through merge=refused, and
+    /// the next lap re-claimed the item — silent, no breaker strike,
+    /// green on the board (run 01M95YRF32K6D2AFCWFH7QSPJ6 on
+    /// work#1590). The fix routes the label through the new
+    /// `stale_basis_park` pass-through node — the `blocked_park`
+    /// contract (work#1586) — so the claim stays pinned until the
+    /// operator's triage. This pin is red against the old graph shape.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the regression test reads the checked-in develop graph synchronously"
+    )]
+    #[test]
+    fn the_stale_basis_route_parks_blocked_parked() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.fabro/workflows/develop/workflow.fabro");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let kinds = ExitKinds::parse(&source);
+        assert!(
+            kinds
+                .plain_edges
+                .contains(&("planner".to_string(), "stale_basis_park".to_string())),
+            "the planner's Stale basis label must route through the stale_basis_park hop (work#1994)"
+        );
+        assert_eq!(
+            kinds.kind_of("stale_basis_park", "exit"),
+            Some("deadlock"),
+            "the stale-basis hop must carry the deadlock kind (work#1994)"
+        );
+        assert!(
+            !kinds.has_plain_edge("stale_basis_park", "exit"),
+            "the stale-basis hop must keep its exit edge the SOLE route (fabro-843d)"
+        );
+        assert_eq!(
+            kinds.classify("success", Some("stale_basis_park"), "exit"),
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            }),
+            "a stale-basis finish parks blocked(parked), never plain-succeeded (work#1994)"
+        );
+    }
+
     /// The regression pin for fabro-8615, originally on the revisor
     /// graph that exposed it, ported to the conductor graph when the
     /// revisor retired (ADR-0038 stage 4), and re-pointed to the
