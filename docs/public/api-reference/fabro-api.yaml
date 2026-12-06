@@ -7852,14 +7852,17 @@ paths:
         parked `human_needed` run is never active) and the project's
         live claims that hold the line. A claim blocks while its run is
         genuinely in flight: live claim states only; a claim on a
-        parked run holds the park pin (the operator's disposition
-        releases it, work#1072/#1419); a claim on another terminal run
+        parked needs-human run is a DELIBERATE hold, not work in flight
+        (denkhaus/work#1591) — it never blocks, but it rides `parked`
+        so the refusal names what awaits the operator's disposition;
+        a claim on another terminal run
         never blocks (the reconciler heals it — run status is the
         truth); a claim whose run resolves to no row of the listing is
         reconciler territory. The verdict computation lives in
         `fabro-work` (`gate_verdict`) beside the hold seam, so a
         waiting-family change lands there alone. `open` is true exactly
-        when both arrays are empty. Callers fail closed: an unreachable
+        when the `active` and `blocking` arrays are empty (parked holds
+        never close it). Callers fail closed: an unreachable
         door is a refused gate, never an open one.
       responses:
         "200":
@@ -22333,17 +22336,21 @@ components:
         The push gate's classification, computed server-side over the
         ledger (denkhaus/work#1474): the active (non-terminal) runs of
         the full listing beside the project's live claims that hold the
-        line. `open` is true exactly when both arrays are empty.
+        line. `open` is true exactly when the `active` and `blocking`
+        arrays are empty — the `parked` holds never close it
+        (denkhaus/work#1591).
       type: object
       required:
         - open
         - active
         - blocking
+        - parked
       properties:
         open:
           type: boolean
           description: True exactly when no active run and no blocking
-            claim stands — the push is allowed.
+            claim stands — the push is allowed. Parked (needs-human)
+            holds do not refuse the push.
         active:
           type: array
           description: The runs still working (non-terminal), the gate's
@@ -22354,6 +22361,14 @@ components:
           type: array
           description: The live claims that hold the line (line work in
             flight), the gate's condition (b).
+          items:
+            $ref: "#/components/schemas/WorkClaim"
+        parked:
+          type: array
+          description: The live claims on parked needs-human runs —
+            deliberate holds awaiting the operator's disposition
+            (denkhaus/work#1591). They never block the push; the verdict
+            names them so the operator can disposition them directly.
           items:
             $ref: "#/components/schemas/WorkClaim"
 
