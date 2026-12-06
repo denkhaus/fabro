@@ -208,6 +208,19 @@ fn revision_from(body: &Value) -> &str {
 }
 
 fn assert_schedule_trigger(body: &Value, expression: &str, enabled: bool) {
+    assert_schedule_trigger_with_quiet_cause(body, expression, enabled, None);
+}
+
+/// The stamped variant: read-model responses (GET, list) carry the
+/// quiet-cause verdict (denkhaus/work#1459) alongside the persisted
+/// trigger shape — a fresh automation with no run history classifies
+/// as `drift_lag`, a disabled schedule as `disabled`.
+fn assert_schedule_trigger_with_quiet_cause(
+    body: &Value,
+    expression: &str,
+    enabled: bool,
+    quiet_cause: Option<&str>,
+) {
     let trigger = body["triggers"]
         .as_array()
         .expect("automation response should include triggers")
@@ -215,15 +228,16 @@ fn assert_schedule_trigger(body: &Value, expression: &str, enabled: bool) {
         .find(|trigger| trigger["id"] == "nightly")
         .expect("automation response should include nightly schedule trigger");
 
-    assert_eq!(
-        trigger,
-        &json!({
-            "type": "schedule",
-            "id": "nightly",
-            "enabled": enabled,
-            "expression": expression
-        })
-    );
+    let mut expected = json!({
+        "type": "schedule",
+        "id": "nightly",
+        "enabled": enabled,
+        "expression": expression,
+    });
+    if let Some(cause) = quiet_cause {
+        expected["quiet_cause"] = json!(cause);
+    }
+    assert_eq!(trigger, &expected);
 }
 
 async fn persisted_automation(sqlite_path: &Path, id: &str) -> Option<Value> {
@@ -381,7 +395,18 @@ async fn automation_persists_across_app_rebuild() {
     )
     .await;
 
-    assert_eq!(retrieved, created);
+    // The rebuilt GET stamps the read-model quiet-cause verdict
+    // (work#1459): a fresh automation with no run history classifies as
+    // drift_lag. The persisted shape itself round-trips unchanged —
+    // only the verdict is read-time decoration.
+    let mut expected = created;
+    expected["triggers"]
+        .as_array_mut()
+        .expect("created automation carries triggers")
+        .iter_mut()
+        .find(|trigger| trigger["id"] == "nightly")
+        .expect("the nightly schedule trigger exists")["quiet_cause"] = json!("drift_lag");
+    assert_eq!(retrieved, expected);
 }
 
 #[tokio::test]
@@ -398,14 +423,23 @@ async fn schedule_trigger_round_trips_through_create_list_get_and_sql() {
         .expect("get automation should respond");
     let retrieved =
         response_json(response, StatusCode::OK, "GET /api/v1/automations/nightly").await;
-    assert_schedule_trigger(&retrieved, "0 3 * * *", true);
+    // The read model stamps the quiet-cause verdict: a fresh automation
+    // with no run history classifies as drift_lag (work#1459), while the
+    // persisted SQL row below stays unstamped — the store never persists
+    // the verdict.
+    assert_schedule_trigger_with_quiet_cause(&retrieved, "0 3 * * *", true, Some("drift_lag"));
 
     let response = app
         .oneshot(empty_request(Method::GET, "/automations"))
         .await
         .expect("list automations should respond");
     let list = response_json(response, StatusCode::OK, "GET /api/v1/automations").await;
-    assert_schedule_trigger(&list["data"][0], "0 3 * * *", true);
+    assert_schedule_trigger_with_quiet_cause(
+        &list["data"][0],
+        "0 3 * * *",
+        true,
+        Some("drift_lag"),
+    );
 
     assert_eq!(
         persisted_automation(&sqlite_path, "nightly")

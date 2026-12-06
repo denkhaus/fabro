@@ -959,7 +959,7 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
 async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId, number: u64) {
     let link = fabro_types::PullRequestLink {
         owner: "denkhaus".to_string(),
-        repo:  "fabro".to_string(),
+        repo: "fabro".to_string(),
         number,
         state: Some(fabro_types::PullRequestState::Open),
         merge_commit_sha: None,
