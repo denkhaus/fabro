@@ -334,7 +334,8 @@ fn list_json_returns_the_items() {
           "url": "https://github.com/denkhaus/work#12"
         }
       ],
-      "total": null
+      "total": null,
+      "viewFetchedAt": null
     }
     "#);
     mock.assert();
@@ -530,6 +531,8 @@ fn create_refuses_a_contradicting_family_label() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work create failed for a review gap: conflicting type labels: --label "type:task" contradicts "type:bug" (drop the raw label or align it)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × conflicting type labels: --label "type:task" contradicts "type:bug" (drop the raw label or align it)
     "#);
 
@@ -664,6 +667,8 @@ fn create_refuses_an_unknown_lane_before_writing() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work create failed for a filed item: work project fabro declares no lane "revisor" (declared lanes: develop, loop)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × work project fabro declares no lane "revisor" (declared lanes: develop, loop)
     "#);
 
@@ -755,13 +760,15 @@ fn update_refuses_an_empty_edit_before_any_server_call() {
     let context = test_context!();
     let mut cmd = context.command();
     cmd.args(["work", "update", "--project", "fabro", "denkhaus/work#12"]);
-    fabro_snapshot!(context.filters(), cmd, @r#"
+    fabro_snapshot!(context.filters(), cmd, @"
     success: false
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work update failed for denkhaus/work#12: an update needs a title or a body — pass --title, --body, or --body-file - (stdin)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × an update needs a title or a body — pass --title, --body, or --body-file - (stdin)
-    "#);
+    ");
 
     let mut cmd = context.command();
     cmd.args([
@@ -774,13 +781,15 @@ fn update_refuses_an_empty_edit_before_any_server_call() {
         "-",
     ])
     .write_stdin("   \n\n");
-    fabro_snapshot!(context.filters(), cmd, @r#"
+    fabro_snapshot!(context.filters(), cmd, @"
     success: false
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work update failed for denkhaus/work#12: an update needs a title or a body — pass --title, --body, or --body-file - (stdin)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × an update needs a title or a body — pass --title, --body, or --body-file - (stdin)
-    "#);
+    ");
 }
 
 #[test]
@@ -843,6 +852,8 @@ fn close_refuses_an_empty_reason_before_any_server_call() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work close failed for denkhaus/work#12: a close reason is required — pass --reason "<evidence>" (run ids, PR, commit)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × a close reason is required — pass --reason "<evidence>" (run ids, PR, commit)
     "#);
 }
@@ -1327,6 +1338,8 @@ fn lane_refuses_an_unknown_lane_before_the_move() {
     exit_code: 1
     ----- stdout -----
     ----- stderr -----
+    work lane failed for denkhaus/work#12: work project fabro declares no lane "revisor" (declared lanes: loop)
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
       × work project fabro declares no lane "revisor" (declared lanes: loop)
     "#);
 
