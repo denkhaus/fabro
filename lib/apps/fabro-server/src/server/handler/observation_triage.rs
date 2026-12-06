@@ -856,12 +856,7 @@ mod link_resolution_tests {
             "any other decision keeps the record untriaged"
         );
         assert_eq!(
-            derive_triage(
-                fabro_types::ObservationCategory::Note,
-                &[],
-                park,
-                past
-            ),
+            derive_triage(fabro_types::ObservationCategory::Note, &[], park, past),
             State::None,
             "a note's expired park re-derives its birth state none (work#2000 follow-up) — a \
              note never re-enters the untriaged worklist or blocks a deletion"
