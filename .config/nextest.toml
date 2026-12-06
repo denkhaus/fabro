@@ -43,6 +43,15 @@ leak-timeout = "500ms"
     filter = "package(fabro-workflow)"
     slow-timeout = { period = "2s", terminate-after = 3 }
 
+    # The walk-cap breaker fixtures (denkhaus/work#1589) seed >3000
+    # scripted items and walk the 31-page budget up to three times in
+    # one test (the capped walk, the breaker-held serve, the
+    # post-cooldown retry): ~1.2s per walk on a dev host, past the 3s
+    # default kill.
+    [[profile.default.overrides]]
+    filter = "package(fabro-work) & test(/capped/)"
+    slow-timeout = { period = "6s", terminate-after = 4 }
+
     # fabro-petri's adapter tests run whole workflows on the host sandbox
     # through the in-process provider, and one of them calls the twin.
     [[profile.default.overrides]]

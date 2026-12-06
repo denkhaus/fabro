@@ -204,6 +204,21 @@ pub trait TrackerProvider: Send + Sync {
         item_key: &str,
     ) -> anyhow::Result<Option<WorkItem>>;
 
+    /// The single-item read with the view's honesty line
+    /// (denkhaus/work#1589, ADR-0050 decision 4): beside the item, the
+    /// fetch time of the row the read served — the age notice a
+    /// stale-served caller sees on the read doors. `None` when the
+    /// provider serves no view row (the read loaded the forge on
+    /// demand, or the provider has no materialized view); the default
+    /// below answers `None` for every provider that does not override.
+    async fn get_with_view_age(
+        &self,
+        project: &crate::WorkProject,
+        item_key: &str,
+    ) -> anyhow::Result<Option<(WorkItem, Option<DateTime<Utc>>)>> {
+        Ok(self.get(project, item_key).await?.map(|item| (item, None)))
+    }
+
     async fn create(
         &self,
         project: &crate::WorkProject,

@@ -777,13 +777,13 @@ async fn get_work_item(
 ) -> Result<Response, ApiError> {
     let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
     let project = caller.project();
-    let tracker = tracker_for(&state, project).await?;
-    let item = tracker
-        .get(project, &query.item_key)
-        .await
-        .map_err(tracker_failed)?
-        .ok_or_else(|| ApiError::not_found(format!("work item `{}` not found", query.item_key)))?;
-    Ok(Json(served_item(&state, project, item).await?).into_response())
+    // The read door serves through the view's honesty line
+    // (denkhaus/work#1589): the age notice rides the response.
+    served_item_with_age(&state, project, &query.item_key)
+        .await?
+        .map(Json)
+        .map(IntoResponse::into_response)
+        .ok_or_else(|| ApiError::not_found(format!("work item `{}` not found", query.item_key)))
 }
 
 /// The linked-runs read (denkhaus/work#1536): the runs that claimed the
@@ -1650,6 +1650,31 @@ async fn served_item(
     Ok(served.pop().expect("one served item per input item"))
 }
 
+/// The single-item READ doors' serve path (denkhaus/work#1589): the
+/// tracker read with the view's honesty line, then the lock-badge
+/// overlay — the age notice a stale-served caller sees (ADR-0050
+/// decision 4's product-facing notice). A provider that serves no view
+/// answers `null` and the notice stays silent.
+async fn served_item_with_age(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    item_key: &str,
+) -> Result<Option<ApiWorkItem>, ApiError> {
+    let tracker = tracker_for(state, project).await?;
+    let viewed = tracker
+        .get_with_view_age(project, item_key)
+        .await
+        .map_err(tracker_failed)?;
+    match viewed {
+        None => Ok(None),
+        Some((item, view_fetched_at)) => {
+            let mut served = served_item(state, project, item).await?;
+            served.view_fetched_at = view_fetched_at;
+            Ok(Some(served))
+        }
+    }
+}
+
 async fn claim_next(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -1998,13 +2023,13 @@ async fn retrieve_work_item(
     // Workers read their own project's items only (denkhaus/work#991).
     let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
     let project = caller.project();
-    let tracker = tracker_for(&state, project).await?;
-    let item = tracker
-        .get(project, &item_key)
-        .await
-        .map_err(tracker_failed)?
-        .ok_or_else(|| not_found("work item", &item_key))?;
-    Ok(Json(served_item(&state, project, item).await?).into_response())
+    // The retrieve door serves through the view's honesty line
+    // (denkhaus/work#1589): the age notice rides the response.
+    served_item_with_age(&state, project, &item_key)
+        .await?
+        .map(Json)
+        .map(IntoResponse::into_response)
+        .ok_or_else(|| not_found("work item", &item_key))
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -2518,20 +2543,24 @@ async fn best_effort_clear_claim(state: &Arc<AppState>, project: &WorkProject, c
 
 fn api_item(item: WorkItem) -> ApiWorkItem {
     ApiWorkItem {
-        body:       item.body,
-        item_key:   item.item_key,
-        labels:     item.labels,
+        body:            item.body,
+        item_key:        item.item_key,
+        labels:          item.labels,
         // The lock badge (denkhaus/work#1420) is a store overlay, not
         // tracker state: unset here, stamped by the served-item read
         // path (served_items) or by the write doors' own truthful stamp.
-        locked:     None,
-        priority:   item.priority,
-        state:      item.state,
-        title:      item.title,
-        updated_at: item.updated_at,
-        url:        item.url,
-        created_at: item.created_at,
-        closed_at:  item.closed_at,
+        locked:          None,
+        // The view's age notice (denkhaus/work#1589) is the read doors'
+        // overlay: unset here, stamped by the single-item read path
+        // (served_item_with_age) from the view's honesty line.
+        view_fetched_at: None,
+        priority:        item.priority,
+        state:           item.state,
+        title:           item.title,
+        updated_at:      item.updated_at,
+        url:             item.url,
+        created_at:      item.created_at,
+        closed_at:       item.closed_at,
     }
 }
 

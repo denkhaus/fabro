@@ -44,4 +44,8 @@ export interface WorkItem {
      * The operator lock (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door; the lane is untouched. The lock lives in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the lock and unlock doors) answer truthfully; a door that omits it makes no claim either way.
      */
     'locked'?: boolean;
+    /**
+     * The age notice of a read served from the materialized view (denkhaus/work#1589, ADR-0050 decision 4): the fetch time of the row the single-item read served, as an ISO 8601 timestamp. A foreign edit younger than this is not in the served item until the refresh door runs. Null when the provider served no view row (the read loaded the forge on demand, or the provider has no materialized view).
+     */
+    'viewFetchedAt'?: string;
 }

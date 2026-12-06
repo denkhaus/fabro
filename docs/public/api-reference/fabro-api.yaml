@@ -22578,6 +22578,18 @@ components:
             the field is optional — the doors that overlay it (list,
             single-item reads, the lock and unlock doors) answer
             truthfully; a door that omits it makes no claim either way.
+        viewFetchedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            The age notice of a read served from the materialized view
+            (denkhaus/work#1589, ADR-0050 decision 4): the fetch time of
+            the row the single-item read served, as an ISO 8601
+            timestamp. A foreign edit younger than this is not in the
+            served item until the refresh door runs. Null when the
+            provider served no view row (the read loaded the forge on
+            demand, or the provider has no materialized view).
 
     WorkItemListResponse:
       description: One page of a project's work items.

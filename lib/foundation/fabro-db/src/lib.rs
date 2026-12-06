@@ -76,6 +76,13 @@ pub const WORK_OBSERVATION_LINKS_MIGRATION_SQL: &str =
 pub const WORK_ITEM_VIEWS_MIGRATION_SQL: &str =
     include_str!("../migrations/2026112101_work_item_views.sql");
 
+/// The capped-universe circuit breaker migration (`work_item_seed_breaker`,
+/// denkhaus/work#1589), exposed so fixtures that install
+/// [`WORK_ITEM_VIEWS_MIGRATION_SQL`] can apply it next and get the production
+/// schema.
+pub const WORK_ITEM_SEED_BREAKER_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026120601_work_item_seed_breaker.sql");
+
 /// The claim-label projection marker columns on the claim ledger
 /// (denkhaus/work#1857), exposed so fixtures that install the work-queue
 /// migration can apply it next and get the production schema. Install

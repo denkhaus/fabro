@@ -356,6 +356,60 @@ ON CONFLICT(project_id, item_key) DO UPDATE SET seen_at_ms = excluded.seen_at_ms
             .await?;
         Ok(())
     }
+
+    /// The capped-universe circuit breaker (denkhaus/work#1589): the
+    /// time of the project's last INCOMPLETE seed walk — the instant
+    /// the breaker opened. `None` while no walk has exceeded the page
+    /// cap (or the last walk completed and closed it).
+    pub async fn incomplete_seed_walk(&self, project_id: &str) -> Result<Option<DateTime<Utc>>> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT incomplete_at_ms FROM work_item_seed_breaker WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|(ms,)| {
+            DateTime::from_timestamp_millis(ms).ok_or_else(|| Error::InvalidStoredTimestamp {
+                record: "work_item_seed_breaker",
+                field:  "incomplete_at_ms",
+                value:  ms,
+            })
+        })
+        .transpose()
+    }
+
+    /// Open the breaker: record that the seed walk ran incomplete at
+    /// `at`. The instant is a parameter so tests can backdate past the
+    /// cooldown; production passes `Utc::now()`.
+    pub async fn record_incomplete_seed_walk(
+        &self,
+        project_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query(
+            r"
+INSERT INTO work_item_seed_breaker (project_id, incomplete_at_ms)
+VALUES (?, ?)
+ON CONFLICT(project_id) DO UPDATE SET
+    incomplete_at_ms = excluded.incomplete_at_ms
+",
+        )
+        .bind(project_id)
+        .bind(at.timestamp_millis())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Close the breaker: a completed walk replaced the universe, so
+    /// listings resume the warm path and no cooldown holds.
+    pub async fn clear_seed_breaker(&self, project_id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM work_item_seed_breaker WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 /// Order the view's rows the way the filter asks (denkhaus/work#1853).
@@ -563,9 +617,25 @@ impl std::fmt::Debug for MaterializedTracker {
 const WALK_PAGE: usize = 100;
 
 /// The walk's page budget: ~3000 items. A project whose listing exceeds
-/// it walks incomplete (no universe replacement, the seed retries on
-/// the next listing) instead of burning an unbounded quota on one read.
+/// it walks incomplete (the breaker opens — no universe replacement,
+/// no re-walk inside the cooldown) instead of burning an unbounded
+/// quota on one read.
 const WALK_MAX_PAGES: usize = 30;
+
+/// The cap-probe page (denkhaus/work#1589, the exactly-capped edge): a
+/// walk that filled every budget page reads ONE page past the budget,
+/// because exhaustion is only observable on a short page — a project of
+/// exactly 3000 items answers an empty page 31 and records its universe.
+/// The probe keeps the budget bounded (at most 31 pages): a project that
+/// fills the probe page too is over the cap and walks incomplete.
+const WALK_PROBE_PAGE: usize = WALK_MAX_PAGES + 1;
+
+/// The seed-walk breaker's cooldown (denkhaus/work#1589): a project
+/// whose walk hit the page cap is not re-walked until this much time
+/// has passed since the incomplete walk — the quota window's scale. An
+/// operator who needs the walk sooner runs the refresh door, which is
+/// explicit and never breaker-held.
+const SEED_BREAKER_COOLDOWN: chrono::Duration = chrono::Duration::hours(1);
 
 impl MaterializedTracker {
     #[must_use]
@@ -577,18 +647,25 @@ impl MaterializedTracker {
     /// without any forge call — the quota saver — and a miss loads on
     /// demand, materializing what the forge answers. A miss whose load
     /// fails fails as today: there is nothing to serve.
+    ///
+    /// The read answers the view's honesty line beside the item
+    /// (denkhaus/work#1589, ADR-0050 decision 4): a cached hit carries
+    /// the row's `fetched_at` — the age notice a stale-served caller
+    /// sees — and an on-demand load carries the instant the write-through
+    /// row was written (an age of ~zero). `None` never appears on this
+    /// path: the view always holds the served row after the read.
     async fn get_through_view(
         &self,
         project: &WorkProject,
         item_key: &str,
-    ) -> anyhow::Result<Option<WorkItem>> {
+    ) -> anyhow::Result<Option<(WorkItem, Option<DateTime<Utc>>)>> {
         if let Some(row) = self
             .views
             .get(&project.project_id, item_key)
             .await
             .with_context(|| format!("reading the materialized view of {item_key}"))?
         {
-            return Ok(Some(row.item));
+            return Ok(Some((row.item, Some(row.fetched_at))));
         }
         match self.forge.get(project, item_key).await {
             Ok(Some(item)) => {
@@ -596,7 +673,16 @@ impl MaterializedTracker {
                     .put(&project.project_id, &item)
                     .await
                     .with_context(|| format!("materializing {item_key}"))?;
-                Ok(Some(item))
+                // The honest age is the ROW's clock, not a second
+                // `now()` beside it: read the write-through row back so
+                // the notice names exactly what the view stores.
+                let fetched_at = self
+                    .views
+                    .get(&project.project_id, item_key)
+                    .await
+                    .with_context(|| format!("re-reading the materialized view of {item_key}"))?
+                    .map(|row| row.fetched_at);
+                Ok(Some((item, fetched_at)))
             }
             Ok(None) => Ok(None),
             Err(error) => Err(error),
@@ -672,6 +758,34 @@ impl MaterializedTracker {
             .await
             .context("reading the materialized work items")?;
         if universe.is_empty() {
+            // The capped-universe circuit breaker (denkhaus/work#1589):
+            // a walk that hit the page cap never completes a universe,
+            // so the empty-universe marker alone would re-walk the cap
+            // on EVERY listing. While the breaker holds (the last
+            // incomplete walk is inside the cooldown), the listing
+            // serves the rows the view holds — the age line names what
+            // that costs — and never touches the forge.
+            let breaker_open = self
+                .views
+                .incomplete_seed_walk(project_id)
+                .await
+                .context("reading the seed breaker")?
+                .is_some_and(|incomplete_at| Utc::now() - incomplete_at < SEED_BREAKER_COOLDOWN);
+            if breaker_open {
+                let oldest_age = rows
+                    .iter()
+                    .map(|row| row.fetched_at)
+                    .min()
+                    .map(|oldest| (Utc::now() - oldest).num_seconds());
+                tracing::warn!(
+                    project = project_id,
+                    rows = rows.len(),
+                    oldest_row_age_secs = oldest_age,
+                    cooldown_secs = SEED_BREAKER_COOLDOWN.num_seconds(),
+                    "the work-item seed breaker holds: the listing serves the materialized rows without a re-walk"
+                );
+                return Ok(rows);
+            }
             if rows.is_empty() {
                 self.walk_and_materialize(project)
                     .await
@@ -753,14 +867,14 @@ impl MaterializedTracker {
 
     /// One full walk of the forge's project listing (every state), every
     /// item materialized, the universe replaced with exactly the keys
-    /// the walk saw — but only when the walk completed. An
-    /// incomplete walk records no universe, so the next listing retries
-    /// the seed.
+    /// the walk saw — but only when the walk completed. An incomplete
+    /// walk records no universe; the caller opens the seed breaker so
+    /// the next listing does not re-walk the cap (denkhaus/work#1589).
     async fn walk_and_materialize(&self, project: &WorkProject) -> anyhow::Result<WalkReport> {
         let project_id = project.project_id.as_str();
         let mut report = WalkReport::default();
         let mut keys = Vec::new();
-        for page in 1..=WALK_MAX_PAGES {
+        for page in 1..=WALK_PROBE_PAGE {
             let filter = WorkItemFilter {
                 lane: None,
                 limit: WALK_PAGE,
@@ -796,6 +910,27 @@ impl MaterializedTracker {
                 .replace_universe(project_id, &keys)
                 .await
                 .context("replacing the work-item universe")?;
+            // A completed walk closes the breaker (denkhaus/work#1589):
+            // the universe is exact again, listings take the warm path.
+            self.views
+                .clear_seed_breaker(project_id)
+                .await
+                .context("closing the seed breaker")?;
+        } else {
+            // The incomplete seed (denkhaus/work#1589): the walk hit the
+            // page cap, the universe stays unrecorded, and the breaker
+            // opens — the next listing inside the cooldown serves the
+            // rows the view holds instead of re-walking the cap.
+            self.views
+                .record_incomplete_seed_walk(project_id, Utc::now())
+                .await
+                .context("opening the seed breaker")?;
+            tracing::warn!(
+                project = project_id,
+                refreshed = report.refreshed,
+                page_cap = WALK_PROBE_PAGE,
+                "the work-item seed walk hit the page cap: the universe stays unrecorded and the seed breaker opens"
+            );
         }
         Ok(report)
     }
@@ -899,6 +1034,20 @@ impl TrackerProvider for MaterializedTracker {
     }
 
     async fn get(&self, project: &WorkProject, item_key: &str) -> anyhow::Result<Option<WorkItem>> {
+        Ok(self
+            .get_through_view(project, item_key)
+            .await?
+            .map(|(item, _age)| item))
+    }
+
+    /// The view's honesty line rides the read (denkhaus/work#1589): the
+    /// row's fetch time beside the item, `Some` on every path of the
+    /// materializing read (see [`Self::get_through_view`]).
+    async fn get_with_view_age(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+    ) -> anyhow::Result<Option<(WorkItem, Option<DateTime<Utc>>)>> {
         self.get_through_view(project, item_key).await
     }
 
@@ -1128,7 +1277,10 @@ mod tests {
     use chrono::Utc;
     use fabro_types::SortDirection;
 
-    use super::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
+    use super::{
+        MaterializedItem, MaterializedTracker, WALK_MAX_PAGES, WALK_PROBE_PAGE, WalkReport,
+        WorkItemViewStore,
+    };
     use crate::WorkProject;
     use crate::tracker::{
         TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter,
@@ -1845,6 +1997,176 @@ mod tests {
         assert!(
             tracker.list(&project(), open_filter()).await.is_err(),
             "nothing materialized, nothing to serve: the listing fails as today"
+        );
+    }
+
+    /// Seed the forge with `count` numbered open items (the walk-cap
+    /// fixtures): every item carries the project label so the walk's
+    /// listing filter matches it.
+    fn seed_many(forge: &ScriptedForge, project: &WorkProject, count: u64) {
+        let mut state = forge.state.lock().expect("forge state lock");
+        for number in 1..=count {
+            let key = format!("denkhaus/work#{number}");
+            state.items.insert(
+                key,
+                item(number, &format!("Item {number}"), "open", &[
+                    &project.project_label
+                ]),
+            );
+        }
+    }
+
+    /// The age notice rides the single-item read (denkhaus/work#1589,
+    /// ADR-0050 decision 4): a warm read serves the cached row WITH its
+    /// fetch time and no forge call, and a provider that serves no row
+    /// (the key is unknown) answers `None`.
+    #[tokio::test]
+    async fn a_warm_single_item_read_carries_the_view_rows_age() {
+        let (_directory, forge, tracker) = fixture().await;
+        seed_forge(&forge, &project());
+        // Cold read: loads on demand and materializes.
+        let (item, age) = tracker
+            .get_with_view_age(&project(), "denkhaus/work#1")
+            .await
+            .unwrap()
+            .expect("the seeded item is known");
+        assert_eq!(item.item_key, "denkhaus/work#1");
+        // The on-demand load answers the write-through row's instant
+        // (its own clock, at the row's millisecond precision).
+        let row = tracker
+            .views
+            .get("fabro", "denkhaus/work#1")
+            .await
+            .unwrap()
+            .expect("the cold read materialized the row");
+        let fetched_at = age.expect("the on-demand load names the row's age");
+        assert_eq!(
+            fetched_at.timestamp_millis(),
+            row.fetched_at.timestamp_millis(),
+            "the cold read's age is the row it just wrote"
+        );
+        // An unknown key answers None, not an error — while the forge
+        // still answers (the failure arm below is a different path).
+        assert!(
+            tracker
+                .get_with_view_age(&project(), "denkhaus/work#999")
+                .await
+                .unwrap()
+                .is_none(),
+            "an unknown key answers None"
+        );
+        let cold_calls = forge.get_calls();
+        // Warm read: the row serves with its age and no forge call.
+        forge.fail_reads();
+        let (item, age) = tracker
+            .get_with_view_age(&project(), "denkhaus/work#1")
+            .await
+            .unwrap()
+            .expect("the warm read serves the row");
+        assert_eq!(item.item_key, "denkhaus/work#1");
+        let warm_age = age.expect("the warm read names the view row's age");
+        assert_eq!(
+            warm_age, row.fetched_at,
+            "the age is the row's own fetched_at"
+        );
+        assert_eq!(
+            forge.get_calls(),
+            cold_calls,
+            "the warm read costs the forge nothing"
+        );
+    }
+
+    /// The capped-universe circuit breaker (denkhaus/work#1589): a
+    /// project over the page cap walks incomplete once — the breaker
+    /// opens — and the next listing inside the cooldown serves the
+    /// materialized rows WITHOUT re-walking the cap. Past the cooldown
+    /// (the incomplete walk backdated) the seed retries.
+    #[tokio::test]
+    async fn a_page_capped_project_opens_the_breaker_and_later_listings_do_not_rewalk() {
+        let (_directory, forge, tracker) = fixture().await;
+        // Over the cap: the walk fills every budget page AND the probe
+        // page (31 full pages) — exhaustion never fires.
+        seed_many(&forge, &project(), (WALK_PROBE_PAGE as u64) * 100 + 1);
+        let first = tracker.list(&project(), open_filter()).await.unwrap();
+        let expected_page = open_filter().limit;
+        assert_eq!(
+            first.len(),
+            expected_page,
+            "the capped listing still serves a full page"
+        );
+        let walked = forge.list_calls();
+        assert_eq!(
+            walked, WALK_PROBE_PAGE,
+            "the incomplete walk reads the budget plus the probe page"
+        );
+        assert!(
+            tracker
+                .views
+                .incomplete_seed_walk("fabro")
+                .await
+                .unwrap()
+                .is_some(),
+            "the incomplete seed opened the breaker"
+        );
+        // Inside the cooldown: no re-walk, the rows the walk already
+        // materialized serve.
+        let second = tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(second.len(), expected_page);
+        assert_eq!(
+            forge.list_calls(),
+            walked,
+            "the breaker holds: the listing costs the forge nothing"
+        );
+        // Past the cooldown (the incomplete walk backdated): the seed
+        // retries the walk.
+        tracker
+            .views
+            .record_incomplete_seed_walk("fabro", Utc::now() - chrono::Duration::hours(2))
+            .await
+            .unwrap();
+        let third = tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(third.len(), expected_page);
+        assert!(
+            forge.list_calls() > walked,
+            "past the cooldown the seed walk retries"
+        );
+    }
+
+    /// The exactly-capped edge (denkhaus/work#1589): a project of
+    /// exactly 3000 items fills every budget page, and the PROBE page's
+    /// empty answer is the exhaustion the boundary needs — the universe
+    /// records, the breaker never opens, and later listings stay warm.
+    #[tokio::test]
+    async fn an_exactly_capped_project_records_its_universe() {
+        let (_directory, forge, tracker) = fixture().await;
+        seed_many(&forge, &project(), (WALK_MAX_PAGES as u64) * 100);
+        let first = tracker.list(&project(), open_filter()).await.unwrap();
+        assert!(!first.is_empty(), "the capped listing serves");
+        let walked = forge.list_calls();
+        assert_eq!(
+            walked, WALK_PROBE_PAGE,
+            "the boundary walk reads the budget plus the empty probe page"
+        );
+        assert_eq!(
+            tracker.views.universe("fabro").await.unwrap().len(),
+            WALK_MAX_PAGES * 100,
+            "the exactly-capped project records its universe"
+        );
+        assert!(
+            tracker
+                .views
+                .incomplete_seed_walk("fabro")
+                .await
+                .unwrap()
+                .is_none(),
+            "a completed walk leaves the breaker closed"
+        );
+        let second = tracker.list(&project(), open_filter()).await.unwrap();
+        assert!(!second.is_empty());
+        assert_eq!(
+            forge.list_calls(),
+            walked,
+            "the warm universe path costs the forge nothing"
         );
     }
 

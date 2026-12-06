@@ -3512,6 +3512,246 @@ mod lock_overlay {
 /// the door reads ONE page per request — the pre-#1853 handler
 /// accumulated up to three tracker pages of 100 in memory and re-sorted
 /// them, so any order was exact only within the first 300 items.
+mod view_age {
+    //! The age notice (denkhaus/work#1589, ADR-0050 decision 4): every
+    //! single-item read door serves the view's honesty line — the fetch
+    //! time of the row the read served — beside the item, so a
+    //! stale-served caller sees the age instead of silence. The list
+    //! door already names it page-level (`viewFetchedAt` on the list
+    //! response, denkhaus/work#1853); these are the single-item doors.
+
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use chrono::{DateTime, TimeZone, Utc};
+    use fabro_server::test_support::{TestAppStateBuilder, build_test_router};
+    use fabro_work::{TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::helpers::{api, response_json};
+
+    /// A scripted tracker whose single-item read answers a fixed view
+    /// row: the item beside its `fetched_at` — the materializing
+    /// tracker's honesty line, scripted.
+    struct AgedTracker {
+        items:      Mutex<Vec<WorkItem>>,
+        fetched_at: Option<DateTime<Utc>>,
+    }
+
+    impl AgedTracker {
+        fn with_items(items: Vec<WorkItem>, fetched_at: Option<DateTime<Utc>>) -> Arc<Self> {
+            Arc::new(Self {
+                items: Mutex::new(items),
+                fetched_at,
+            })
+        }
+    }
+
+    fn item(number: u64) -> WorkItem {
+        WorkItem {
+            item_key:   format!("denkhaus/work#{number}"),
+            title:      format!("Item {number}"),
+            body:       "the spec".to_string(),
+            state:      "open".to_string(),
+            labels:     vec!["project:fabro".to_string()],
+            priority:   1,
+            url:        format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: Some(Utc::now()),
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    fn stale_row_time() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0)
+            .single()
+            .expect("the fixture instant is unambiguous")
+    }
+
+    #[async_trait]
+    impl TrackerProvider for AgedTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            let items = self.items.lock().expect("view-age test tracker lock");
+            Ok(items
+                .iter()
+                .filter(|item| item.state == "open")
+                .take(filter.limit.max(1))
+                .cloned()
+                .collect())
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("view-age test tracker lock")
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn get_with_view_age(
+            &self,
+            project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<(WorkItem, Option<DateTime<Utc>>)>> {
+            Ok(self
+                .get(project, item_key)
+                .await?
+                .map(|item| (item, self.fetched_at)))
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the view-age test creates no items")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the view-age test updates no items ({item_key})")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("the view-age test closes no items")
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn app_with(fetched_at: Option<DateTime<Utc>>) -> axum::Router {
+        let state = TestAppStateBuilder::new()
+            .work_tracker(
+                AgedTracker::with_items(vec![item(1)], fetched_at) as Arc<dyn TrackerProvider>
+            )
+            .build();
+        let app = build_test_router(state);
+        put_project(&app).await;
+        app
+    }
+
+    async fn put_project(app: &axum::Router) {
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("view-age project fixture should serialize"),
+            ))
+            .expect("view-age request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("view-age test step should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn get_served(app: &axum::Router, path: &str) -> Value {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(path))
+            .body(Body::empty())
+            .expect("view-age request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("view-age test step should succeed");
+        response_json(response, StatusCode::OK, "view-age door call").await
+    }
+
+    /// A stale-served read names the row's age: both single-item read
+    /// doors answer `viewFetchedAt` with the view row's fetch time —
+    /// the notice a caller needs before trusting a possibly-stale body
+    /// (ADR-0050 decision 4).
+    #[tokio::test]
+    async fn every_single_item_read_door_names_the_view_rows_age() {
+        let app = app_with(Some(stale_row_time())).await;
+        for path in [
+            "/projects/fabro/work-items/item?itemKey=denkhaus%2Fwork%231",
+            "/projects/fabro/work-item?itemKey=denkhaus%2Fwork%231",
+        ] {
+            let served = get_served(&app, path).await;
+            assert_eq!(
+                served["viewFetchedAt"],
+                json!("2026-11-01T12:00:00Z"),
+                "the door must name the view row's fetch time: {served}"
+            );
+        }
+    }
+
+    /// A provider with no view answers silence, not a lie: the field
+    /// serializes as null — the default `get_with_view_age` answers no
+    /// age and the door passes it through.
+    #[tokio::test]
+    async fn a_provider_without_a_view_answers_no_age() {
+        let app = app_with(None).await;
+        let served = get_served(
+            &app,
+            "/projects/fabro/work-items/item?itemKey=denkhaus%2Fwork%231",
+        )
+        .await;
+        assert_eq!(served["viewFetchedAt"], Value::Null, "no view: no age");
+    }
+}
+
 mod list_sort {
     use std::sync::Arc;
 
