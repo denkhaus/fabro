@@ -140,6 +140,30 @@ impl RunStatus {
         })
     }
 
+    /// The status the run's terminal lifecycle record carries for an
+    /// engine verdict (denkhaus/work#2012). The engine reports the run it
+    /// executed; the projection fold may have reclassified that very
+    /// finish — an `x.kind="deadlock"` exit edge parks a green finish
+    /// (`Blocked { Parked }`), a closed provider window parks it as
+    /// quota-blocked. The green verdict is then not the run's status, and
+    /// the record written from it would un-park the run: the channel below
+    /// lets a resumable park move to `Succeeded`. So a green verdict over
+    /// a resumable park carries the park's status, and the verdict only
+    /// names the transition. Every other pair is the verdict unchanged:
+    /// an ordinary success or failure, no folded status, and a failure
+    /// verdict over a park alike (the failure matrix decides those).
+    #[must_use]
+    pub fn terminal_record_status(verdict: Self, folded: Option<Self>) -> Self {
+        match folded {
+            Some(folded)
+                if folded.is_resumable_park() && matches!(verdict, Self::Succeeded { .. }) =>
+            {
+                folded
+            }
+            _ => verdict,
+        }
+    }
+
     /// Whether the run's status is frozen and cannot transition outbound
     /// through normal lifecycle events. Deletion and the `* -> Dead` escape
     /// hatch are allowed separately.
@@ -253,12 +277,22 @@ impl RunStatus {
         // Why this channel exists at all: the publish sweep's resume path
         // (`run_publish::restore_from_publish_park`) is its caller — the
         // only writer that turns a parked run back into a succeeded one.
-        // The channel keys on `BlockedReason::Parked`, which OWNER parks
-        // share (the same wire shape, a different writer), so an owner
-        // park could theoretically take the same road to succeeded; no
-        // caller does. Separating the publish park into its own
-        // BlockedReason variant — so the matrix can tell the parks apart
-        // — is work#1958 demand 3 and rides there.
+        // The channel keys on `BlockedReason::Parked`, which every other
+        // park shares (the publish park, the `x.kind="deadlock"` park the
+        // projection fold sets at `run.finished`, the same wire shape,
+        // different writers) — so a writer that does not mean the publish
+        // resume CAN take this road, and one did: the server's terminal
+        // lifecycle record, derived from the engine's `Success` verdict,
+        // un-parked every deadlock park right after the fold set it
+        // (denkhaus/work#2012; production runs 01M95YRF32K6D2AFCWFH7QSPJ6
+        // and 01M960FGKZJD741CQ96ZRA857F). The matrix stays open for the
+        // publish resume; the guard is the server rule
+        // [`RunStatus::terminal_record_status`]: a terminal record a green
+        // engine verdict wrote over a resumable park carries the park's
+        // status, never the green verdict. Separating the publish park
+        // into its own BlockedReason variant — so the matrix can tell the
+        // parks apart and this channel can narrow — is work#1958 demand 3
+        // and rides there.
         if matches!(
             (self, to),
             (Self::Succeeded { .. }, Self::Blocked {
@@ -1026,6 +1060,80 @@ mod tests {
         // The park is a resumable park: non-terminal, not immutable.
         assert!(!publish_parked.is_terminal());
         assert!(publish_parked.is_resumable_park());
+        // The reverse arm above is why the server rule exists
+        // (denkhaus/work#2012): a terminal record that carried the green
+        // verdict is accepted over the park.
+    }
+
+    /// The server rule that holds an x.kind park through the engine
+    /// verdict (denkhaus/work#2012): the fold parks the green finish, so
+    /// the terminal lifecycle record the green verdict names carries the
+    /// park's status. Both resumable parks, the deadlock park and the
+    /// quota park.
+    #[test]
+    fn a_green_verdict_over_a_resumable_park_carries_the_park_status() {
+        let completed = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        for parked in [
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            },
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::QuotaRateLimit,
+            },
+        ] {
+            assert_eq!(
+                RunStatus::terminal_record_status(completed, Some(parked)),
+                parked,
+                "{parked} must survive the terminal record of a green verdict"
+            );
+        }
+    }
+
+    /// The rule touches the green verdict over a resumable park and
+    /// nothing else: an ordinary success (with or without a folded
+    /// status), an ordinary failure, and a failure verdict over a park
+    /// all stay the verdict — the failure matrix decides the last.
+    #[test]
+    fn a_terminal_record_keeps_every_verdict_but_a_green_one_over_a_park() {
+        let completed = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        let failed = RunStatus::Failed {
+            reason: FailureReason::WorkflowError,
+        };
+        let parked = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+
+        assert_eq!(
+            RunStatus::terminal_record_status(completed, None),
+            completed
+        );
+        assert_eq!(
+            RunStatus::terminal_record_status(completed, Some(completed)),
+            completed
+        );
+        assert_eq!(RunStatus::terminal_record_status(failed, None), failed);
+        assert_eq!(
+            RunStatus::terminal_record_status(failed, Some(failed)),
+            failed
+        );
+        assert_eq!(
+            RunStatus::terminal_record_status(failed, Some(parked)),
+            failed
+        );
+        // An active block is not a park: the green verdict stands.
+        assert_eq!(
+            RunStatus::terminal_record_status(
+                completed,
+                Some(RunStatus::Blocked {
+                    blocked_reason: BlockedReason::HumanInputRequired,
+                })
+            ),
+            completed
+        );
     }
 
     /// The publish channel is the ONLY block that a succeeded run
