@@ -259,7 +259,10 @@ mod tests {
         // A real transport error: the request was attempted against a
         // dead port and reqwest failed it — the chain carries the
         // reqwest::Error, exactly what `?` hands the verb.
-        let send = fabro_http::BlockingHttpClient::new()
+        let send = fabro_http::BlockingHttpClientBuilder::new()
+            .no_proxy()
+            .build()
+            .expect("the test client builds")
             .get("http://127.0.0.1:1/")
             .send();
         let err = match send {
