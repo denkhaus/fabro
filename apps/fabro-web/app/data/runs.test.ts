@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Run, RunStatus as ApiRunStatus } from "@qltysh/fabro-api-client";
+import type { Run, RunCurrentWorkItemState, RunStatus as ApiRunStatus } from "@qltysh/fabro-api-client";
 import {
   columnForStatus,
   columnStatusDisplay,
@@ -132,6 +132,56 @@ describe("mapRunListItem", () => {
     const nulled = mapRunListItem(makeRun({ deletable: null, deletion_blockers: null }));
     expect(nulled.deletable).toBeUndefined();
     expect(nulled.deletionBlockers).toBeUndefined();
+  });
+
+  // The current work item's live state (denkhaus/work#1511): the one
+  // vocabulary every work-item link surface colors by — mapped through
+  // defensively, like the PR state.
+  test("carries the current work item's live state through to the item", () => {
+    const item = mapRunListItem(
+      makeRun({
+        current_work_item: "denkhaus/work#1511",
+        current_work_item_state: {
+          state: "in_progress",
+          state_stale: false,
+          url: "https://github.com/denkhaus/work/issues/1511",
+        },
+      }),
+    );
+    expect(item.workItem).toBe("denkhaus/work#1511");
+    expect(item.workItemState).toBe("in_progress");
+    expect(item.workItemStateStale).toBe(false);
+  });
+
+  test("maps an unresolved state to undefined and a failed read to the stale mark", () => {
+    const unresolved = mapRunListItem(
+      makeRun({
+        current_work_item: "denkhaus/work#1511",
+        current_work_item_state: { state: null, state_stale: false, url: null },
+      }),
+    );
+    expect(unresolved.workItemState).toBeUndefined();
+    expect(unresolved.workItemStateStale).toBe(false);
+    const stale = mapRunListItem(
+      makeRun({
+        current_work_item: "denkhaus/work#1511",
+        current_work_item_state: { state: null, state_stale: true, url: null },
+      }),
+    );
+    expect(stale.workItemState).toBeUndefined();
+    expect(stale.workItemStateStale).toBe(true);
+    // A foreign state value never paints a false color.
+    const foreign = mapRunListItem(
+      makeRun({
+        current_work_item: "denkhaus/work#1511",
+        current_work_item_state: {
+          state: "reopened",
+          state_stale: false,
+          url: null,
+        } as unknown as RunCurrentWorkItemState,
+      }),
+    );
+    expect(foreign.workItemState).toBeUndefined();
   });
 });
 

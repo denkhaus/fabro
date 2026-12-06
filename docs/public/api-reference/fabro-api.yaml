@@ -17264,6 +17264,16 @@ components:
         current_work_item:
           type: ["string", "null"]
           description: The work item this run owns, as its claim's `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
+        current_work_item_state:
+          oneOf:
+            - $ref: "#/components/schemas/RunCurrentWorkItemState"
+            - type: "null"
+          description: |
+            The current work item's live state and tracker URL, resolved at read
+            time beside the summary (denkhaus/work#1511): a run's work-item links
+            color by the tracked work's observed state — the same vocabulary the
+            observation links' `item_state` serves. Absent when the run owns no
+            work item or the decoration did not run.
         observation_counts:
           oneOf:
             - $ref: "#/components/schemas/RunObservationCounts"
@@ -17548,6 +17558,37 @@ components:
         - in_progress_linked_items
         - pr_open
         - publish_without_pr
+
+    RunCurrentWorkItemState:
+      description: |
+        The run's current work item's live state, as the read-time decoration
+        resolved it (denkhaus/work#1511): one shared vocabulary with the
+        observation links' `item_state` — a run's work-item links color by the
+        tracked work's observed state, never by which surface renders them.
+      type: object
+      required: [state_stale]
+      properties:
+        state:
+          type: ["string", "null"]
+          enum: [open, in_progress, merged, closed]
+          description: >-
+            The item's live state: open with no live claim, open with a
+            live claim (a run is working it), merged (the closure rode a
+            merged PR), or closed. Null when the tracker cannot resolve
+            the item.
+        state_stale:
+          type: boolean
+          default: false
+          description: >-
+            True when the null `state` is a degradation, not a verdict
+            (denkhaus/work#1364): the tracker read failed rather than
+            answered.
+        url:
+          type: ["string", "null"]
+          description: >-
+            The item's tracker URL, resolved server-side beside the state
+            (denkhaus/work#1235): clients never build forge URLs. Null
+            when the tracker cannot resolve the item.
 
     RunObservationCounts:
       type: object

@@ -154,7 +154,9 @@ export function RunTableRow({
           {run.workItem ? (
             <WorkItemLink
               itemKey={run.workItem}
-              className="relative z-10 text-teal-500 hover:underline"
+              state={run.workItemState}
+              stale={run.workItemStateStale}
+              className="relative z-10 hover:underline"
             />
           ) : (
             <span className="text-fg-muted">—</span>

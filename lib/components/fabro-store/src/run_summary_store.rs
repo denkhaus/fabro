@@ -1865,10 +1865,11 @@ mod tests {
         // The PR-presence invariant (denkhaus/work#1485): a merged run
         // carries the pull request it was merged through.
         merged.pull_request = Some(PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 7,
-            state:  Some(PullRequestState::Merged),
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           7,
+            state:            Some(PullRequestState::Merged),
+            merge_commit_sha: None,
         });
         let mut parked = projection(run_id(5, 2), "conflict run", base);
         parked.status = sample_status(RunStatusKind::Succeeded);
@@ -2084,10 +2085,11 @@ mod tests {
         // merge-enabled run carries the pull request that lets it reach
         // the merger's worklist.
         enabled_run.pull_request = Some(PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 10,
-            state:  Some(PullRequestState::Open),
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           10,
+            state:            Some(PullRequestState::Open),
+            merge_commit_sha: None,
         });
         for run in [
             &mut enabled_run,
@@ -2221,10 +2223,11 @@ mod tests {
         let mut with_pr = projection(run_id(9, 2), "merged run with a PR", base);
         with_pr.status = sample_status(RunStatusKind::Succeeded);
         with_pr.pull_request = Some(PullRequestLink {
-            owner:  "denkhaus".to_string(),
-            repo:   "fabro".to_string(),
-            number: 4242,
-            state:  Some(PullRequestState::Open),
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           4242,
+            state:            Some(PullRequestState::Open),
+            merge_commit_sha: None,
         });
         // The control: a PR-less run whose merge verdict is PARKED (an
         // open escalation) must keep queueing — the invariant excludes

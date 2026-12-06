@@ -480,6 +480,36 @@ describe("board tile (denkhaus/work#1164)", () => {
     expect(json).toContain("DENKHAUS/WORK#1145");
   });
 
+  // The tile's work-item reference colors by the item's observed state
+  // through the one shared vocabulary (denkhaus/work#1511) — never the
+  // tile's own muted/green choice.
+  test("the claimed item key renders as a state-colored link when it is the run's work item (work#1511)", () => {
+    const json = renderTile(
+      tileItem({
+        workItem: "DENKHAUS/WORK#1145",
+        workItemState: "merged",
+      }),
+    );
+    expect(json).toContain("/work/item?key=DENKHAUS%2FWORK%231145");
+    expect(json).toContain("text-mint");
+  });
+
+  test("an unknown state keeps the shared neutral look, and a mismatched seed id stays the plain chip", () => {
+    const unknown = renderTile(
+      tileItem({ workItem: "DENKHAUS/WORK#1145" }),
+    );
+    expect(unknown).toContain("/work/item?key=DENKHAUS%2FWORK%231145");
+    expect(unknown).toContain("text-fg-3");
+    // A seed id that is NOT the run's current work item carries no
+    // state of its own: it stays the identity chip, not a colored link.
+    const mismatch = renderTile(
+      tileItem({ workItem: "denkhaus/work#9999", workItemState: "merged" }),
+    );
+    expect(mismatch).not.toContain("/work/item");
+    expect(mismatch).toContain("text-fg-muted");
+    expect(mismatch).not.toContain("text-mint");
+  });
+
   test("a fresh tile brightens the time element; an old tile reads relative days", () => {
     const fresh = renderTile(tileItem({ createdAt: new Date(Date.now() - 5 * 60_000).toISOString() }));
     expect(fresh).toContain("5 minutes ago");

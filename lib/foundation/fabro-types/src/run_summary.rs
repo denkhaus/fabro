@@ -40,6 +40,53 @@ pub enum AskFabroUnavailableReason {
     LlmUnconfigured,
 }
 
+/// The run's current work item's live state, as the read-time
+/// decoration resolved it (denkhaus/work#1511): one shared state
+/// vocabulary with the observation links' `item_state` — `open` (no
+/// live claim), `in_progress` (a live claim works it), `merged` (the
+/// closure rode a merged PR), `closed`. Null when the tracker could
+/// not resolve the item; `state_stale` then names whether the null is
+/// a degradation (the read failed) or a verdict (not found).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCurrentWorkItemState {
+    /// The item's live state in the observations links' vocabulary;
+    /// null when the tracker could not resolve the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state:       Option<RunCurrentWorkItemLiveState>,
+    /// True when the null `state` is a degradation, not a verdict
+    /// (the tracker read failed — denkhaus/work#1364).
+    #[serde(default)]
+    pub state_stale: bool,
+    /// The item's tracker URL, resolved server-side beside the state
+    /// (#1235: clients never build forge URLs). Null when unresolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url:         Option<String>,
+}
+
+/// The live-state vocabulary a run's current work item shares with the
+/// observation links' `item_state` (denkhaus/work#1298).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum RunCurrentWorkItemLiveState {
+    Open,
+    InProgress,
+    Merged,
+    Closed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: RunId,
@@ -57,6 +104,17 @@ pub struct Run {
     /// Cleared by `work.released`. Absent until the run claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_work_item: Option<String>,
+    /// The current work item's live state and tracker URL, resolved at
+    /// read time beside the summary (denkhaus/work#1511: a run's
+    /// work-item links color by the tracked work's observed state —
+    /// the observations surfaces' link vocabulary, served where the
+    /// board tiles and runs table read it). Absent when the run owns
+    /// no work item or the decoration did not run; inside it, a null
+    /// `state` is the tracker's honest "not resolved" and
+    /// `state_stale` names a FAILED read (the #1364 degradation
+    /// contract).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_work_item_state: Option<RunCurrentWorkItemState>,
     /// How many observation records the run carries, and how many of them
     /// are untriaged: their derived triage state (ADR-0057, read-time) is
     /// neither `closed` nor `reviewed`. A read-time decoration of the list

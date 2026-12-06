@@ -220,6 +220,38 @@ describe("RunSummaryPanelView", () => {
     expect(instanceText(link)).toBe("owner/repo#123");
   });
 
+  // The run detail's work-item link colors by the item's observed state
+  // through the one shared vocabulary (denkhaus/work#1511) — the old
+  // hardcoded teal is gone.
+  test("colors the work item link by the item's observed state, not a panel-local choice (work#1511)", () => {
+    let tree: TestRenderer.ReactTestRenderer | undefined;
+    act(() => {
+      tree = TestRenderer.create(
+        <MemoryRouter>
+          <RunSummaryPanelView
+            run={makeRun({
+              current_work_item: "owner/repo#123",
+              current_work_item_state: {
+                state: "merged",
+                state_stale: false,
+                url: null,
+              },
+            })}
+            runLoading={false}
+            sandboxState={null}
+            sandboxResources={null}
+            sandboxLoading={false}
+            artifactsCount={null}
+            artifactsLoading={false}
+          />
+        </MemoryRouter>,
+      );
+    });
+    const link = cellAfterLabel(tree!, "Work item").find((node) => node.type === "a");
+    expect(link.props.className).toContain("text-mint");
+    expect(link.props.className).not.toContain("text-teal-500");
+  });
+
   test("shows unavailable copy when the run claimed no work item", () => {
     const tree = render({ run: makeRun() });
     expect(instanceText(cellAfterLabel(tree, "Work item"))).toBe(EMPTY_VALUE);

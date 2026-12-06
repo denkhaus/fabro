@@ -152,7 +152,9 @@ export function RunSummaryPanelView({
           ) : run?.current_work_item ? (
             <WorkItemLink
               itemKey={run.current_work_item}
-              className="font-mono text-sm text-teal-500 hover:text-teal-300"
+              state={run.current_work_item_state?.state ?? null}
+              stale={run.current_work_item_state?.state_stale}
+              className="font-mono text-sm hover:underline"
             />
           ) : (
             <EmptyValue />

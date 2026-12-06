@@ -1804,6 +1804,12 @@ impl AppState {
             .into_iter()
             .next()
             .expect("one run in, one run out");
+        // The current work item's live state (denkhaus/work#1511): the
+        // run detail's work-item link colors by the tracked work's
+        // observed state, like every other surface.
+        let mut slice = [run];
+        handler::observation_triage::decorate_current_work_item_states(self, &mut slice).await;
+        let run = slice.into_iter().next().expect("one run in, one run out");
         readiness.decorate(run)
     }
 
@@ -1855,6 +1861,12 @@ impl AppState {
             },
             None => None,
         };
+        // The current work items' live states (denkhaus/work#1511): the
+        // board tiles and runs table color their work-item links by the
+        // tracked work's observed state. Fail-open — the decoration
+        // never loses the page.
+        let mut runs = runs;
+        handler::observation_triage::decorate_current_work_item_states(self, &mut runs).await;
         runs.into_iter()
             .map(|mut run| {
                 if let Some(counts) = counts.as_ref() {

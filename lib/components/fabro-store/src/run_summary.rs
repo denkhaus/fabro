@@ -55,6 +55,10 @@ pub fn build_summary(state: &RunProjection, run_id: &RunId) -> Run {
         title: state.title().into_owned(),
         claimed_seed_id: state.claimed_seed_id.clone(),
         current_work_item: state.current_work_item.clone(),
+        // The read-time state decoration (denkhaus/work#1511) starts
+        // absent here — the server's decorate pass fills it; the store
+        // never resolves tracker state.
+        current_work_item_state: None,
         observation_counts: None,
         goal,
         workflow: WorkflowRef {

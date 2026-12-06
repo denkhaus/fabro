@@ -425,6 +425,7 @@ models/run-commits-meta.ts
 models/run-control-acknowledgement.ts
 models/run-control-action.ts
 models/run-control-outcome.ts
+models/run-current-work-item-state.ts
 models/run-diff.ts
 models/run-environment-settings.ts
 models/run-error.ts

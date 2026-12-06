@@ -565,6 +565,7 @@ fn reap_test_run(
         children_count: 0,
         claimed_seed_id: None,
         current_work_item: None,
+        current_work_item_state: None,
         observation_counts: None,
         deletable: None,
         deletion_blockers: None,

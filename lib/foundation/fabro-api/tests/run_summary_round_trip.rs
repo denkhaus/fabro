@@ -11,9 +11,9 @@ use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, AutomationRef, DeletionBlocker, DiffSummary,
     PullRequestLink, RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run,
-    RunApproval, RunApprovalState, RunId, RunLifecycle, RunLinks, RunObservationCategoryCounts,
-    RunObservationCounts, RunOrigin, RunRunnableSource, RunSize, RunTimestamps, RunTiming,
-    WorkflowRef, fixtures, test_support,
+    RunApproval, RunApprovalState, RunCurrentWorkItemLiveState, RunCurrentWorkItemState, RunId,
+    RunLifecycle, RunLinks, RunObservationCategoryCounts, RunObservationCounts, RunOrigin,
+    RunRunnableSource, RunSize, RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
 };
 use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
 use serde_json::json;
@@ -73,6 +73,13 @@ fn run_summary_json_matches_openapi_shape() {
         children_count: 2,
         claimed_seed_id: Some("fabro-9711".to_string()),
         current_work_item: Some("owner/repo#123".to_string()),
+        // The current work item's live state (denkhaus/work#1511): the
+        // read-time decoration the board tiles and runs table color by.
+        current_work_item_state: Some(RunCurrentWorkItemState {
+            state:       Some(RunCurrentWorkItemLiveState::InProgress),
+            state_stale: false,
+            url:         Some("https://github.com/owner/repo/issues/123".to_string()),
+        }),
         observation_counts: Some(RunObservationCounts {
             total:      4,
             untriaged:  1,
@@ -189,6 +196,11 @@ fn run_summary_json_matches_openapi_shape() {
             "children_count": 2,
             "claimed_seed_id": "fabro-9711",
             "current_work_item": "owner/repo#123",
+            "current_work_item_state": {
+                "state": "in_progress",
+                "state_stale": false,
+                "url": "https://github.com/owner/repo/issues/123"
+            },
             "observation_counts": {
                 "total": 4,
                 "untriaged": 1,
