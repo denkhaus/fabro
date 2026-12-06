@@ -155,6 +155,15 @@ run procedure that follows it.
 - `fabro_run_queue {"field": "closable", "workflow": "develop"}` —
   re-read the worklist when you doubt a packet's summary; the queue is
   the door's own truth.
+- `fabro_work_show {"itemKey": "<key>"}` and `fabro_work_list
+  {"query": "<keyword>"}` (denkhaus/work#1544) — the work-item read
+  door: an item's state (open/closed), labels, and body through the
+  same engine-mediated channel as every other door, with no CLI login.
+  Before an `archived-superseded` settlement (step 5), verify the
+  underlying item's state here instead of guessing from git history:
+  a still-open item is a park candidate, a closed/archived one is the
+  settlement. These are READ-ONLY twins — never edit, file, or close
+  through them; the adjudicator owns the content world.
 
 ## Hard rules
 

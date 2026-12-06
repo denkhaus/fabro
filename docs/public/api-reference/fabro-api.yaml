@@ -8525,6 +8525,69 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{projectId}/work-items/runs:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    get:
+      operationId: getWorkItemRuns
+      tags: [Work Items]
+      summary: List the runs linked to a work item
+      description: |
+        The item's linked runs (denkhaus/work#1536): the runs that
+        claimed the item, over the WHOLE claim history — released and
+        superseded claims included, the claim ledger is the item → runs
+        edge (the same walk the closure radius starts with, ADR-0038).
+        Answers the run summaries the runs list serves (the canonical
+        `Run` shape), ordered NEWEST FIRST by each run's creation time.
+        A run whose durable summary row is gone (deleted before the
+        claim) is skipped, never an error — the summary row is the
+        projection this door serves. The key rides a QUERY parameter
+        for the same reason as the detail door: it is opaque and
+        provider-stable (`owner/repo#n` today), and a slash inside a
+        path parameter is not routable. Read-only; same authorization
+        as the item detail read — every run-management actor of the
+        project may read.
+      parameters:
+        - name: itemKey
+          in: query
+          required: true
+          description: The work item key (e.g. `owner/repo#12`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: >-
+            The item's linked runs, newest first (empty when no run ever
+            claimed the item)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemRunsList"
+        "403":
+          description: Not a run-management actor of this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{projectId}/work-items/close:
     parameters:
       - $ref: "#/components/parameters/WorkProjectId"
@@ -17104,6 +17167,24 @@ components:
         url:
           type: ["string", "null"]
           description: The forge's permalink to the comment, when it names one.
+
+    WorkItemRunsList:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Run"
+          description: >-
+            The item's linked runs (denkhaus/work#1536): the runs that
+            claimed it over the whole claim history, ordered newest
+            first by each run's creation time. Empty when no run ever
+            claimed the item.
+      description: |-
+        A work item's linked runs as canonical run summaries, newest
+        first — the data door the work-item detail view's linked-runs
+        panel reads.
 
     WorkItemCommentList:
       type: object

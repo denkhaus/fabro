@@ -3,9 +3,13 @@ import TestRenderer from "react-test-renderer";
 import { createMemoryRouter, RouterProvider } from "react-router";
 
 import { formatAbsoluteDateTime } from "../lib/format";
-import type { WorkItem } from "@qltysh/fabro-api-client";
+import { TEST_PRINCIPAL, makeUsage } from "../lib/test-fixtures";
+import type { Run, WorkItem } from "@qltysh/fabro-api-client";
 
 let currentItem: WorkItem | null = null;
+// The linked-runs door's answer (denkhaus/work#1536): the runs the
+// detail panel renders as badges.
+let currentRuns: Run[] | null = null;
 let listResult: { data: WorkItem[]; total: number | null; viewFetchedAt?: string | null } | undefined;
 // The denkhaus/work#1665 wiring probe: the list call's filter params,
 // captured for the fetcher-wiring assertions.
@@ -30,6 +34,14 @@ mock.module("../lib/api-client", () => ({
         currentItem && currentItem.itemKey === itemKey
           ? currentItem
           : null,
+    }),
+    getWorkItemRuns: async (itemKey: string, _project: string) => ({
+      data: {
+        runs:
+          currentItem && currentItem.itemKey === itemKey
+            ? (currentRuns ?? [])
+            : [],
+      },
     }),
     listWorkItems: async (
       _project: string,
@@ -74,7 +86,7 @@ function renderDetail(item: WorkItem | null): TestRenderer.ReactTestRenderer {
 
   const router = createMemoryRouter([
     { path: "/work/item", element: <WorkItemDetail /> },
-  ], { initialEntries: ["/work/item?key=denkhaus%2Fwork%2312"] });
+  ], { initialEntries: [`/work/item?key=${encodeURIComponent(item?.itemKey ?? "denkhaus/work#12")}`] });
 
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   TestRenderer.act(() => {
@@ -100,6 +112,49 @@ const ITEM: WorkItem = {
   url: "https://tracker.example/issues/12",
   updatedAt: "2026-11-10T09:00:00Z",
 };
+
+/// A linked run the runs door would answer (denkhaus/work#1536): only
+/// the fields the panel's badges read — the id, the link target's
+/// identity, and the title the badge tooltip carries.
+function linkedRun(id: string, title: string): Run {
+  return {
+    id,
+    goal: title,
+    title,
+    workflow: { slug: "test", name: "Test", graph_name: null, node_count: 0, edge_count: 0 },
+    automation: null,
+    repository: { name: "repo", origin_url: null, provider: "unknown" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: { kind: "succeeded" as const, reason: "completed" as const },
+      approval: null,
+      pending_control: null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
+    },
+    sandbox: null,
+    models: [],
+    source_directory: null,
+    timestamps: {
+      created_at: "2026-11-10T09:00:00Z",
+      started_at: null,
+      last_event_at: null,
+      completed_at: null,
+    },
+    usage: makeUsage(),
+    size: "XS",
+    diff: null,
+    pull_request: null,
+    current_question: null,
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
+  };
+}
 
 /// Collects every anchor in the rendered tree with its className, title
 /// and text — the work-item link pins read their state color off it.
@@ -131,8 +186,35 @@ function workItemAnchors(node: unknown): Array<{ className?: string; title?: str
   return found;
 }
 
-function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; text: string } {
-  const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
+/// The linked-runs panel's badges (denkhaus/work#1536): every anchor
+/// whose href targets a run detail view, in render order.
+function runBadges(node: unknown): Array<{ href: string; title?: string; text: string }> {
+  const found: Array<{ href: string; title?: string; text: string }> = [];
+  function walk(node: unknown): void {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const element = node as {
+      type?: unknown;
+      props?: { href?: string; title?: string };
+      children?: unknown;
+    };
+    if (element.type === "a" && element.props?.href?.startsWith("/runs/")) {
+      found.push({
+        href: element.props.href,
+        title: element.props.title,
+        text: textFromNode(node as ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>),
+      });
+    }
+    walk(element.children);
+  }
+  walk(node);
+  return found;
+}
+
+function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; text: string } {  const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
   expect(anchor).toBeDefined();
   return anchor!;
 }
@@ -149,6 +231,7 @@ async function flushDetail(renderer: TestRenderer.ReactTestRenderer) {
 describe("WorkItemDetail", () => {
   afterEach(() => {
     currentItem = null;
+    currentRuns = null;
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
@@ -178,6 +261,52 @@ describe("WorkItemDetail", () => {
     await flushDetail(renderer!);
     const text = textFromNode(renderer!.toJSON());
     expect(text).toContain("Work item not found");
+  });
+
+  // denkhaus/work#1536: the detail view carries the linked-runs panel —
+  // one link badge per run id, each linking to the run's detail view,
+  // in the door's newest-first order.
+  test("renders linked run ids as badges linking to the run detail view", async () => {
+    currentRuns = [
+      linkedRun("01JNQVR7M0EJ5GKAT2SC4ERS20", "The collector run"),
+      linkedRun("01JNQVR7M0EJ5GKAT2SC4ERS1Z", "The earlier misroute run"),
+    ];
+    const renderer = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#14" }),
+    );
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("Linked runs");
+    // The badges keep the door's order (newest first): the ERS20 badge
+    // renders before the ERS1Z badge.
+    const badgeIds = [
+      "01JNQVR7M0EJ5GKAT2SC4ERS20",
+      "01JNQVR7M0EJ5GKAT2SC4ERS1Z",
+    ];
+    const first = text.indexOf(badgeIds[0]);
+    const second = text.indexOf(badgeIds[1]);
+    expect(first).toBeGreaterThan(-1);
+    expect(second).toBeGreaterThan(first);
+
+    // Each badge is an anchor into the run's detail view, its tooltip
+    // the run's title.
+    const badges = runBadges(renderer.toJSON());
+    expect(badges.map((badge) => badge.href)).toEqual(
+      badgeIds.map((id) => `/runs/${id}`),
+    );
+    expect(badges[0].title).toBe("The collector run");
+  });
+
+  // denkhaus/work#1536, demand 3: an item with no linked runs renders
+  // the quiet empty note, not a missing section.
+  test("renders the quiet no-linked-runs note for an unlinked item", async () => {
+    currentRuns = [];
+    const renderer = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#15" }),
+    );
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("Linked runs");
+    expect(text).toContain("no linked runs");
+    expect(runBadges(renderer.toJSON())).toEqual([]);
   });
 });
 
