@@ -242,8 +242,11 @@ const GATE_RUNS_PAGE_LIMIT: u32 = 500;
 /// same territory as a claim on a deleted run. The claim arm reads the
 /// project's live claims. The classification lives in `fabro-work`
 /// beside the hold seam, so a waiting-family change lands there alone
-/// and this door re-tests it. Callers fail closed: an unreachable door
-/// is a refused gate, never an open one.
+/// and this door re-tests it. A claim on a parked `human_needed` run is
+/// a deliberate hold, not work in flight (denkhaus/work#1591): it never
+/// blocks the push, but the verdict names it in `parked` so the
+/// operator can disposition it directly. Callers fail closed: an
+/// unreachable door is a refused gate, never an open one.
 async fn get_gate_verdict(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -319,6 +322,14 @@ async fn get_gate_verdict(
             .collect(),
         blocking: verdict
             .blocking
+            .into_iter()
+            .map(api_claim)
+            .collect::<Result<_, _>>()?,
+        // The deliberate holds (denkhaus/work#1591): claims on parked
+        // needs-human runs never block, but the verdict names them so
+        // the operator can disposition them directly.
+        parked:   verdict
+            .parked
             .into_iter()
             .map(api_claim)
             .collect::<Result<_, _>>()?,

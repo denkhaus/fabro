@@ -17,9 +17,12 @@
 #
 # Door semantics (the decided ones the mirror carried, work#1446 and
 # the 2026-11-13 incident): a parked human_needed run never blocks
-# pushes by itself; a live claim on it still blocks (the park pin); a
-# claim on another terminal run never blocks (the reconciler heals it);
-# live claim states are granted / active / awaiting_merge.
+# pushes by itself; a live claim on it does not block either — a
+# DELIBERATE hold awaiting the operator's disposition, never work in
+# flight (denkhaus/work#1591; the verdict names those holds in
+# `parked` so the refusal can show them); a claim on another terminal
+# run never blocks (the reconciler heals it); live claim states are
+# granted / active / awaiting_merge.
 #
 # FAIL-CLOSED everywhere: an unreachable server, a missing auth entry,
 # or an unreadable verdict body is REFUSED, never open. The CLI/server
@@ -63,6 +66,7 @@ def main [
     if not $verdict.open {
         let active = ($verdict | get -o active | default [])
         let blocking = ($verdict | get -o blocking | default [])
+        let parked = ($verdict | get -o parked | default [])
         if ($active | length) > 0 {
             print $"GATE REFUSED: ($active | length) active runs: ($active | each {|r| $r | get -o run_id | default '-' } | str join ', ')"
         }
@@ -71,7 +75,15 @@ def main [
             for $c in $blocking {
                 let pr = ($c | get -o prUrl | default '')
                 let pr_note = (if ($pr | is-empty) { '' } else { ' ' + $pr })
-                print $"  claim ($c | get -o claimId | default '-') ($c | get -o itemKey | default '-') [($c | get -o state | default '-')]($pr_note)"
+                print $"  claim ($c | get -o claimId | default '-') ($c | get -o itemKey | default '-') [($c | get -o state | default '-')][run ($c | get -o runId | default '-')]($pr_note)"
+            }
+        }
+        if ($parked | length) > 0 {
+            # The holds the gate did NOT count (work#1591): named so the
+            # operator can disposition them directly.
+            print $"GATE REFUSED: ($parked | length) parked needs-human holds NOT counted — awaiting the operator's disposition:"
+            for $c in $parked {
+                print $"  claim ($c | get -o claimId | default '-') ($c | get -o itemKey | default '-') [($c | get -o state | default '-')][run ($c | get -o runId | default '-')]"
             }
         }
         if ($active | is-empty) and ($blocking | is-empty) {
@@ -79,5 +91,10 @@ def main [
         }
         exit 1
     }
-    print 'GATE OPEN: no active runs, no live claims — push allowed'
+    let parked = ($verdict | get -o parked | default [])
+    if ($parked | length) > 0 {
+        print $"GATE OPEN: no active runs, no live claims — push allowed \((($parked | length)) parked needs-human holds await the operator's disposition: (($parked | each {|c| $c | get -o itemKey | default '-' } | str join ', ')))"
+    } else {
+        print 'GATE OPEN: no active runs, no live claims — push allowed'
+    }
 }
