@@ -336,6 +336,20 @@ export def observation-record [caller: string, category: string, text: string]: 
     do { ^$exe ...$argv } | complete
 }
 
+# The loop-asset feature-detect (work#1978): `fabro <verb> --help` as an
+# exit-code probe. `--help` is client-side — no server contact, no
+# FABRO_SERVER needed. The loop-asset authoring rule (the iterate
+# skill's build.md): a lane script may only call CLI verbs the LATEST
+# RELEASE carries — the sandbox CLI is the release-coupled pinned
+# binary (.fabro/Dockerfile.toolchain's upgrade door) — or must probe
+# up front and take its loud fallback. Probe BEFORE any read; a
+# mid-guard failure would silently ride the fail-open convention.
+export def verb-supported [verb: string]: nothing -> bool {
+    let exe = (bin)
+    let res = (do { ^$exe $verb --help } | complete)
+    $res.exit_code == 0
+}
+
 # --- The hard pass-script policies (#1132, the sprint-78 architecture
 # gate): the three pass scripts (adjudicator fast-path, closing pass,
 # merger fast-path) chose IDENTICAL failure policies beside the pure

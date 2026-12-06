@@ -284,10 +284,17 @@ RUN mulch --version \
 # is deliberately NO build-from-source fallback: a silent fallback
 # would resurrect exactly the compile cost/OOM this step removes. The
 # loud escape hatch is FABRO_VERSION_TAG (below): an operator sets it
-# to pin an exact older tag (rollback/emergency). Within one released
+# to pin an exact older tag (rollback/emergency) — and from work#1978
+# it is also the SERVER-VERSION PIN mode: the tag fetches its own
+# version asset with NO checkout-version case check, so an engine (or
+# operator) build can pin the sandbox CLI to the deployed server's
+# release tag (true lockstep). Within one released
 # version, the binary may lag the tip by commits until its release is
 # cut — the version prefix is the floor guarantee; an exact-sha pin is
 # impossible here anyway because the cook context carries no `.git`.
+# Loop assets cover that lag contractually: they call only released
+# verbs or feature-detect up front (`fabro <verb> --help`, work_channel
+# verb-supported) with a loud fallback.
 #
 # Checksum: when the release ships a `<tarball>.sha256` asset
 # (fork.43+, PR #614), it is verified; while it is absent the fetch
@@ -297,19 +304,34 @@ RUN mulch --version \
 # Tools: curl ships in base; jq is installed by the openapi-generator
 # layer ABOVE — keep that layer before this one. The API call is
 # unauthenticated (one per cook; the repo is public).
+#
+# CACHE (named for the work#1978 caveat): an ARG referenced in the RUN
+# below is part of that layer's BuildKit cache key — a changed
+# FABRO_VERSION_TAG value busts the fetch layer (the pin refreshes on
+# server-version change, exactly the deploy semantics wanted) and the
+# layers after it (the bun package cache re-installs from its warm
+# cache, seconds); the dep cooks ABOVE the ARG line stay cached. The
+# engine-side threading that passes the deployed server's own tag at
+# run init is the follow-up; until it lands the arg stays an explicit
+# build door.
 ARG FABRO_VERSION_TAG=
 COPY Cargo.toml /tmp/fabro-version-Cargo.toml
 RUN set -eux; \
-    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' /tmp/fabro-version-Cargo.toml | head -n1)"; \
-    [ -n "$version" ] || { echo "FATAL: no workspace version found in the checkout's Cargo.toml" >&2; exit 1; }; \
     case "${TARGETARCH:-amd64}" in \
         amd64) triple=x86_64-unknown-linux-musl;; \
         arm64) triple=aarch64-unknown-linux-musl;; \
         *) echo "unsupported TARGETARCH ${TARGETARCH}"; exit 1;; \
     esac; \
     if [ -n "${FABRO_VERSION_TAG:-}" ]; then \
-        tag="${FABRO_VERSION_TAG:-}"; \
+        tag="${FABRO_VERSION_TAG}"; \
+        version="$(printf '%s' "$tag" | sed -n 's/^\(.*\)-[0-9a-f]\{12\}$/\1/p')"; \
+        if [ -z "$version" ]; then version="$tag"; fi; \
     else \
+        version="$(sed -n 's/^version = "\(.*\)"$/\1/p' /tmp/fabro-version-Cargo.toml | head -n1)"; \
+        if [ -z "$version" ]; then \
+            echo "FATAL: no workspace version found in the checkout's Cargo.toml" >&2; \
+            exit 1; \
+        fi; \
         tag="$(curl --fail-with-body -sSL -H 'Accept: application/vnd.github+json' \
             https://api.github.com/repos/denkhaus/fabro/releases/latest \
             | jq -er '.tag_name')"; \

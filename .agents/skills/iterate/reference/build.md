@@ -199,6 +199,16 @@ directives, and verification recipes. Edit mechanics also live in
 
 ## Loop assets
 
+- The SANDBOX CLI IS THE RELEASE, not the checkout (work#1978): the
+  toolchain image installs the pinned release binary, so a loop asset
+  (workflow, prompt, lane script) may only call CLI verbs the LATEST
+  RELEASE carries — or it must feature-detect up front
+  (`fabro <verb> --help` exit-code probe; work_channel's
+  `verb-supported`) and take a LOUD fallback path, never a silent
+  skip. A trunk-newer verb in a lane script is a deployment-coupling
+  bug even though it parses on the dev host: the stage discovers it
+  mid-run and the fail-open convention turns it into a quietly
+  skipped guard. Detect first, degrade loudly.
 - Deterministic-script-first: a prompt clause requiring judgment over
   mechanical data becomes a script that prints a verdict
   (`.fabro/scripts/`, `just lint-nu` for new nu scripts; prompts keep

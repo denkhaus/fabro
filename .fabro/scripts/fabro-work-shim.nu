@@ -195,6 +195,13 @@ def main [
         print -e $"fabro-work-shim: expected '<facade> [subcommand] [--server <srv>] ...', got nothing"
         exit 2
     }
+    # The facade-presence probe (work#1978's loop-asset feature-detect):
+    # `--help` is client-side — the fake answers exit 0 for any verb
+    # chain carrying it, exactly the real CLI's help contract, so
+    # shim-backed stages' feature-detects reach their reads.
+    if ('--help' in $argv) {
+        exit 0
+    }
     let facade = ($argv | get 0)
     # Single-facade verbs (ps, stage F) carry no subcommand: their flags
     # parse at the top level, so the second slot is ''.

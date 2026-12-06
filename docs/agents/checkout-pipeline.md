@@ -61,8 +61,45 @@ cold (observed specimen: run 01M7D3E048F94C7X21Q9HYPAT4 on
 first at its tip. The line graphs' stall timeouts carry this —
 develop 63m (comfortable), merger 46m (tight with merge work),
 adjudicator 31m (at the ceiling: a cold cook plus any stall kills the
-lap) — until #1335 replaces the CLI compile with the pinned release
-binary and collapses the cook to layer hits + downloads.
+lap) — until #1335's pinned release binary replaced the CLI compile and
+collapsed the cook to layer hits + downloads.
+
+## The sandbox fabro CLI: release-coupled by design (work#1978)
+
+The toolchain image does NOT carry the checkout's CLI build. The cook
+installs the pinned RELEASE binary from GitHub releases
+(`.fabro/Dockerfile.toolchain`'s fabro upgrade door): it reads the
+checkout's workspace version from Cargo.toml, fetches
+`releases/latest`, and fails the build loudly when the trunk version
+has no release yet ("cut the release for this tip"). The sandbox CLI is
+therefore the latest RELEASED fabro — deliberately the same binary the
+operator uses, version-checked against the checkout. A trunk tip whose
+verbs are newer than the release rides the released surface until the
+next cut; `FABRO_VERSION_TAG` pins an exact tag (rollback/emergency,
+and the server-version lockstep door for the engine-side threading
+follow-up — the build-arg is part of the fetch layer's cache key, so a
+changed tag refreshes the pin on deploy while the dep cooks stay
+cached).
+
+Two consequences, both contract:
+
+- **Loop assets must respect the released CLI surface** (the authoring
+  rule lives in the iterate skill's `reference/build.md`): call only
+  verbs the LATEST RELEASE carries, or feature-detect up front
+  (`fabro <verb> --help` exit-code probe — work_channel's
+  `verb-supported`) and take the loud fallback. The checkout-context
+  posture (ADR-0042) covers the SOURCES a run tests, never the CLI
+  surface a stage calls.
+- **A stage's read must ride the right CLI grammar.** work#1978's
+  production skip (run 01M946Z8D2, seq 19) was NOT CLI staleness: the
+  evidence guard's observation read went through the work-wrapped
+  `call` shape (`fabro work --server X observation ...`), which clap
+  rejects as `unrecognized subcommand 'observation'` on EVERY CLI
+  version — the release-coupled binary carried the verb all along
+  (verb landed 2026-11-01, every release since fork.45 ships it). The
+  registry contract stands: every door's argv lives in
+  `.fabro/scripts/lib/work_channel.nu`, and evidence-smoke pins the
+  no-op guard's facade transport, feature-detect, and envelope parse.
 
 ## The run work lifecycle (where work lives, who reaches it)
 

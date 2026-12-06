@@ -18,11 +18,15 @@ terminal_cleanup = "nu .fabro/scripts/run-cleanup.nu"
 
 # The line's toolchain environment, repo-declared (ADR-0042): the engine
 # builds this image at run initialization FROM THE REPOSITORY (the
-# checkout is the build context; the fabro CLI is cooked inside from the
-# same sha) — no version pin, no registry, no parity to the deployed
-# server (the run channel's compatibility floor guards the seam). A
-# server-catalog entry of the same id is overridden layer by layer: the
-# build declaration wins over a finished image.
+# checkout is the build context). The fabro CLI is NOT cooked from the
+# checkout: since work#1335 the image installs the PINNED RELEASE binary
+# (version-checked against the checkout, .fabro/Dockerfile.toolchain) —
+# the release-coupled CLI surface loop assets must respect (call only
+# released verbs, or feature-detect with `fabro <verb> --help` and take
+# a loud fallback; work#1978). The run channel's compatibility floor
+# guards the client-server seam. A server-catalog entry of the same id
+# is overridden layer by layer: the build declaration wins over a
+# finished image.
 [environments.toolchain]
 provider = "docker"
 
