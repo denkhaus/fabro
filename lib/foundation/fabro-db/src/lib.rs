@@ -103,6 +103,14 @@ pub const OBSERVATION_TRIAGE_STATE_MIGRATION_SQL: &str =
 pub const OBSERVATION_TRIAGE_FILING_BLOCKED_MIGRATION_SQL: &str =
     include_str!("../migrations/2026112102_observation_triage_filing_blocked.sql");
 
+/// The `none` observation state migration (work#2000): the read model's
+/// CHECK-constraint rebuild that widens the vocabulary with the notes'
+/// birth state and renames the `triage_state` column to `state`, exposed
+/// so fixtures in other crates can install the production schema
+/// without a filesystem path into this crate.
+pub const OBSERVATION_TRIAGE_NONE_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026120601_observation_triage_none.sql");
+
 /// The Ask Fabro session record migration, exposed so fixtures in other
 /// crates can install the production schema without a filesystem path into
 /// this crate.

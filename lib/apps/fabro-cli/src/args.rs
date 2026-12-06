@@ -2561,8 +2561,9 @@ pub(crate) struct ObservationFeedArgs {
     /// The record category; absent lists all
     #[arg(long)]
     pub(crate) category: Option<ObservationCategoryArg>,
-    /// The derived triage state; absent lists all (untriaged | filed |
-    /// in_progress | closed | reviewed | filing_blocked)
+    /// The observation's state; absent lists all (none | untriaged |
+    /// filed | in_progress | closed | reviewed | filing_blocked). A
+    /// note is born `none` — it cannot be triaged (work#2000)
     #[arg(long)]
     pub(crate) triage:   Option<String>,
     /// Exact run id; narrows the feed to one run

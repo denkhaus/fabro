@@ -896,7 +896,7 @@ async fn no_scheduled_pass_deletes_a_run_because_of_its_age() {
         .materialize_observation_triage(
             &old,
             seq,
-            fabro_store::platform_records::ObservationTriageState::Closed,
+            fabro_store::platform_records::ObservationState::Closed,
         )
         .await
         .expect("materialize closed");

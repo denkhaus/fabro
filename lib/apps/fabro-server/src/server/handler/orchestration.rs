@@ -30,7 +30,7 @@ use fabro_api::types::{
     RunQueueEntryAcceptance, RunQueueEntryVerdict, RunQueueList,
 };
 use fabro_store::platform_records::{
-    ObservationRecordedRecord, ObservationTriageState, PlatformRecord, PlatformRecordKind,
+    ObservationRecordedRecord, ObservationState, PlatformRecord, PlatformRecordKind,
     PullRequestMergedRecord, RunOrchestrationRecord, StoredPlatformRecord,
 };
 use fabro_types::settings::run::{MergeStrategy, RunGrantsSettings};
@@ -123,17 +123,18 @@ async fn list_global_observations(
     };
     let triage_filter = match params.triage.as_deref() {
         None => None,
-        Some("untriaged") => Some(ObservationTriageState::Untriaged),
-        Some("filed") => Some(ObservationTriageState::Filed),
-        Some("in_progress") => Some(ObservationTriageState::InProgress),
-        Some("closed") => Some(ObservationTriageState::Closed),
-        Some("reviewed") => Some(ObservationTriageState::Reviewed),
-        Some("filing_blocked") => Some(ObservationTriageState::FilingBlocked),
-        Some("archived") => Some(ObservationTriageState::Archived),
+        Some("none") => Some(ObservationState::None),
+        Some("untriaged") => Some(ObservationState::Untriaged),
+        Some("filed") => Some(ObservationState::Filed),
+        Some("in_progress") => Some(ObservationState::InProgress),
+        Some("closed") => Some(ObservationState::Closed),
+        Some("reviewed") => Some(ObservationState::Reviewed),
+        Some("filing_blocked") => Some(ObservationState::FilingBlocked),
+        Some("archived") => Some(ObservationState::Archived),
         Some(other) => {
             return Err(ApiError::bad_request(format!(
-                "unknown triage state '{other}' (untriaged | filed | in_progress | closed | \
-                 reviewed | filing_blocked | archived)"
+                "unknown triage state '{other}' (none | untriaged | filed | in_progress | closed \
+                 | reviewed | filing_blocked | archived)"
             )));
         }
     };
@@ -225,9 +226,10 @@ async fn list_global_observations(
         // the wire row still carries them below — while the state reads
         // terminal.
         let triage = if archived_runs.contains(entry_run) {
-            ObservationTriageState::Archived
+            ObservationState::Archived
         } else {
             observation_triage::derive_triage(
+                record.category,
                 &states,
                 decision,
                 chrono::Utc::now().timestamp_millis(),
@@ -259,7 +261,7 @@ fn wire_global_observation(
     entry_run: &RunId,
     stored: &StoredPlatformRecord,
     record: &ObservationRecordedRecord,
-    triage: ObservationTriageState,
+    triage: ObservationState,
     stage: Option<String>,
     links: Vec<ObservationWorkItemLink>,
 ) -> GlobalObservation {
@@ -271,7 +273,7 @@ fn wire_global_observation(
         text: record.text.clone(),
         recorded_at: chrono::DateTime::from_timestamp_millis(stored.recorded_at.cast_signed()),
         stage,
-        triage_state: observation_triage::wire_triage_state(triage),
+        state: observation_triage::wire_state(triage),
         linked_work_items: links,
     }
 }
@@ -924,7 +926,7 @@ async fn list_queue(
 
 /// The wire acceptance state for a derived one (denkhaus/work#1555):
 /// the API type stays the generated enum — no parallel DTO, the same
-/// posture as the observation feed's `wire_triage_state`.
+/// posture as the observation feed's `wire_state`.
 fn wire_acceptance(state: fabro_work::AcceptanceState) -> RunQueueEntryAcceptance {
     match state {
         fabro_work::AcceptanceState::NoClaimOpenItem => RunQueueEntryAcceptance::NoClaimOpenItem,
