@@ -42,7 +42,7 @@
 #
 # The adjudicator columns (#1107 stage D part 2): `run queue` renders
 # RunQueueList over state.runs minus the runs state.marks settled
-# (enabled/refused free a run; parked stays queued — the store's own
+# (enabled/refused/verified free a run; parked stays queued — the store's own
 # semantics), `run mark` appends a verdict record, `observation list`
 # serves a run's records, and `work radius` serves the fixture radius.
 #
@@ -423,8 +423,8 @@ def main [
             }
             let wanted_field = ($parts | get 0)
             let verdict = ($parts | get 1)
-            if not ($wanted_field in ["merge" "closable"]) or not ($verdict in ["enabled" "refused" "parked"]) {
-                print -e $"fabro-work-shim: unknown field/verdict in '($pair)' — fields merge|closable, verdicts enabled|refused|parked"
+            if not ($wanted_field in ["merge" "closable"]) or not ($verdict in ["enabled" "refused" "parked" "verified"]) {
+                print -e $"fabro-work-shim: unknown field/verdict in '($pair)' — fields merge|closable, verdicts enabled|refused|parked|verified"
                 exit 2
             }
             let writer = ($env.FABRO_RUN_ID? | default "01SHIM0000000000000000000")

@@ -15,13 +15,14 @@
 
 
 /**
- * A gear\'s verdict on one orchestration field of a run (ADR-0039). A run writes a field only when its workflow declares it under `verdict_fields` (`[run.grants]`, ADR-0052); a project keeps exactly one declaring workflow per field. `parked` marks an open operator escalation (an adjudication policy fork or an unresolvable merge conflict). `pending` is deliberately not a value: it is the ABSENCE of a verdict.
+ * A gear\'s verdict on one orchestration field of a run (ADR-0039). A run writes a field only when its workflow declares it under `verdict_fields` (`[run.grants]`, ADR-0052); a project keeps exactly one declaring workflow per field. `parked` marks an open operator escalation (an adjudication policy fork or an unresolvable merge conflict). `pending` is deliberately not a value: it is the ABSENCE of a verdict. `verified` is the adjudicator\'s park verdict (denkhaus/work#1968): the run\'s demand is verified already satisfied or its basis stale — nothing merges, nothing is refused; the run leaves the queue, its claim holds until the close lands it, and the close door accepts the verdict only when a workflow declaring `work_item_close` wrote it. Legal on `merge` only.
  */
 
 export const OrchestrationVerdict = {
     PARKED: 'parked',
     ENABLED: 'enabled',
-    REFUSED: 'refused'
+    REFUSED: 'refused',
+    VERIFIED: 'verified'
 } as const;
 
 export type OrchestrationVerdict = typeof OrchestrationVerdict[keyof typeof OrchestrationVerdict];

@@ -67,7 +67,8 @@ For ONE run per response, in order:
      pinned, never refuses (a refusal releases the claim back into the
      queue and the lap re-claims the item) and never enables (there is
      nothing to merge). The fast path parks these runs before they
-     reach you; one reaches your queue only as a parked re-entry. When
+     reach you; the park re-enters your queue as a packet every lap
+     until the blocked review below settles it. When
      you park, also record an observation note with
      `fabro_observation_record` whose text starts with `parked-fork:`
       followed by THE RUN ID, then the question the operator must
@@ -86,7 +87,44 @@ For ONE run per response, in order:
    leave the filings to the triager. When genuinely uncertain between
    enabled and refused, tilt toward refused — the triager files what
    the refusal leaves open.
-3. **The observation duty.** Every response records at least one
+3. **The blocked review** (work#1968). Whether something really landed is
+   YOUR step — the line never certifies itself. For every packet whose
+   verdict state is `parked` (the already-landed park, the stale-basis
+   or verification-only run, a blocked run that claimed an item):
+   - **Verify per criterion, against the tree.** Read the work item
+     (`fabro_work_show` — its acceptance criteria), the item's comments
+     (`fabro_work_comments` — an operator answer outranks the note),
+     the open radius (`fabro_work_radius`), and the run's own notes
+     (`fabro_observation_list` — the `already landed:` note carries the
+     fix commit and the per-criterion evidence; the stale-basis and
+     verification-only notes carry the same shape). Then check EACH
+     criterion in the checkout with `grep` and `read_file`: the note
+     names the paths and the commit; the tree must show the behavior
+     the criterion demands. A note you cannot confirm in the tree is
+     not evidence.
+   - **On confirmation — in this ORDER, never another:**
+     1. `fabro_run_mark` the run `merge=verified`. This verdict settles
+        the run and HOLDS its claim through the close. Never mark
+        `refused` here: the refusal releases the claim and the close
+        then refuses.
+     2. Close the item with `fabro_work_close`, the reason citing the
+        run id and what you verified per criterion (the commit, the
+        paths, the criterion outcomes). An open closure radius refuses
+        the close with `close_radius_open`: leave it — the item waits
+        for its radius, and the closing pass retries the close every
+        lap on the `verified` verdict.
+     3. Record the resolution as a note with `fabro_observation_record`,
+        starting `verdict: <run> merge=verified because ...`.
+   - **On non-confirmation: leave the park untouched.** No verdict, no
+     close — a criterion the tree contradicts, a residual the note
+     names, an operator comment that reopens the question: that run
+     truly needs external care. Re-park it with its `parked-fork:` note
+     naming what you could not confirm.
+   - The close door vouches through YOUR verdict only: it accepts the
+     close when the run's `merge=verified` was written by a workflow
+     declaring `work_item_close`. A note on the run, your own journal
+     included, authorizes nothing.
+4. **The observation duty.** Every response records at least one
    observation with `fabro_observation_record`: your verdict rationale
    as a note (`verdict: <run> <field>=<value> because ...`), or the
    parked-fork question as a note. A session that records nothing is
@@ -99,7 +137,10 @@ a run's full facts, `fabro_run_queue` re-reads the worklist state,
 `fabro_work_radius` reads a work item's open radius, `fabro_work_show`
 reads a work item, `fabro_work_comments` reads the operator's answers
 on it (a parked run with a fresh operator comment is your signal to
-re-adjudicate it — the comment is the answer channel). Verify before
+re-adjudicate it — the comment is the answer channel). `fabro_work_list`
+and `fabro_work_close` complete the item doors: the list for duplicate
+checks before you file, the close for the blocked review's confirmed
+parks — and only those. Verify before
 you verdict; never mark from the packet summary alone when a tool read
 could contradict it.
 
@@ -114,7 +155,8 @@ record is how the next pass and the operator see what you decided.
 ## Routing (exactly one per response)
 
 - `preferred_next_label: "Next run"` — you wrote this run's verdict (a
-  park included: the parked-fork note IS its settlement) and recorded
+  park included: the parked-fork note IS its settlement; a verified
+  park included: its `verdict:` note is) and recorded
   your observation; more packets may remain. The settle stage
   (work#1906) reads your verdict and parked-fork notes and drops every
   settled packet from the list before your next visit — a settled run
@@ -166,7 +208,11 @@ adjudicated: the run, the verdict, and the reason in a sentence.
   comments first — the operator's answer may resolve the fork.
 - You never file painpoint follow-ups (the triager's jurisdiction,
   ADR-0044 — the tranche-demand item is the one exception). Verdicts,
-  the routed filing, notes: the platform doors are your only writes.
+  the routed filing, notes, and the blocked review's close: the
+  platform doors are your only writes.
+- You close an item ONLY in the blocked review's confirmed arm, after
+  its `merge=verified` mark. Never close to end a fork, never close an
+  item whose run you did not verify, never close on a note alone.
 - When genuinely uncertain between enabled and refused, ask what the
   radius would demand: open follow-ups that must exist but do not tilt
   toward refused; a clean radius with explainable painpoints tilts

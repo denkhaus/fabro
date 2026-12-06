@@ -28,6 +28,10 @@ write-shim-state $state {
         {itemKey: "denkhaus/work#1", title: "The clean landing", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#2", title: "The radius waiter", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#3", title: "Already landed", body: "the item body", state: "closed", labels: []}
+        # work#1968: the verified park's item — no merger ever ran; the
+        # agent pass's blocked review verified it and the pass lands
+        # the close the review left open.
+        {itemKey: "denkhaus/work#5", title: "Verified already landed", body: "the item body", state: "open", labels: []}
     ],
     claims: [],
     nextKey: 9001,
@@ -36,6 +40,7 @@ write-shim-state $state {
         {runId: "01LANDINGRUN0000000000000A", workflowSlug: "develop", status: "succeeded", title: "the clean landing run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 601}, claimedItem: "denkhaus/work#1", project: "fabro"}
         {runId: "01RADIUSRUN00000000000000B", workflowSlug: "develop", status: "succeeded", title: "the radius waiter run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 602}, claimedItem: "denkhaus/work#2", project: "fabro"}
         {runId: "01CLOSEDRUN00000000000000C", workflowSlug: "develop", status: "succeeded", title: "the already-landed re-entry", pullRequest: {owner: "denkhaus", repo: "fabro", number: 603}, claimedItem: "denkhaus/work#3", project: "fabro"}
+        {runId: "01VERIFIEDRUN00000000000F", workflowSlug: "develop", status: "succeeded", title: "the verified park", pullRequest: null, claimedItem: "denkhaus/work#5", project: "fabro"}
         {runId: "01PENDINGRUN0000000000000D", workflowSlug: "develop", status: "succeeded", title: "not yet merged", claimedItem: null, project: null}
         {runId: "01SMOKERUN00000000000000E", workflowSlug: "smoke", status: "succeeded", title: "another workflow's run", claimedItem: null, project: null}
     ],
@@ -44,6 +49,9 @@ write-shim-state $state {
         {runId: "01RADIUSRUN00000000000000B", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01CLOSEDRUN00000000000000C", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01PENDINGRUN0000000000000D", field: "closable", verdict: "pending", byRun: "01PREVMERGER00000000000000F"}
+        # work#1968: the blocked review's verdict — written by an
+        # adjudicator run (the close door's provenance check).
+        {runId: "01VERIFIEDRUN00000000000F", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
     ],
     observations: [],
     radius: {
@@ -72,19 +80,37 @@ if (do $item "denkhaus/work#1").state != "closed" {
 if (do $item "denkhaus/work#2").state != "open" {
     fail $"the open-radius item must wait for the next pass: ($after.items | to json -r)"
 }
+# work#1968: the verified park's item closes on the second worklist.
+if (do $item "denkhaus/work#5").state != "closed" {
+    fail $"the verified park's item must land through the close door: ($after.items | to json -r)"
+}
 # work#1450: the radius pre-check is the guard — every closable entry
 # gets exactly one radius read (the tracker radius is the deferral
 # state), and ONLY the empty-radius entries reach the close door.
 let radius_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'radius'})
-if ($radius_log | length) != 3 {
+if ($radius_log | length) != 4 {
     fail $"every closable entry gets one radius pre-check read: ($radius_log | to json -r)"
 }
 if (($radius_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
     fail $"the radius read must carry the entry's project: ($radius_log | to json -r)"
 }
 let close_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'close'})
-if ($close_log | length) != 2 {
+if ($close_log | length) != 3 {
     fail $"only the empty-radius entries reach the close door: ($close_log | to json -r)"
+}
+# The verified close names its arm (the tracker comment is the record).
+let verified_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#5'})
+if ($verified_close | length) != 1 or not (($verified_close.0.flags?.reason? | default '') | str contains 'merge=verified') {
+    fail $"the verified close carries its citation: ($verified_close | to json -r)"
+}
+# The verdict-flipped reads: both worklists, each with its own filter.
+let queue_log = ($after | get -o log | default [] | where {|l| (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'queue')})
+if ($queue_log | length) != 2 {
+    fail $"the pass reads both worklists: ($queue_log | to json -r)"
+}
+let verified_read = ($queue_log | where {|l| ($l.flags?.field? | default '') == 'merge'})
+if ($verified_read | length) != 1 or ($verified_read.0.flags?.verdict? | default '') != 'verified' {
+    fail $"the second worklist reads merge=verified: ($verified_read | to json -r)"
 }
 if (($close_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
     fail $"the close must carry the entry's project: ($close_log | to json -r)"
@@ -111,13 +137,14 @@ refuses-missing-server ($SCRIPTS_DIR | path join "closing-pass.nu") $state
 let dead = "http://127.0.0.1:1"
 pin-argvs $dead [
     [run queue --field closable --verdict enabled --workflow develop --json --server $dead]
+    [run queue --field merge --verdict verified --workflow develop --json --server $dead]
     [work --server $dead radius --project fabro "denkhaus/work#1" --json]
     [work --server $dead close --project fabro "denkhaus/work#1" --reason "landed via merger"]
 ]
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped read, radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches

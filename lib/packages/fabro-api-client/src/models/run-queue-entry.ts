@@ -31,7 +31,7 @@ export interface RunQueueEntry {
      */
     'project'?: string;
     /**
-     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected.
+     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close.
      */
     'verdict': RunQueueEntryVerdictEnum;
     /**
@@ -44,7 +44,8 @@ export const RunQueueEntryVerdictEnum = {
     PENDING: 'pending',
     PARKED: 'parked',
     ENABLED: 'enabled',
-    REFUSED: 'refused'
+    REFUSED: 'refused',
+    VERIFIED: 'verified'
 } as const;
 
 export type RunQueueEntryVerdictEnum = typeof RunQueueEntryVerdictEnum[keyof typeof RunQueueEntryVerdictEnum];
@@ -54,6 +55,7 @@ export const RunQueueEntryAcceptanceEnum = {
     WAITING_FOR_MERGE_VERDICT: 'waiting_for_merge_verdict',
     MERGE_REFUSED: 'merge_refused',
     WAITING_FOR_CLOSABLE: 'waiting_for_closable',
+    VERIFIED_AWAITING_CLOSE: 'verified_awaiting_close',
     CLOSABLE_LANDED: 'closable_landed',
     CLOSED_UNLANDED: 'closed_unlanded',
     LANDED_CLOSED: 'landed_closed'

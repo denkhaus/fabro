@@ -569,12 +569,7 @@ impl RunSummaryStore {
             .latest_verdicts_by_run(field)
             .await?
             .into_iter()
-            .filter(|(_run_id, verdict)| {
-                matches!(
-                    verdict,
-                    OrchestrationVerdict::Enabled | OrchestrationVerdict::Refused
-                )
-            })
+            .filter(|(_run_id, verdict)| verdict.is_settled())
             .map(|(run_id, _verdict)| run_id.to_string())
             .collect();
         // The merge-verdict fold is read ONCE for both consumers: the

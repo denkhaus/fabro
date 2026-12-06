@@ -25,7 +25,7 @@ const ADJUDICATOR_RUN = "01ADJUDICATOR00000000000000A"
 
 # The packet ids the fast path's note names (the machine-head text
 # below is the same string the fast path records).
-const PACKETS = "01PKTENABLED00000000000000A,01PKTPARKED00000000000000B,01PKTREFUSED0000000000000C"
+const PACKETS = "01PKTENABLED00000000000000A,01PKTPARKED00000000000000B,01PKTREFUSED0000000000000C,01PKTVERIFIE00000000000000E"
 const PACKETS_WITH_HOLE = "01PKTENABLED00000000000000A,01PKTHOLERUN0000000000000D"
 const EMITTED_NOTE = $"fact=packets-emitted runs=($PACKETS)"
 const EMITTED_NOTE_HOLE = $"fact=packets-emitted runs=($PACKETS_WITH_HOLE)"
@@ -46,11 +46,15 @@ write-shim-state $state {
         {runId: "01PKTENABLED00000000000000A", workflowSlug: "develop", status: "succeeded", title: "the enabled packet", claimedItem: null, project: null}
         {runId: "01PKTPARKED00000000000000B", workflowSlug: "develop", status: "succeeded", title: "the parked packet", claimedItem: null, project: null}
         {runId: "01PKTREFUSED0000000000000C", workflowSlug: "develop", status: "failed", title: "the refused packet", claimedItem: null, project: null}
+        # work#1968: the blocked review's park — verified, out of every
+        # queue but the verified worklist.
+        {runId: "01PKTVERIFIE00000000000000E", workflowSlug: "develop", status: "succeeded", title: "the verified packet", claimedItem: null, project: null}
     ],
     marks: [
         {runId: "01PKTENABLED00000000000000A", field: "merge", verdict: "enabled", byRun: $ADJUDICATOR_RUN}
         {runId: "01PKTPARKED00000000000000B", field: "merge", verdict: "parked", byRun: $ADJUDICATOR_RUN}
         {runId: "01PKTREFUSED0000000000000C", field: "merge", verdict: "refused", byRun: $ADJUDICATOR_RUN}
+        {runId: "01PKTVERIFIE00000000000000E", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
     ],
     observations: [
         {runId: $ADJUDICATOR_RUN, seq: 1, category: "note", text: $EMITTED_NOTE}
@@ -85,6 +89,9 @@ if not ($truth =~ 'parked 01PKTPARKED00000000000000B') {
 }
 if not ($truth =~ 'refused 01PKTREFUSED0000000000000C') {
     fail $"the freed run must classify as refused: ($truth)"
+}
+if not ($truth =~ 'verified 01PKTVERIFIE00000000000000E') {
+    fail $"the verified park must classify from the verified worklist, never as refused: ($truth)"
 }
 if not ($truth =~ 'holes -') {
     fail $"a settled sweep must name no holes: ($truth)"
@@ -131,5 +138,5 @@ if not ($hole_notes.0.text =~ 'holes 01PKTHOLERUN0000000000000D') {
     fail $"the hole must be named in the truth record: ($hole_notes.0.text)"
 }
 
-print "adjudicator-reconcile-smoke: ok — settled classification (enabled/parked/refused), hole named + soft exit, one truth note per pass"
+print "adjudicator-reconcile-smoke: ok — settled classification (enabled/parked/verified/refused), hole named + soft exit, one truth note per pass"
 end-fail-gate

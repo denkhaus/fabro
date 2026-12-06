@@ -31,8 +31,9 @@ pub(super) async fn queue_command(args: &RunQueueArgs, base_ctx: &CommandContext
             let trimmed = raw.trim();
             let parsed: FabroSettledVerdict = trimmed.parse().map_err(|_| {
                 anyhow::anyhow!(
-                    "`{trimmed}` is not a settled verdict — the filter accepts enabled or \
-                     refused (pending and parked runs are the queue's default anti-join)"
+                    "`{trimmed}` is not a settled verdict — the filter accepts enabled, \
+                     refused, or verified (pending and parked runs are the queue's default \
+                     anti-join)"
                 )
             })?;
             Some(parsed.into())
@@ -74,6 +75,17 @@ pub(super) async fn queue_command(args: &RunQueueArgs, base_ctx: &CommandContext
                     anyhow::bail!(
                         "the requirement must name the OTHER field — `{raw_field}` is the \
                          queue's own field (a run settled on it has already left the anti-join)"
+                    );
+                }
+                // The requirement stays the merger's pair (`enabled` or
+                // `refused`): a `verified` park is the closing pass's
+                // own worklist (`--verdict verified`), never a
+                // requirement — so it is refused BEFORE the parse, by
+                // name, teaching the filter it belongs to.
+                if raw_verdict.trim() == "verified" {
+                    anyhow::bail!(
+                        "`verified` is not a requirement — read it as the settled filter \
+                         (--field merge --verdict verified), the closing pass's second worklist"
                     );
                 }
                 let parsed_verdict: FabroSettledVerdict = raw_verdict.parse().map_err(|_| {

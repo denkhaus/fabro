@@ -1,10 +1,21 @@
 #!/usr/bin/env nu
 # The adjudicator closing pass (ADR-0039 stage E, denkhaus/work#1107):
-# the LLM-free second half of pass two. The verdict-flipped queue read
-# (`closable = enabled`, the merger's settled verdict) is the worklist;
-# every entry whose run claimed a work item CLOSES it — merge-complete,
-# the claim lands through the door (the adjudicator is the only closer,
-# decision 6).
+# the LLM-free second half of pass two. Two verdict-flipped queue reads
+# are the worklist; every entry whose run claimed a work item CLOSES it
+# — the claim lands through the door (the adjudicator is the only
+# closer, decision 6):
+#
+#   - `closable = enabled` (the merger's settled verdict): the run
+#     merged — the close is merge-complete;
+#   - `merge = verified` (work#1968, decision 6's second arm): the
+#     agent pass's blocked review verified the run's park as already
+#     landed or stale. The agent pass closes the item in the same
+#     response; this sweep is the retry — a close the radius deferred,
+#     or one the pass never reached (a failed response), would
+#     otherwise strand a run that already left the queue.
+#
+# A verified run whose item is already closed answers
+# [close_no_live_claim]: done, like every other settled entry.
 #
 # IDEMPOTENCE IS THE DOOR'S OWN ERROR CODES (gap-safe, no prose
 # matching — fabro #1118): the door's refusals carry stable codes the
@@ -57,7 +68,9 @@ def read-radius-hard [srv: string, project: string, work_item: string]: nothing 
 
 def main [--smoke]: nothing -> nothing {
     let srv = (server $CALLER)
-    let entries = (read-queue-hard $CALLER $FIELD $WORKFLOW $VERDICT)
+    let merged = (read-queue-hard $CALLER $FIELD $WORKFLOW $VERDICT)
+    let verified = (read-queue-hard $CALLER 'merge' $WORKFLOW 'verified')
+    let entries = ($merged | append $verified)
     # Only entries with BOTH decoration halves can close: the work item
     # names the target, the project scopes the close (work#1113 — the
     # project rides the entry, never a hardcode).
@@ -82,7 +95,11 @@ def main [--smoke]: nothing -> nothing {
             $radius_deferred = ($radius_deferred | append $work_item)
             continue
         }
-        let reason = $"landed via merger \(run ($run_id) closable=enabled\)"
+        let reason = (if ($entry.verdict? | default '') == 'verified' {
+            $"verified by the adjudicator \(run ($run_id) merge=verified, work#1968\)"
+        } else {
+            $"landed via merger \(run ($run_id) closable=enabled\)"
+        })
         let res = (cli $CALLER (work-close-argv $srv $project $work_item $reason))
         let stderr = ($res.stderr | str trim)
         if $res.exit_code == 0 {

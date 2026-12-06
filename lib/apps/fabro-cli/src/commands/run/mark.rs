@@ -29,7 +29,7 @@ fn parse_field_verdict(raw: &str) -> Result<(FabroOrchestrationField, FabroOrche
     let Some((field, verdict)) = raw.split_once('=') else {
         bail!(
             "`{raw}` is not <field>=<verdict> — pass merge=enabled, merge=refused, \
-             merge=parked, closable=enabled, closable=refused, or closable=parked"
+             merge=parked, merge=verified, closable=enabled, closable=refused, or closable=parked"
         );
     };
     let field = match field.trim() {
@@ -44,9 +44,10 @@ fn parse_field_verdict(raw: &str) -> Result<(FabroOrchestrationField, FabroOrche
         "enabled" => FabroOrchestrationVerdict::Enabled,
         "refused" => FabroOrchestrationVerdict::Refused,
         "parked" => FabroOrchestrationVerdict::Parked,
+        "verified" => FabroOrchestrationVerdict::Verified,
         other => bail!(
-            "`{other}` is not a verdict — the verdicts are enabled, refused, and parked \
-             (pending is the absence of a verdict, never a write)"
+            "`{other}` is not a verdict — the verdicts are enabled, refused, parked, and \
+             verified (merge only; pending is the absence of a verdict, never a write)"
         ),
     };
     Ok((field, verdict))

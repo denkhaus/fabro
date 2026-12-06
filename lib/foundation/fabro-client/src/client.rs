@@ -2544,12 +2544,15 @@ impl Client {
                         fabro_types::OrchestrationVerdict::Refused => {
                             types::ListRunQueueVerdict::Refused
                         }
+                        fabro_types::OrchestrationVerdict::Verified => {
+                            types::ListRunQueueVerdict::Verified
+                        }
                         // Pending is absence (never a settled filter) and
                         // parked is the default anti-join queue — the CLI
                         // and tool twins refuse both before this layer.
                         fabro_types::OrchestrationVerdict::Parked => {
                             unreachable!(
-                                "the settled-verdict filter accepts only enabled or refused"
+                                "the settled-verdict filter accepts enabled, refused, or verified"
                             )
                         }
                     });

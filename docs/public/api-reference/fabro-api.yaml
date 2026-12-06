@@ -1920,13 +1920,16 @@ paths:
           description: Which orchestration field the queue filters on.
         - schema:
             type: string
-            enum: [enabled, refused]
+            enum: [enabled, refused, verified]
           in: query
           name: verdict
           description: List exactly the runs settled on this verdict
             instead of the unsettled anti-join. `enabled` on `closable`
             is the closing-pass worklist (ADR-0039 stage E); `refused`
-            names the runs the field rejected.
+            names the runs the field rejected; `verified` on `merge` is the
+            verified-close worklist (denkhaus/work#1968 — runs the adjudicator
+            verified as
+            already landed or stale, whose items may now close).
         - schema:
             type: string
             pattern: "^(merge|closable)=(enabled|refused)$"
@@ -11134,14 +11137,15 @@ components:
             radius) with THIS id — never a hardcoded one (work#1113).
         verdict:
           type: string
-          enum: [pending, parked, enabled, refused]
+          enum: [pending, parked, enabled, refused, verified]
           description: The run's latest verdict on the QUERIED field.
             `pending` means the run was never adjudicated on the field
             (absence); `parked` means an open operator escalation keeps
             the run queued — it re-enters every pass until resolved
             (stage D part 2). `enabled` and `refused` appear only under
             a settled-verdict filter (stage E) — the entry names the
-            verdict the filter selected.
+            verdict the filter selected. `verified` is the adjudicator's park
+            verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close.
         acceptance:
           type: ["string", "null"]
           enum:
@@ -11150,6 +11154,7 @@ components:
             - waiting_for_merge_verdict
             - merge_refused
             - waiting_for_closable
+            - verified_awaiting_close
             - closable_landed
             - closed_unlanded
             - landed_closed
@@ -16927,7 +16932,7 @@ components:
 
     OrchestrationVerdict:
       type: string
-      enum: [parked, enabled, refused]
+      enum: [parked, enabled, refused, verified]
       description: |-
         A gear's verdict on one orchestration field of a run
         (ADR-0039). A run writes a field only when its workflow declares
@@ -16935,7 +16940,12 @@ components:
         keeps exactly one declaring workflow per field. `parked` marks an open
         operator escalation (an adjudication policy fork or an
         unresolvable merge conflict). `pending` is deliberately not a
-        value: it is the ABSENCE of a verdict.
+        value: it is the ABSENCE of a verdict. `verified` is the adjudicator's
+        park verdict (denkhaus/work#1968): the run's demand is verified already
+        satisfied or its basis stale — nothing merges, nothing is refused; the run
+        leaves the queue, its claim holds until the close lands it, and the close
+        door accepts the verdict only when a workflow declaring `work_item_close`
+        wrote it. Legal on `merge` only.
 
     OrchestrationField:
       type: string

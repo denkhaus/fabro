@@ -1634,7 +1634,9 @@ pub(crate) struct RunMarkArgs {
     pub(crate) run_id: String,
 
     /// The field and verdict as `<field>=<verdict>`: merge or closable,
-    /// and enabled, refused, or parked
+    /// and enabled, refused, or parked; `merge=verified` settles a run
+    /// whose park the adjudicator verified (its claim holds until the
+    /// close)
     pub(crate) field_verdict: String,
 }
 
@@ -1693,8 +1695,9 @@ pub(crate) struct RunQueueArgs {
     pub(crate) field: String,
 
     /// List exactly the runs settled on this verdict instead of the
-    /// unsettled anti-join: enabled or refused. `--field closable
-    /// --verdict enabled` is the closing pass's worklist (stage E)
+    /// unsettled anti-join: enabled, refused, or verified. `--field closable
+    /// --verdict enabled` is the closing pass's worklist (stage E);
+    /// `--field merge --verdict verified` its verified-close worklist
     #[arg(long)]
     pub(crate) verdict: Option<String>,
 
