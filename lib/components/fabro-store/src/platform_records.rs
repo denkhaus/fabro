@@ -31,7 +31,7 @@ use std::sync::Arc;
 use fabro_types::{
     AskFabroCapability, BlobHash, DiffSummary, GitIdentity, OrchestrationField,
     OrchestrationVerdict, PairId, PairTarget, Principal, PullRequestCreationId, PullRequestLink,
-    RunControlAction, RunId, RunNoticeLevel, RunSpec, RunStatus, SandboxProviderKind, SessionId,
+    RunId, RunNoticeLevel, RunSpec, SandboxProviderKind, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -409,80 +409,16 @@ pub struct RunCreatedRecord {
 }
 
 /// Which lifecycle transition a `run.lifecycle` record is.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum RunLifecycleKind {
-    Submitted,
-    StartRequested,
-    Pending,
-    Approved,
-    Denied,
-    Runnable,
-    Starting,
-    Running,
-    Blocked,
-    Unblocked,
-    Paused,
-    Unpaused,
-    Removing,
-    Succeeded,
-    Failed,
-    Dead,
-    CancelRequested,
-    PauseRequested,
-    UnpauseRequested,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RunLifecycleRecord {
-    /// Which transition this is. Named apart from the record's `kind` tag.
-    pub transition: RunLifecycleKind,
-    /// The status the transition leads to, for a transition that is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status:     Option<RunStatus>,
-    /// Why: a denial's reason, a failure's message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason:     Option<String>,
-    /// What made the run runnable, or whether a start request is a resume.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source:     Option<String>,
-    /// The control a `*_requested` transition asks for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action:     Option<RunControlAction>,
-}
-
-impl RunLifecycleRecord {
-    #[must_use]
-    pub fn new(transition: RunLifecycleKind) -> Self {
-        Self {
-            transition,
-            status: None,
-            reason: None,
-            source: None,
-            action: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_status(mut self, status: RunStatus) -> Self {
-        self.status = Some(status);
-        self
-    }
-}
+///
+/// The vocabulary lives in `fabro-types` (the shared crate the run
+/// stream's consumers read it from); re-exported here for the record
+/// enum and the store's existing importers.
+pub use fabro_types::RunLifecycleKind;
+/// The `run.lifecycle` platform record: a transition Fabro decided for
+/// the run, with the status it leads to and why.
+///
+/// Re-exported from `fabro-types`, the vocabulary's home.
+pub use fabro_types::RunLifecycleRecord;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunTitleRecord {

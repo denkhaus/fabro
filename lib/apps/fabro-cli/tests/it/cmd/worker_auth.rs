@@ -25,8 +25,8 @@ use fabro_vault::{SecretType, Vault};
 
 use super::support::{created_run_id, find_run_dir, output_stderr};
 use crate::support::{
-    TEST_SESSION_SECRET, is_terminal_lifecycle, issue_test_github_jwt, issue_test_worker_jwt,
-    parse_stream_items, unique_run_id,
+    TEST_SESSION_SECRET, issue_test_github_jwt, issue_test_worker_jwt, parse_stream_items,
+    unique_run_id,
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -279,7 +279,7 @@ async fn wait_for_completed_events(
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         let events = run_stream_items(api_base_url, run_id, access_token).await;
-        if events.iter().any(is_terminal_lifecycle) {
+        if events.iter().any(RunStreamItem::is_terminal_lifecycle) {
             return events;
         }
         assert!(
