@@ -24,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::RunId;
+use crate::platform_record::RunLifecycleRecord;
 
 /// Which of the two item shapes a stream item carries.
 #[derive(
@@ -79,6 +80,30 @@ impl RunStreamItem {
                 .and_then(|record| record.get("kind"))
                 .and_then(serde_json::Value::as_str),
         }
+    }
+
+    /// The platform `run.lifecycle` record this item carries, typed, when
+    /// it is one: the run's queue, approval, control or terminal
+    /// transition. The record's `kind` tag rides beside the payload and
+    /// is ignored by the decode.
+    #[must_use]
+    pub fn lifecycle_record(&self) -> Option<RunLifecycleRecord> {
+        if self.kind != RunStreamItemKind::Platform {
+            return None;
+        }
+        let record = self.item.get("record")?;
+        if record.get("kind").and_then(serde_json::Value::as_str) != Some("run.lifecycle") {
+            return None;
+        }
+        serde_json::from_value(record.clone()).ok()
+    }
+
+    /// Whether the item is the platform record of the run's terminal
+    /// lifecycle transition, which ends the attached stream.
+    #[must_use]
+    pub fn is_terminal_lifecycle(&self) -> bool {
+        self.lifecycle_record()
+            .is_some_and(|record| record.transition.is_terminal())
     }
 }
 
@@ -150,6 +175,50 @@ mod tests {
             item:        json!({"seq": 2, "record": {"kind": "run.notice", "level": "info"}}),
         };
         assert_eq!(item.name(), Some("run.notice"));
+    }
+
+    fn platform_item(record: &serde_json::Value) -> RunStreamItem {
+        RunStreamItem {
+            run_id:      fixtures::RUN_1,
+            stream_seq:  6,
+            kind:        RunStreamItemKind::Platform,
+            id:          "4".to_string(),
+            recorded_at: 1_789_323_217_400,
+            item:        json!({"seq": 4, "record": record.clone()}),
+        }
+    }
+
+    #[test]
+    fn a_lifecycle_item_decodes_typed_and_names_its_terminal() {
+        let terminal = platform_item(&json!({
+            "kind": "run.lifecycle",
+            "transition": "succeeded",
+            "status": {"kind": "succeeded", "reason": "completed"},
+        }));
+        let record = terminal.lifecycle_record().expect("record decodes");
+        assert_eq!(record.transition.to_string(), "succeeded");
+        assert!(terminal.is_terminal_lifecycle());
+
+        let running = platform_item(&json!({"kind": "run.lifecycle", "transition": "running"}));
+        assert!(!running.is_terminal_lifecycle());
+
+        let other = platform_item(&json!({"kind": "run.notice", "level": "info"}));
+        assert!(other.lifecycle_record().is_none());
+        assert!(!other.is_terminal_lifecycle());
+
+        let petri = RunStreamItem {
+            run_id:      fixtures::RUN_1,
+            stream_seq:  7,
+            kind:        RunStreamItemKind::Petri,
+            id:          "coordinator/3/0".to_string(),
+            recorded_at: 1_789_323_217_400,
+            item:        json!({
+                "record": {"body": {"event": "run.finished", "record": {
+                    "kind": "run.lifecycle", "transition": "succeeded"
+                }}}
+            }),
+        };
+        assert!(petri.lifecycle_record().is_none());
     }
 
     #[test]
