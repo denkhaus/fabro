@@ -40,6 +40,16 @@ pub enum AskFabroUnavailableReason {
     LlmUnconfigured,
 }
 
+/// The run-label key that marks a run as bench-originated
+/// (denkhaus/work#1538): the workbench's specimen runs and probe
+/// drives carry it (value: the bench id) from create. The global
+/// observation feed excludes such runs' records — their observations
+/// stay readable through the per-run read doors, but they never enter
+/// the triager sweep's worklist, so a bench pass files no work items
+/// into the production tracker. Production runs carry no such label
+/// and keep the feed's full behavior.
+pub const BENCH_ORIGIN_LABEL_KEY: &str = "bench";
+
 /// The run's current work item's live state, as the read-time
 /// decoration resolved it (denkhaus/work#1511): one shared state
 /// vocabulary with the observation links' `item_state` — `open` (no

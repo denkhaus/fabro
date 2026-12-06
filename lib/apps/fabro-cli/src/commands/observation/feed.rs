@@ -2,9 +2,13 @@
 //! every run's records with the observation's state, the triager
 //! gear's worklist read (the `untriaged` filter; notes are born `none`
 //! and never serve into it, work#2000). Door-symmetric with the
-//! `fabro_observation_feed` agent tool. The `--json` stdout is the
-//! `GlobalObservationList` RECORD (`.observations` + `.total`), never a
-//! bare array — the sweep script parses off this stdout.
+//! `fabro_observation_feed` agent tool. Records of bench-originated
+//! runs (labeled `bench=<id>` at create, denkhaus/work#1538) never
+//! appear here — page, total and every filter — while
+//! `fabro observation list --run-id` keeps serving them. The `--json`
+//! stdout is the `GlobalObservationList` RECORD (`.observations` +
+//! `.total`), never a bare array — the sweep script parses off this
+//! stdout.
 
 use anyhow::Result;
 use cli_table::{Cell, CellStruct, Style, Table};

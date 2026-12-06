@@ -87,7 +87,12 @@ struct ObservationFeedQuery {
 /// and the served states: a run with `lifecycle.archived_at` set has
 /// EVERY record derive the terminal `archived` state — the untriaged
 /// filter never matches an archived run's records, so the triager
-/// sweep and its convergence metric skip dead runs. The
+/// sweep and its convergence metric skip dead runs. The bench-origin
+/// rule (denkhaus/work#1538) is SQL too: a run labeled
+/// `bench=<id>` contributes NO records to the feed — page, total and
+/// every filter — so bench specimen runs never reach the triager's
+/// worklist and file nothing into the production tracker; the
+/// per-run observations door keeps serving them. The
 /// RETURNED page re-resolves LIVE: links, item states and the
 /// decision rows re-derive per row through the memoized resolver, a
 /// filtered page drops rows whose live-derived state no longer matches,

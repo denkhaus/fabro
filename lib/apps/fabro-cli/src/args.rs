@@ -2540,7 +2540,9 @@ pub(crate) enum ObservationCommand {
     /// List a run's observation records (the read door, ADR-0039 stage D)
     List(ObservationListArgs),
     /// Read the global observations feed with the derived triage state —
-    /// the triager's worklist read (ADR-0044)
+    /// the triager's worklist read (ADR-0044). Records of
+    /// bench-originated runs (labeled `bench=<id>`) never appear
+    /// (work#1538); read those with `observation list`
     Feed(ObservationFeedArgs),
     /// Record one triage decision on an observation record (ADR-0044):
     /// `no_filing` — no work item is warranted; the record reads

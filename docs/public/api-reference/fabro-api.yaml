@@ -8040,7 +8040,10 @@ paths:
         the observation's state (none, untriaged, filed, in_progress,
         closed, reviewed, filing_blocked) with the linked work items
         and their live item states. Filters
-        compose; the triage filter applies after derivation.
+        compose; the triage filter applies after derivation. Records
+        of bench-originated runs (labeled `bench=<id>` at create,
+        work#1538) never appear — page, total and every filter — while
+        the per-run observations read keeps serving them.
       parameters:
         - name: category
           in: query

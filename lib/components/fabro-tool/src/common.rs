@@ -654,9 +654,9 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
     use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
     use fabro_types::{
-        MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
-        MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
-        RunStatusKind,
+        BENCH_ORIGIN_LABEL_KEY, MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS,
+        MAX_WORKFLOW_VERSION_BYTES, MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES,
+        RUN_FILE_READ_MAX_BYTES, RunStatusKind,
     };
     use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
@@ -901,7 +901,11 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  id, text query `q`, and `sort` (`recorded` for oldest first). A triaging \
                  workflow's worklist is triage=untriaged; `filing_blocked` rows are parked (a \
                  failed filing write) and return to untriaged after the park TTL. Notes are born \
-                 `none` — they cannot be triaged and never serve into the untriaged worklist.",
+                 `none` — they cannot be triaged and never serve into the untriaged worklist. \
+                 Records of bench-originated runs (labeled `{BENCH_ORIGIN_LABEL_KEY}=<id>` at \
+                 create) NEVER appear in this feed — page, total and every filter — so a bench \
+                 run's observations never reach a triaging worklist; read them with \
+                 fabro_observation_list instead.",
             ),
         ),
         tool_definition::<crate::FabroRunWaitParams>(
