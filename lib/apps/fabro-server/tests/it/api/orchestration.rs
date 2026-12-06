@@ -2244,8 +2244,10 @@ async fn a_note_record_is_served_at_its_birth_state_none() {
             .expect("feed array")
             .iter()
             .find(|item| item["text"].as_str() == Some(text))
-            .map(|item| item["state"].as_str().expect("wire state").to_owned())
-            .unwrap_or_else(|| panic!("{text:?} is served: {page}"))
+            .map_or_else(
+                || panic!("{text:?} is served: {page}"),
+                |item| item["state"].as_str().expect("wire state").to_owned(),
+            )
     };
 
     let token = state.test_issue_worker_token_with_run_tools(&recording);

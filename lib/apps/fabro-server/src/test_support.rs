@@ -1294,26 +1294,33 @@ pub async fn test_register_workflow_version(
 // ---- lifted from the former `server/tests.rs` monolith (denkhaus/work#1520)
 // ----
 
+#[cfg(test)]
 use std::sync::Arc as StdArc;
 use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::http::Method;
 use chrono::Utc;
+#[cfg(test)]
 use fabro_interview::{WorkerControlAck, WorkerControlEnvelope, WorkerControlOutcome};
+use fabro_llm::test_support as llm_test_support;
 use fabro_store::platform_records::{PlatformRecord, RunLifecycleKind, StoredPlatformRecord};
 use fabro_types::RunId;
 use serde_json::json;
 use tokio::sync::Notify;
+use tokio::time::timeout;
 use tower::ServiceExt;
 
 use crate::github_webhooks::WEBHOOK_SECRET_ENV;
-use crate::server::{RunAnswerTransport, build_router, build_router_with_options, spawn_scheduler};
+#[cfg(test)]
+use crate::server::RunAnswerTransport;
+use crate::server::{build_router, build_router_with_options, spawn_scheduler};
+#[cfg(test)]
 use crate::worker_control::{
     LocalWorkerControlBus, WorkerControlAcks, WorkerControlBus, WorkerControlCursor,
     WorkerControlReceiver,
 };
-use crate::worker_token::WorkerTokenKeys;
+use crate::worker_token::{WorkerScopeSet, WorkerTokenKeys, issue_worker_token_with_scopes};
 
 pub const MINIMAL_DOT: &str = r#"digraph Test {
     graph [goal="Test"]
@@ -1344,7 +1351,7 @@ pub fn server_settings_from_toml(source: &str) -> ServerSettings {
 
 pub fn test_app_with() -> Router {
     let state = test_app_state();
-    crate::test_support::build_test_router_with_options(state, RouterOptions {
+    build_test_router_with_options(state, RouterOptions {
         static_asset_root: Some(spa_fixture_root()),
         ..RouterOptions::default()
     })
@@ -1355,12 +1362,12 @@ pub fn spa_fixture_root() -> PathBuf {
 }
 
 pub fn state_test_catalog() -> Arc<Catalog> {
-    Arc::new(fabro_llm::test_support::test_catalog())
+    Arc::new(llm_test_support::test_catalog())
 }
 
 pub fn test_app_with_scheduler(state: Arc<AppState>) -> Router {
     spawn_scheduler(Arc::clone(&state));
-    crate::test_support::build_test_router(state)
+    build_test_router(state)
 }
 
 pub fn test_app_state_with_isolated_storage() -> Arc<AppState> {
@@ -1610,21 +1617,17 @@ pub fn issue_test_user_jwt() -> String {
 pub fn issue_test_worker_token(run_id: &RunId) -> String {
     let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
         .expect("worker keys should derive");
-    crate::worker_token::issue_worker_token_with_scopes(
-        &keys,
-        run_id,
-        crate::worker_token::WorkerScopeSet::run_worker(),
-    )
-    .expect("worker token should issue")
+    issue_worker_token_with_scopes(&keys, run_id, WorkerScopeSet::run_worker())
+        .expect("worker token should issue")
 }
 
 pub fn issue_test_run_tools_worker_token(run_id: &RunId) -> String {
     let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
         .expect("worker keys should derive");
-    crate::worker_token::issue_worker_token_with_scopes(
+    issue_worker_token_with_scopes(
         &keys,
         run_id,
-        crate::worker_token::WorkerScopeSet::run_worker_with_agent_run_tools(),
+        WorkerScopeSet::run_worker_with_agent_run_tools(),
     )
     .expect("worker token should issue")
 }
@@ -1683,7 +1686,7 @@ url = "{url}"
 /// Waits up to one second for `condition` to hold, re-checking whenever
 /// `notify` fires.
 pub async fn wait_until(notify: &Notify, condition: impl Fn() -> bool, expectation: &str) {
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    timeout(Duration::from_secs(1), async {
         loop {
             let notified = notify.notified();
             if condition() {
@@ -1792,7 +1795,7 @@ pub async fn test_intent_with_bearer(
     let version =
         fabro_types::WorkflowVersion::new(entrypoint, files, std::collections::BTreeMap::new())
             .expect("lifted test fixture should build");
-    let id = crate::test_support::test_register_workflow_version(app, &version, bearer).await;
+    let id = test_register_workflow_version(app, &version, bearer).await;
     json!({"workflow_version_id": id, "target": {"kind": "none"}, "args": {}})
 }
 
