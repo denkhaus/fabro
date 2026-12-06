@@ -287,6 +287,23 @@ def no-op-verdict [seed_rows: list, churn_rows: list, deferred: list]: nothing -
 # (the registry's observation-list-argv), feature-detects the verb
 # FIRST (the release-coupled CLI may genuinely lack a trunk-newer
 # facade), and parses the CLI's {observations: [...]} envelope.
+# The loud-skip painpoint (work#1978 review fold): a skipped guard was
+# invisible until archaeology — run 01M946Z8D2's skip surfaced only in
+# the reviewer's painpoint, one layer removed. Every loud-skip branch
+# records its reason as a `painpoint` observation on the run's channel
+# (the stderr print stays beside it). The record is ADVISORY: it rides
+# the same channel that just failed, so its own failure never fails the
+# already-skipping stage.
+def skip-painpoint [reason: string]: nothing -> nothing {
+    print -e $reason
+    let rec = (try {
+        work_channel observation-record 'evidence' 'painpoint' $reason
+    } catch { null })
+    if ($rec == null) or ($rec.exit_code != 0) {
+        print -e 'evidence: the skip painpoint record failed (advisory) — the stderr line above stays the record of note'
+    }
+}
+
 def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
     if (($seed_rows | is-not-empty) or ($churn_rows | is-not-empty)) { return }
     # The loop-asset feature-detect FIRST (work#1978): the sandbox CLI
@@ -294,7 +311,7 @@ def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
     # be absent here. Detect up front and take the loud skip — never
     # fail the read mid-guard.
     if not (work_channel verb-supported 'observation') {
-        print -e 'evidence: no-op guard skipped — the sandbox CLI has no observation facade (release-coupled binary predates the verb); the reviewer loop stays the net for this pass'
+        skip-painpoint 'evidence: no-op guard skipped — the sandbox CLI has no observation facade (release-coupled binary predates the verb); the reviewer loop stays the net for this pass'
         return
     }
     let rid = (run_anchor run-id 'local')
@@ -304,13 +321,13 @@ def no-op-guard [seed_rows: list, churn_rows: list]: nothing -> nothing {
     # shape (that shape is clap-rejected on every CLI version).
     let res = (work_channel cli 'evidence' (work_channel observation-list-argv $srv $rid))
     if $res.exit_code != 0 {
-        print -e $"evidence: no-op guard skipped — the observation read failed \(($res.stderr | str trim)\): the reviewer loop stays the net for this pass"
+        skip-painpoint $"evidence: no-op guard skipped — the observation read failed \(($res.stderr | str trim)\): the reviewer loop stays the net for this pass"
         return
     }
     let deferred = (try {
         $res.stdout | from json | get -o observations | default [] | where {|o| ($o | get -o category | default '') == 'deferred' }
     } catch {
-        print -e 'evidence: no-op guard skipped — the observation list was unparsable: the reviewer loop stays the net'
+        skip-painpoint 'evidence: no-op guard skipped — the observation list was unparsable: the reviewer loop stays the net'
         null
     })
     if $deferred == null { return }
