@@ -41,7 +41,7 @@ import { RunsListView } from "../components/runs-list/runs-list-view";
 import { mutateRunListCaches } from "../lib/board-cache";
 import { shouldRefreshBoardForEvent, useBoardEvents } from "../lib/board-events";
 import { useAllRuns, useAuthConfig, useSystemInfo } from "../lib/queries";
-import { approveRun, archiveRuns, canArchive, canDelete, canOwnerPark, deleteRuns, isOwnerPark, isQuotaPark, mapError, ownerParkRun, ownerUnparkRun, retryRun } from "../lib/run-actions";
+import { approveRun, archiveRuns, canArchiveRun, canDelete, canOwnerPark, deleteRuns, isOwnerPark, isQuotaPark, mapError, ownerParkRun, ownerUnparkRun, retryRun } from "../lib/run-actions";
 import { plural } from "../lib/plural";
 import { formatAbsoluteTs, formatRelativeAge, formatTileTimestamp } from "../lib/format";
 import { useToast } from "../components/toast";
@@ -388,7 +388,14 @@ export function PrCard({
   const cardActions = quotaPark || ownerParked ? [] : actions;
 
   return (
-    <div className="group rounded-md border border-line bg-panel p-4 transition-all duration-200 hover:border-line-strong hover:shadow-lg hover:shadow-black/20">
+    <div
+      // The archive is a visual overlay, never a text badge
+      // (work#1546, decision 2): an archived card dims and wears the
+      // dashed border while its label keeps the run state.
+      className={`group rounded-md border bg-panel p-4 transition-all duration-200 hover:border-line-strong hover:shadow-lg hover:shadow-black/20 ${
+        pr.archived ? "border-dashed border-line-strong opacity-60" : "border-line"
+      }`}
+    >
       <div className="mb-2 flex items-center gap-1.5">
         <Link to={`/runs/${pr.id}`} className="font-mono text-xs font-medium text-teal-500">
           {pr.repo}
@@ -682,14 +689,20 @@ function SortablePrCard({
 }
 
 function archivableItems(items: RunItem[]): RunItem[] {
-  return items.filter((item) => canArchive(item.lifecycleStatus));
+  return items.filter((item) => canArchiveRun(item));
 }
 
 function deletableItems(items: RunItem[]): RunItem[] {
-  return items.filter((item) => canDelete(item.lifecycleStatus));
+  // Terminal runs delete plain; an archived run deletes plain too (the
+  // overlay never blocks the door — work#1479, work#1546).
+  return items.filter((item) => item.archived === true || canDelete(item.lifecycleStatus));
 }
 
 // Exported for the board-column-menu tests (the PrCard precedent).
+// The affordance is never content-conditional (work#1546): an empty
+// outcome column renders a disabled menu with an honest empty state,
+// a column with actionable runs renders the working one — a menu that
+// vanishes with its content reads as a regression.
 export function ColumnActionsMenu({ column }: { column: Column }) {
   const archivable = archivableItems(column.items);
   const deletable = deletableItems(column.items);
@@ -698,10 +711,8 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
   const { mutate } = useSWRConfig();
   const { push } = useToast();
 
-  if (archivable.length === 0 && deletable.length === 0) return null;
-
   async function handleArchiveAll() {
-    if (pending) return;
+    if (pending || archivable.length === 0) return;
     setPending(true);
     const total = archivable.length;
     try {
@@ -722,7 +733,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
   }
 
   async function handleRemoveAll() {
-    if (pending) return;
+    if (pending || deletable.length === 0) return;
     setPending(true);
     const total = deletable.length;
     try {
@@ -746,7 +757,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
   // confirm dialog (work#1664); the delete fires from the dialog's
   // confirm alone.
   function onClickRemoveAll() {
-    if (pending) return;
+    if (pending || deletable.length === 0) return;
     setDeleteDialogOpen(true);
   }
 
@@ -779,32 +790,38 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
           anchor={{ to: "bottom end", gap: 4 }}
           className="z-20 w-44 origin-top-right rounded-md bg-panel py-1 outline-1 -outline-offset-1 outline-line-strong transition data-closed:scale-95 data-closed:opacity-0 data-enter:duration-100 data-enter:ease-out data-leave:duration-75 data-leave:ease-in"
         >
-          {archivable.length > 0 && (
-            <MenuItem>
-              <button
-                type="button"
-                onClick={handleArchiveAll}
-                disabled={pending}
-                className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <span>{archiveLabel}</span>
-                <span className="font-mono text-xs text-fg-muted">{archivable.length}</span>
-              </button>
-            </MenuItem>
-          )}
-          {deletable.length > 0 && (
-            <MenuItem>
-              <button
-                type="button"
-                onClick={onClickRemoveAll}
-                disabled={pending}
-                className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <span>{removeLabel}</span>
-                <span className="font-mono text-xs text-fg-muted">{deletable.length}</span>
-              </button>
-            </MenuItem>
-          )}
+          <MenuItem>
+            <button
+              type="button"
+              onClick={handleArchiveAll}
+              disabled={pending || archivable.length === 0}
+              title={
+                archivable.length === 0
+                  ? `Nothing to archive in ${column.name}: no unarchived terminal runs`
+                  : `Archive every terminal, unarchived run in ${column.name}`
+              }
+              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span>{archiveLabel}</span>
+              <span className="font-mono text-xs text-fg-muted">{archivable.length}</span>
+            </button>
+          </MenuItem>
+          <MenuItem>
+            <button
+              type="button"
+              onClick={onClickRemoveAll}
+              disabled={pending || deletable.length === 0}
+              title={
+                deletable.length === 0
+                  ? `Nothing to delete in ${column.name}: no terminal or archived runs`
+                  : `Delete every terminal or archived run in ${column.name} (confirmation required)`
+              }
+              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span>{removeLabel}</span>
+              <span className="font-mono text-xs text-fg-muted">{deletable.length}</span>
+            </button>
+          </MenuItem>
         </MenuItems>
       </Menu>
       <ConfirmDialog
@@ -856,7 +873,24 @@ function ColumnDropBody({ column }: { column: Column }) {
   );
 }
 
+// Exported for the board-column-header tests (the PrCard precedent):
+// the per-column archived counter (work#1546) — with the show-archived
+// toggle on, the folded archived cards stay countable per outcome
+// column without flooding it; nothing to count renders nothing.
+export function ColumnArchivedBadge({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span
+      title={`${count} ${plural(count, "run", "runs")} archived in this column`}
+      className="rounded-full border border-dashed border-line-strong px-2 py-0.5 font-mono text-[11px] text-fg-muted"
+    >
+      {count} archived
+    </span>
+  );
+}
+
 function BoardColumnView({ column }: { column: Column }) {
+  const archivedCount = column.items.filter((item) => item.archived).length;
   return (
     <div className="flex min-w-0 flex-col">
       <div className="mb-3 flex items-center gap-3">
@@ -867,6 +901,7 @@ function BoardColumnView({ column }: { column: Column }) {
         <span className="rounded-full bg-overlay px-2 py-0.5 font-mono text-xs text-fg-muted">
           {column.items.length}
         </span>
+        <ColumnArchivedBadge count={archivedCount} />
         <ColumnActionsMenu column={column} />
       </div>
 

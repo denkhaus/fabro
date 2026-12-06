@@ -236,21 +236,19 @@ async fn attach_petri_run_with_client(
             replayed_exit_code = Some(ExitCode::from(code));
         }
     }
-    // work#1908: a pending interview freezes the run at `human_needed`,
-    // which `is_settled` counts as terminal — but the interview is still
-    // live, and attach asks it before it exits (a7f7b2d4b's contract: the
-    // pending question is emitted before the attach ends). Only a run
-    // with no pending question is done for the attach.
-    let interview_pending = !state.pending_interviews().is_empty();
-    if !interview_pending {
-        if let Some(exit_code) = replayed_exit_code.or_else(|| {
-            state
-                .is_settled()
-                .then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
-        }) {
-            finish_progress(&mut progress_ui, opts.json_output);
-            return Ok(exit_code);
-        }
+    if let Some(exit_code) = replayed_exit_code.or_else(|| {
+        // A post-#1908 interview freezes the run at `HumanNeeded` — a
+        // terminal status whose pending question attach exists to ask.
+        // The settled short-circuit must not swallow it: the loop's
+        // interview handler asks, and the answer's close resumes the run
+        // (the `HumanNeeded -> Running` arm, the one outbound transition
+        // the freeze allows).
+        let frozen_interview = matches!(state.status, RunStatus::HumanNeeded);
+        (state.is_settled() && !frozen_interview)
+            .then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
+    }) {
+        finish_progress(&mut progress_ui, opts.json_output);
+        return Ok(exit_code);
     }
     if !items.is_empty() && !opts.json_output {
         replay_marker(styles, "── live ──");

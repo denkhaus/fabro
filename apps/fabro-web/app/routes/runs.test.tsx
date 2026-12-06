@@ -8,6 +8,7 @@ import { toast as sonnerToast, useSonner } from "sonner";
 import {
   buildBoardColumns,
   buildFilterOptions,
+  ColumnArchivedBadge,
   loadStoredRunsWorkspaceSearchParams,
   persistRunsWorkspacePreferences,
   PrCard,
@@ -165,11 +166,13 @@ describe("runs route board mapping", () => {
     expect(
       columns.find((column) => column.id === "failed")?.items.map((item) => item.id),
     ).toEqual(["archived-failure"]);
-    // The archive stays on the item: the card's label and the unarchive
-    // affordance key on it.
-    expect(
-      columns.find((column) => column.id === "succeeded")?.items[1]?.lifecycleStatus,
-    ).toBe("archived");
+    // The archive stays on the item as the overlay: the state is the
+    // card's label, the archived flag is the visual treatment
+    // (work#1546, decision 2).
+    const archivedItem = columns.find((column) => column.id === "succeeded")?.items[1];
+    expect(archivedItem?.lifecycleStatus).toBe("succeeded");
+    expect(archivedItem?.lifecycleStatusLabel).toBe("Succeeded");
+    expect(archivedItem?.archived).toBe(true);
   });
 
   test("omits archived runs when includeArchived is false", () => {
@@ -204,17 +207,19 @@ describe("runs route board mapping", () => {
     ).toEqual(["archived-park"]);
   });
 
-  test("an archived park keeps its archived lifecycle mapping (work#1508)", () => {
-    // The overlay stays on the item: the unarchive affordance keys on
-    // lifecycleStatus === "archived", and the card's label stays honest
-    // ("Archived") while the column buckets it under Needs human.
+  test("an archived park keeps its state label and the overlay flag (work#1546)", () => {
+    // The overlay stays on the item while the state owns the label: the
+    // unarchive affordance keys on the archived flag, and the card dims
+    // instead of wearing an "Archived" text badge that displaces the
+    // park's actionable state.
     const archivedPark = boardRun("archived-park", "human_needed");
     archivedPark.lifecycle.archived = true;
     archivedPark.lifecycle.archived_at = "2026-11-19T00:52:27Z";
 
     const item = mapRunListItem(archivedPark);
-    expect(item.lifecycleStatus).toBe("archived");
-    expect(item.lifecycleStatusLabel).toBe("Archived");
+    expect(item.lifecycleStatus).toBe("human_needed");
+    expect(item.lifecycleStatusLabel).toBe("Needs human");
+    expect(item.archived).toBe(true);
     expect(item.column).toBe("human_needed");
   });
 
@@ -555,6 +560,75 @@ describe("board tile (denkhaus/work#1164)", () => {
     (run.pull_request as { state?: unknown }).state = "garbage";
     expect(mapRunListItem(run).pullRequestState).toBeUndefined();
   });
+
+  // The archive is a visual overlay, never a text badge (work#1546,
+  // decision 2): the card dims and wears the dashed border while the
+  // state label carries the run state.
+  test("an archived card dims with a dashed border and never wears an Archived text badge", () => {
+    const fresh = renderTile(tileItem({ lifecycleStatus: "dead", lifecycleStatusLabel: "Dead", column: "failed" }));
+    expect(fresh).not.toContain("border-dashed");
+    expect(fresh).not.toContain("opacity-60");
+
+    const archived = renderTile(
+      tileItem({ lifecycleStatus: "dead", lifecycleStatusLabel: "Dead", column: "failed", archived: true }),
+    );
+    expect(archived).toContain("border-dashed");
+    expect(archived).toContain("opacity-60");
+    // The state label stays the card's vocabulary; the badge slot never
+    // spells "Archived".
+    expect(archived).toContain("Dead");
+    expect(archived).not.toContain(String.raw`"Archived"`);
+  });
+
+  test("an archived park keeps its actionable state label instead of the bookkeeping badge", () => {
+    // A park awaiting the operator is the actionable state; the
+    // archive is bookkeeping. The old model let "Archived" displace
+    // "Needs human" — the park read as nothing to do.
+    const archived = renderTile(
+      tileItem({ lifecycleStatus: "human_needed", lifecycleStatusLabel: "Needs human", column: "human_needed", archived: true }),
+    );
+    expect(archived).toContain("border-dashed");
+    expect(archived).not.toContain(String.raw`"Archived"`);
+    // "Needs human" equals its column title, so the dedup suppresses
+    // the repeated label — the overlay alone marks the archive.
+    expect(archived).not.toContain("NEEDS HUMAN");
+  });
+});
+
+describe("board column archived counter (work#1546)", () => {
+  test("the badge counts the folded archived cards per column, nothing renders at zero", () => {
+    const badgeJson = (count: number): string => {
+      let renderer: TestRenderer.ReactTestRenderer | undefined;
+      act(() => {
+        renderer = TestRenderer.create(<ColumnArchivedBadge count={count} />);
+      });
+      const json = JSON.stringify(renderer!.toJSON());
+      renderer!.unmount();
+      return json;
+    };
+
+    expect(badgeJson(0)).toBe("null");
+    expect(badgeJson(3)).toContain(String.raw`" archived"`);
+    expect(badgeJson(3)).toContain("3 runs archived in this column");
+    expect(badgeJson(3)).toContain("dashed");
+  });
+
+  test("buildBoardColumns keeps the archived cards countable inside their outcome columns", () => {
+    const columns = buildBoardColumns(
+      {
+        data: [
+          boardRun("succeeded-run", "succeeded"),
+          archivedBoardRun("archived-success", "succeeded"),
+          archivedBoardRun("archived-park", "human_needed"),
+        ],
+      },
+      true,
+    );
+    const succeeded = columns.find((column) => column.id === "succeeded");
+    const humanNeeded = columns.find((column) => column.id === "human_needed");
+    expect(succeeded?.items.filter((item) => item.archived).length).toBe(1);
+    expect(humanNeeded?.items.filter((item) => item.archived).length).toBe(1);
+  });
 });
 
 describe("board owner-park drop resolution (work#1345)", () => {
@@ -705,7 +779,11 @@ mock.module("@headlessui/react", () => ({
 
 const { ColumnActionsMenu } = await import("./runs");
 
-function menuItem(id: string, lifecycleStatus: NonNullable<RunItem["lifecycleStatus"]>): RunItem {
+function menuItem(
+  id: string,
+  lifecycleStatus: NonNullable<RunItem["lifecycleStatus"]>,
+  overrides: Partial<RunItem> = {},
+): RunItem {
   return {
     id,
     repo: "repo",
@@ -713,6 +791,7 @@ function menuItem(id: string, lifecycleStatus: NonNullable<RunItem["lifecycleSta
     workflow: "Test",
     createdBy: TEST_PRINCIPAL,
     lifecycleStatus,
+    ...overrides,
   };
 }
 
@@ -808,27 +887,43 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     teardownReactEnv = undefined;
   });
 
-  test("the menu renders Remove all only when the column holds deletable runs", () => {
-    // Neither archivable nor deletable: the whole menu stays hidden
-    // (the archive arm's null-shape, now over both arms).
+  test("the menu always renders; empty arms stay disabled with honest empty states (work#1546)", () => {
+    // Neither archivable nor deletable: the menu STILL renders — the
+    // affordance is never content-conditional — with both items
+    // disabled and their honest empty-state titles.
     const inert = renderMenu(menuColumn([menuItem("live-1", "running")]), false);
-    expect(inert.toJSON()).toBeNull();
+    const inertJson = JSON.stringify(inert.toJSON());
+    expect(inertJson).toContain("Archive all");
+    expect(inertJson).toContain("Remove all");
+    const archiveButton = buttonByLabelPrefix(inert, "Archive all");
+    const removeButton = buttonByLabelPrefix(inert, "Remove all");
+    expect(archiveButton.props.disabled).toBe(true);
+    expect(removeButton.props.disabled).toBe(true);
+    expect(archiveButton.props.title).toContain("Nothing to archive");
+    expect(removeButton.props.title).toContain("Nothing to delete");
+    act(() => inert.unmount());
 
-    // Terminal runs are deletable AND archivable: both items show.
+    // Terminal runs are deletable AND archivable: both items work.
     const both = renderMenu(
       menuColumn([menuItem("done-1", "succeeded"), menuItem("live-2", "running")]),
     );
     const bothJson = JSON.stringify(both.toJSON());
     expect(bothJson).toContain("Archive all");
     expect(bothJson).toContain("Remove all");
+    expect(buttonByLabelPrefix(both, "Archive all").props.disabled).toBe(false);
+    expect(buttonByLabelPrefix(both, "Remove all").props.disabled).toBe(false);
     act(() => both.unmount());
 
     // The archived column shape: archived runs are deletable but not
-    // archivable — only Remove all shows.
-    const archivedOnly = renderMenu(menuColumn([menuItem("gone-1", "archived")]));
+    // archivable — only Remove all works, Archive all stays disabled.
+    const archivedOnly = renderMenu(
+      menuColumn([menuItem("gone-1", "archived", { archived: true })]),
+    );
     const archivedJson = JSON.stringify(archivedOnly.toJSON());
-    expect(archivedJson).not.toContain("Archive all");
+    expect(archivedJson).toContain("Archive all");
     expect(archivedJson).toContain("Remove all");
+    expect(buttonByLabelPrefix(archivedOnly, "Archive all").props.disabled).toBe(true);
+    expect(buttonByLabelPrefix(archivedOnly, "Remove all").props.disabled).toBe(false);
     act(() => archivedOnly.unmount());
   });
 

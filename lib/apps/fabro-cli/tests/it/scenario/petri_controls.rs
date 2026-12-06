@@ -942,8 +942,9 @@ async fn an_interrupt_of_a_gate_stage_is_refused_with_no_live_turn() {
             GATE_INTERRUPT_REFUSAL.to_string()
         ),
     ]);
-    // work#1908: a pending interview freezes the run at `human_needed`
-    // (the interview column the operator answers); the answer resumes it.
+    // Post-#1908 the pending gate question freezes the run at
+    // `human_needed` (the interview column); the pre-flip `blocked`
+    // expectation described the old producer.
     assert_eq!(run_status(&server, &run_id).await, "human_needed");
 
     answer(&server, &run_id, &question_id, json!({ "kind": "yes" })).await;

@@ -4,7 +4,7 @@ import type {
   PreviewMutationResult,
 } from "../../lib/mutations";
 import {
-  canArchive,
+  canArchiveRun,
   canCancel,
   canDelete,
   canUnarchive,
@@ -12,6 +12,7 @@ import {
   mapError,
   type LifecycleAction,
 } from "../../lib/run-actions";
+import type { RunItem } from "../../data/runs";
 
 export type RunDetailActionResult = PreviewMutationResult | LifecycleMutationResult;
 
@@ -52,12 +53,17 @@ export function updateLifecycleToastState(
   );
 }
 
-export function lifecycleActionVisibility(status: string | null | undefined) {
+/** The run detail's lifecycle affordances: the state owns the doors and
+ * the archived flag owns the unarchive door (work#1546 — the state is
+ * the label, the archive is the overlay, never a status). */
+export function lifecycleActionVisibility(
+  run: Pick<RunItem, "lifecycleStatus" | "archived">,
+) {
   return {
-    showPrimaryCancel: canCancel(status),
-    showArchive: canArchive(status),
-    showUnarchive: canUnarchive(status),
-    showDelete: canDelete(status),
+    showPrimaryCancel: canCancel(run.lifecycleStatus),
+    showArchive: canArchiveRun(run),
+    showUnarchive: canUnarchive(run),
+    showDelete: canDelete(run.lifecycleStatus),
   };
 }
 

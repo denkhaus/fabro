@@ -11,6 +11,7 @@ import {
   archiveRun,
   archiveRuns,
   canArchive,
+  canArchiveRun,
   canApprove,
   canCancel,
   canOwnerPark,
@@ -604,8 +605,15 @@ describe("run lifecycle actions", () => {
     expect(isTerminalRunStatus("succeeded")).toBe(true);
     expect(isTerminalRunStatus("running")).toBe(false);
 
-    expect(canUnarchive("archived")).toBe(true);
-    expect(canUnarchive("failed")).toBe(false);
+    // The archive doors key on the overlay flag, never the status
+    // (work#1546): an archived run keeps its terminal state.
+    expect(canArchiveRun({ lifecycleStatus: "succeeded", archived: true })).toBe(false);
+    expect(canArchiveRun({ lifecycleStatus: "succeeded", archived: false })).toBe(true);
+    expect(canArchiveRun({ lifecycleStatus: "running", archived: false })).toBe(false);
+    expect(canUnarchive({ archived: true })).toBe(true);
+    expect(canUnarchive({ archived: false })).toBe(false);
+    expect(canUnarchive({})).toBe(false);
+    expect(canUnarchive(null)).toBe(false);
   });
 
   test("the quota park is the resumable blocked shape (fabro-2c4a)", () => {

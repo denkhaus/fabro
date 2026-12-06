@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use chrono::{Duration as ChronoDuration, Utc};
 use fabro_types::RunId;
 
-use super::tests::test_app_state_with_isolated_storage;
 use super::{fork_run_stall_watchdog, *};
+use crate::test_support::test_app_state_with_isolated_storage;
 
 /// Seed one run row in the given status with `last_event_at_ms` offset
 /// from now, through the store's own write path.

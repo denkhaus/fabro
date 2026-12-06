@@ -23,9 +23,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::merge_door_tests::seed_run;
-use super::tests::create_github_token_app_state;
 use crate::server::AppState;
-use crate::test_support::build_test_router;
+use crate::test_support::{build_test_router, create_github_token_app_state};
 
 const REPO: &str = "denkhaus/fabro";
 

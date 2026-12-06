@@ -102,10 +102,15 @@ digraph Merger {
         x.tools="read_file,edit_file,grep,glob,shell",
         // The integration toolbox: the merge door, the resolve push
         // door (ADR-0047), its session half (denkhaus/work#1869), the
-        // verdict write, the queue re-read, and the observation
-        // recorder (the presence contract — every agent session records
-        // its observations through the tool).
-        x.fabro_tools="fabro_run_merge,fabro_run_push_resolution,fabro_pr_push_resolution,fabro_run_mark,fabro_run_queue,fabro_observation_record",
+        // verdict write, the queue re-read, the work-item read door
+        // (denkhaus/work#1544: the pass settles archived-superseded
+        // packets and must distinguish archived from open items —
+        // READ-ONLY twins, the same engine-mediated channel as every
+        // other door, so no CLI login and no credential ever enters
+        // the sandbox), and the observation recorder (the presence
+        // contract — every agent session records its observations
+        // through the tool).
+        x.fabro_tools="fabro_run_merge,fabro_run_push_resolution,fabro_pr_push_resolution,fabro_run_mark,fabro_run_queue,fabro_work_show,fabro_work_list,fabro_observation_record",
         x.observations="required"
     ]
 

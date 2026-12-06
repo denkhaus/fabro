@@ -18,7 +18,7 @@ use chrono::Utc;
 use fabro_types::{Principal, RunId, RunStatus, SuccessReason, SystemActorKind};
 
 use super::handler::lifecycle::queue_run_start;
-use super::tests::test_app_state_with_isolated_storage;
+use crate::test_support::test_app_state_with_isolated_storage;
 
 /// Seed a stored projection frozen at `status`, with one checkpoint so a
 /// resume passes the checkpoint gate and reaches the freeze check.

@@ -17,7 +17,7 @@ import { mutateRunListCaches } from "../../lib/board-cache";
 import {
   approveRuns,
   archiveRuns,
-  canArchive,
+  canArchiveRun,
   canDelete,
   canUnarchive,
   deleteRuns,
@@ -47,11 +47,11 @@ export function BulkActionToolbar({
 
   const count = selectedRuns.length;
   const archivable = useMemo(
-    () => selectedRuns.filter((r) => canArchive(r.lifecycleStatus)),
+    () => selectedRuns.filter((r) => canArchiveRun(r)),
     [selectedRuns],
   );
   const unarchivable = useMemo(
-    () => selectedRuns.filter((r) => canUnarchive(r.lifecycleStatus)),
+    () => selectedRuns.filter((r) => canUnarchive(r)),
     [selectedRuns],
   );
   const approvable = useMemo(
