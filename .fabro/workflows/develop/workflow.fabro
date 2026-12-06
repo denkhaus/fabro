@@ -534,7 +534,8 @@ digraph Develop {
     // classifier (fork_exit_kinds::classify, fabro-843d) fires a
     // deadlock exit on a green finish only when that edge is the routing
     // node's SOLE route to exit, and the planner keeps plain exit
-    // siblings ("Tracker empty", "Stale basis") — a deadlock kind on a
+    // siblings ("Tracker empty", "Stale basis" until work#1994 gave it
+    // its own park) — a deadlock kind on a
     // planner edge could never fire (the planner's "Blocked" edge was
     // inert the same way until work#1586 routed it through the
     // blocked_park node, and the plain "Planner failed" edge stayed
@@ -559,7 +560,8 @@ digraph Develop {
     // planner's cycle-guard "Blocked" route. The old shape was a
     // deadlock kind edge on the planner's own exit, which
     // sole_exit_route (fabro-843d) could never fire — the planner keeps
-    // plain exit siblings ("Tracker empty", "Stale basis") — so a
+    // plain exit siblings ("Tracker empty", "Stale basis" until
+    // work#1994) — so a
     // planner-Blocked finish classified PLAIN-SUCCEEDED
     // and the board showed green for a run that did nothing. Routing
     // "Blocked" through this node makes the deadlock edge the routing
@@ -577,10 +579,33 @@ digraph Develop {
         max_retries=0
     ]
 
+    // Stale-basis park (denkhaus/work#1994): the same pass-through shape
+    // for the planner's "Stale basis" route. The old shape was a PLAIN
+    // edge straight to exit beside the planner's plain exit siblings —
+    // the exit stage succeeded, the lap concluded SUCCEEDED with an
+    // empty diff, the adjudicator released the claim through
+    // merge=refused, and the next lap re-claimed the item: silent, no
+    // breaker strike, green on the board (run 01M95YRF32K6D2AFCWFH7QSPJ6
+    // on work#1590). Routing "Stale basis" through this node makes the
+    // deadlock edge the routing node's sole exit route: the projection
+    // folds the finish human_needed and the run parks in the decision
+    // column with its claim pinned until the operator's triage.
+    stale_basis_park [
+        label="Stale basis park (needs a human)",
+        shape=parallelogram,
+        // Pure topology, the blocked_park contract (work#1586): the
+        // stage's only job is to be the run's last stage. `true` is the
+        // POSIX no-op.
+        script="true",
+        timeout="30s",
+        max_retries=0
+    ]
+
     // Failed-planner exit (denkhaus/work#1865): the same pass-through
     // shape for the planner's `outcome=failed` route. The old shape was
     // a PLAIN edge straight to exit beside the planner's plain exit
-    // siblings ("Tracker empty", "Stale basis") — the exit stage
+    // siblings ("Tracker empty", "Stale basis" until work#1994) — the
+    // exit stage
     // succeeded, the terminal fold took the exit stage's outcome, and a
     // run whose gate was red and whose planner failed after five
     // attempts concluded SUCCEEDED, with a pull request requested from
@@ -657,15 +682,27 @@ digraph Develop {
     // transition display; routing never reads it (the park is a command
     // node and routes by outcome).
     already_landed_park -> exit [x.kind="deadlock", label="Already landed"]
-    // Stale basis (ADR-0015 arm; ADR-0039 stage G re-shape #1115): the
-    // granted item's Basis no longer resolves against the current tree —
-    // the planner records a stale-basis NOTE with what changed and ends
-    // the run PR-less: the adjudicator's fast path marks merge:refused,
-    // the claim releases, the item waits for the user's triage close.
-    // Plain edge, natural completion — deliberately NOT the
-    // already-landed park (work#1419): a stale basis is not a finished
-    // work verdict, it is a misroute the claim release undoes.
-    planner -> exit [label="Stale basis", condition="preferred_label=\"Stale basis\""]
+    // Stale basis (ADR-0015 arm; ADR-0039 stage G re-shape #1115):
+    // the granted item's Basis no longer resolves against the current
+    // tree — the planner records a stale-basis NOTE with what changed.
+    // work#1994: the route hops through the stale_basis_park node (see
+    // its declaration above) instead of a plain edge to exit. The
+    // plain edge concluded SUCCEEDED PR-less with an empty diff, the
+    // adjudicator's fast path released the claim through
+    // merge=refused, and the next lap re-claimed the item — silent, no
+    // breaker strike, green on the board. The run now PARKS
+    // needs-human with the claim PINNED: the operator triages the item
+    // from the note (closes it as superseded, or releases it with a
+    // corrected basis).
+    planner -> stale_basis_park [label="Stale basis", condition="preferred_label=\"Stale basis\""]
+    // The park hop is UNCONDITIONAL and the node's ONLY exit edge — the
+    // blocked_park contract (work#1586): the classifier
+    // (fork_exit_kinds::classify) fires a deadlock kind on a green
+    // finish only as the routing node's sole exit route. The label
+    // stays "Stale basis" for the terminal transition display; routing
+    // never reads it (the park is a command node and routes by
+    // outcome).
+    stale_basis_park -> exit [x.kind="deadlock", label="Stale basis"]
     // Cycle-guard exit (run 01M0SS23MJ): the planner prompt routes Blocked
     // after the third review/gate cycle on one seed, but the graph had no
     // matching edge — the guard could never fire. Seed stays open for a
@@ -690,7 +727,8 @@ digraph Develop {
     // Failed-planner route (denkhaus/work#1865): hops through the
     // planner_failed_exit node (see its declaration above) instead of a
     // plain edge to exit — a plain failure edge beside the planner's
-    // plain exit siblings ("Tracker empty", "Stale basis") folded the
+    // plain exit siblings ("Tracker empty", "Stale basis" until
+    // work#1994) folded the
     // finish plain-succeeded, and a kind edge directly on the planner
     // could never fire (fabro-843d sole_exit_route). A planner-FAILED
     // finish must read failed, never green.
@@ -703,23 +741,26 @@ digraph Develop {
     // and the next run re-enters (the reviewer/reporter soft-exit
     // class), so the run ends `failed(soft_stop)`, not parked.
     planner_failed_exit -> exit [x.kind="soft", label="Planner failed (next run re-enters)"]
-    // Verification-only fast path (fabro-9d26; basis run
+    // Verification-only (fabro-9d26; basis run
     // 01M2N1G834RTCSZNX7EK40G3SE re-verified already-satisfied criteria
     // through implementer + tester three times, ~60s / ~30% per run): a
     // verification-only claim (two-branch-rule branch (b) — criteria
-    // satisfied, no referencing commit) skips the implementer and tester
-    // entirely and goes straight to evidence -> reviewer. The conditional
-    // edge outranks the unconditional "Seed claimed" edge below
-    // (conditions beat unconditional edges in this engine). Reviewer
-    // tolerance: on this route the implementer never runs, so
-    // implementation_summary is legitimately absent (allow-keys is a
-    // whitelist, not a presence requirement) and the planner brief is
-    // the criteria source — the planner's per-criterion checks stay
-    // recorded through the shared check-transcript wrapper (--by
-    // planner) as the run-sandbox transcript; the reviewer judges from
-    // the brief, the pulled diffs (fabro_run_diffs), and its own tool
-    // checks (work#1624, ADR-0051).
-    planner -> evidence [label="Verification-only", condition="preferred_label=\"Verification-only\""]
+    // satisfied, no referencing commit) needs no code change. work#1994:
+    // the route hops through the already_landed_park node instead of
+    // evidence -> reviewer. On the evidence route the lap's diff was
+    // empty by nature, the evidence no-op guard fired no_op_empty_diff
+    // twice, and the lap took the soft exit — failed(soft_stop), item
+    // open, claim released: the treadmill burned a lap per slot and
+    // marched the gear breaker (live 2026-12-06: work#1542, #1507,
+    // #1547). A criteria-already-met claim IS the already-landed verdict
+    // without the referencing commit: the run PARKS needs-human with
+    // the claim PINNED and the operator closes the item from the
+    // planner's note. The conditional edge outranks the unconditional
+    // "Seed claimed" edge below (conditions beat unconditional edges
+    // in this engine). The park's exit label stays "Already landed":
+    // routing never reads it (the park is a command node and routes by
+    // outcome), and the operator's disposition is the same.
+    planner -> already_landed_park [label="Verification-only", condition="preferred_label=\"Verification-only\""]
     // Claim-contract gate (fabro-c42f stopgap, ADR-0032 form): the
     // preflight node fails deterministically within seconds when the
     // granted-item packet (current_item_json) is missing from the

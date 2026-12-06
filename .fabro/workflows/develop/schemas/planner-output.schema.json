@@ -18,6 +18,8 @@
         "Verification-only",
         "Tracker empty",
         "Already landed",
+        "Verification-only",
+        "Stale basis",
         "Blocked"
       ]
     },

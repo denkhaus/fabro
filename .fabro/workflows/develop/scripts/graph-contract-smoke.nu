@@ -33,15 +33,20 @@
 #      (stdin_source="current_item_json", script line carries
 #      --work-item), preflight -> implementer ("Preflight done"), and the
 #      outcome=failed bounce back to the planner (fabro-c42f class).
-#   6. planner -> exit ("Tracker empty") and ("Stale basis") edges
-#      EXIST — the drained-queue and superseded-close exits are the
-#      planner's own since the tracker guard retired. The already-landed
-#      verdict PARKS instead (work#1419): planner -> already_landed_park
+#   6. planner -> exit ("Tracker empty") EXISTS — the drained-queue
+#      exit is the planner's own since the tracker guard retired and the
+#      one legitimately successful PR-less finish. The already-landed
+#      verdict PARKS (work#1419): planner -> already_landed_park
 #      ("Already landed"), and the park node's sole unconditional
 #      x.kind="deadlock" exit — see 6b. The failed-planner route ends
 #      RED through its own hop (work#1865): planner ->
 #      planner_failed_exit (outcome=failed) with the sole unconditional
-#      x.kind="soft" exit — see 6c.
+#      x.kind="soft" exit — see 6c. The two no-code-change laps PARK
+#      (work#1994) — see 6d: "Verification-only" through the
+#      already-landed park (never evidence: an empty diff there was the
+#      no-op soft exit), and "Stale basis" through its own
+#      stale_basis_park hop (the old plain exit finished green PR-less
+#      and the claim released every lap).
 #   7. The work-item tool grants: the planner's x.fabro_tools names
 #      fabro_work_next (the atomic claim), the reporter node names
 #      fabro_work_close, and the evidence node runs --work-item with the
@@ -219,8 +224,8 @@ def main [] {
     if not ($lines | any {|l| ($l | str contains 'planner -> exit') and ($l | str contains 'Tracker empty')}) {
         fail 'planner -> exit ("Tracker empty") edge missing: the drained-queue exit belongs to the planner since the tracker guard retired'
     }
-    if not ($lines | any {|l| ($l | str contains 'planner -> exit') and ($l | str contains 'Stale basis')}) {
-        fail 'planner -> exit ("Stale basis") edge missing: the stale-basis note exit (ADR-0039 stage G, #1115) lost'
+    if ($lines | any {|l| ($l | str contains 'planner -> exit') and ($l | str contains 'Stale basis')}) {
+        fail 'planner -> exit ("Stale basis") is a PLAIN exit again: the lap finished green PR-less and the claim released every lap (work#1994) — the route belongs through stale_basis_park'
     }
     # 6b. the already-landed park (work#1419, operator decision
     # 2026-11-17): the verdict parks the run needs-human with the claim
@@ -273,6 +278,41 @@ def main [] {
     }
     if ($failed_exit_line | str contains 'condition=') {
         fail 'the planner_failed_exit -> exit edge must stay UNCONDITIONAL — the hop stage always succeeds, and a plain fallback beside the kind edge would break the sole-exit-route classification (fabro-843d)'
+    }
+
+    # 6d. the no-code-change laps PARK (denkhaus/work#1994). A claim
+    # whose work needs no code change ended in two wrong shapes: the
+    # verification-only lap reached evidence with an empty diff, the
+    # no-op guard fired no_op_empty_diff twice and the lap took the
+    # soft exit (failed(soft_stop), item open, a lap burned per slot,
+    # the gear breaker marched); the stale-basis lap took a PLAIN exit
+    # and concluded SUCCEEDED PR-less, the adjudicator released the
+    # claim, and the next lap re-claimed it (silent, green). Both now
+    # hop through a pass-through park node whose sole exit edge carries
+    # the deadlock kind — the already_landed_park / blocked_park
+    # contract — so the run parks needs-human with the claim pinned.
+    # "Verification-only" reuses already_landed_park (the criteria are
+    # met; only the referencing commit is absent) and must NO LONGER
+    # reach evidence.
+    if not ($lines | any {|l| ($l | str contains 'planner -> already_landed_park') and ($l | str contains 'Verification-only') and ($l | str contains 'preferred_label=\"Verification-only\"')}) {
+        fail 'planner -> already_landed_park ("Verification-only") edge missing: a verification-only claim must park, never run the lap (work#1994)'
+    }
+    if ($lines | any {|l| ($l | str contains 'planner -> evidence') and ($l | str contains 'Verification-only')}) {
+        fail 'planner -> evidence ("Verification-only") is back: an empty diff on that route is the no-op guard soft exit that burned a lap per slot (work#1994)'
+    }
+    if not ($lines | any {|l| ($l | str contains 'planner -> stale_basis_park') and ($l | str contains 'Stale basis') and ($l | str contains 'preferred_label=\"Stale basis\"')}) {
+        fail 'planner -> stale_basis_park ("Stale basis") edge missing: the stale-basis route must park, never exit plain (work#1994)'
+    }
+    let stale_exits = ($lines | where {|l| ($l | str contains 'stale_basis_park -> exit')})
+    if (($stale_exits | length) != 1) {
+        fail $"the stale_basis_park node must have exactly ONE edge to exit, found ($stale_exits | length) — a second plain route breaks the sole-exit-route classification \(fabro-843d\) and the stale-basis park would not fire \(work#1994\)"
+    }
+    let stale_exit_line = ($stale_exits | first)
+    if not ($stale_exit_line | str contains 'x.kind="deadlock"') {
+        fail 'the stale_basis_park -> exit edge must carry x.kind="deadlock" — without it the stale-basis finish exits unclassified and folds plain-succeeded (work#1994)'
+    }
+    if ($stale_exit_line | str contains 'condition=') {
+        fail 'the stale_basis_park -> exit edge must stay UNCONDITIONAL — the park stage always succeeds, and a plain fallback beside the kind edge would break the sole-exit-route classification (fabro-843d)'
     }
 
     # 7. the reporter records facts through the capability channel; the
@@ -390,5 +430,5 @@ def main [] {
         fail 'planner prompt names no release tool — the release-before-failed-exit rule is unexecutable without fabro_work_release'
     }
 
-    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the failed-planner route ends red through its hop (work#1865), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
+    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim, the failed-planner route ends red through its hop (work#1865), the no-code-change laps park through their hops (work#1994), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
 }

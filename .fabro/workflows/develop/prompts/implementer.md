@@ -205,7 +205,7 @@ beat the real record in `mulch search`.
 
 ## Verification-only briefs
 
-Verification-only claims never reach this node: the planner routes them planner → evidence → reviewer directly, so no verification-only brief exists here.
+Verification-only claims never reach this node: the planner parks them (planner → already_landed_park, work#1994) with the claim pinned, so no verification-only brief exists here.
 
 ## Artifact hygiene — hard rules
 
