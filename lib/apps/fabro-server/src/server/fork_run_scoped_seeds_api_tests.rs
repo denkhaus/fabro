@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::server::tests::test_router_paths;
+    use crate::test_support::test_router_paths;
 
     #[tokio::test]
     async fn seeds_reads_are_run_scoped_only() {
