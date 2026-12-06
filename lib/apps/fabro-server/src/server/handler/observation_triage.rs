@@ -59,8 +59,9 @@ pub(super) const FILING_BLOCKED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 /// item was warranted — and everything else reads `untriaged`. A
 /// `filing_blocked` decision (work#1585) reads `filing_blocked` while
 /// it is YOUNGER than the park TTL ([`FILING_BLOCKED_TTL_MS`], clocked
-/// against `now_ms` on the decision's `decided_at`) and re-derives
-/// `untriaged` once the park expires — the record comes back without a
+/// against `now_ms` on the decision's `decided_at`) and re-derives the
+/// record's birth state once the park expires (`untriaged` for a
+/// painpoint, `none` for a note) — the record comes back without a
 /// write touching it. An unresolved item (the tracker answered
 /// not-found, or the read failed) counts as not-closed: the record
 /// keeps `filed` rather than guessing a terminal state.
@@ -91,13 +92,14 @@ pub(super) fn derive_triage(
         }
         // The park arm (work#1585): a young `filing_blocked` decision
         // keeps the record parked; past the TTL the record re-derives
-        // `untriaged` and re-serves — the decision row's `decided_at` is
-        // the clock, each retry re-parks fresh. A negative age (clock
-        // skew after the park) still parks.
+        // its birth state and re-serves (a painpoint reads `untriaged`,
+        // a note reads `none` — work#2000) — the decision row's
+        // `decided_at` is the clock, each retry re-parks fresh. A
+        // negative age (clock skew after the park) still parks.
         if decision == FILING_BLOCKED_DECISION && now_ms - decided_at_ms < FILING_BLOCKED_TTL_MS {
             return ObservationState::FilingBlocked;
         }
-        return ObservationState::Untriaged;
+        return ObservationState::birth_state(category);
     }
     if linked_items.contains(&Some(LinkedItemState::InProgress)) {
         return ObservationState::InProgress;
@@ -788,8 +790,9 @@ mod link_resolution_tests {
 
     /// The park's derivation truth table (work#1585): a linkless YOUNG
     /// `filing_blocked` decision derives `filing_blocked`; past the
-    /// 6-hour TTL it re-derives `untriaged` — the record returns to the
-    /// feed with no write touching it. The boundary is exclusive (an age
+    /// 6-hour TTL it re-derives its birth state (`untriaged` for a
+    /// painpoint, `none` for a note) — the record returns to the feed
+    /// with no write touching it. The boundary is exclusive (an age
     /// of exactly the TTL reads untriaged), a negative age (clock skew)
     /// still parks, link presence beats the park decision like any other,
     /// and `no_filing` is unchanged. The clock is INJECTED — no sleeps,
@@ -851,6 +854,17 @@ mod link_resolution_tests {
             derive_triage(painpoint, &[], Some(("something_else", decided_at)), young),
             State::Untriaged,
             "any other decision keeps the record untriaged"
+        );
+        assert_eq!(
+            derive_triage(
+                fabro_types::ObservationCategory::Note,
+                &[],
+                park,
+                past
+            ),
+            State::None,
+            "a note's expired park re-derives its birth state none (work#2000 follow-up) — a \
+             note never re-enters the untriaged worklist or blocks a deletion"
         );
     }
 }
