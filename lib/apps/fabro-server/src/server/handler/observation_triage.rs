@@ -282,6 +282,91 @@ impl<'a> LinkedItemResolver<'a> {
     }
 }
 
+/// Decorate a page of run summaries with each run's CURRENT work item's
+/// live state (denkhaus/work#1511): the run rows the board tiles and
+/// the runs table render carry the same state vocabulary the
+/// observation links serve, so every work-item link surface colors by
+/// the tracked work's observed state — never by which surface renders
+/// it.
+///
+/// The claim ledger names the (project, item) pair each run's
+/// `current_work_item` key belongs to (one page-batched read, never per
+/// row); the per-request resolver then resolves each DISTINCT pair once
+/// (work#1362). Fail-open by design: a failed ledger read or a failed
+/// tracker read never loses the list — the affected rows keep the field
+/// absent (a tracker failure inside the resolver marks `state_stale`,
+/// the #1364 degradation contract) and the loss is logged.
+pub(in crate::server) async fn decorate_current_work_item_states(
+    state: &AppState,
+    runs: &mut [fabro_types::Run],
+) {
+    let claimed_ids = runs
+        .iter()
+        .filter(|run| run.current_work_item.is_some())
+        .map(|run| run.id)
+        .collect::<Vec<_>>();
+    if claimed_ids.is_empty() {
+        return;
+    }
+    let claims = match state.work_store().latest_claims_of_runs(&claimed_ids).await {
+        Ok(claims) => claims,
+        Err(error) => {
+            tracing::warn!(
+                error = ?error,
+                runs = claimed_ids.len(),
+                "run list claim read failed; serving the page without work-item states"
+            );
+            return;
+        }
+    };
+    let claim_by_run = claims
+        .into_iter()
+        .map(|claim| (claim.run_id, claim))
+        .collect::<HashMap<_, _>>();
+    let mut resolver = LinkedItemResolver::new(state);
+    for run in runs.iter_mut() {
+        // The ledger row must name the SAME item the projection carries:
+        // a run whose claim history moved past its `current_work_item`
+        // (released then re-claimed elsewhere) keeps the honest absent
+        // field rather than a foreign item's state.
+        let Some(item_key) = run.current_work_item.clone() else {
+            continue;
+        };
+        let Some(claim) = claim_by_run.get(&run.id) else {
+            continue;
+        };
+        if claim.item_key != item_key {
+            continue;
+        }
+        let resolution = resolver.resolve(&claim.project_id, &item_key).await;
+        let current = match resolution {
+            LinkedItemResolution::Resolved(item) => fabro_types::RunCurrentWorkItemState {
+                state:       Some(match item.state {
+                    LinkedItemState::Open => fabro_types::RunCurrentWorkItemLiveState::Open,
+                    LinkedItemState::InProgress => {
+                        fabro_types::RunCurrentWorkItemLiveState::InProgress
+                    }
+                    LinkedItemState::Merged => fabro_types::RunCurrentWorkItemLiveState::Merged,
+                    LinkedItemState::Closed => fabro_types::RunCurrentWorkItemLiveState::Closed,
+                }),
+                state_stale: false,
+                url:         Some(item.url),
+            },
+            LinkedItemResolution::NotFound => fabro_types::RunCurrentWorkItemState {
+                state:       None,
+                state_stale: false,
+                url:         None,
+            },
+            LinkedItemResolution::Stale => fabro_types::RunCurrentWorkItemState {
+                state:       None,
+                state_stale: true,
+                url:         None,
+            },
+        };
+        run.current_work_item_state = Some(current);
+    }
+}
+
 /// The write doors' re-derive hook (work#1385): read the record's links
 /// and decision from the work store, resolve the linked items' live
 /// states (memoized per distinct item), derive the triage state, and
@@ -715,5 +800,283 @@ mod link_resolution_tests {
             State::Untriaged,
             "any other decision keeps the record untriaged"
         );
+    }
+}
+
+/// The run-summary state decoration (denkhaus/work#1511): the runs list
+/// and detail carry each claimed run's CURRENT work item's live state,
+/// resolved through the same resolver the observation links ride — so
+/// every work-item link surface colors by the tracked work's observed
+/// state, never by which surface renders it.
+#[cfg(test)]
+mod run_state_decoration_tests {
+    use std::sync::Arc;
+
+    use chrono::{TimeZone, Utc};
+
+    use super::super::super::AppState;
+    use super::decorate_current_work_item_states;
+    use crate::test_support::TestAppStateBuilder;
+
+    /// A tracker answering ONE scripted item for the claimed key; a
+    /// failing `get` scripts the #1364 degraded read.
+    struct RunStateScriptedTracker {
+        state:     &'static str,
+        get_fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl fabro_work::TrackerProvider for RunStateScriptedTracker {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: fabro_work::WorkItemFilter,
+        ) -> anyhow::Result<Vec<fabro_work::WorkItem>> {
+            Ok(Vec::new())
+        }
+
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<fabro_work::WorkItem>> {
+            if self.get_fails {
+                anyhow::bail!("installation budget exhausted");
+            }
+            Ok(
+                (item_key == "denkhaus/work#12").then(|| fabro_work::WorkItem {
+                    item_key:   item_key.to_owned(),
+                    title:      "Run-state fixture item".to_owned(),
+                    body:       String::new(),
+                    state:      self.state.to_owned(),
+                    labels:     Vec::new(),
+                    priority:   2,
+                    url:        "https://tracker.example/denkhaus/work/issues/12".to_owned(),
+                    updated_at: None,
+                    created_at: None,
+                    closed_at:  None,
+                }),
+            )
+        }
+
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<fabro_work::WorkItem> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<fabro_work::WorkItem> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn state_with(tracker: RunStateScriptedTracker) -> Arc<AppState> {
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::new(tracker) as Arc<dyn fabro_work::TrackerProvider>)
+            .build();
+        let store = fabro_work::WorkStore::new(state.db_pool.clone());
+        store
+            .upsert_project(&fabro_work::WorkProject {
+                project_id:               "fabro".to_string(),
+                display_name:             "Fabro".to_string(),
+                tracker_provider:         "github".to_string(),
+                tracker_repo:             "denkhaus/work".to_string(),
+                target_repo:              None,
+                project_label:            "project:fabro".to_string(),
+                lane_labels:              [("develop".to_string(), "lane:develop".to_string())]
+                    .into_iter()
+                    .collect(),
+                claim_label_prefix:       "fabro:run:".to_string(),
+                claim_comment_enabled:    false,
+                backpressure_open_pr_cap: 0,
+            })
+            .await
+            .expect("project upserts");
+        state
+    }
+
+    fn run_with(item: Option<&str>) -> fabro_types::Run {
+        fabro_types::Run {
+            id: fabro_types::RunId::new(),
+            parent_id: None,
+            children_count: 0,
+            claimed_seed_id: None,
+            current_work_item: item.map(str::to_string),
+            current_work_item_state: None,
+            observation_counts: None,
+            deletable: None,
+            deletion_blockers: None,
+            deletion_state_stale: None,
+            pull_request_creation_failed: false,
+            title: "run".to_string(),
+            goal: "run".to_string(),
+            workflow: fabro_types::WorkflowRef {
+                slug:       Some("develop".to_string()),
+                name:       Some("Develop".to_string()),
+                graph_name: None,
+                node_count: 0,
+                edge_count: 0,
+            },
+            automation: None,
+            repository: None,
+            created_by: fabro_types::test_support::test_principal(),
+            origin: fabro_types::RunOrigin::default(),
+            labels: std::collections::HashMap::new(),
+            lifecycle: fabro_types::RunLifecycle::new(fabro_types::RunStatus::Submitted),
+            sandbox: None,
+            workflow_version_id: None,
+            models: Vec::new(),
+            source_directory: None,
+            timestamps: fabro_types::RunTimestamps {
+                created_at:    Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap(),
+                started_at:    None,
+                last_event_at: None,
+                completed_at:  None,
+            },
+            timing: None,
+            usage: fabro_api::types::Usage::default(),
+            size: fabro_types::RunSize::default(),
+            ask_fabro: fabro_types::AskFabro::default(),
+            diff: None,
+            pull_request: None,
+            current_question: None,
+            superseded_by: None,
+            retried_from: None,
+            links: fabro_types::RunLinks { web: None },
+        }
+    }
+
+    /// Grant a claim for `run_id` on the fixture item, so the ledger
+    /// names the (project, item) pair the decoration resolves through.
+    async fn grant_claim(state: &AppState, run_id: &fabro_types::RunId) {
+        let store = fabro_work::WorkStore::new(state.db_pool.clone());
+        store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#12".to_string(),
+                run_id:     *run_id,
+                lane:       "develop".to_string(),
+            })
+            .await
+            .expect("claim grants");
+    }
+
+    #[tokio::test]
+    async fn a_claimed_runs_current_work_item_resolves_in_progress_with_its_url() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: false,
+        })
+        .await;
+        let run = run_with(Some("denkhaus/work#12"));
+        grant_claim(&state, &run.id).await;
+        let mut runs = [run];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        let current = runs[0].current_work_item_state.as_ref().expect("decorated");
+        // The claim ledger outranks the tracker's open: a live claim
+        // means the item is being worked — in_progress.
+        assert!(matches!(
+            current.state,
+            Some(fabro_types::RunCurrentWorkItemLiveState::InProgress)
+        ));
+        assert!(!current.state_stale);
+        assert_eq!(
+            current.url.as_deref(),
+            Some("https://tracker.example/denkhaus/work/issues/12")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_tracker_read_marks_the_state_stale_not_silently_absent() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: true,
+        })
+        .await;
+        let run = run_with(Some("denkhaus/work#12"));
+        grant_claim(&state, &run.id).await;
+        let mut runs = [run];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        let current = runs[0].current_work_item_state.as_ref().expect("decorated");
+        assert!(current.state.is_none());
+        assert!(
+            current.state_stale,
+            "the failed read is the #1364 degradation, not a verdict"
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_without_a_claim_or_with_a_mismatched_ledger_row_stay_undecorated() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: false,
+        })
+        .await;
+        // No claim at all: nothing to resolve through.
+        let unclaimed = run_with(Some("denkhaus/work#12"));
+        // A claim on a DIFFERENT item than the projection carries: the
+        // state would be a foreign item's — keep the honest absent field.
+        let mismatched = run_with(Some("denkhaus/work#13"));
+        grant_claim(&state, &mismatched.id).await;
+        // No current work item: nothing to color.
+        let itemless = run_with(None);
+        let mut runs = [unclaimed, mismatched, itemless];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        for run in &runs {
+            assert!(
+                run.current_work_item_state.is_none(),
+                "no false state for a run the ledger does not name"
+            );
+        }
     }
 }

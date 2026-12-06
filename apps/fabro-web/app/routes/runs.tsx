@@ -28,6 +28,7 @@ import type { CiStatus, CheckRun, CheckStatus, RunItem } from "../data/runs";
 import { EmptyState } from "../components/state";
 import { PullRequestChip } from "../components/pull-request-chip";
 import { SizeChip } from "../components/size-chip";
+import { WorkItemLink } from "../components/work-item-link";
 import {
   summarizeBatchDeleteRuns,
   summarizeBatchLifecycleAction,
@@ -547,11 +548,25 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
           ))}
         </div>
       )}
-      {pr.claimedSeedId != null && (
-        <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
-          {pr.claimedSeedId}
-        </span>
-      )}
+      {pr.claimedSeedId != null &&
+        (pr.claimedSeedId === pr.workItem ? (
+          // The claimed item key is the run's current work item
+          // (denkhaus/work#1511): a link colored by the item's observed
+          // state — the one vocabulary every surface shares, never this
+          // tile's own color.
+          <WorkItemLink
+            itemKey={pr.claimedSeedId}
+            state={pr.workItemState}
+            stale={pr.workItemStateStale}
+            className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide hover:underline"
+          />
+        ) : (
+          // A seed id that is not the run's work item stays the plain
+          // identity chip: its state is not the run's to color.
+          <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
+            {pr.claimedSeedId}
+          </span>
+        ))}
       {pr.size != null && (
         <span className={`${hasActions ? "inline-flex" : "ml-auto inline-flex"} items-center`}>
           <SizeChip size={pr.size} totalUsdMicros={pr.totalUsdMicros} />

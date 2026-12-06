@@ -30,6 +30,14 @@ export interface RunItem {
   /** The work item the run owns, as its claim declared it (ADR-0032;
    * the provider-stable key); absent until the run claims. */
   workItem?: string | null;
+  /** The current work item's live state in the shared vocabulary
+   * (denkhaus/work#1511): open, in_progress, merged, closed — the
+   * state every work-item link surface colors by. Absent when the
+   * decoration did not run or the tracker could not resolve the item. */
+  workItemState?: string;
+  /** True when the absent `workItemState` is a degradation, not a
+   * verdict (the tracker read failed — denkhaus/work#1364). */
+  workItemStateStale?: boolean;
   /** The run's observation records, counted (ADR-0038): the total and
    * the untriaged share (linked to no work item), and each again per
    * category — the painpoints, notes and deferred columns; absent when
@@ -138,6 +146,15 @@ function pullRequestStateOf(raw: unknown): PullRequestState | undefined {
   return raw === "open" || raw === "merged" || raw === "closed" ? raw : undefined;
 }
 
+/** Read the current work item's live state defensively
+ * (denkhaus/work#1511): anything but the four vocabulary states maps to
+ * unknown — never a false color for a value the tracker did not say. */
+function workItemLiveStateOf(raw: unknown): string | undefined {
+  return raw === "open" || raw === "in_progress" || raw === "merged" || raw === "closed"
+    ? raw
+    : undefined;
+}
+
 export function mapRunListItem(item: Run): RunItem {
   const lifecycleStatus = item.lifecycle.archived ? "archived" : runStatusKind(item.lifecycle.status);
   const runtime = sandboxRuntime(item.sandbox);
@@ -146,6 +163,8 @@ export function mapRunListItem(item: Run): RunItem {
     repo: displayRepoName(item.repository?.name ?? "unknown"),
     claimedSeedId: item.claimed_seed_id ?? undefined,
     workItem: item.current_work_item ?? undefined,
+    workItemState: workItemLiveStateOf(item.current_work_item_state?.state),
+    workItemStateStale: item.current_work_item_state?.state_stale ?? false,
     observationCounts: item.observation_counts ?? undefined,
     deletable: item.deletable ?? undefined,
     deletionBlockers: item.deletion_blockers ?? undefined,

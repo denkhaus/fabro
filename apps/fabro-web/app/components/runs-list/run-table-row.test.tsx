@@ -182,6 +182,61 @@ describe("RunTableRow work item column", () => {
     expect(text).not.toContain("/work/item");
   });
 
+  // The work-item link color rides the ONE state vocabulary
+  // (denkhaus/work#1511): the row never paints its own color — the
+  // old hardcoded teal read as "green" beside the board's muted tiles.
+  test("the work item link colors by the item's observed state, not the row's own choice (work#1511)", () => {
+    const classNameOf = (run: Partial<RunWithStatus>): string => {
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = TestRenderer.create(
+          <MemoryRouter>
+            <table>
+              <tbody>
+                <RunTableRow
+                  run={row(run)}
+                  hiddenColumns={new Set()}
+                  selected={false}
+                  onToggleSelected={() => {}}
+                />
+              </tbody>
+            </table>
+          </MemoryRouter>,
+        );
+      });
+      const classNames: string[] = [];
+      const walk = (node: unknown): void => {
+        if (node == null || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          node.forEach(walk);
+          return;
+        }
+        const element = node as { type?: unknown; props?: { className?: string; href?: string } };
+        if (element.type === "a" && element.props?.href?.includes("/work/item")) {
+          classNames.push(element.props.className ?? "");
+        }
+        walk((node as { children?: unknown }).children);
+      };
+      walk(renderer.toJSON());
+      act(() => renderer.unmount());
+      expect(classNames).toHaveLength(1);
+      return classNames[0]!;
+    };
+
+    // merged is done — mint, the #1164 vocabulary the PR chip shares.
+    expect(
+      classNameOf({ workItem: "denkhaus/work#1511", workItemState: "merged" }),
+    ).toContain("text-mint");
+    // An unknown state keeps the shared neutral look, never teal.
+    expect(classNameOf({ workItem: "denkhaus/work#1511" })).toContain("text-fg-3");
+    expect(classNameOf({ workItem: "denkhaus/work#1511" })).not.toContain("text-teal-500");
+    // A stale read (the tracker failed — #1364) keeps the neutral color
+    // but gains the dotted degradation underline.
+    expect(
+      classNameOf({ workItem: "denkhaus/work#1511", workItemStateStale: true }),
+    ).toContain("underline decoration-dotted");
+  });
+
   test("the title cell carries no claimed-item chip — the work_item column is the single surface (work#1950)", () => {
     // The develop planner declares the work-item key verbatim as the
     // seed id, so the old title-cell chip (claimed_seed_id) duplicated

@@ -393,6 +393,7 @@ export * from './run-commits-meta';
 export * from './run-control-acknowledgement';
 export * from './run-control-action';
 export * from './run-control-outcome';
+export * from './run-current-work-item-state';
 export * from './run-diff';
 export * from './run-environment-settings';
 export * from './run-error';

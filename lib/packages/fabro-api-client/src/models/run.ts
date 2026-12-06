@@ -36,6 +36,9 @@ import type { PullRequestLink } from './pull-request-link';
 import type { RepositoryRef } from './repository-ref';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { RunCurrentWorkItemState } from './run-current-work-item-state';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { RunLifecycle } from './run-lifecycle';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -92,6 +95,7 @@ export interface Run {
      * The work item this run owns, as its claim\'s `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
      */
     'current_work_item'?: string | null;
+    'current_work_item_state'?: RunCurrentWorkItemState | null;
     'observation_counts'?: RunObservationCounts | null;
     'title': string;
     'goal': string;
