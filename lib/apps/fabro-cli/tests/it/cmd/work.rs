@@ -334,7 +334,8 @@ fn list_json_returns_the_items() {
           "url": "https://github.com/denkhaus/work#12"
         }
       ],
-      "total": null
+      "total": null,
+      "viewFetchedAt": null
     }
     "#);
     mock.assert();
