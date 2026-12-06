@@ -893,17 +893,18 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
             FABRO_OBSERVATION_FEED_TOOL_NAME,
             description!(
                 "Read the global observations feed (ADR-0044): every run's observation records in \
-                 one server-paged listing, newest first, with the DERIVED triage state \
-                 (untriaged, filed, in_progress, closed, reviewed, filing_blocked) and linked \
-                 work items. `limit` is the page size (default {DEFAULT_FEED_LIMIT}, at most \
+                 one server-paged listing, newest first, with the observation's state \
+                 (none, untriaged, filed, in_progress, closed, reviewed, filing_blocked) and \
+                 linked work items. `limit` is the page size (default {DEFAULT_FEED_LIMIT}, at most \
                  {MAX_FEED_LIMIT}; larger values are clamped) and `page` is 1-based. Filters \
                  compose: category (`painpoint`, `note`, or `deferred`), triage, one exact run \
                  id, text query `q`, and `sort` (`recorded` for oldest first). A triaging \
                  workflow's worklist is triage=untriaged; `filing_blocked` rows are parked (a \
-                 failed filing write) and return to untriaged after the park TTL. Records of \
-                 bench-originated runs (labeled `{BENCH_ORIGIN_LABEL_KEY}=<id>` at create) \
-                 NEVER appear in this feed — page, total and every filter — so a bench run's \
-                 observations never reach a triaging worklist; read them with \
+                 failed filing write) and return to untriaged after the park TTL. Notes are born \
+                 `none` — they cannot be triaged and never serve into the untriaged worklist. \
+                 Records of bench-originated runs (labeled `{BENCH_ORIGIN_LABEL_KEY}=<id>` at \
+                 create) NEVER appear in this feed — page, total and every filter — so a bench \
+                 run's observations never reach a triaging worklist; read them with \
                  fabro_observation_list instead.",
             ),
         ),

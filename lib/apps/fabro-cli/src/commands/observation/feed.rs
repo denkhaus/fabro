@@ -1,12 +1,14 @@
 //! `fabro observation feed` (ADR-0044): the global observations feed —
-//! every run's records with the DERIVED triage state, the triager
-//! gear's worklist read. Door-symmetric with the `fabro_observation_feed`
-//! agent tool. Records of bench-originated runs (labeled `bench=<id>`
-//! at create, denkhaus/work#1538) never appear here — page, total and
-//! every filter — while `fabro observation list --run-id` keeps serving
-//! them. The `--json` stdout is the `GlobalObservationList`
-//! RECORD (`.observations` + `.total`), never a bare array — the sweep
-//! script parses off this stdout.
+//! every run's records with the observation's state, the triager
+//! gear's worklist read (the `untriaged` filter; notes are born `none`
+//! and never serve into it, work#2000). Door-symmetric with the
+//! `fabro_observation_feed` agent tool. Records of bench-originated
+//! runs (labeled `bench=<id>` at create, denkhaus/work#1538) never
+//! appear here — page, total and every filter — while
+//! `fabro observation list --run-id` keeps serving them. The `--json`
+//! stdout is the `GlobalObservationList` RECORD (`.observations` +
+//! `.total`), never a bare array — the sweep script parses off this
+//! stdout.
 
 use anyhow::Result;
 use cli_table::{Cell, CellStruct, Style, Table};
@@ -73,7 +75,7 @@ pub(super) async fn feed_command(args: &ObservationFeedArgs, ctx: &CommandContex
         "RUN".cell().bold(use_color),
         "SEQ".cell().bold(use_color),
         "CATEGORY".cell().bold(use_color),
-        "TRIAGE".cell().bold(use_color),
+        "STATE".cell().bold(use_color),
         "RECORDED".cell().bold(use_color),
         "TEXT".cell().bold(use_color),
     ];
@@ -89,7 +91,7 @@ pub(super) async fn feed_command(args: &ObservationFeedArgs, ctx: &CommandContex
                 observation.run_id.clone().cell(),
                 observation.seq.to_string().cell(),
                 observation.category.to_string().cell(),
-                observation.triage_state.to_string().cell(),
+                observation.state.to_string().cell(),
                 recorded.cell(),
                 head.cell(),
             ]

@@ -56,6 +56,17 @@ const COMMAND_DOT: &str = r#"digraph Command {
     start -> say -> exit
 }"#;
 
+/// A green finish parked by its exit edge: one command stage whose only
+/// way out is the `x.kind="deadlock"` exit.
+const DEADLOCK_PARK_DOT: &str = r#"digraph Park {
+    graph [goal="Park the green finish"]
+    start [shape=Mdiamond]
+    exit [shape=Msquare]
+    park [shape=parallelogram, script="echo already landed"]
+    start -> park
+    park -> exit [x.kind="deadlock", label="Already landed"]
+}"#;
+
 /// A workflow whose one stage carries an attribute the language does not
 /// have.
 const UNKNOWN_ATTRIBUTE_DOT: &str = r#"digraph Bad {
@@ -225,6 +236,44 @@ async fn create_run_response(app: &axum::Router, intent: serde_json::Value) -> s
     .await
 }
 
+/// The terminal lifecycle record a run's worker posts once the engine
+/// returned: derived from the engine's verdict alone. Returns the record
+/// the server stored.
+async fn post_terminal_record_as_worker(
+    app: &axum::Router,
+    run_id: &str,
+    status: &fabro_types::RunStatus,
+) -> serde_json::Value {
+    use fabro_store::PlatformRecord;
+    use fabro_store::platform_records::{RunLifecycleKind, RunLifecycleRecord};
+
+    let record = PlatformRecord::RunLifecycle(
+        RunLifecycleRecord::new(RunLifecycleKind::Succeeded).with_status(*status),
+    );
+    let token = fabro_server::test_support::issue_test_worker_token(
+        &run_id.parse().expect("the run id parses"),
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri(api(&format!("/runs/{run_id}/petri/platform-records")))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "record": serde_json::to_value(&record).expect("the record serializes"),
+            })
+            .to_string(),
+        ))
+        .expect("the append request builds");
+    let response = app
+        .clone()
+        .oneshot(req)
+        .await
+        .expect("the append request routes");
+    let body = response_json(response, StatusCode::OK, "POST platform-records").await;
+    body["record"].clone()
+}
+
 /// The `hello` bundle, whose one stage is a prompt, runs on Petri: the
 /// prompt reaches the twin through Petri's model client, Fabro reports the
 /// run succeeded, and Petri's record of the run says the same.
@@ -372,6 +421,135 @@ async fn a_command_bundle_runs_on_petri() {
     let stream = petri_stream_len(&state, &run_id).await;
     assert!(stream > 0, "the run's stream holds its events");
     super::petri_stream::capture_settled(&state, &app, &run_id, "command").await;
+}
+
+/// A green finish that leaves through an `x.kind="deadlock"` edge: the
+/// projection fold parks it, and the terminal lifecycle record the server
+/// derives from the engine's green verdict must not un-park it
+/// (denkhaus/work#2012; production runs 01M95YRF32K6D2AFCWFH7QSPJ6 and
+/// 01M960FGKZJD741CQ96ZRA857F read `succeeded(completed)` through the
+/// publish-strand park's status channel). The record's status follows the
+/// stored projection; the transition stays the engine's, so the run still
+/// ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadlock_park_holds_through_the_terminal_lifecycle_record() {
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let settings = settings_from_toml("_version = 1\n\n[run.environment]\nid = \"local\"\n");
+    let state = test_app_state_with_options(settings, 5);
+    let app = test_app_with_scheduler(Arc::clone(&state));
+
+    let version_id = register_version(&app, &[
+        ("workflow.fabro", DEADLOCK_PARK_DOT),
+        ("workflow.toml", PLAIN_SETTINGS),
+    ])
+    .await;
+    let run_id =
+        create_and_start_run_from_intent(&app, intent(&version_id, workspace.path())).await;
+
+    let status = wait_for_run_status(&app, &run_id, &["succeeded", "failed", "blocked"]).await;
+    let run = run_json(&app, &run_id).await;
+    let parked = fabro_types::BlockedReason::Parked;
+    assert_eq!(
+        run["lifecycle"]["status"],
+        serde_json::json!({"kind": "blocked", "blocked_reason": "parked"}),
+        "the run reads parked, not succeeded: {run}"
+    );
+    assert_eq!(status, "blocked");
+
+    let outcome = petri_outcome(&state, &run_id).await;
+    assert_eq!(outcome.status, RunStatus::Success, "{outcome:?}");
+
+    let projection = settled_state(&state, &app, &run_id).await;
+    assert_eq!(projection["status"]["kind"], "blocked", "{projection}");
+    assert_eq!(
+        projection["status"]["blocked_reason"], "parked",
+        "{projection}"
+    );
+
+    // The terminal record: the engine's `succeeded` transition carrying
+    // the fold's verdict, so the stream still ends the run.
+    let lifecycles = PlatformRecordStore::new(state.test_petri_view_pool())
+        .read_kind(
+            &run_id.parse().expect("the run id parses"),
+            PlatformRecordKind::RunLifecycle,
+        )
+        .await
+        .expect("the platform records read");
+    let [terminal] = lifecycles
+        .iter()
+        .filter(|stored| matches!(&stored.record, PlatformRecord::RunLifecycle(record) if record.transition.is_terminal()))
+        .collect::<Vec<_>>()[..] else {
+        panic!("one terminal lifecycle record: {lifecycles:?}");
+    };
+    let PlatformRecord::RunLifecycle(terminal) = &terminal.record else {
+        unreachable!("filtered to lifecycle records");
+    };
+    assert_eq!(
+        terminal.transition,
+        fabro_store::platform_records::RunLifecycleKind::Succeeded
+    );
+    assert_eq!(
+        terminal.status,
+        Some(fabro_types::RunStatus::Blocked {
+            blocked_reason: parked,
+        }),
+        "{terminal:?}"
+    );
+
+    // The worker path: a worker derives the same record from the engine's
+    // verdict alone and posts it. Over the parked run the stored record
+    // carries the park, and the run stays parked.
+    let stored =
+        post_terminal_record_as_worker(&app, &run_id, &fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        })
+        .await;
+    assert_eq!(
+        stored["status"],
+        serde_json::json!({"kind": "blocked", "blocked_reason": "parked"}),
+        "the worker's green verdict is stored as the fold's verdict: {stored}"
+    );
+    let projection = settled_state(&state, &app, &run_id).await;
+    assert_eq!(
+        projection["status"]["kind"], "blocked",
+        "the worker's terminal record did not un-park the run: {projection}"
+    );
+}
+
+/// The worker path for an ordinary success: the record a worker posts
+/// over a succeeded run is stored as posted — the engine's verdict, not
+/// touched by the rule that holds a park (denkhaus/work#2012).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workers_green_verdict_over_an_ordinary_success_is_stored_as_posted() {
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let settings = settings_from_toml("_version = 1\n\n[run.environment]\nid = \"local\"\n");
+    let state = test_app_state_with_options(settings, 5);
+    let app = test_app_with_scheduler(Arc::clone(&state));
+
+    let version_id = register_version(&app, &[
+        ("workflow.fabro", COMMAND_DOT),
+        ("workflow.toml", PLAIN_SETTINGS),
+    ])
+    .await;
+    let run_id =
+        create_and_start_run_from_intent(&app, intent(&version_id, workspace.path())).await;
+    wait_for_run_status(&app, &run_id, &["succeeded", "failed"]).await;
+
+    let stored =
+        post_terminal_record_as_worker(&app, &run_id, &fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        })
+        .await;
+    assert_eq!(
+        stored["status"],
+        serde_json::json!({
+            "kind": "succeeded",
+            "reason": "completed",
+        }),
+        "{stored}"
+    );
+    let projection = settled_state(&state, &app, &run_id).await;
+    assert_eq!(projection["status"]["kind"], "succeeded", "{projection}");
 }
 
 /// A parallel bundle with two command branches runs on Petri through the

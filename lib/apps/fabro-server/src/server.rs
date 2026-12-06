@@ -8,8 +8,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use axum::body::Body;
-#[cfg(test)]
-use axum::body::to_bytes;
 use axum::extract::{self as axum_extract, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -80,9 +78,8 @@ use fabro_slack::threads::ThreadRegistry;
 use fabro_slack::{blocks as slack_blocks, connection as slack_connection};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{
-    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals,
-    ObservationTriageState, PlatformRecord, PlatformRecordKind, RunLifecycleKind,
-    RunLifecycleRecord,
+    InterviewAnsweredRecord, NotificationSentRecord, ObservationCategoryTotals, ObservationState,
+    PlatformRecord, PlatformRecordKind, RunLifecycleKind, RunLifecycleRecord,
 };
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
@@ -175,11 +172,23 @@ use crate::{
 };
 
 pub(crate) mod acceptance;
+#[cfg(test)]
+mod app_state_tests;
 mod ask_fabro_runtime;
 pub(crate) mod automation_breaker;
+#[cfg(test)]
+mod automation_materializer_tests;
 mod automation_scheduler;
 #[cfg(test)]
+mod blob_artifacts_tests;
+#[cfg(test)]
+mod canonical_host_tests;
+#[cfg(test)]
+mod completions_tests;
+#[cfg(test)]
 mod deletion_blockers_tests;
+#[cfg(test)]
+mod demo_mode_tests;
 pub(crate) mod fork_env_build_reaper;
 #[cfg(test)]
 mod fork_env_build_reaper_tests;
@@ -215,28 +224,84 @@ mod fork_work_registry_tests;
 #[cfg(test)]
 mod fork_worker_exit_park_tests;
 #[cfg(test)]
+mod github_token_tests;
+#[cfg(test)]
+mod github_webhook_tests;
+#[cfg(test)]
+mod graphviz_tests;
+// pub(crate): test-support's run fixture reaches the intent handler;
+// extern stays hidden (denkhaus/work#991).
+pub(crate) mod handler;
+#[cfg(test)]
+mod http_logging_tests;
+#[cfg(test)]
+mod interview_tests;
+#[cfg(test)]
 mod label_door_tests;
 #[cfg(test)]
 mod merge_door_tests;
 #[cfg(test)]
-mod pr_state_door_tests;
-mod schedule_when_empty;
-mod work_claim_pool;
-// pub(crate): test-support's run fixture reaches the intent handler;
-// extern stays hidden (denkhaus/work#991).
-pub(crate) mod handler;
+mod model_catalog_tests;
 pub(crate) mod petri_runs;
+#[cfg(test)]
+mod pr_state_door_tests;
 mod pull_request_supervisor;
 mod resolution_push;
 pub(crate) mod resource_sampler;
+#[cfg(test)]
+mod run_archive_tests;
 pub(crate) mod run_channel;
+#[cfg(test)]
+mod run_control_tests;
+#[cfg(test)]
+mod run_create_tests;
+#[cfg(test)]
+mod run_intent_tests;
+#[cfg(test)]
+mod run_lifecycle_tests;
+#[cfg(test)]
+mod run_lookup_tests;
 mod run_publish;
+#[cfg(test)]
+mod run_pull_request_tests;
 pub(crate) mod run_records;
+#[cfg(test)]
+mod run_state_tests;
 mod run_terminal_cleanup;
+#[cfg(test)]
+mod runs_listing_tests;
+mod schedule_when_empty;
+#[cfg(test)]
+mod secrets_tests;
 mod session_runtime;
+#[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
+mod slack_tests;
 pub(crate) mod stream_follower;
+#[cfg(test)]
+mod tests_common;
 mod tracker_token_cache;
+#[cfg(test)]
+mod usage_tests;
+#[cfg(test)]
+mod validate_endpoint_tests;
+#[cfg(test)]
+mod web_auth_tests;
+mod work_claim_pool;
 pub(crate) mod work_reconciler;
+#[cfg(test)]
+mod worker_answer_transport_tests;
+#[cfg(test)]
+mod worker_command_tests;
+#[cfg(test)]
+mod worker_control_ws_tests;
+#[cfg(test)]
+mod worker_token_doors_tests;
+#[cfg(test)]
+mod workflow_slug_tests;
+#[cfg(test)]
+mod workflow_version_tests;
 
 pub(crate) use automation_scheduler::spawn_automation_scheduler;
 pub(crate) use fork_env_build_reaper::spawn_env_build_reaper;
@@ -396,7 +461,7 @@ pub(crate) struct UsageAccumulator {
 }
 
 #[derive(Clone)]
-enum RunAnswerTransport {
+pub(crate) enum RunAnswerTransport {
     Worker {
         run_id: RunId,
         bus:    Arc<dyn WorkerControlBus>,
@@ -1943,7 +2008,7 @@ impl AppState {
             let mut run_untriaged = 0u64;
             let mut by_category = ObservationCategoryTotals::default();
             for (seq, state) in states {
-                if *state != ObservationTriageState::Untriaged {
+                if *state != ObservationState::Untriaged {
                     continue;
                 }
                 run_untriaged += 1;
@@ -5166,10 +5231,3 @@ async fn reject_if_archived(state: &AppState, run_id: &RunId) -> Option<Response
         .into_response()
     })
 }
-
-#[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "server unit tests stage fixtures with sync std::fs writes"
-)]
-mod tests;

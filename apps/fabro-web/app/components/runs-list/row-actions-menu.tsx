@@ -8,7 +8,7 @@ import { mutateRunListCaches } from "../../lib/board-cache";
 import {
   approveRun,
   archiveRun,
-  canArchive,
+  canArchiveRun,
   canCancel,
   canDelete,
   canRetry,
@@ -47,8 +47,8 @@ export function RowActionsMenu({ run }: { run: RunWithStatus }) {
   const status = run.lifecycleStatus;
   const showApprove = run.pendingApproval === true;
   const showDeny = run.pendingApproval === true;
-  const showArchive = canArchive(status);
-  const showUnarchive = canUnarchive(status);
+  const showArchive = canArchiveRun(run);
+  const showUnarchive = canUnarchive(run);
   const showCancel = canCancel(status);
   const showRetry = canRetry(status);
   const showDelete = canDelete(status);

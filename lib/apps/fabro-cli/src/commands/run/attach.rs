@@ -237,14 +237,15 @@ async fn attach_petri_run_with_client(
         }
     }
     if let Some(exit_code) = replayed_exit_code.or_else(|| {
-        // A run parked at `human_needed` (work#1908 made the park
-        // terminal) is waiting for exactly this attach's interview
-        // prompt, so it never settles the attach early: the interview
-        // handler below asks, and the run's own end exits the loop. A
-        // parked run with no pending question falls through to the
-        // stream loop and exits through its settled check.
-        let settled = state.is_settled() && !matches!(state.status, RunStatus::HumanNeeded);
-        settled.then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
+        // A post-#1908 interview freezes the run at `HumanNeeded` — a
+        // terminal status whose pending question attach exists to ask.
+        // The settled short-circuit must not swallow it: the loop's
+        // interview handler asks, and the answer's close resumes the run
+        // (the `HumanNeeded -> Running` arm, the one outbound transition
+        // the freeze allows).
+        let frozen_interview = matches!(state.status, RunStatus::HumanNeeded);
+        (state.is_settled() && !frozen_interview)
+            .then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
     }) {
         finish_progress(&mut progress_ui, opts.json_output);
         return Ok(exit_code);

@@ -21,6 +21,8 @@ import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } fro
  * that terminal state at read time, filings included. The stage column
  * (denkhaus/work#1328) links each record to the stage that recorded it
  * — the recording stage's label, deep-linked into the run detail view.
+ * The badge and filter carry `none` (work#2000): a note's birth state —
+ * a note cannot be triaged, nothing owed, nothing decided.
  */
 
 export const handle = { wide: true };
@@ -39,6 +41,10 @@ interface FeedRow {
 }
 
 const TRIAGE_STYLE: Record<string, string> = {
+  // A note's birth state (work#2000): a note cannot be triaged, so
+  // nothing is owed and nothing was decided — the muted family, never
+  // the untriaged amber.
+  none: "border-line text-fg-muted",
   untriaged: "border-amber/40 text-amber",
   filed: "border-line text-fg-3",
   in_progress: "border-teal-500/40 text-teal-500",
@@ -166,6 +172,7 @@ const FILTERS: DataTableFilter[] = [
     label: "Status",
     kind: "select",
     options: [
+      { value: "none", label: "none" },
       { value: "untriaged", label: "untriaged" },
       { value: "filed", label: "filed" },
       { value: "in_progress", label: "in progress" },
@@ -189,6 +196,7 @@ export default function ObservationsFeedView() {
         const response = await observationsApi.listObservations(
           (filters.category as "painpoint" | "note" | "deferred") ?? undefined,
           (filters.triage as
+            | "none"
             | "untriaged"
             | "filed"
             | "in_progress"
@@ -210,7 +218,9 @@ export default function ObservationsFeedView() {
           seq: item.seq ?? 0,
           stage: item.stage ?? null,
           category: item.category ?? "",
-          triage: item.triage_state ?? "untriaged",
+          // An absent state (an old server before the rename) reads the
+          // attention-free default — never a false "owes a decision".
+          triage: item.state ?? "none",
           text: item.text ?? "",
           recordedAt: formatAbsoluteDateTime(item.recorded_at ?? null),
           items: (item.linked_work_items ?? [])

@@ -17,6 +17,7 @@ use fabro_store::platform_records::{
     PlatformRecord, RunLifecycleKind, RunLifecycleRecord, StoredPlatformRecord,
 };
 use fabro_types::{FailureReason, RunId, RunStatus, SuccessReason};
+use tracing::{info, warn};
 
 use super::AppState;
 use crate::error::ApiError;
@@ -83,6 +84,43 @@ pub(crate) async fn projection(
         .load_petri_projection(&run_id)
         .await
         .with_context(|| format!("loading the projection of run {run_id}"))
+}
+
+/// The run's terminal lifecycle record for an engine verdict, its status
+/// following the projection the fold stored (denkhaus/work#2012): the
+/// fold may have reclassified the very finish the verdict reports — an
+/// `x.kind="deadlock"` exit parks a green finish — and a record carrying
+/// the green verdict would un-park the run through the publish channel.
+/// [`RunStatus::terminal_record_status`] is the rule; the verdict stands
+/// wherever no folded status reads back (the record then is the caller's).
+pub(crate) async fn terminal_record_following_projection(
+    state: &AppState,
+    run_id: RunId,
+    verdict: RunStatus,
+    mut record: RunLifecycleRecord,
+) -> (RunStatus, RunLifecycleRecord) {
+    let folded = match projection(state, run_id).await {
+        Ok(projection) => projection.map(|projection| projection.status),
+        Err(err) => {
+            warn!(
+                run_id = %run_id,
+                error = %err,
+                "the run's folded status could not be read for its terminal record; the engine verdict stands"
+            );
+            None
+        }
+    };
+    let status = RunStatus::terminal_record_status(verdict, folded);
+    if status != verdict {
+        info!(
+            run_id = %run_id,
+            verdict = %verdict,
+            status = %status,
+            "the fold reclassified the finish; the terminal lifecycle record follows the projection"
+        );
+        record.status = Some(status);
+    }
+    (status, record)
 }
 
 /// [`projection`], as an API handler needs it: a missing run is the

@@ -25,7 +25,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, TimeZone as _, Utc};
 use fabro_redact::redact_jsonl_line;
-use fabro_types::{RunId, RunStreamItem, RunStreamItemKind};
+use fabro_types::{RunId, RunLifecycleKind, RunStreamItem, RunStreamItemKind};
 use fabro_util::terminal::Styles;
 use serde_json::Value;
 use tokio::time;
@@ -174,19 +174,6 @@ impl<'a> PetriItem<'a> {
     }
 }
 
-/// Whether the item is the platform record of the run's terminal lifecycle
-/// transition, which ends the attached stream.
-pub(crate) fn is_terminal_lifecycle(item: &RunStreamItem) -> bool {
-    let view = PetriItem::new(item);
-    view.platform_record().is_some_and(|record| {
-        record["kind"].as_str() == Some("run.lifecycle")
-            && matches!(
-                record["transition"].as_str(),
-                Some("succeeded" | "failed" | "dead")
-            )
-    })
-}
-
 /// The exit code the item decides, if it is one that ends the run: the
 /// engine's `run.finished`, or the platform record of the terminal
 /// lifecycle transition.
@@ -201,13 +188,10 @@ pub(crate) fn exit_code_of(item: &RunStreamItem) -> Option<u8> {
             _ => 1,
         });
     }
-    let record = view.platform_record()?;
-    if record["kind"].as_str() != Some("run.lifecycle") {
-        return None;
-    }
-    match record["transition"].as_str()? {
-        "succeeded" => Some(0),
-        "failed" | "dead" => Some(1),
+    let record = item.lifecycle_record()?;
+    match record.transition {
+        RunLifecycleKind::Succeeded => Some(0),
+        RunLifecycleKind::Failed | RunLifecycleKind::Dead => Some(1),
         _ => None,
     }
 }
@@ -1062,7 +1046,7 @@ async fn follow(
             cursor = item.stream_seq;
             write_item(&mut out, &item, pretty, styles, &mut state)?;
             out.flush()?;
-            if is_terminal_lifecycle(&item) {
+            if item.is_terminal_lifecycle() {
                 return Ok(());
             }
         }
@@ -1201,9 +1185,9 @@ mod tests {
         assert!(line.contains("Warning: careful [x.y]"), "{line}");
         let finished = platform(
             3,
-            &json!({"kind": "run.lifecycle", "transition": "succeeded", "status": {"kind": "succeeded"}}),
+            &json!({"kind": "run.lifecycle", "transition": "succeeded", "status": {"kind": "succeeded", "reason": "completed"}}),
         );
-        assert!(is_terminal_lifecycle(&finished));
+        assert!(finished.is_terminal_lifecycle());
         assert_eq!(exit_code_of(&finished), Some(0));
         let line = format_pretty(&finished, &styles, &mut state).expect("a lifecycle line");
         assert!(line.contains("\u{00b7} succeeded"), "{line}");

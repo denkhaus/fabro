@@ -18,7 +18,7 @@ use fabro_api::types::{
     WorkClaimTransitionRequest, WorkItem as ApiWorkItem, WorkItemCloseRequest,
     WorkItemCloseResponse, WorkItemCommentList, WorkItemCreateRequest, WorkItemLaneRequest,
     WorkItemListResponse, WorkItemLockRequest, WorkItemRadiusResponse, WorkItemRefreshRequest,
-    WorkItemRefreshResponse, WorkItemUpdateRequest, WorkObservationLinkOutcome,
+    WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest, WorkObservationLinkOutcome,
     WorkObservationLinkRequest, WorkObservationLinkResponse, WorkObservationUnlinkResponse,
     WorkProject as ApiWorkProject, WorkProjectListResponse, WorkProjectUpsertRequest,
 };
@@ -59,6 +59,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             get(list_work_items).post(create_work_item),
         )
         .route("/projects/{projectId}/work-items/item", get(get_work_item))
+        .route(
+            "/projects/{projectId}/work-items/runs",
+            get(get_work_item_runs),
+        )
         .route(
             "/projects/{projectId}/work-items/close",
             post(close_work_item),
@@ -780,6 +784,70 @@ async fn get_work_item(
         .map_err(tracker_failed)?
         .ok_or_else(|| ApiError::not_found(format!("work item `{}` not found", query.item_key)))?;
     Ok(Json(served_item(&state, project, item).await?).into_response())
+}
+
+/// The linked-runs read (denkhaus/work#1536): the runs that claimed the
+/// item over the WHOLE claim history — released and superseded claims
+/// included; the claim ledger is the item → runs edge, the same walk
+/// the closure radius starts with (ADR-0038) — as canonical run
+/// summaries, NEWEST FIRST by each run's creation time. A run whose
+/// durable summary row is gone is skipped with a warn, never an error:
+/// the summary row is the projection this door serves, and a missing
+/// row must not wedge the read (the radius's degrade philosophy).
+/// Same authorization and item-existence gate as the detail read.
+async fn get_work_item_runs(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    ExtraQuery(query): ExtraQuery<WorkItemGetQuery>,
+) -> Result<Response, ApiError> {
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let project = caller.project();
+    let tracker = tracker_for(&state, project).await?;
+    tracker
+        .get(project, &query.item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| ApiError::not_found(format!("work item `{}` not found", query.item_key)))?;
+    let linked = state
+        .work_store()
+        .runs_for_item(&project.project_id, &query.item_key)
+        .await
+        .map_err(store_error)?;
+    let now = Utc::now();
+    let mut summaries = Vec::with_capacity(linked.len());
+    for run_id in linked {
+        match state.stores.run_summaries.get(&run_id, now).await {
+            Ok(Some(summary)) => summaries.push(summary),
+            Ok(None) => {
+                tracing::warn!(
+                    run_id = %run_id,
+                    "linked run has no summary row; the runs read skips it"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    run_id = %run_id,
+                    error = %error,
+                    "linked run summary read failed; the runs read skips it"
+                );
+            }
+        }
+    }
+    // Newest first: the newest run's badge leads the detail panel. The
+    // creation time is the ULID's embedded instant, so two runs claimed
+    // in the same millisecond tie — the run id is the deterministic
+    // tie-break (a newer ULID sorts higher).
+    summaries.sort_by(|left, right| {
+        right
+            .timestamps
+            .created_at
+            .cmp(&left.timestamps.created_at)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    let runs = state.decorate_run_summaries(summaries).await;
+    Ok(Json(WorkItemRunsList { runs }).into_response())
 }
 
 async fn create_work_item(

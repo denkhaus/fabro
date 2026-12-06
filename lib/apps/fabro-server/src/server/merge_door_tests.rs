@@ -19,8 +19,8 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use super::super::test_support::build_test_router;
-use super::tests::create_github_token_app_state;
 use crate::server::AppState;
+use crate::test_support::create_github_token_app_state;
 
 /// Seed a run row with a workflow slug, a terminal status, and an
 /// optional pull request already folded onto the projection (the

@@ -204,7 +204,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     );
   }
 
-  const visibility = lifecycleActionVisibility(run.lifecycleStatus);
+  const visibility = lifecycleActionVisibility(run);
   const previewPending = previewMutation.isMutating;
   const cancelPending = isCancellationPending(summary, cancelMutation.isMutating);
   const approvalActionVisible = canApprove(summary);

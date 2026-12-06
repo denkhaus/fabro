@@ -562,10 +562,10 @@ pub fn test_app_state() -> Arc<AppState> {
 
 /// JWT-auth test state whose builtin `openai` provider points at
 /// `base_url`. `session_secret` must be the caller's module constant:
-/// test_support and server::tests define two DIFFERENT values under the
-/// same TEST_SESSION_SECRET name, and worker tokens validate against
-/// whatever this state loads. Ask-Fabro session tests use this for
-/// hermetic LLM round trips.
+/// the server suite's jwt helpers define SERVER_TEST_SESSION_SECRET, a
+/// DIFFERENT value from test_support's TEST_SESSION_SECRET, and worker tokens
+/// validate against whatever this state loads. Ask-Fabro session tests use this
+/// for hermetic LLM round trips.
 #[expect(
     clippy::disallowed_methods,
     reason = "test helper writes a fixture server.env with sync std::fs::write"
@@ -1289,6 +1289,732 @@ pub async fn test_register_workflow_version(
         serde_json::from_slice(&bytes).expect("version registration response should be JSON");
     serde_json::from_value(body["workflow_version_id"].clone())
         .expect("version registration response should contain a valid ID")
+}
+
+// ---- lifted from the former `server/tests.rs` monolith (denkhaus/work#1520)
+// ----
+
+use std::sync::Arc as StdArc;
+use std::time::Duration;
+
+use axum::body::to_bytes;
+use axum::http::Method;
+use chrono::Utc;
+use fabro_interview::{WorkerControlAck, WorkerControlEnvelope, WorkerControlOutcome};
+use fabro_store::platform_records::{PlatformRecord, RunLifecycleKind, StoredPlatformRecord};
+use fabro_types::RunId;
+use serde_json::json;
+use tokio::sync::Notify;
+use tower::ServiceExt;
+
+use crate::github_webhooks::WEBHOOK_SECRET_ENV;
+use crate::server::{RunAnswerTransport, build_router, build_router_with_options, spawn_scheduler};
+use crate::worker_control::{
+    LocalWorkerControlBus, WorkerControlAcks, WorkerControlBus, WorkerControlCursor,
+    WorkerControlReceiver,
+};
+use crate::worker_token::WorkerTokenKeys;
+
+pub const MINIMAL_DOT: &str = r#"digraph Test {
+    graph [goal="Test"]
+    start [shape=Mdiamond]
+    exit  [shape=Msquare]
+    start -> exit
+}"#;
+
+pub const TEST_WEBHOOK_SECRET: &str = "webhook-secret";
+
+pub const SERVER_TEST_SESSION_SECRET: &str = "server-test-session-key-0123456789";
+
+pub const TEST_JWT_ISSUER: &str = "https://fabro.example";
+
+pub fn manifest_run_defaults_from_toml(source: &str) -> fabro_config::RunLayer {
+    let mut document: toml::Table = source.parse().expect("run defaults should parse");
+    document
+        .remove("run")
+        .map(toml::Value::try_into::<fabro_config::RunLayer>)
+        .transpose()
+        .expect("run defaults should parse")
+        .unwrap_or_default()
+}
+
+pub fn server_settings_from_toml(source: &str) -> ServerSettings {
+    ServerSettingsBuilder::from_toml(source).expect("server settings should resolve")
+}
+
+pub fn test_app_with() -> Router {
+    let state = test_app_state();
+    crate::test_support::build_test_router_with_options(state, RouterOptions {
+        static_asset_root: Some(spa_fixture_root()),
+        ..RouterOptions::default()
+    })
+}
+
+pub fn spa_fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spa")
+}
+
+pub fn state_test_catalog() -> Arc<Catalog> {
+    Arc::new(fabro_llm::test_support::test_catalog())
+}
+
+pub fn test_app_with_scheduler(state: Arc<AppState>) -> Router {
+    spawn_scheduler(Arc::clone(&state));
+    crate::test_support::build_test_router(state)
+}
+
+pub fn test_app_state_with_isolated_storage() -> Arc<AppState> {
+    let storage_dir = std::env::temp_dir().join(format!("fabro-server-test-{}", Ulid::new()));
+    std::fs::create_dir_all(&storage_dir).expect("test storage dir should be creatable");
+    let source = format!(
+        r#"
+_version = 1
+
+[server.storage]
+root = "{}"
+
+[server.auth]
+methods = ["dev-token"]
+"#,
+        storage_dir.display()
+    );
+
+    test_app_state_with_options(
+        server_settings_from_toml(&source),
+        manifest_run_defaults_from_toml(&source),
+        5,
+    )
+}
+
+pub async fn body_json(body: Body) -> serde_json::Value {
+    let bytes = to_bytes(body, usize::MAX)
+        .await
+        .expect("lifted test fixture should build");
+    serde_json::from_slice(&bytes).expect("lifted test fixture should build")
+}
+
+pub fn run_json_id(run: &serde_json::Value) -> Option<&str> {
+    run["id"].as_str().or_else(|| run["run_id"].as_str())
+}
+
+pub fn run_json_status(run: &serde_json::Value) -> &serde_json::Value {
+    &run["lifecycle"]["status"]
+}
+
+pub fn run_json_pending_control(run: &serde_json::Value) -> &serde_json::Value {
+    &run["lifecycle"]["pending_control"]
+}
+
+pub fn openai_oauth_credential() -> fabro_auth::OAuthCredential {
+    fabro_auth::OAuthCredential {
+        tokens:     fabro_auth::OAuthTokens {
+            access_token:  "access".to_string(),
+            refresh_token: Some("refresh".to_string()),
+            expires_at:    Utc::now() + ChronoDuration::hours(1),
+        },
+        config:     fabro_auth::OAuthConfig {
+            auth_url:     "https://auth.openai.com".to_string(),
+            token_url:    "https://auth.openai.com/oauth/token".to_string(),
+            client_id:    "client".to_string(),
+            scopes:       vec!["openid".to_string()],
+            redirect_uri: Some("https://auth.openai.com/deviceauth/callback".to_string()),
+            use_pkce:     true,
+        },
+        account_id: Some("acct_123".to_string()),
+    }
+}
+
+pub fn openai_responses_payload(text: &str) -> serde_json::Value {
+    json!({
+        "id": "resp_1",
+        "model": "gpt-5.4",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": text
+                    }
+                ]
+            }
+        ],
+        "status": "completed",
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 20
+        }
+    })
+}
+
+/// An operator-defined OpenAI-compatible provider `acme` offering one model,
+/// `acme-large`, with `credential` (`env:NAME` or `vault:NAME`).
+/// An operator-defined provider. Its API key is `ACME_API_KEY`, the name
+/// lithos derives from the provider id, whether it lives in the vault or the
+/// environment.
+pub fn acme_overlay(base_url: &str) -> String {
+    format!(
+        r#"
+[providers.acme]
+display_name = "Acme"
+base_url = {base_url}
+auth = {{ type = "bearer" }}
+priority = 120
+default_model = "acme-large"
+
+[providers.acme.metadata.agent]
+profile = "openai"
+
+[providers.acme.models."acme-large"]
+display_name = "Acme Large"
+api_model = "acme-large"
+limits = {{ context_tokens = 128000, max_output_tokens = 8192 }}
+capabilities = {{ text = true, tools = true }}
+probe = true
+
+"#,
+        base_url = toml::Value::String(base_url.to_string()),
+    )
+}
+
+pub fn api(path: &str) -> String {
+    format!("/api/v1{path}")
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Test helper mirrors the public build_router convenience API."
+)]
+pub fn webhook_test_app(auth_mode: AuthMode) -> Router {
+    let state = TestAppStateBuilder::new()
+        .env_lookup(|_| None)
+        .vault_entries([(WEBHOOK_SECRET_ENV, TEST_WEBHOOK_SECRET)])
+        .build();
+    build_router_with_options(state, &auth_mode, RouterOptions {
+        web_enabled: false,
+        ..RouterOptions::default()
+    })
+}
+
+pub fn webhook_request(
+    signature: Option<&str>,
+    authorization: Option<&str>,
+    body: &[u8],
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(api("/webhooks/github"))
+        .header("x-github-delivery", "delivery-1")
+        .header("x-github-event", "pull_request");
+    if let Some(sig) = signature {
+        builder = builder.header("x-hub-signature-256", sig);
+    }
+    if let Some(value) = authorization {
+        builder = builder.header(header::AUTHORIZATION, value);
+    }
+    builder
+        .body(Body::from(body.to_vec()))
+        .expect("lifted test fixture should build")
+}
+
+pub fn dev_token_auth_mode() -> AuthMode {
+    AuthMode::Enabled(ConfiguredAuth {
+        methods:    vec![ServerAuthMethod::DevToken],
+        dev_token:  Some(TEST_DEV_TOKEN.to_string()),
+        jwt_key:    None,
+        jwt_issuer: None,
+    })
+}
+
+/// The served OpenAPI document's paths, sorted — the wire surface
+/// shared with the fork presence pins (run-scoped seeds API).
+pub async fn test_router_paths() -> String {
+    let state = TestAppStateBuilder::new().build();
+    let app = build_router(Arc::clone(&state), jwt_auth_mode());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(api("/openapi.json"))
+                .body(Body::empty())
+                .expect("lifted test fixture should build"),
+        )
+        .await
+        .expect("lifted test fixture should build");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("lifted test fixture should build");
+    let document: serde_json::Value =
+        serde_json::from_slice(&body).expect("lifted test fixture should build");
+    let mut paths: Vec<String> = document
+        .get("paths")
+        .and_then(|paths| paths.as_object())
+        .map(|paths| paths.keys().cloned().collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths.join("\n")
+}
+
+pub fn jwt_auth_mode() -> AuthMode {
+    AuthMode::Enabled(ConfiguredAuth {
+        methods:    vec![ServerAuthMethod::Github],
+        dev_token:  None,
+        jwt_key:    Some(
+            auth::derive_jwt_key(SERVER_TEST_SESSION_SECRET.as_bytes())
+                .expect("test JWT key should derive"),
+        ),
+        jwt_issuer: Some(TEST_JWT_ISSUER.to_string()),
+    })
+}
+
+pub fn jwt_auth_state() -> Arc<AppState> {
+    test_app_state_with_session_key(
+        default_test_server_settings(),
+        RunLayer::default(),
+        Some(SERVER_TEST_SESSION_SECRET),
+    )
+}
+
+pub fn jwt_auth_app() -> (Arc<AppState>, Router) {
+    let state = jwt_auth_state();
+    let app = build_router(Arc::clone(&state), jwt_auth_mode());
+    (state, app)
+}
+
+pub(crate) fn test_user_subject() -> auth::JwtSubject {
+    auth::JwtSubject {
+        identity:    fabro_types::IdpIdentity::new("https://github.com", "12345")
+            .expect("lifted test fixture should build"),
+        login:       "octocat".to_string(),
+        name:        "The Octocat".to_string(),
+        email:       "octocat@example.com".to_string(),
+        avatar_url:  "https://example.com/octocat.png".to_string(),
+        user_url:    "https://github.com/octocat".to_string(),
+        auth_method: AuthMethod::Github,
+    }
+}
+
+pub fn issue_test_user_jwt() -> String {
+    let key = auth::derive_jwt_key(SERVER_TEST_SESSION_SECRET.as_bytes())
+        .expect("test JWT key should derive");
+    auth::issue(
+        &key,
+        TEST_JWT_ISSUER,
+        &test_user_subject(),
+        ChronoDuration::minutes(10),
+    )
+}
+
+pub fn issue_test_worker_token(run_id: &RunId) -> String {
+    let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
+        .expect("worker keys should derive");
+    crate::worker_token::issue_worker_token_with_scopes(
+        &keys,
+        run_id,
+        crate::worker_token::WorkerScopeSet::run_worker(),
+    )
+    .expect("worker token should issue")
+}
+
+pub fn issue_test_run_tools_worker_token(run_id: &RunId) -> String {
+    let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
+        .expect("worker keys should derive");
+    crate::worker_token::issue_worker_token_with_scopes(
+        &keys,
+        run_id,
+        crate::worker_token::WorkerScopeSet::run_worker_with_agent_run_tools(),
+    )
+    .expect("worker token should issue")
+}
+
+pub fn bearer_request(method: Method, path: &str, bearer: &str, body: Body) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(api(path))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(body)
+        .expect("lifted test fixture should build")
+}
+
+pub fn json_bearer_request(
+    method: Method,
+    path: &str,
+    bearer: &str,
+    body: &serde_json::Value,
+) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(api(path))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&body).expect("lifted test fixture should build"),
+        ))
+        .expect("lifted test fixture should build")
+}
+
+pub fn json_request(method: Method, path: &str, body: &serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(api(path))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&body).expect("lifted test fixture should build"),
+        ))
+        .expect("lifted test fixture should build")
+}
+
+pub fn canonical_origin_settings(url: &str) -> ServerSettings {
+    server_settings_from_toml(&format!(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.web]
+url = "{url}"
+"#
+    ))
+}
+
+/// Waits up to one second for `condition` to hold, re-checking whenever
+/// `notify` fires.
+pub async fn wait_until(notify: &Notify, condition: impl Fn() -> bool, expectation: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            let notified = notify.notified();
+            if condition() {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect(expectation);
+}
+
+/// How long a test transport waits for a worker's answer: short, so a
+/// test whose worker never answers sees `pending` at once.
+pub const TEST_WORKER_CONTROL_ACK_WAIT: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+pub(crate) async fn worker_transport_with_receiver(
+    run_id: RunId,
+) -> (RunAnswerTransport, WorkerControlReceiver) {
+    let (transport, receiver, _) = worker_transport_with_acks(run_id).await;
+    (transport, receiver)
+}
+
+/// A worker transport over a private bus, with the acknowledgements a
+/// test answers through.
+#[cfg(test)]
+pub(crate) async fn worker_transport_with_acks(
+    run_id: RunId,
+) -> (
+    RunAnswerTransport,
+    WorkerControlReceiver,
+    StdArc<WorkerControlAcks>,
+) {
+    let bus = StdArc::new(LocalWorkerControlBus::new());
+    let receiver = bus
+        .subscribe(run_id, WorkerControlCursor::Start)
+        .await
+        .expect("test worker bus should subscribe");
+    // Ensure the subscription task is waiting before the test publishes.
+    tokio::task::yield_now().await;
+    let bus: StdArc<dyn WorkerControlBus> = bus;
+    let acks = StdArc::new(WorkerControlAcks::new(TEST_WORKER_CONTROL_ACK_WAIT));
+    let transport = RunAnswerTransport::Worker {
+        run_id,
+        bus,
+        acks: StdArc::clone(&acks),
+    };
+    (transport, receiver, acks)
+}
+
+/// A worker that answers every control carrying a request id with
+/// `outcome`, as the real worker answers over its control stream. The
+/// deliveries it read, for the test to inspect.
+#[cfg(test)]
+pub(crate) fn answering_worker(
+    run_id: RunId,
+    mut receiver: WorkerControlReceiver,
+    acks: StdArc<WorkerControlAcks>,
+    outcome: WorkerControlOutcome,
+) -> tokio::sync::mpsc::UnboundedReceiver<WorkerControlEnvelope> {
+    let (seen_tx, seen_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(delivery)) = receiver.recv().await {
+            if let Some(request_id) = delivery.envelope.request_id() {
+                acks.resolve(run_id, WorkerControlAck::new(request_id, outcome.clone()));
+            }
+            if seen_tx.send(delivery.envelope).is_err() {
+                return;
+            }
+        }
+    });
+    seen_rx
+}
+
+#[cfg(test)]
+pub(crate) async fn recv_worker_control_envelope(
+    receiver: &mut WorkerControlReceiver,
+) -> WorkerControlEnvelope {
+    receiver
+        .recv()
+        .await
+        .expect("test worker control receiver should stay open")
+        .expect("test worker control delivery should succeed")
+        .envelope
+}
+
+pub async fn test_intent_with_bearer(
+    app: &Router,
+    entrypoint: &str,
+    source: &str,
+    config: Option<&str>,
+    bearer: Option<&str>,
+) -> serde_json::Value {
+    let entrypoint =
+        fabro_types::WorkflowPath::new(entrypoint).expect("lifted test fixture should build");
+    let mut files = std::collections::BTreeMap::from([(entrypoint.clone(), source.to_string())]);
+    if let Some(config) = config {
+        files.insert(
+            entrypoint
+                .resolve_reference("workflow.toml")
+                .expect("lifted test fixture should build"),
+            config.to_string(),
+        );
+    }
+    let version =
+        fabro_types::WorkflowVersion::new(entrypoint, files, std::collections::BTreeMap::new())
+            .expect("lifted test fixture should build");
+    let id = crate::test_support::test_register_workflow_version(app, &version, bearer).await;
+    json!({"workflow_version_id": id, "target": {"kind": "none"}, "args": {}})
+}
+
+pub async fn test_intent(app: &Router, source: &str) -> serde_json::Value {
+    test_intent_with_bearer(app, "workflow.fabro", source, None, None).await
+}
+
+pub async fn intent_body(app: &Router, source: &str) -> Body {
+    Body::from(test_intent(app, source).await.to_string())
+}
+
+pub async fn create_run(app: &Router, dot_source: &str) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri(api("/runs"))
+        .header("content-type", "application/json")
+        .body(intent_body(app, dot_source).await)
+        .expect("lifted test fixture should build");
+    let response = app
+        .clone()
+        .oneshot(req)
+        .await
+        .expect("lifted test fixture should build");
+    let body = body_json(response.into_body()).await;
+    body["id"]
+        .as_str()
+        .expect("lifted test fixture should build")
+        .to_string()
+}
+
+pub async fn post_run_intent_response(app: &Router, intent: serde_json::Value) -> Response {
+    app.clone()
+        .oneshot(json_request(Method::POST, "/runs", &intent))
+        .await
+        .expect("lifted test fixture should build")
+}
+
+pub async fn store_workflow_version(
+    state: &AppState,
+    graph: &str,
+    workflow_toml: Option<&str>,
+) -> fabro_types::WorkflowVersionId {
+    store_workflow_version_with_entrypoint(state, "workflow.fabro", graph, workflow_toml).await
+}
+
+pub async fn store_workflow_version_with_entrypoint(
+    state: &AppState,
+    entrypoint: &str,
+    graph: &str,
+    workflow_toml: Option<&str>,
+) -> fabro_types::WorkflowVersionId {
+    let entrypoint =
+        fabro_types::WorkflowPath::new(entrypoint).expect("lifted test fixture should build");
+    let mut files = std::collections::BTreeMap::from([(entrypoint.clone(), graph.to_string())]);
+    if let Some(workflow_toml) = workflow_toml {
+        files.insert(
+            fabro_types::WorkflowPath::new("workflow.toml")
+                .expect("lifted test fixture should build"),
+            workflow_toml.to_string(),
+        );
+        files.insert(
+            fabro_types::WorkflowPath::new("goal.md").expect("lifted test fixture should build"),
+            "Goal loaded from immutable version bytes".to_string(),
+        );
+        files.insert(
+            fabro_types::WorkflowPath::new("Dockerfile").expect("lifted test fixture should build"),
+            "FROM alpine:3".to_string(),
+        );
+    }
+    let version =
+        fabro_types::WorkflowVersion::new(entrypoint, files, std::collections::BTreeMap::new())
+            .expect("lifted test fixture should build");
+    let version = fabro_workflow_version::ValidatedWorkflowVersion::new(version)
+        .expect("lifted test fixture should build");
+    let blobs = state.store_ref().blobs();
+    fabro_workflow_version::WorkflowVersionStore::new(blobs)
+        .put(&version)
+        .await
+        .expect("lifted test fixture should build")
+}
+
+/// Every platform record of the run, in seq order.
+pub async fn platform_records(state: &AppState, run_id: RunId) -> Vec<StoredPlatformRecord> {
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read(&run_id)
+        .await
+        .expect("lifted test fixture should build")
+}
+
+/// The records a freshly created run holds: `run.created`, then the
+/// `submitted` lifecycle transition.
+pub fn assert_created_then_submitted(records: &[StoredPlatformRecord]) {
+    assert_eq!(
+        records
+            .iter()
+            .map(|stored| stored.record.kind().to_string())
+            .collect::<Vec<_>>(),
+        ["run.created", "run.lifecycle"]
+    );
+    let PlatformRecord::RunLifecycle(lifecycle) = &records[1].record else {
+        panic!("the second record should be a lifecycle transition");
+    };
+    assert_eq!(lifecycle.transition, RunLifecycleKind::Submitted);
+}
+
+/// Create a run via POST /runs, then start it via POST /runs/{id}/start.
+/// Returns the run_id string.
+pub async fn create_and_start_run(app: &Router, dot_source: &str) -> String {
+    let run_id = create_run(app, dot_source).await;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(api(&format!("/runs/{run_id}/start")))
+        .body(Body::empty())
+        .expect("lifted test fixture should build");
+    app.clone()
+        .oneshot(req)
+        .await
+        .expect("lifted test fixture should build");
+
+    run_id
+}
+
+#[cfg(test)]
+pub fn github_token_settings() -> ServerSettings {
+    ServerSettingsBuilder::from_toml(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.integrations.github]
+strategy = "token"
+"#,
+    )
+    .expect("github token settings fixture should resolve")
+}
+#[cfg(test)]
+pub fn create_github_token_app_state(
+    token: Option<&str>,
+    github_api_base_url: Option<String>,
+) -> Arc<AppState> {
+    create_github_token_app_state_with_env_lookup(token, github_api_base_url, |_| None)
+}
+
+#[cfg(test)]
+pub fn create_github_token_app_state_with_env_lookup(
+    token: Option<&str>,
+    github_api_base_url: Option<String>,
+    env_lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> Arc<AppState> {
+    create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
+        token,
+        github_api_base_url,
+        env_lookup,
+        LlmLayer::default(),
+    )
+}
+
+#[cfg(test)]
+pub fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
+    token: Option<&str>,
+    github_api_base_url: Option<String>,
+    env_lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    llm_overlay: LlmLayer,
+) -> Arc<AppState> {
+    let (store, artifact_store) = test_store_bundle();
+    let vault_path = test_secret_store_path();
+    let server_env_path = vault_path.with_file_name("server.env");
+    let active_config_path = vault_path.with_file_name("settings.toml");
+    if let Some(token) = token {
+        Vault::load(vault_path.clone())
+            .expect("test vault should load")
+            .set("GITHUB_TOKEN", token, SecretType::Token, None)
+            .expect("test github token should be writable");
+    }
+    Vault::load(vault_path.clone())
+        .expect("test vault should load")
+        .set(
+            EnvVars::OPENAI_API_KEY,
+            "test-openai-api-key",
+            SecretType::Token,
+            None,
+        )
+        .expect("test OpenAI credential should be writable");
+    let db_pool = test_db_pool_for_vault_path(&vault_path).expect("test db pool should build");
+    let preloaded_vault = crate::test_support::test_secret_snapshot(db_pool.clone())
+        .expect("test secret snapshot should build");
+    let config = AppStateConfig {
+        resolved_settings: resolved_runtime_settings_for_tests(
+            github_token_settings(),
+            RunLayer::default(),
+            llm_overlay,
+        ),
+        execute_in_process: false,
+        max_concurrent_runs: 5,
+        store,
+        artifact_store,
+        db_pool,
+        preloaded_vault,
+        server_secrets: load_test_server_secrets(server_env_path, HashMap::new()),
+        env_lookup: Arc::new(env_lookup),
+        github_api_base_url,
+        active_config_path,
+        http_client: Some(fabro_http::test_http_client().expect("test HTTP client should build")),
+        sandbox_inventory: None,
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        auth_mode: crate::test_support::test_auth_mode(),
+        worker_control_bus: None,
+        worker_runtime: None,
+        automation_materializer_override: None,
+        automation_definition_reader_override: None,
+        work_tracker_override: None,
+        work_tracker_override_materialized: false,
+        #[cfg(any(test, feature = "test-support"))]
+        automation_breaker_notifier_override: None,
+    };
+    build_app_state(config).expect("test app state should build")
 }
 
 #[cfg(test)]

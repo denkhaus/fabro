@@ -279,7 +279,7 @@ async fn materialized_triage(
 ) -> Option<String> {
     let pool = store.run_summary_store().pool();
     let state: Option<String> = sqlx::query_scalar(
-        "SELECT triage_state FROM observation_triage_state WHERE run_id = ? \
+        "SELECT state FROM observation_triage_state WHERE run_id = ? \
                             AND seq = ?",
     )
     .bind(run.to_string())
@@ -962,6 +962,9 @@ async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId,
         repo: "fabro".to_string(),
         number,
         state: Some(fabro_types::PullRequestState::Open),
+        // ADJACENT REPAIR (verified pre-existing break, denkhaus/work#1536
+        // pass): the field joined the struct without this fixture —
+        // minimal `None` keeps the fixture's Open link unmerged.
         merge_commit_sha: None,
     };
     let link_json = serde_json::to_string(&link).expect("PR link serializes"); // Both surfaces carry the link: the queue reads runs.summary_json,
@@ -1780,7 +1783,7 @@ async fn the_global_observations_feed_derives_and_filters_triage() {
     let feed = body["observations"].as_array().expect("feed array");
     assert!(
         feed.iter()
-            .all(|item| item["triage_state"].as_str() == Some("in_progress")),
+            .all(|item| item["state"].as_str() == Some("in_progress")),
         "the triage filter holds: {body}"
     );
     assert!(
@@ -2150,7 +2153,7 @@ async fn archived_runs_derive_a_terminal_triage_state_at_read_time() {
     );
     assert_eq!(feed.len(), 1, "the archived page serves one: {body}");
     assert_eq!(
-        feed[0]["triage_state"].as_str(),
+        feed[0]["state"].as_str(),
         Some("archived"),
         "the archived record derives the terminal state: {body}"
     );
@@ -2181,15 +2184,98 @@ async fn archived_runs_derive_a_terminal_triage_state_at_read_time() {
     assert!(
         feed.iter().any(
             |item| item["text"].as_str() == Some("archived run's painpoint")
-                && item["triage_state"].as_str() == Some("archived")
+                && item["state"].as_str() == Some("archived")
         ),
         "the unfiltered feed colors the archived record terminal: {body}"
     );
     assert!(
         feed.iter()
             .any(|item| item["text"].as_str() == Some("live run's painpoint")
-                && item["triage_state"].as_str() == Some("untriaged")),
+                && item["state"].as_str() == Some("untriaged")),
         "the live record keeps its derivation: {body}"
+    );
+}
+
+/// A note reads its birth state on the wire (work#2000): a note-category
+/// record with no link and no decision is served as `state: "none"`,
+/// while a painpoint in the same fixture is served as `untriaged` — the
+/// contrast is the pin. The `none` filter selects the note and the
+/// `untriaged` sweep's worklist never carries it: a note cannot be
+/// triaged, so nothing is owed and nothing blocks a deletion.
+#[tokio::test]
+async fn a_note_record_is_served_at_its_birth_state_none() {
+    let (app, state, store) = orchestration_app();
+    let recording = RunId::new();
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (category, text) in [
+        (fabro_types::ObservationCategory::Note, "a plain note"),
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "a plain painpoint",
+        ),
+    ] {
+        records
+            .append(
+                &recording,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category,
+                        text: text.to_owned(),
+                        execution: 1,
+                        firing: 1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    let state_of = |page: &Value, text: &str| {
+        page["observations"]
+            .as_array()
+            .expect("feed array")
+            .iter()
+            .find(|item| item["text"].as_str() == Some(text))
+            .map(|item| item["state"].as_str().expect("wire state").to_owned())
+            .unwrap_or_else(|| panic!("{text:?} is served: {page}"))
+    };
+
+    let token = state.test_issue_worker_token_with_run_tools(&recording);
+    let unfiltered = triage_feed_page(&app, &token, "").await;
+    assert_eq!(state_of(&unfiltered, "a plain note"), "none");
+    assert_eq!(state_of(&unfiltered, "a plain painpoint"), "untriaged");
+    assert_eq!(
+        materialized_triage(&store, &recording, 1).await.as_deref(),
+        Some("none"),
+        "the append door materialized the note's birth state"
+    );
+
+    let none = triage_feed_page(&app, &token, "triage=none").await;
+    assert_eq!(none["total"].as_i64(), Some(1), "the none page: {none}");
+    assert_eq!(state_of(&none, "a plain note"), "none");
+
+    let untriaged = triage_feed_page(&app, &token, "triage=untriaged").await;
+    assert_eq!(
+        untriaged["total"].as_i64(),
+        Some(1),
+        "the untriaged worklist carries the painpoint alone: {untriaged}"
+    );
+    assert_eq!(state_of(&untriaged, "a plain painpoint"), "untriaged");
+    assert!(
+        untriaged["observations"]
+            .as_array()
+            .expect("feed array")
+            .iter()
+            .all(|item| item["text"].as_str() != Some("a plain note")),
+        "a note never enters the untriaged worklist: {untriaged}"
     );
 }
 
@@ -3341,12 +3427,12 @@ async fn the_runs_list_carries_observation_counts_and_the_work_item() {
         recording_row["observation_counts"],
         json!({
             "total": 3,
-            "untriaged": 2,
+            "untriaged": 1,
             "painpoints": {"total": 2, "untriaged": 1},
-            "notes": {"total": 1, "untriaged": 1},
+            "notes": {"total": 1, "untriaged": 0},
             "deferred": {"total": 0, "untriaged": 0}
         }),
-        "two painpoints and a note, one painpoint linked to a work item"
+        "two painpoints and a note, one painpoint linked to a work item — the note is born none (work#2000) and never counts untriaged"
     );
     assert_eq!(
         recording_row["current_work_item"], "denkhaus/work#9",
@@ -3831,7 +3917,7 @@ async fn a_park_past_the_ttl_returns_to_the_untriaged_page() {
     assert_eq!(
         feed.iter()
             .find(|item| item["text"].as_str() == Some("parked then expired painpoint"))
-            .map(|item| item["triage_state"].as_str()),
+            .map(|item| item["state"].as_str()),
         Some(Some("untriaged")),
         "the served row derives untriaged — the park is over: {untriaged}"
     );

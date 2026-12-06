@@ -22,6 +22,7 @@ mod release;
 mod show;
 mod unlink;
 mod update;
+mod write_failure;
 
 use std::io::Read as _;
 
@@ -37,18 +38,46 @@ use crate::command_context::CommandContext;
 
 pub(crate) async fn dispatch(ns: WorkNamespace, base_ctx: &CommandContext) -> Result<()> {
     let ctx = base_ctx.with_target(&ns.target)?;
+    // The six write verbs route through the failure guard
+    // (denkhaus/work#1537): a refused write names itself — verb,
+    // subject, cause and retry hint — instead of relying on the
+    // generic diagnostic alone. The reads stay bare.
     match ns.command {
         WorkCommand::List(args) => list::list_command(&args, &ctx).await,
         WorkCommand::Show(args) => show::show_command(&args, &ctx).await,
-        WorkCommand::Create(args) => create::create_command(&args, &ctx).await,
-        WorkCommand::Close(args) => close::close_command(&args, &ctx).await,
-        WorkCommand::Update(args) => update::update_command(&args, &ctx).await,
-        WorkCommand::Lane(args) => lane::lane_command(&args, &ctx).await,
+        WorkCommand::Create(args) => write_failure::guard(
+            "create",
+            args.title.trim(),
+            create::create_command(&args, &ctx).await,
+        ),
+        WorkCommand::Close(args) => write_failure::guard(
+            "close",
+            args.selector.trim(),
+            close::close_command(&args, &ctx).await,
+        ),
+        WorkCommand::Update(args) => write_failure::guard(
+            "update",
+            args.selector.trim(),
+            update::update_command(&args, &ctx).await,
+        ),
+        WorkCommand::Lane(args) => write_failure::guard(
+            "lane",
+            args.selector.trim(),
+            lane::lane_command(&args, &ctx).await,
+        ),
         WorkCommand::Lock(args) => lock::lock_command(&args, &ctx).await,
         WorkCommand::Unlock(args) => lock::unlock_command(&args, &ctx).await,
         WorkCommand::Release(args) => release::release_command(&args, &ctx).await,
-        WorkCommand::Link(args) => link::link_command(&args, &ctx).await,
-        WorkCommand::Unlink(args) => unlink::unlink_command(&args, &ctx).await,
+        WorkCommand::Link(args) => write_failure::guard(
+            "link",
+            args.selector.trim(),
+            link::link_command(&args, &ctx).await,
+        ),
+        WorkCommand::Unlink(args) => write_failure::guard(
+            "unlink",
+            args.selector.trim(),
+            unlink::unlink_command(&args, &ctx).await,
+        ),
         WorkCommand::Radius(args) => radius::radius_command(&args, &ctx).await,
         WorkCommand::Comments(args) => comments::comments_command(&args, &ctx).await,
         WorkCommand::Claims(args) => claims::claims_command(&args, &ctx).await,

@@ -777,6 +777,89 @@ mod tests {
         );
     }
 
+    /// The publish-strand park still resolves to succeeded once its
+    /// publish completes (denkhaus/work#1952; unchanged by the server
+    /// rule of denkhaus/work#2012): a succeeded run the sweep flips to
+    /// `Blocked { Parked }` is restored by the `succeeded` transition the
+    /// resume writes through the publish channel. The flip and the
+    /// restore are the server's own `run_records::lifecycle` writes — they
+    /// never pass the two sites the rule guards (the engine's terminal
+    /// record in `execute` and a worker's posted one) — so the channel
+    /// must stay open for exactly this sequence.
+    #[test]
+    fn a_publish_park_still_resumes_to_succeeded_once_its_publish_completes() {
+        use fabro_types::{BlockedReason, SuccessReason};
+
+        let lifecycle = |kind: RunLifecycleKind, status: RunStatus| {
+            PlatformRecord::RunLifecycle(RunLifecycleRecord::new(kind).with_status(status))
+        };
+        let completed = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        let publish_parked = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+        let mut view = RunView::new();
+        view.fold_platform(
+            &stored(
+                1,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         types_support::test_run_spec(),
+                    title:        None,
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            ),
+            1,
+        );
+        // The queue ladder the real run walks before it ends.
+        for (offset, (kind, status)) in [
+            (RunLifecycleKind::Runnable, RunStatus::Runnable),
+            (RunLifecycleKind::Starting, RunStatus::Starting),
+            (RunLifecycleKind::Running, RunStatus::Running),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seq = 2 + offset as u64;
+            view.fold_platform(&stored(seq, lifecycle(kind, status)), seq);
+        }
+        // The run succeeded: its terminal record landed.
+        view.fold_platform(
+            &stored(5, lifecycle(RunLifecycleKind::Succeeded, completed)),
+            5,
+        );
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            completed
+        );
+        // The publish failed past the re-drive limit: the sweep's flip.
+        view.fold_platform(
+            &stored(3, lifecycle(RunLifecycleKind::Blocked, publish_parked)),
+            3,
+        );
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            publish_parked,
+            "the publish park holds the succeeded run"
+        );
+        // A later re-drive published the branch: the resume.
+        view.fold_platform(
+            &stored(4, lifecycle(RunLifecycleKind::Succeeded, completed)),
+            4,
+        );
+        assert_eq!(
+            view.projection().expect("the run projects").status,
+            completed,
+            "the publish resume restores the succeeded verdict"
+        );
+        assert!(
+            view.state.status_refused.is_none(),
+            "nothing in the publish sequence was refused"
+        );
+    }
+
     /// A blocked record carrying the human-input block keeps the fold
     /// quiet: nothing was refused, so no divergence marker appears.
     #[test]

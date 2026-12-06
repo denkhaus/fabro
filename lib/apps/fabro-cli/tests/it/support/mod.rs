@@ -88,22 +88,6 @@ pub(crate) fn run_projection_json(run_id: &str, status: &serde_json::Value) -> s
     })
 }
 
-/// Whether the item is the platform record that ends a run: a
-/// `run.lifecycle` record whose transition is terminal.
-pub(crate) fn is_terminal_lifecycle(item: &RunStreamItem) -> bool {
-    let record = item.item.get("record");
-    record
-        .and_then(|record| record.get("kind"))
-        .and_then(serde_json::Value::as_str)
-        == Some("run.lifecycle")
-        && matches!(
-            record
-                .and_then(|record| record.get("transition"))
-                .and_then(serde_json::Value::as_str),
-            Some("succeeded" | "failed" | "dead")
-        )
-}
-
 pub(crate) fn parse_stream_items(response: &serde_json::Value) -> Vec<RunStreamItem> {
     response["data"]
         .as_array()

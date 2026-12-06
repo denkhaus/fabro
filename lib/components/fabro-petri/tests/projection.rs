@@ -14,6 +14,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,7 +38,7 @@ use fabro_store::platform_records::{
 use fabro_types::{
     BlobHash, BlockedReason, FailureReason, OrchestrationField, OrchestrationVerdict,
     PetriAdmission, PetriGraphRef, RunId, RunStatus, StageHandler, StageId, StageState,
-    test_support as types_support,
+    SuccessReason, test_support as types_support,
 };
 use petri_execution::host::{self, HostRun};
 use petri_frontend_fabro::Fabro;
@@ -139,6 +140,11 @@ async fn install_bundle(root: &Path, name: &str, files: &[(&str, &str)]) -> Path
         .await
         .expect("the bundle directory is creatable");
     for (file, text) in files {
+        if let Some(parent) = Path::new(file).parent() {
+            fs::create_dir_all(bundle.join(parent))
+                .await
+                .expect("the bundle sub-directory is creatable");
+        }
         fs::write(bundle.join(file), text)
             .await
             .expect("the bundle file is writable");
@@ -1915,6 +1921,253 @@ async fn a_sole_deadlock_kind_edge_parks_blocked_parked() {
         "the sole deadlock route parks the green finish in the blocked column"
     );
     assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+}
+
+/// The develop graph's already-landed park at the REAL seam (denkhaus/
+/// work#1994): the routing node keeps a plain exit sibling ("Tracker
+/// empty"), the park label hops through a pass-through command node
+/// whose sole exit edge carries the deadlock kind — the exact node
+/// shape of `.fabro/workflows/develop/workflow.fabro` (`script="true"`,
+/// `timeout="30s"`, `max_retries=0`). A planner "Already landed" finish
+/// must park `Blocked { Parked }` in the stored projection, the view the
+/// run lifecycle is concluded from. Production (fork.49, runs
+/// 01M95YRF32K6D2AFCWFH7QSPJ6 and 01M960FGKZJD741CQ96ZRA857F) concluded
+/// these runs `succeeded(completed)` through this very node.
+const DEVELOP_PARK_SLICE_WORKFLOW: &str = r#"digraph Develop {
+    graph [goal="Park the already-landed claim", stall_timeout="63m", max_node_visits=40]
+    start [shape=Mdiamond]
+    exit [shape=Msquare]
+    planner [
+        label="Planner",
+        shape=parallelogram,
+        output_schema="routing",
+        script="echo '{\"outcome\": \"succeeded\", \"preferred_next_label\": \"Already landed\"}'"
+    ]
+    already_landed_park [
+        label="Already landed park (needs a human)",
+        shape=parallelogram,
+        script="true",
+        timeout="30s",
+        max_retries=0
+    ]
+    preflight [shape=parallelogram, script="true"]
+    start -> planner
+    planner -> exit [label="Tracker empty", condition="preferred_label=\"Tracker empty\""]
+    planner -> already_landed_park [label="Already landed", condition="preferred_label=\"Already landed\""]
+    planner -> preflight [label="Seed claimed"]
+    preflight -> exit
+    already_landed_park -> exit [x.kind="deadlock", label="Already landed"]
+}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_develop_already_landed_park_slice_parks_blocked_parked() {
+    let scenario = scenario(
+        "develop-park",
+        &[
+            ("workflow.fabro", DEVELOP_PARK_SLICE_WORKFLOW),
+            ("workflow.toml", SETTINGS),
+        ],
+        false,
+    )
+    .await;
+    run_live(&scenario).await;
+    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        stored.status,
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        },
+        "the already-landed park must park the planner's green finish in the blocked column (work#1419, work#1994)"
+    );
+    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+}
+
+/// The CHECKED-IN develop graph at the real seam: every node, edge and
+/// attribute production runs, with only the LLM planner swapped for a
+/// command node emitting the "Already landed" routing directive (and the
+/// toolchain guard neutralized). The planner node keeps its file output
+/// schema replaced by the built-in routing kind.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test fixture read of a small checked-in file, off the async path"
+)]
+fn develop_graph_with_scripted_planner(label: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../.fabro/workflows/develop/workflow.fabro");
+    let source = std::fs::read_to_string(&path).expect("the develop graph is checked in");
+    let start = source.find("\n    planner [").expect("planner node");
+    let end = source[start + 1..]
+        .find("\n    ]")
+        .map(|offset| start + 1 + offset + "\n    ]".len())
+        .expect("planner node end");
+    let mut planner = String::from("\n    planner [");
+    let script = format!(
+        "echo '{{\\\"outcome\\\": \\\"succeeded\\\", \\\"preferred_next_label\\\": \\\"{label}\\\"}}'"
+    );
+    let _ = write!(
+        planner,
+        "\n        shape=parallelogram,\n        output_schema=\"routing\",\n        script=\"{script}\"\n    ]"
+    );
+    let source = format!("{}{}{}", &source[..start], planner, &source[end..]);
+    source.replace(
+        "script=\"sh .fabro/scripts/toolchain-guard.sh develop\"",
+        "script=\"true\"",
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_checked_in_develop_graph_parks_an_already_landed_finish() {
+    let graph = develop_graph_with_scripted_planner("Already landed");
+    let scenario = scenario(
+        "develop-already-landed",
+        &[
+            ("workflow.fabro", &graph),
+            ("workflow.toml", SETTINGS),
+            // The unvisited agent nodes' prompts: lowering reads every
+            // referenced file.
+            ("prompts/implementer.md", "unused"),
+            ("prompts/reviewer.md", "unused"),
+        ],
+        false,
+    )
+    .await;
+    run_live(&scenario).await;
+    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        stored.status,
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        },
+        "the checked-in develop graph must park the already-landed finish in the blocked column (work#1419, work#1994)"
+    );
+    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+}
+
+/// The production seam (denkhaus/work#2012, pinned by work#1994; runs
+/// 01M95YRF32K6D2AFCWFH7QSPJ6 and 01M960FGKZJD741CQ96ZRA857F): after the
+/// fold parks the run, the server appends the terminal lifecycle record
+/// it derives from the ENGINE's verdict (`petri_runs::execute` over
+/// `engine::conclusion`; the worker path posts the same record), which
+/// knows nothing of the `x.kind` fold. `RunStatus::can_transition_to`
+/// lets `Blocked { Parked }` move to `Succeeded` — the publish-strand
+/// park's channel (work#1952), keyed on the `Parked` reason the deadlock
+/// park shares — so a record carrying the green verdict overwrites the
+/// park. The server rule that holds the park is
+/// `RunStatus::terminal_record_status`: the record's status follows the
+/// folded projection. This test composes the two at the store seam: the
+/// record the server writes for the green verdict, folded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_checked_in_develop_graph_stays_parked_through_the_engine_verdict_lifecycle_record() {
+    let graph = develop_graph_with_scripted_planner("Already landed");
+    let scenario = scenario(
+        "develop-already-landed-lifecycle",
+        &[
+            ("workflow.fabro", &graph),
+            ("workflow.toml", SETTINGS),
+            ("prompts/implementer.md", "unused"),
+            ("prompts/reviewer.md", "unused"),
+        ],
+        false,
+    )
+    .await;
+    let projector = run_live(&scenario).await;
+    let store = PlatformRecordStore::new(scenario.pool.clone());
+    let folded = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        .await
+        .expect("reads")
+        .expect("stored")
+        .status;
+    // What `execute` writes once `engine::run` returns a green outcome:
+    // the `succeeded` transition, its status the rule derives from the
+    // engine verdict and the status the fold stored.
+    let status = RunStatus::terminal_record_status(
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        Some(folded),
+    );
+    store
+        .append(
+            &scenario.run_id,
+            &PlatformRecord::RunLifecycle(
+                RunLifecycleRecord::new(RunLifecycleKind::Succeeded).with_status(status),
+            ),
+            None,
+        )
+        .await
+        .expect("the terminal lifecycle record stores");
+    projector.signal(scenario.run_id);
+    projector.settle(scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        stored.status,
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        },
+        "the engine-verdict lifecycle record must not un-park an x.kind park (work#2012)"
+    );
+    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+}
+
+/// The other half of the same seam, deliberately left open: the fold
+/// alone does NOT hold the park. A terminal record that carries the raw
+/// green verdict moves `Blocked { Parked }` to `Succeeded` through the
+/// publish-strand park's channel (work#1952), because the deadlock park
+/// shares the `Parked` reason. The server rule above is the guard;
+/// narrowing the matrix is work#1958 demand 3 (a public wire name).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raw_green_verdict_record_takes_the_parked_run_to_succeeded_through_the_publish_channel()
+{
+    let graph = develop_graph_with_scripted_planner("Already landed");
+    let scenario = scenario(
+        "develop-already-landed-raw-verdict",
+        &[
+            ("workflow.fabro", &graph),
+            ("workflow.toml", SETTINGS),
+            ("prompts/implementer.md", "unused"),
+            ("prompts/reviewer.md", "unused"),
+        ],
+        false,
+    )
+    .await;
+    let projector = run_live(&scenario).await;
+    let store = PlatformRecordStore::new(scenario.pool.clone());
+    store
+        .append(
+            &scenario.run_id,
+            &PlatformRecord::RunLifecycle(
+                RunLifecycleRecord::new(RunLifecycleKind::Succeeded).with_status(
+                    RunStatus::Succeeded {
+                        reason: SuccessReason::Completed,
+                    },
+                ),
+            ),
+            None,
+        )
+        .await
+        .expect("the terminal lifecycle record stores");
+    projector.signal(scenario.run_id);
+    projector.settle(scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        stored.status,
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        "the fold alone takes the publish channel (work#1952); the server rule is the guard (work#2012)"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

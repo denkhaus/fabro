@@ -8037,7 +8037,7 @@ paths:
         The global observations feed: every run's observation records in
         one server-paged listing, newest first. Each item carries the
         run id, the workflow name, the record's category and text, and
-        the derived triage state (untriaged, filed, in_progress,
+        the observation's state (none, untriaged, filed, in_progress,
         closed, reviewed, filing_blocked) with the linked work items
         and their live item states. Filters
         compose; the triage filter applies after derivation. Records
@@ -8056,7 +8056,9 @@ paths:
           in: query
           required: false
           description: >-
-            The derived triage state: untriaged (no linked item, no
+            The observation's state: none (a note's birth state — a
+            note cannot be triaged, nothing is owed and nothing was
+            decided, work#2000), untriaged (no linked item, no
             triage decision), filed (linked, open), in_progress
             (linked, open with a live claim), closed (every linked item
             closed), reviewed (a no-filing decision exists; a later
@@ -8069,7 +8071,7 @@ paths:
             triager sweep and its convergence metric skip them).
           schema:
             type: string
-            enum: [untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
+            enum: [none, untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
         - name: run
           in: query
           required: false
@@ -8503,6 +8505,69 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WorkItem"
+        "403":
+          description: Not a run-management actor of this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{projectId}/work-items/runs:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    get:
+      operationId: getWorkItemRuns
+      tags: [Work Items]
+      summary: List the runs linked to a work item
+      description: |
+        The item's linked runs (denkhaus/work#1536): the runs that
+        claimed the item, over the WHOLE claim history — released and
+        superseded claims included, the claim ledger is the item → runs
+        edge (the same walk the closure radius starts with, ADR-0038).
+        Answers the run summaries the runs list serves (the canonical
+        `Run` shape), ordered NEWEST FIRST by each run's creation time.
+        A run whose durable summary row is gone (deleted before the
+        claim) is skipped, never an error — the summary row is the
+        projection this door serves. The key rides a QUERY parameter
+        for the same reason as the detail door: it is opaque and
+        provider-stable (`owner/repo#n` today), and a slash inside a
+        path parameter is not routable. Read-only; same authorization
+        as the item detail read — every run-management actor of the
+        project may read.
+      parameters:
+        - name: itemKey
+          in: query
+          required: true
+          description: The work item key (e.g. `owner/repo#12`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: >-
+            The item's linked runs, newest first (empty when no run ever
+            claimed the item)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemRunsList"
         "403":
           description: Not a run-management actor of this project
           content:
@@ -16998,7 +17063,7 @@ components:
 
     GlobalObservation:
       type: object
-      required: [run_id, seq, category, text, triage_state, linked_work_items]
+      required: [run_id, seq, category, text, state, linked_work_items]
       properties:
         run_id:
           type: string
@@ -17028,12 +17093,17 @@ components:
             positionless server-origin records (unknown firing) and for
             runs whose projection could not be read; the row renders
             un-attributed.
-        triage_state:
+        state:
           type: string
-          enum: [untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
+          enum: [none, untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
           description: >-
-            The derived triage state: untriaged (no linked item, no
-            triage decision), filed (linked, open), in_progress
+            The observation's state (work#2000 renamed the field from
+            `triage_state`: it is the state of the ENTIRE observation,
+            not of its triage alone): none (the birth state of a
+            category=note record — a note cannot be triaged, the triager
+            sweep reads painpoints only, so nothing is owed and nothing
+            was decided), untriaged (no linked item, no triage decision
+            — the triager's worklist), filed (linked, open), in_progress
             (linked, open with a live claim), closed (every linked item
             closed), reviewed (a triage decision exists and no link —
             the triager judged no item needed; a later filing overrides
@@ -17107,6 +17177,24 @@ components:
         url:
           type: ["string", "null"]
           description: The forge's permalink to the comment, when it names one.
+
+    WorkItemRunsList:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Run"
+          description: >-
+            The item's linked runs (denkhaus/work#1536): the runs that
+            claimed it over the whole claim history, ordered newest
+            first by each run's creation time. Empty when no run ever
+            claimed the item.
+      description: |-
+        A work item's linked runs as canonical run summaries, newest
+        first — the data door the work-item detail view's linked-runs
+        panel reads.
 
     WorkItemCommentList:
       type: object

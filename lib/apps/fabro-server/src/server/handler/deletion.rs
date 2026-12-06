@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use fabro_store::platform_records::{
-    ObservationTriageState, PlatformRecord, PlatformRecordKind, RunBranchPublishOutcome,
+    ObservationState, PlatformRecord, PlatformRecordKind, RunBranchPublishOutcome,
 };
 use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
 use tokio::process::Command;
@@ -86,8 +86,8 @@ pub(in crate::server) struct DeletionFacts {
     pub(in crate::server) live_claim:                   bool,
     /// Every observation record's materialized triage state.
     /// Every observation record's materialized triage state
-    /// ([`ObservationTriageState`], work#1385).
-    pub(in crate::server) observations:                 Vec<ObservationTriageState>,
+    /// ([`ObservationState`], work#1385).
+    pub(in crate::server) observations:                 Vec<ObservationState>,
     /// The number of DISTINCT directly linked items that are open and
     /// not worked.
     pub(in crate::server) open_linked_items:            usize,
@@ -131,22 +131,24 @@ pub(in crate::server) fn linked_state_stale(fetched_at_ms: Option<i64>, now_ms: 
     })
 }
 
-/// One observation record's triage state as the delete door and the
+/// One observation record's state as the delete door and the
 /// indicator's page gatherer both read it: the MATERIALIZED state when
 /// the read model has a row for the record, otherwise the write doors'
 /// own derivation as a conservative fallback — a link makes the record
 /// `filed` (the item's live state is the item blockers' to name;
 /// [`super::observation_triage::LinkedItemState::Open`] is the safe
-/// reading without the item reads), linkless the decision decides.
-/// Extracted so the door and the indicator cannot drift.
+/// reading without the item reads), linkless the decision decides and,
+/// absent one, the record sits at its birth state per category
+/// (work#2000). Extracted so the door and the indicator cannot drift.
 #[must_use]
 pub(in crate::server) fn record_triage_state(
+    category: fabro_types::ObservationCategory,
     seq: u64,
-    triage: &mut HashMap<u64, ObservationTriageState>,
+    triage: &mut HashMap<u64, ObservationState>,
     links: &[fabro_work::ObservationLink],
     decisions: &HashMap<u64, (String, i64)>,
     now_ms: i64,
-) -> ObservationTriageState {
+) -> ObservationState {
     triage.remove(&seq).unwrap_or_else(|| {
         let linked: [Option<super::observation_triage::LinkedItemState>; 1] =
             [Some(super::observation_triage::LinkedItemState::Open)];
@@ -157,6 +159,7 @@ pub(in crate::server) fn record_triage_state(
                 &[]
             };
         super::observation_triage::derive_triage(
+            category,
             item_states,
             decisions
                 .get(&seq)
@@ -194,15 +197,12 @@ pub(in crate::server) fn evaluate_deletion_blockers(facts: &DeletionFacts) -> Ve
     if facts.live_claim {
         blockers.push(DeletionBlocker::LiveClaim);
     }
-    if facts
-        .observations
-        .contains(&ObservationTriageState::Untriaged)
-    {
+    if facts.observations.contains(&ObservationState::Untriaged) {
         blockers.push(DeletionBlocker::UntriagedObservations);
     }
     if facts
         .observations
-        .contains(&ObservationTriageState::FilingBlocked)
+        .contains(&ObservationState::FilingBlocked)
     {
         blockers.push(DeletionBlocker::FilingBlocked);
     }
@@ -300,7 +300,7 @@ pub(in crate::server) async fn deletion_facts_of(
         .read_kind(run_id, PlatformRecordKind::ObservationRecorded)
         .await
         .map_err(|err| read_failed(run_id, "observation records", &err))?;
-    let mut triage: HashMap<u64, ObservationTriageState> = state
+    let mut triage: HashMap<u64, ObservationState> = state
         .stores
         .run_summaries
         .platform_records()
@@ -330,7 +330,14 @@ pub(in crate::server) async fn deletion_facts_of(
     let observations = records
         .iter()
         .map(|record| {
+            let category = match &record.record {
+                PlatformRecord::ObservationRecorded(observation) => observation.category,
+                // read_kind names ObservationRecorded only; the
+                // conservative owes-a-decision default otherwise.
+                _ => fabro_types::ObservationCategory::Painpoint,
+            };
             record_triage_state(
+                category,
                 record.seq,
                 &mut triage,
                 &links,
@@ -668,7 +675,7 @@ pub(in crate::server) struct PageDeletion {
     pub(in crate::server) blockers:      BTreeMap<RunId, Vec<DeletionBlocker>>,
     /// Per run, per observation record, the record's derived triage
     /// state (the same states the evaluator read).
-    pub(in crate::server) triage_states: BTreeMap<RunId, BTreeMap<u64, ObservationTriageState>>,
+    pub(in crate::server) triage_states: BTreeMap<RunId, BTreeMap<u64, ObservationState>>,
     /// Per run, whether the verdict's linked-item inputs are
     /// potentially stale (a view row older than the mirror-freshness
     /// threshold). Every run passed in has an entry; the mark never
@@ -806,7 +813,7 @@ pub(in crate::server) async fn page_deletion(
             .cloned()
             .collect();
         let run_decisions = decisions.get(&run_id).cloned().unwrap_or_default();
-        let mut triage_map: HashMap<u64, ObservationTriageState> = materialized
+        let mut triage_map: HashMap<u64, ObservationState> = materialized
             .get(&run_id)
             .map(|rows| rows.iter().copied().collect())
             .unwrap_or_default();
@@ -817,7 +824,14 @@ pub(in crate::server) async fn page_deletion(
             .collect();
         let mut observations = BTreeMap::new();
         for record in &page_records {
+            let category = match &record.record {
+                PlatformRecord::ObservationRecorded(observation) => observation.category,
+                // The gatherer reads observation records only; the
+                // conservative owes-a-decision default otherwise.
+                _ => fabro_types::ObservationCategory::Painpoint,
+            };
             let state = record_triage_state(
+                category,
                 record.seq,
                 &mut triage_map,
                 &owned_links,
@@ -826,7 +840,7 @@ pub(in crate::server) async fn page_deletion(
             );
             observations.insert(record.seq, state);
         }
-        let record_states: Vec<ObservationTriageState> = observations.values().copied().collect();
+        let record_states: Vec<ObservationState> = observations.values().copied().collect();
         triage_states.insert(run_id, observations);
 
         // The linked items' states, one level deep: a live claim makes

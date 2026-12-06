@@ -10,8 +10,8 @@ use std::sync::Arc;
 use chrono::{Duration as ChronoDuration, Utc};
 use fabro_types::RunId;
 
-use super::tests::test_app_state_with_isolated_storage;
 use super::{fork_run_retention, *};
+use crate::test_support::test_app_state_with_isolated_storage;
 
 /// The reap arm's age floor (and the brake off: the HOST disk on a busy
 /// build host would otherwise widen the window under test).
@@ -896,7 +896,7 @@ async fn no_scheduled_pass_deletes_a_run_because_of_its_age() {
         .materialize_observation_triage(
             &old,
             seq,
-            fabro_store::platform_records::ObservationTriageState::Closed,
+            fabro_store::platform_records::ObservationState::Closed,
         )
         .await
         .expect("materialize closed");

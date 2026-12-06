@@ -59,6 +59,17 @@ deploy windows, toolchain pins, fork releases, and bench landing.
   the payload to a file and pass `--reason "$(cat /tmp/reason.txt)"`;
   after any shell-based tracker write, sweep `git status` for stray
   untracked entries and delete them before committing.
+- ITEM BODY/TITLE EDITS GO THROUGH `fabro work update`, NEVER a direct
+  forge edit (`gh issue edit`): GitHub is the storage, the facade's
+  materialized view is the read surface (ADR-0032) — a forge-side edit
+  leaves the store STALE (the `show` answer keeps serving the old body
+  until someone runs `fabro work refresh --item <n>`, ADR-0050's
+  foreign-edit door). The 2026-12-06 incident: a grill decision
+  rewritten via `gh issue edit` read the OLD decision back through
+  `fabro work show`; repaired by refresh + re-asserting the content
+  through the facade. The work#1658 gap (no comment-write door) covers
+  COMMENTS only — it does not license forge-side body/title edits, and
+  a forge-side write is not "done" until the refresh ran.
 - NEVER a file-WRITE and its file-CONSUME in one PARALLEL tool block
   (three times in one sprint: a cp backup raced its own edit and held the
   PRE-FIX; a close cat'd a file landing a second later and CLOSED THE
