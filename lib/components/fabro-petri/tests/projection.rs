@@ -14,6 +14,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1989,6 +1990,10 @@ async fn the_develop_already_landed_park_slice_parks_blocked_parked() {
 /// command node emitting the "Already landed" routing directive (and the
 /// toolchain guard neutralized). The planner node keeps its file output
 /// schema replaced by the built-in routing kind.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the regression test reads the checked-in develop graph synchronously"
+)]
 fn develop_graph_with_scripted_planner(label: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../.fabro/workflows/develop/workflow.fabro");
@@ -2002,9 +2007,10 @@ fn develop_graph_with_scripted_planner(label: &str) -> String {
     let script = format!(
         "echo '{{\\\"outcome\\\": \\\"succeeded\\\", \\\"preferred_next_label\\\": \\\"{label}\\\"}}'"
     );
-    planner.push_str(&format!(
+    let _ = write!(
+        planner,
         "\n        shape=parallelogram,\n        output_schema=\"routing\",\n        script=\"{script}\"\n    ]"
-    ));
+    );
     let source = format!("{}{}{}", &source[..start], planner, &source[end..]);
     source.replace(
         "script=\"sh .fabro/scripts/toolchain-guard.sh develop\"",
