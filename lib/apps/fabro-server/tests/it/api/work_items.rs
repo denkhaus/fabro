@@ -4051,3 +4051,406 @@ mod list_sort {
         }
     }
 }
+
+/// The linked-runs read (denkhaus/work#1536): the item → runs edge the
+/// detail view's panel reads — the runs that claimed the item over the
+/// whole claim history, as canonical run summaries, NEWEST FIRST.
+mod linked_runs {
+    use std::str::FromStr as _;
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use chrono::{Duration, Utc};
+    use fabro_server::test_support::build_test_router;
+    use fabro_store::Database;
+    use fabro_types::RunId;
+    use fabro_work::{TrackerProvider, WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::helpers::{api, response_json, test_settings};
+
+    /// Two run ids with genuinely distinct ULID timestamps (the door's
+    /// newest-first order keys on the id's embedded creation instant —
+    /// hand-written fixture ids share one millisecond and prove only the
+    /// tie-break).
+    async fn distinct_run_ids() -> (RunId, RunId) {
+        let older = RunId::new();
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        (older, RunId::new())
+    }
+
+    /// Only what the door and the claim flow touch: fixed items, a real
+    /// `get`, and no-op mutations.
+    struct LinkedRunsTracker {
+        items: Mutex<Vec<WorkItem>>,
+    }
+
+    impl LinkedRunsTracker {
+        fn with_items(items: Vec<WorkItem>) -> Arc<Self> {
+            Arc::new(Self {
+                items: Mutex::new(items),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl TrackerProvider for LinkedRunsTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("work-item test step should succeed")
+                .iter()
+                .filter(|item| item.state == "open")
+                .cloned()
+                .collect())
+        }
+
+        async fn list_with_total(
+            &self,
+            project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<fabro_work::WorkItemPage> {
+            let items = self.list(project, filter).await?;
+            Ok(fabro_work::WorkItemPage {
+                total: Some(items.len() as u64),
+                items,
+                view_fetched_at: None,
+            })
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("work-item test step should succeed")
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the linked-runs tracker creates nothing")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the linked-runs tracker updates nothing")
+        }
+
+        async fn set_lane(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _lane: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the linked-runs tracker moves no lanes")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("the linked-runs tracker closes nothing")
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn list_comments(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Vec<fabro_work::WorkItemComment>> {
+            Ok(Vec::new())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn item(number: u64, priority: i64) -> WorkItem {
+        WorkItem {
+            item_key: format!("denkhaus/work#{number}"),
+            title: format!("Item {number}"),
+            body: "the spec".to_string(),
+            state: "open".to_string(),
+            labels: vec!["project:fabro".to_string()],
+            priority,
+            url: format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: Some(Utc::now()),
+            created_at: None,
+            closed_at: None,
+        }
+    }
+
+    /// The app over its own store bundle, so the test can seed run rows
+    /// the projector's way beside the claims.
+    async fn app_with_store(tracker: Arc<LinkedRunsTracker>) -> (axum::Router, Arc<Database>) {
+        let (store, artifact_store) = fabro_server::test_support::test_store_bundle();
+        let state = fabro_server::test_support::test_app_state_with_store_and_tracker(
+            test_settings().server_settings,
+            test_settings().manifest_run_defaults,
+            5,
+            Arc::clone(&store),
+            artifact_store,
+            tracker as Arc<dyn TrackerProvider>,
+        );
+        let app = build_test_router(state);
+        let project = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("work-item test step should succeed"),
+            ))
+            .expect("work-item test step should succeed");
+        let response = app
+            .clone()
+            .oneshot(project)
+            .await
+            .expect("work-item test step should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        (app, store)
+    }
+
+    async fn json_request(app: &axum::Router, method: Method, path: &str, body: &Value) -> Value {
+        let request = Request::builder()
+            .method(method)
+            .uri(api(path))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(body).expect("work-item test step should succeed"),
+            ))
+            .expect("work-item test step should succeed");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("work-item test step should succeed");
+        response_json(response, StatusCode::OK, "linked-runs test step").await
+    }
+
+    /// Seed a run row the projector's way, created `age` ago — the
+    /// creation time the door's newest-first order keys on.
+    async fn seed_run_row(store: &Arc<Database>, run_id: &str, age: Duration) {
+        use std::collections::HashMap;
+        let run_id = RunId::from_str(run_id).expect("the fixture run id parses");
+        let mut projection = fabro_types::RunProjection::new(
+            "linked runs wire".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("test"),
+                graph_source: None,
+                workflow_slug: None,
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels: HashMap::new(),
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            Utc::now() - age,
+        );
+        projection.status = fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        };
+        let pool = store.run_summary_store().pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("seed run row");
+        tx.commit().await.expect("seed commit");
+    }
+
+    async fn get_runs(app: &axum::Router, item_key: &str) -> Value {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&format!(
+                "/projects/fabro/work-items/runs?itemKey={}",
+                urlencode(item_key)
+            )))
+            .body(Body::empty())
+            .expect("linked-runs read request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("linked-runs read should run");
+        response_json(response, StatusCode::OK, "linked-runs read").await
+    }
+
+    /// The percent-encoding the router's query parser expects for an
+    /// opaque key with a slash and a hash.
+    fn urlencode(value: &str) -> String {
+        value
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | 'A'..='Z' | '0'..='9' => c.to_string(),
+                _ => format!("%{:02X}", c as u32),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn linked_runs_answer_newest_first_over_the_whole_claim_history() {
+        let tracker = LinkedRunsTracker::with_items(vec![item(7, 1), item(8, 1)]);
+        let (app, store) = app_with_store(Arc::clone(&tracker)).await;
+        let (old_run, new_run) = distinct_run_ids().await;
+        let old_run = old_run.to_string();
+        let new_run = new_run.to_string();
+
+        // Two runs claimed the item: the first claim was released (the
+        // whole claim history counts, ADR-0038), the second stands.
+        let first = json_request(
+            &app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"itemKey": "denkhaus/work#7", "runId": old_run, "lane": "loop"}),
+        )
+        .await;
+        assert_eq!(first["outcome"], "granted");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        let released = json_request(
+            &app,
+            Method::POST,
+            &format!("/claims/{claim_id}/release"),
+            &json!({"reason": "run failed"}),
+        )
+        .await;
+        assert_eq!(released["state"], "released");
+        let second = json_request(
+            &app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"itemKey": "denkhaus/work#7", "runId": new_run, "lane": "loop"}),
+        )
+        .await;
+        assert_eq!(second["outcome"], "granted");
+
+        seed_run_row(&store, &old_run, Duration::hours(3)).await;
+        seed_run_row(&store, &new_run, Duration::zero()).await;
+
+        let body = get_runs(&app, "denkhaus/work#7").await;
+        let runs = body["runs"]
+            .as_array()
+            .expect("the response carries the runs array");
+        assert_eq!(runs.len(), 2, "both linked runs come back: {body}");
+        assert_eq!(
+            runs[0]["id"].as_str(),
+            Some(new_run.as_str()),
+            "the newest run leads the panel: {body}"
+        );
+        assert_eq!(
+            runs[1]["id"].as_str(),
+            Some(old_run.as_str()),
+            "the released claim's run still rides the history: {body}"
+        );
+        assert_eq!(
+            runs[0]["lifecycle"]["status"]["kind"].as_str(),
+            Some("succeeded"),
+            "the badge data is the canonical run summary: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_no_run_claimed_answers_the_empty_list_not_a_missing_section() {
+        let tracker = LinkedRunsTracker::with_items(vec![item(8, 1)]);
+        let (app, _store) = app_with_store(Arc::clone(&tracker)).await;
+
+        let body = get_runs(&app, "denkhaus/work#8").await;
+        let runs = body["runs"]
+            .as_array()
+            .expect("the empty state is an empty array, never a missing field");
+        assert_eq!(runs.len(), 0, "an unlinked item answers empty: {body}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_item_key_answers_not_found() {
+        let tracker = LinkedRunsTracker::with_items(vec![item(8, 1)]);
+        let (app, _store) = app_with_store(Arc::clone(&tracker)).await;
+
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&format!(
+                "/projects/fabro/work-items/runs?itemKey={}",
+                urlencode("denkhaus/work#99")
+            )))
+            .body(Body::empty())
+            .expect("linked-runs read request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("linked-runs read should run");
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "an unknown item answers 404 before any runs read"
+        );
+    }
+}
