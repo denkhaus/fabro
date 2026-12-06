@@ -27,8 +27,13 @@ enum Refusal {
     RadiusOpen,
     /// 400/422 — the request body was refused as invalid.
     Validation,
-    /// No API failure attached — the server never answered.
+    /// An HTTP error rides the chain: the request was attempted and the
+    /// server never answered.
     Transport,
+    /// No API failure and no HTTP error in the chain — the command
+    /// refused itself before any request left (pre-flight validation,
+    /// local IO).
+    Local,
     /// Any other non-success (5xx, unknown codes).
     Other,
 }
@@ -47,7 +52,21 @@ impl Refusal {
             return Self::RadiusOpen;
         }
         let Some(failure) = api_failure_for(err) else {
-            return Self::Transport;
+            // No structured failure. Either the request was attempted and
+            // the transport failed (a reqwest error rides the chain, what
+            // `?` hands the verb when the server is unreachable) — or the
+            // command refused itself before any request left (pre-flight
+            // validation, local IO). The chain tells them apart; guessing
+            // Transport for both would send the operator chasing the
+            // server for a refusal the CLI itself made.
+            return if err
+                .chain()
+                .any(|cause| cause.downcast_ref::<fabro_http::HttpError>().is_some())
+            {
+                Self::Transport
+            } else {
+                Self::Local
+            };
         };
         if failure.code.as_deref() == Some("close_radius_open") {
             return Self::RadiusOpen;
@@ -80,6 +99,10 @@ impl Refusal {
             }
             Self::Transport => {
                 "the server never answered — check the server URL and `fabro auth status`, then \
+                 re-run the same command"
+            }
+            Self::Local => {
+                "the command was refused before the server answered — fix the named cause, then \
                  re-run the same command"
             }
             Self::Other => "re-run the same command; if it keeps failing, read the cause above",
@@ -232,11 +255,36 @@ mod tests {
     }
 
     #[test]
-    fn the_transport_error_has_no_api_failure_attached() {
-        let err = anyhow!("error sending request for url (http://127.0.0.1:9/)");
+    fn the_transport_error_is_the_http_error_in_the_chain() {
+        // A real transport error: the request was attempted against a
+        // dead port and reqwest failed it — the chain carries the
+        // reqwest::Error, exactly what `?` hands the verb.
+        let send = fabro_http::BlockingHttpClient::new()
+            .get("http://127.0.0.1:1/")
+            .send();
+        let err = match send {
+            Ok(response) => panic!("the dead port answered: {response:?}"),
+            Err(err) => anyhow::Error::new(err),
+        };
         let lines = lines("link", "denkhaus/work#1509", &err);
         assert!(lines[1].contains("never answered"), "{}", lines[1]);
         assert_eq!(Refusal::classify(&err), Refusal::Transport);
+    }
+
+    #[test]
+    fn a_pre_flight_refusal_is_local_not_transport() {
+        // The verbs refuse some writes before any request leaves (empty
+        // reason, unknown lane) — a bare anyhow refusal with no HTTP
+        // error in the chain. The transport hint would send the operator
+        // chasing the server for a refusal the CLI itself made.
+        let err = anyhow!("a close reason is required — pass --reason \"<evidence>\"");
+        let lines = lines("close", "denkhaus/work#12", &err);
+        assert!(
+            lines[1].contains("before the server answered"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(Refusal::classify(&err), Refusal::Local);
     }
 
     #[test]
