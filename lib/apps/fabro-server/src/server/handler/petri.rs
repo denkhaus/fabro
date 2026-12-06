@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use super::super::{
     ApiError, AppState, Bytes, CrossRunSupervisorRead, IntoResponse, Json, Query,
     RequireRunContentReader, RequireWorkerRunScoped, RequireWorkerRunSegment, Response, Router,
-    RunId, State, StatusCode, octet_stream_response, settle_managed_run_at_finish,
+    RunId, State, StatusCode, octet_stream_response, run_records, settle_managed_run_at_finish,
     settle_managed_run_at_terminal_record,
 };
 use crate::run_files_security::SUPERVISOR_READ_MAX_BYTES;
@@ -334,13 +334,31 @@ async fn append_platform_record(
     State(state): State<Arc<AppState>>,
     Json(request): Json<PetriPlatformRecordAppendRequest>,
 ) -> Response {
-    let record: PlatformRecord = match serde_json::from_value(Value::Object(request.record)) {
+    // The worker derives the terminal record from the engine's verdict
+    // and knows nothing of the fold; the fold may have parked the finish
+    // it reports (denkhaus/work#2012). The record's status follows the
+    // stored projection before it settles the run and is stored.
+    let mut record: PlatformRecord = match serde_json::from_value(Value::Object(request.record)) {
         Ok(record) => record,
         Err(err) => {
             return ApiError::bad_request(format!("Invalid platform record: {err}"))
                 .into_response();
         }
     };
+    if let PlatformRecord::RunLifecycle(lifecycle) = &mut record {
+        if lifecycle.transition.is_terminal() {
+            if let Some(verdict) = lifecycle.status {
+                let (_, followed) = run_records::terminal_record_following_projection(
+                    &state,
+                    id,
+                    verdict,
+                    lifecycle.clone(),
+                )
+                .await;
+                *lifecycle = followed;
+            }
+        }
+    }
     // The observation text cap holds at the RAW append boundary, not
     // only in the agent tool (rust-security F2): a worker posting an
     // observation.recorded record directly cannot smuggle transcript

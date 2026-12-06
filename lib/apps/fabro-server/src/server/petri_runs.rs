@@ -818,13 +818,18 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
     let (status, error, record) = match engine::conclusion(&result) {
         Conclusion::Succeeded => {
             info!(run_id = %run_id, "Petri run completed");
-            (
+            // The fold may have parked this green finish (an `x.kind`
+            // exit); the terminal record follows the stored projection.
+            let (status, record) = run_records::terminal_record_following_projection(
+                &state,
+                run_id,
                 RunStatus::Succeeded {
                     reason: SuccessReason::Completed,
                 },
-                None,
                 run_records::succeeded(SuccessReason::Completed),
             )
+            .await;
+            (status, None, record)
         }
         Conclusion::Failed { reason, message } => {
             info!(run_id = %run_id, error = %message, "Petri run did not succeed");
