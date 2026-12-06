@@ -156,7 +156,11 @@ function workItemLiveStateOf(raw: unknown): string | undefined {
 }
 
 export function mapRunListItem(item: Run): RunItem {
-  const lifecycleStatus = item.lifecycle.archived ? "archived" : runStatusKind(item.lifecycle.status);
+  // The state is the card's label; the archive is the overlay
+  // (work#1546, decision 2): the lifecycle status carries the run's
+  // actual state even under the archive, and the archived flag stays
+  // the one archive surface — never a status, never a text badge.
+  const lifecycleStatus = runStatusKind(item.lifecycle.status);
   const runtime = sandboxRuntime(item.sandbox);
   return {
     id: item.id,
@@ -173,7 +177,7 @@ export function mapRunListItem(item: Run): RunItem {
     workflow: item.workflow.name ?? item.workflow.graph_name ?? item.workflow.slug ?? "unknown",
     column: columnForRun(item) ?? undefined,
     lifecycleStatus,
-    lifecycleStatusLabel: lifecycleStatusLabel(item.lifecycle.status, item.lifecycle.archived),
+    lifecycleStatusLabel: lifecycleStatusLabel(item.lifecycle.status),
     blockedReason:
       item.lifecycle.status.kind === "blocked"
         ? item.lifecycle.status.blocked_reason
@@ -301,8 +305,8 @@ export function isRunStatus(s: string): s is RunStatus {
   return knownRunStatuses.has(s);
 }
 
-function lifecycleStatusLabel(status: ApiRunStatus | null | undefined, archived = false): string | undefined {
-  const kind = archived ? "archived" : runStatusKind(status);
+function lifecycleStatusLabel(status: ApiRunStatus | null | undefined): string | undefined {
+  const kind = runStatusKind(status);
   if (!kind) return undefined;
   return runStatusDisplay[kind].label;
 }
