@@ -216,6 +216,7 @@ fn pins() -> Pins {
             ("page cap", format!("at most {MAX_FEED_LIMIT}")),
             ("categories", "deferred".to_string()),
             ("clamped", "clamped".to_string()),
+            ("bench", "NEVER appear in this feed".to_string()),
         ]),
         (FABRO_RUN_WAIT_TOOL_NAME, vec![
             ("run_id", "run_id is required".to_string()),

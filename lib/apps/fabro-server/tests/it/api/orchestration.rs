@@ -324,6 +324,28 @@ async fn seed_run(
     grants: fabro_types::settings::run::RunGrantsSettings,
     terminal: bool,
 ) {
+    seed_run_with_labels(
+        store,
+        run_id,
+        workflow_slug,
+        grants,
+        terminal,
+        HashMap::new(),
+    )
+    .await;
+}
+
+/// The bench-origin rule's fixture (denkhaus/work#1538): seeds a run
+/// whose summary carries the given labels — the feed's SQL reads the
+/// `bench` label out of the runs row the same way production would.
+async fn seed_run_with_labels(
+    store: &Arc<fabro_store::Database>,
+    run_id: RunId,
+    workflow_slug: &str,
+    grants: fabro_types::settings::run::RunGrantsSettings,
+    terminal: bool,
+    labels: HashMap<String, String>,
+) {
     let status = if terminal {
         RunStatus::Succeeded {
             reason: SuccessReason::Completed,
@@ -343,7 +365,7 @@ async fn seed_run(
             target: None,
             automation: None,
             source_directory: None,
-            labels: HashMap::new(),
+            labels,
             provenance: fabro_types::test_support::test_run_provenance(),
             definition_blob: None,
             spec_blob: None,
@@ -937,9 +959,10 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
 async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId, number: u64) {
     let link = fabro_types::PullRequestLink {
         owner: "denkhaus".to_string(),
-        repo: "fabro".to_string(),
+        repo:  "fabro".to_string(),
         number,
         state: Some(fabro_types::PullRequestState::Open),
+        merge_commit_sha: None,
     };
     let link_json = serde_json::to_string(&link).expect("PR link serializes"); // Both surfaces carry the link: the queue reads runs.summary_json,
     // and the projector re-derives that summary off
@@ -1796,6 +1819,118 @@ async fn the_global_observations_feed_derives_and_filters_triage() {
             "the {query:?} feed names its exact total: {body}"
         );
     }
+}
+
+/// The bench-origin rule (denkhaus/work#1538): a run labeled
+/// `bench=<id>` contributes NO records to the global feed — page and
+/// exact total, the untriaged worklist and the run-narrowed feed
+/// included — so the triager sweep never sees a bench specimen run's
+/// observations and files nothing into the production tracker. The
+/// per-run observations door keeps serving them (the observations
+/// stay), and an unlabeled run's records are untouched: production
+/// behavior is unchanged.
+#[tokio::test]
+async fn the_global_observations_feed_excludes_bench_origin_runs() {
+    let (app, state, store) = orchestration_app();
+    let production = RunId::new();
+    let bench = RunId::new();
+    seed_run(
+        &store,
+        production,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run_with_labels(
+        &store,
+        bench,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+        HashMap::from([(
+            fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
+            "b-17".to_string(),
+        )]),
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (run, text) in [
+        (production, "production painpoint"),
+        (bench, "bench painpoint"),
+    ] {
+        records
+            .append(
+                &run,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      text.to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+
+    let token = state.test_issue_worker_token_with_run_tools(&production);
+    let narrowed = format!("run={bench}");
+    for (query, want) in [
+        (String::new(), 1i64),
+        ("triage=untriaged".to_string(), 1),
+        (narrowed, 0),
+    ] {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&format!("/observations?{query}")))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("feed request builds");
+        let response = app.clone().oneshot(request).await.expect("request runs");
+        let body = response_json(response, StatusCode::OK, "observations feed").await;
+        assert_eq!(
+            body["total"].as_i64(),
+            Some(want),
+            "the {query:?} feed names its exact total: {body}"
+        );
+        let feed = body["observations"].as_array().expect("feed array");
+        assert!(
+            feed.iter()
+                .all(|item| item["text"].as_str() != Some("bench painpoint")),
+            "the bench run's record never reaches the page: {body}"
+        );
+        assert!(
+            feed.iter()
+                .any(|item| item["text"].as_str() == Some("production painpoint"))
+                || want == 0,
+            "the production record keeps serving: {body}"
+        );
+    }
+
+    // The per-run observations door keeps serving the bench run's
+    // records: the observations stay (the probe doors read them this
+    // way), only the feed and the filings it drives suppress.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api(&format!("/runs/{bench}/observations")))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("per-run request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "run observations").await;
+    let run_observations = body["observations"].as_array().expect("run array");
+    assert_eq!(
+        run_observations.len(),
+        1,
+        "the bench run reads its record: {body}"
+    );
+    assert!(
+        run_observations[0]["text"].as_str() == Some("bench painpoint"),
+        "the per-run door serves what the feed suppressed: {body}"
+    );
 }
 
 /// The feed's stage column (denkhaus/work#1328): every row carries the

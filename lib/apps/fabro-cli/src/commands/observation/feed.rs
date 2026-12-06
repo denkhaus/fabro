@@ -1,7 +1,10 @@
 //! `fabro observation feed` (ADR-0044): the global observations feed —
 //! every run's records with the DERIVED triage state, the triager
 //! gear's worklist read. Door-symmetric with the `fabro_observation_feed`
-//! agent tool. The `--json` stdout is the `GlobalObservationList`
+//! agent tool. Records of bench-originated runs (labeled `bench=<id>`
+//! at create, denkhaus/work#1538) never appear here — page, total and
+//! every filter — while `fabro observation list --run-id` keeps serving
+//! them. The `--json` stdout is the `GlobalObservationList`
 //! RECORD (`.observations` + `.total`), never a bare array — the sweep
 //! script parses off this stdout.
 

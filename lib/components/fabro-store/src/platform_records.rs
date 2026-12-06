@@ -29,9 +29,10 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use fabro_types::{
-    AskFabroCapability, BlobHash, DiffSummary, GitIdentity, OrchestrationField,
-    OrchestrationVerdict, PairId, PairTarget, Principal, PullRequestCreationId, PullRequestLink,
-    RunControlAction, RunId, RunNoticeLevel, RunSpec, RunStatus, SandboxProviderKind, SessionId,
+    AskFabroCapability, BENCH_ORIGIN_LABEL_KEY, BlobHash, DiffSummary, GitIdentity,
+    OrchestrationField, OrchestrationVerdict, PairId, PairTarget, Principal, PullRequestCreationId,
+    PullRequestLink, RunControlAction, RunId, RunNoticeLevel, RunSpec, RunStatus,
+    SandboxProviderKind, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -1059,6 +1060,16 @@ impl PlatformRecordStore {
     /// overlay (work#1372) rides the same filter through the `runs`
     /// table: the `archived` state selects archived runs' records, and
     /// every other state excludes them.
+    ///
+    /// The bench-origin rule (denkhaus/work#1538) rides the SAME `runs`
+    /// join, unconditionally: a run labeled `bench=<id>` (the origin
+    /// signal the workbench sets at create) contributes NO records to
+    /// the feed — page and total alike, whatever the filters — so the
+    /// triager sweep never sees a bench run's observations and a bench
+    /// pass files no work items into the production tracker. The
+    /// per-run read doors ([`PlatformRecordStore::read`]) keep serving
+    /// those records: the observations stay, only the global feed (and
+    /// the filings it drives) suppresses them.
     pub async fn read_kind_global(
         &self,
         kind: PlatformRecordKind,
@@ -1084,6 +1095,18 @@ impl PlatformRecordStore {
             triage: Option<ObservationTriageState>,
         ) {
             query.push(" WHERE kind = ").push_bind(kind_tag);
+            // The bench-origin rule (work#1538): records of a run labeled
+            // `bench=<id>` never match the feed — page and COUNT share
+            // this arm like every other filter, so the exclusion is SQL
+            // semantics, not a page-time drop. A run row without the
+            // label (or without a runs row at all) reads as NOT
+            // bench-originated and keeps the feed's full behavior.
+            query.push(format!(
+                " AND NOT EXISTS (SELECT 1 FROM runs r \
+                 WHERE r.id = platform_records.run_id \
+                 AND json_extract(r.summary_json, '$.labels.{BENCH_ORIGIN_LABEL_KEY}') \
+                 IS NOT NULL)"
+            ));
             if let Some(id) = run_id {
                 query.push(" AND run_id = ").push_bind(id.to_string());
             }
@@ -2422,14 +2445,7 @@ mod tests {
     /// archive overlay's fixture (work#1372). The row carries the
     /// minimum the join reads — the id and `archived_at_ms`.
     async fn seed_runs_row(store: &PlatformRecordStore, run: &RunId, archived: bool) {
-        sqlx::query(
-            "INSERT INTO runs (id, source_last_seq, created_at_ms, last_event_at_ms, status, \
-             title, summary_json) VALUES (?, 1, 1, 1, 'succeeded', 't', '{}')",
-        )
-        .bind(run.to_string())
-        .execute(&store.pool)
-        .await
-        .expect("the runs row seeds");
+        seed_runs_row_with_summary(store, run, "{}").await;
         if archived {
             sqlx::query("UPDATE runs SET archived_at_ms = 2 WHERE id = ?")
                 .bind(run.to_string())
@@ -2437,6 +2453,22 @@ mod tests {
                 .await
                 .expect("the runs row archives");
         }
+    }
+
+    /// Seed one `runs` row with the given `summary_json`: the
+    /// bench-origin rule's fixture (work#1538) — the rule reads the
+    /// run's labels out of the summary the same way the row decoder
+    /// does.
+    async fn seed_runs_row_with_summary(store: &PlatformRecordStore, run: &RunId, summary: &str) {
+        sqlx::query(
+            "INSERT INTO runs (id, source_last_seq, created_at_ms, last_event_at_ms, status, \
+             title, summary_json) VALUES (?, 1, 1, 1, 'succeeded', 't', ?)",
+        )
+        .bind(run.to_string())
+        .bind(summary)
+        .execute(&store.pool)
+        .await
+        .expect("the runs row seeds");
     }
 
     /// The read-time archive overlay (work#1372, Option B): the operator
@@ -2558,6 +2590,122 @@ mod tests {
             .await
             .expect("the unfiltered feed reads");
         assert_eq!((entries.len(), total), (2, 2));
+    }
+
+    /// The bench-origin rule (denkhaus/work#1538): a run labeled
+    /// `bench=<id>` contributes NO records to the global feed — page
+    /// and total alike, under every filter combination, the untriaged
+    /// worklist (the triager sweep's read) and the run-narrowed feed
+    /// included — while the per-run read keeps serving those records
+    /// (the observations stay; only the feed and the filings it drives
+    /// suppress). A run without the label, or one whose summary carries
+    /// other labels, keeps the feed's full behavior: production is
+    /// unchanged.
+    #[tokio::test]
+    async fn the_global_feed_excludes_bench_origin_runs() {
+        use ObservationTriageState as State;
+
+        let store = store();
+        let production = fixtures::RUN_1;
+        let bench = fixtures::RUN_2;
+        let labeled_other = fixtures::RUN_3;
+        let observation = PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+            category:  fabro_types::ObservationCategory::Painpoint,
+            text:      "probe drive painpoint".to_string(),
+            execution: 0,
+            firing:    1,
+        });
+        let production_record = store
+            .append(&production, &observation, None)
+            .await
+            .expect("the production run's record stores");
+        let bench_record = store
+            .append(&bench, &observation, None)
+            .await
+            .expect("the bench run's record stores");
+        store
+            .append(&labeled_other, &observation, None)
+            .await
+            .expect("the other-labeled run's record stores");
+        seed_runs_row(&store, &production, false).await;
+        seed_runs_row_with_summary(&store, &bench, r#"{"labels":{"bench":"b-17"}}"#).await;
+        seed_runs_row_with_summary(&store, &labeled_other, r#"{"labels":{"group":"keep"}}"#).await;
+
+        // The unfiltered feed serves the two non-bench records alone —
+        // page and total agree.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("the unfiltered feed reads");
+        assert_eq!((entries.len(), total), (2, 2));
+        assert!(
+            entries.iter().all(|(run, _)| *run != bench),
+            "the bench run's records never reach the page"
+        );
+
+        // The untriaged filter — the triager sweep's worklist — sees the
+        // bench run's untriaged painpoint nowhere: total 2, not 3.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                None,
+                None,
+                None,
+                Some(State::Untriaged),
+            )
+            .await
+            .expect("the untriaged feed reads");
+        assert_eq!((entries.len(), total), (2, 2));
+        assert!(
+            entries.iter().all(|(run, _)| *run != bench),
+            "the worklist carries no bench-originated row"
+        );
+
+        // Even the run-narrowed feed over the bench run answers empty:
+        // the exclusion is unconditional, not a default filter.
+        let (entries, total) = store
+            .read_kind_global(
+                PlatformRecordKind::ObservationRecorded,
+                false,
+                10,
+                0,
+                Some(&bench),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("the run-narrowed feed reads");
+        assert_eq!(
+            (entries.len(), total),
+            (0, 0),
+            "the bench run's own narrowed feed reads empty"
+        );
+
+        // The per-run read keeps serving: the observations stay (the
+        // probe doors read them this way), only the feed suppresses.
+        let stored = store
+            .read(&bench)
+            .await
+            .expect("the bench run's records read");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].seq, bench_record.seq);
+        assert_eq!(
+            stored[0].seq, production_record.seq,
+            "sanity: both appends share seq 1 — per-run counters"
+        );
     }
 
     /// The migration's backfill (work#1385): records that predate the
