@@ -241,8 +241,26 @@ export function canArchive(status: string | null | undefined): boolean {
   return isTerminalRunStatus(status);
 }
 
-export function canUnarchive(status: string | null | undefined): boolean {
-  return status === "archived";
+/**
+ * Archive is offered for terminal runs that do not already wear the
+ * archive overlay (work#1546): the status owns this door, the archived
+ * flag owns the unarchive door — one state vocabulary, the archive is
+ * never a status.
+ */
+export function canArchiveRun(
+  run: Pick<RunItem, "lifecycleStatus" | "archived">,
+): boolean {
+  return run.archived !== true && canArchive(run.lifecycleStatus);
+}
+
+/**
+ * Unarchive keys on the archive overlay, never on the status: an
+ * archived run keeps its terminal outcome as its state (work#1546,
+ * decision 2 — the state is the card's label, the archive is the
+ * overlay), so the affordance reads the flag the mapping preserves.
+ */
+export function canUnarchive(run: Pick<RunItem, "archived"> | null | undefined): boolean {
+  return run?.archived === true;
 }
 
 export function isTerminalRunStatus(

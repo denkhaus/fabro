@@ -461,26 +461,38 @@ function deferred<T>() {
 
 describe("lifecycleActionVisibility", () => {
   test("shows cancel for active cancellable states and hides it elsewhere", () => {
-    expect(lifecycleActionVisibility("submitted").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("pending").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("runnable").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("starting").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("running").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("paused").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("blocked").showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility("succeeded").showPrimaryCancel).toBe(false);
-    expect(lifecycleActionVisibility("failed").showPrimaryCancel).toBe(false);
-    expect(lifecycleActionVisibility("dead").showPrimaryCancel).toBe(false);
-    expect(lifecycleActionVisibility("archived").showPrimaryCancel).toBe(false);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "submitted" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "pending" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "runnable" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "starting" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "running" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "paused" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "blocked" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "succeeded" }).showPrimaryCancel).toBe(false);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "failed" }).showPrimaryCancel).toBe(false);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "dead" }).showPrimaryCancel).toBe(false);
   });
 
   test("shows archive and unarchive in the expected terminal states", () => {
-    expect(lifecycleActionVisibility("succeeded").showArchive).toBe(true);
-    expect(lifecycleActionVisibility("failed").showArchive).toBe(true);
-    expect(lifecycleActionVisibility("dead").showArchive).toBe(true);
-    expect(lifecycleActionVisibility("archived").showArchive).toBe(false);
-    expect(lifecycleActionVisibility("archived").showUnarchive).toBe(true);
-    expect(lifecycleActionVisibility("running").showUnarchive).toBe(false);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "succeeded" }).showArchive).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "failed" }).showArchive).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "dead" }).showArchive).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "running" }).showUnarchive).toBe(false);
+  });
+
+  // The archive is the overlay, never the status (work#1546): an
+  // archived run keeps its terminal state as the label, the archived
+  // flag flips the doors.
+  test("an archived terminal run swaps archive for unarchive (work#1546)", () => {
+    expect(
+      lifecycleActionVisibility({ lifecycleStatus: "succeeded", archived: true }),
+    ).toMatchObject({ showArchive: false, showUnarchive: true });
+    expect(
+      lifecycleActionVisibility({ lifecycleStatus: "failed", archived: true }),
+    ).toMatchObject({ showArchive: false, showUnarchive: true });
+    expect(
+      lifecycleActionVisibility({ lifecycleStatus: "succeeded", archived: false }),
+    ).toMatchObject({ showArchive: true, showUnarchive: false });
   });
 });
 
