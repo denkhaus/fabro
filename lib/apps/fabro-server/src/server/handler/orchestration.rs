@@ -133,7 +133,7 @@ async fn list_global_observations(
         Some("archived") => Some(ObservationState::Archived),
         Some(other) => {
             return Err(ApiError::bad_request(format!(
-                "unknown triage state '{other}' (none | untriaged | filed | in_progress | closed \
+                "unknown state '{other}' (none | untriaged | filed | in_progress | closed \
                  | reviewed | filing_blocked | archived)"
             )));
         }
