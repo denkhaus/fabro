@@ -28,7 +28,13 @@ let previousElement: unknown;
 let hadElement = false;
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-function run(id: string, repo = "qlty/fabro", workflow = "release"): Run {
+function run(
+  id: string,
+  repo = "qlty/fabro",
+  workflow = "release",
+  deletable?: boolean,
+  deletionBlockers?: string[],
+): Run {
   return {
     id,
     goal:             `Run ${id}`,
@@ -65,10 +71,21 @@ function run(id: string, repo = "qlty/fabro", workflow = "release"): Run {
     superseded_by:    null,
     retried_from:     null,
     links:            { web: null },
+    ...(deletable === undefined
+      ? {}
+      : {
+          deletable,
+          deletion_blockers: deletionBlockers ?? [],
+        }),
   };
 }
 
-const allRuns = {
+// `let`: tests swap the mocked run set per scenario (the mock closure
+// below reads it at render time).
+let allRuns: {
+  data: Run[];
+  meta: { has_more: boolean };
+} = {
   data: [run("run-1"), run("run-2", "qlty/docs", "docs")],
   meta: { has_more: false },
 };
@@ -403,5 +420,104 @@ describe("Runs workspace preference restoration", () => {
       archived: true,
       hide:     "repo,workflow",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Show-deletables cleanup filter (work#1969). Decisions under test:
+// 1. FILTER semantics — the board shows ONLY the `deletable: true` rows.
+// 2. Deletables overrides archived — archived deletable rows render even
+//    while the archived toggle is off; the archived state itself survives.
+// 3. The count badge carries the deletable count before the flip.
+function prCardIds(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return renderer.root
+    .findAll((node) => typeof node.type === "function" && node.type.name === "PrCard")
+    .map((node) => (node.props as { pr: { id: string } }).pr.id);
+}
+
+describe("Show-deletables filter (work#1969)", () => {
+  test("?deletables=1 empties the board to the deletable rows — archived included — and widens the fetch", async () => {
+    const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, ["pr_open"]);
+    const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
+    archivedDeletable.lifecycle.archived = true;
+    archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
+    const archivedBlocked = run("archived-blocked", "qlty/fabro", "release", false, ["run_active"]);
+    archivedBlocked.lifecycle.archived = true;
+    archivedBlocked.lifecycle.archived_at = "2026-11-19T00:52:27Z";
+    allRuns = {
+      data: [liveDeletable, liveBlocked, archivedDeletable, archivedBlocked],
+      meta: { has_more: false },
+    };
+
+    const { renderer } = await renderRuns("/runs?deletables=1");
+
+    // Decision 2: the fetch widens to archived runs while the archived
+    // toggle itself stays off.
+    const call = queryCalls.find((entry) => entry.hook === "useAllRuns");
+    expect(call).toBeDefined();
+    expect((call!.args[0] as { includeArchived: boolean }).includeArchived).toBe(true);
+
+    // Decision 1: the board empties to the cleanup set — the archived
+    // deletable among them, both blocked rows out.
+    expect(prCardIds(renderer).sort()).toEqual(["archived-deletable", "live-deletable"]);
+  });
+
+  test("without the filter the board keeps the normal view and the fetch stays narrow", async () => {
+    const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, ["pr_open"]);
+    const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
+    archivedDeletable.lifecycle.archived = true;
+    archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
+    allRuns = {
+      data: [liveDeletable, liveBlocked, archivedDeletable],
+      meta: { has_more: false },
+    };
+
+    const { renderer } = await renderRuns("/runs");
+
+    const call = queryCalls.find((entry) => entry.hook === "useAllRuns");
+    expect((call!.args[0] as { includeArchived: boolean }).includeArchived).toBe(false);
+    // The normal view: both live rows, no archived row.
+    expect(prCardIds(renderer).sort()).toEqual(["live-blocked", "live-deletable"]);
+  });
+
+  test("flipping the toggle writes deletables=1 and the archived toggle's state survives", async () => {
+    const { renderer, router } = await renderRuns("/runs?archived=1");
+
+    await act(async () => {
+      renderer.root.findByProps({ title: "Show only deletable runs" }).props.onClick();
+    });
+    expect(router.state.location.search).toContain("deletables=1");
+    expect(router.state.location.search).toContain("archived=1");
+    expect(JSON.parse(storage.getItem(RUNS_PREFERENCES_STORAGE_KEY) ?? "{}")).toMatchObject({
+      deletables: true,
+      archived:   true,
+    });
+
+    // Flip off restores the normal view; the archived toggle's state is
+    // exactly where the operator left it (decision 2).
+    await act(async () => {
+      renderer.root.findByProps({ title: "Show all runs" }).props.onClick();
+    });
+    expect(router.state.location.search).not.toContain("deletables=1");
+    expect(router.state.location.search).toContain("archived=1");
+  });
+
+  test("the toggle carries the count of currently deletable rows before the flip", async () => {
+    allRuns = {
+      data: [
+        run("deletable-a", "qlty/fabro", "release", true),
+        run("blocked-a", "qlty/fabro", "release", false, ["pr_open", "publish_without_pr"]),
+        run("unevaluated-a", "qlty/docs", "docs"),
+      ],
+      meta: { has_more: false },
+    };
+
+    const { renderer } = await renderRuns("/runs");
+    const toggle = renderer.root.findByProps({ title: "Show only deletable runs" });
+    const badge = toggle.findByProps({ className: "font-mono text-xs text-fg-muted" });
+    // One deletable row; the unevaluated row is not counted as one.
+    expect(badge.props.children).toEqual(["· ", 1]);
   });
 });

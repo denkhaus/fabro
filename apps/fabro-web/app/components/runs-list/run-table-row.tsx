@@ -9,7 +9,7 @@ import { DeletionBadge } from "../deletion-indicator";
 import { PullRequestChip } from "../pull-request-chip";
 import { SizeChip } from "../size-chip";
 import { Tooltip } from "../ui";
-import { WorkItemLink } from "../work-item-link";
+import { WorkItemLink, isWorkItemKey } from "../work-item-link";
 import { RowActionsMenu } from "./row-actions-menu";
 import { SelectionCheckbox } from "./selection-checkbox";
 import type { ToggleableColumn } from "./toggleable-column";
@@ -179,6 +179,15 @@ export function RunTableRow({
               itemKey={run.workItem}
               state={run.workItemState}
               stale={run.workItemStateStale}
+              className="relative z-10 hover:underline"
+            />
+          ) : run.claimedSeedId != null && isWorkItemKey(run.claimedSeedId) ? (
+            // The durable association (denkhaus/work#2058): the claim
+            // released and the summary's field cleared, but the seed id
+            // still names the item — the key renders linked in the
+            // neutral color; no live state is this row's to paint.
+            <WorkItemLink
+              itemKey={run.claimedSeedId}
               className="relative z-10 hover:underline"
             />
           ) : (

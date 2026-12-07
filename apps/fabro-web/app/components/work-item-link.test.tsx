@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router";
 import TestRenderer, { act } from "react-test-renderer";
 
 import { setupReactTestEnv } from "../lib/test-utils";
-import { WorkItemLink } from "./work-item-link";
+import { WorkItemLink, isWorkItemKey } from "./work-item-link";
 
 let teardownReactEnv: (() => void) | undefined;
 
@@ -60,5 +60,21 @@ describe("WorkItemLink state colors", () => {
     const stale = renderLinkClass({ state: null, stale: true });
     expect(stale).toContain("text-fg-3");
     expect(stale).toContain("underline decoration-dotted");
+  });
+});
+
+// The key-form predicate the claim-association surfaces run before they
+// treat a seed id as an item association (denkhaus/work#2058): the same
+// shape the work view's key search accepts for a full key.
+describe("isWorkItemKey", () => {
+  test("full provider-stable keys match, everything else stays out", () => {
+    expect(isWorkItemKey("denkhaus/work#1682")).toBe(true);
+    expect(isWorkItemKey("DENKHAUS/WORK#1145")).toBe(true);
+    expect(isWorkItemKey(" owner/repo#123 ")).toBe(true);
+    expect(isWorkItemKey("seed-fabro-9711")).toBe(false);
+    expect(isWorkItemKey("denkhaus/work")).toBe(false);
+    expect(isWorkItemKey("denkhaus/work#")).toBe(false);
+    expect(isWorkItemKey("denkhaus#1682")).toBe(false);
+    expect(isWorkItemKey("")).toBe(false);
   });
 });
