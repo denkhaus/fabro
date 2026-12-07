@@ -266,12 +266,17 @@ pub struct ServerSchedulerSettings {
 /// disables the brake. Protections (HumanNeeded, resumable park,
 /// `preserve`) hold under the brake.
 ///
-/// The resolver fills all values from `defaults.toml` (48, 85); user
-/// settings override them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `disk_brake_path` names the filesystem the brake reads — it must
+/// host the docker data-root (the container layers are the weight the
+/// brake defends against; work#2044). Inside the server container the
+/// default `/` is the container overlay, whose statvfs reports the
+/// backing disk's real usage. The resolver fills it from
+/// `defaults.toml` (`/`); user settings override it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerRetentionSettings {
     pub terminal_sandbox_age_hours: u64,
     pub disk_brake_percent:         u64,
+    pub disk_brake_path:            String,
 }
 
 /// `[server.run_channel]` — the per-run capability channel (ADR-0035):

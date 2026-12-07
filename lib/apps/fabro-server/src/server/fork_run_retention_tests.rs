@@ -937,3 +937,29 @@ async fn no_scheduled_pass_deletes_a_run_because_of_its_age() {
     assert_eq!(after.len(), 1, "no supervisor pass deleted the run");
     assert_eq!(after[0].id, old);
 }
+
+#[test]
+fn alarm_due_fires_only_when_the_brake_path_passes_the_threshold() {
+    // work#2044: the silence alarm — disk pressure with nothing reapable
+    // must be loud, and the brake-off arm must stay quiet.
+    assert!(
+        fork_run_retention::alarm_due(Some(85), 85),
+        "at the threshold the alarm fires"
+    );
+    assert!(
+        fork_run_retention::alarm_due(Some(100), 85),
+        "above the threshold the alarm fires"
+    );
+    assert!(
+        !fork_run_retention::alarm_due(Some(84), 85),
+        "below the threshold the pass stays quiet"
+    );
+    assert!(
+        !fork_run_retention::alarm_due(None, 85),
+        "a failed statvfs is reported separately, not by the alarm"
+    );
+    assert!(
+        !fork_run_retention::alarm_due(Some(100), 0),
+        "brake off (threshold 0) never alarms"
+    );
+}

@@ -28,7 +28,7 @@ use fabro_store::platform_records::{PlatformRecord, SandboxReapReason, SandboxRe
 use fabro_types::{RunId, RunSandboxInstance};
 use tokio::task::JoinHandle;
 use tokio::time;
-use tracing::{Instrument as _, debug, info, info_span, warn};
+use tracing::{Instrument as _, debug, error, info, info_span, warn};
 
 use super::fork_system_stats::LastReapPass;
 use super::{AppState, delete_run_internal, run_records, spawn_blocking};
@@ -45,11 +45,14 @@ const REMOVAL_REAPER_STUCK_AFTER: Duration = Duration::from_mins(15);
 /// not wait for the 24h retention cadence.
 const REAP_ARM_INTERVAL: Duration = Duration::from_mins(15);
 
-/// Host-disk usage percent for the filesystem backing `storage_dir`
-/// (on prod the same `/dev/vda3` the docker root lives on). `None` when
-/// statvfs fails — the brake then stays inert (fail-open).
-pub(super) fn disk_used_percent(storage_dir: &std::path::Path) -> Option<u64> {
-    let stats = fs2::statvfs(storage_dir).ok()?;
+/// Host-disk usage percent for the filesystem backing `path`. The brake
+/// path must name the filesystem the docker data-root fills (inside the
+/// server container `/` is the container overlay whose statvfs reports
+/// the backing disk's real usage — work#2044). `None` when statvfs
+/// fails — the pass logs that at ERROR (fail loud; the silent fail-open
+/// brake watched the wrong disk through the 4th outage).
+pub(super) fn disk_used_percent(path: &std::path::Path) -> Option<u64> {
+    let stats = fs2::statvfs(path).ok()?;
     percent_used(stats.total_space(), stats.available_space())
 }
 
@@ -63,8 +66,15 @@ pub(super) fn percent_used(total: u64, available: u64) -> Option<u64> {
     Some(used * 100 / total)
 }
 
-/// Candidate selection for the sandbox-reap arm (fabro-3377). Pure over
-/// the run summaries: a run is a candidate when its sandbox may be
+/// The silence-alarm decision (work#2044): ERROR when the brake path is
+/// at/above the threshold and the pass found nothing reapable. Pure for
+/// pins; `threshold == 0` (brake off) never alarms.
+pub(super) fn alarm_due(brake_used: Option<u64>, threshold: u64) -> bool {
+    threshold > 0 && brake_used.is_some_and(|used| used >= threshold)
+}
+
+/// Candidate selection for the sandbox-reap arm (fabro-3377). Pure over/// the
+/// run summaries: a run is a candidate when its sandbox may be
 /// reaped — terminal `Succeeded`/`Failed`/`Dead`, terminal transition
 /// older than the floor (or any age under an active disk brake), sandbox
 /// instance present and not already removed (`retained != Some(false)`).
@@ -214,13 +224,27 @@ async fn reap_workspace_bytes(state: &AppState, run_id: &RunId) -> u64 {
 /// which also disables the brake — the brake only widens this arm's
 /// window). Per-run failures WARN and fail open to the next tick.
 pub(super) async fn reap_sandboxes_pass(state: &AppState) -> anyhow::Result<Option<ReapPassStats>> {
-    let settings = state.server_settings().server.retention;
+    let settings = state.server_settings().server.retention.clone();
     if settings.terminal_sandbox_age_hours == 0 {
         return Ok(None);
     }
+    // The brake reads the filesystem the docker data-root fills
+    // (`settings.disk_brake_path`, default `/`: inside the server
+    // container that is the container overlay reporting the backing
+    // disk's real usage — work#2044; the storage volume can sit on a
+    // DIFFERENT disk than the container layers, and when it does the
+    // storage-dir statvfs watches 29 % while the layers fill 100 %).
+    let brake_path = std::path::PathBuf::from(&settings.disk_brake_path);
+    let brake_used = disk_used_percent(&brake_path);
+    if brake_used.is_none() {
+        error!(
+            path = %settings.disk_brake_path,
+            "disk brake path statvfs failed; the brake is inert this pass (work#2044)"
+        );
+    }
     let brake_active = settings.disk_brake_percent > 0
-        && disk_used_percent(&state.server_storage_dir())
-            .is_some_and(|used| used >= settings.disk_brake_percent);
+        && brake_used.is_some_and(|used| used >= settings.disk_brake_percent);
+    let storage_used = disk_used_percent(&state.server_storage_dir());
     let now = Utc::now();
     let runs = state
         .stores
@@ -262,8 +286,24 @@ pub(super) async fn reap_sandboxes_pass(state: &AppState) -> anyhow::Result<Opti
         candidates = candidates.len(),
         floor_hours = settings.terminal_sandbox_age_hours,
         brake_active,
+        brake_path = %settings.disk_brake_path,
+        brake_path_used = brake_used,
+        storage_used = storage_used,
         "sandbox reap arm plan"
     );
+
+    // The silence alarm (work#2044): disk pressure at/above the brake
+    // threshold with NOTHING reapable means every candidate is protected
+    // or the floor holds the weight — the operator must hear it at ERROR
+    // instead of finding the disk full an hour later.
+    if candidates.is_empty() && alarm_due(brake_used, settings.disk_brake_percent) {
+        error!(
+            brake_path = %settings.disk_brake_path,
+            brake_path_used = brake_used,
+            threshold = settings.disk_brake_percent,
+            "sandbox reap arm found nothing to reap while the brake path exceeds the threshold — reduce the fire cadence, shrink the floor, or enlarge the disk (work#2044)"
+        );
+    }
 
     let mut reaped = 0usize;
     let mut preserved = 0usize;

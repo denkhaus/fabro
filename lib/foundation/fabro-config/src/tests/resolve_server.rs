@@ -58,11 +58,31 @@ _version = 1
 [server.retention]
 terminal_sandbox_age_hours = 7
 disk_brake_percent = 90
+disk_brake_path = '/mnt/docker-data'
 ",
     );
     let retention = resolve_server(&layer).retention;
     assert_eq!(retention.terminal_sandbox_age_hours, 7);
     assert_eq!(retention.disk_brake_percent, 90);
+    assert_eq!(retention.disk_brake_path, "/mnt/docker-data");
+}
+
+/// The brake path's default (`/`, work#2044): inside the server
+/// container the root is the container overlay, whose statvfs reports
+/// the docker data-root disk's real usage.
+#[test]
+fn resolves_the_brake_path_default_to_the_container_root() {
+    let layer = parse(
+        r"
+_version = 1
+
+[server.retention]
+terminal_sandbox_age_hours = 48
+disk_brake_percent = 85
+",
+    );
+    let retention = resolve_server(&layer).retention;
+    assert_eq!(retention.disk_brake_path, "/");
 }
 
 /// ADR-0057 retired `max_run_age_days`. A settings file that still
