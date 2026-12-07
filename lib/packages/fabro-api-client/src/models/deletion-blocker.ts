@@ -26,6 +26,7 @@ export const DeletionBlocker = {
     FILING_BLOCKED: 'filing_blocked',
     OPEN_LINKED_ITEMS: 'open_linked_items',
     IN_PROGRESS_LINKED_ITEMS: 'in_progress_linked_items',
+    OPEN_CURRENT_WORK_ITEM: 'open_current_work_item',
     PR_OPEN: 'pr_open',
     PUBLISH_WITHOUT_PR: 'publish_without_pr'
 } as const;

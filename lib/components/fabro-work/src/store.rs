@@ -1923,7 +1923,10 @@ fn can_transition(from: ClaimState, to: ClaimState) -> bool {
         (from, to),
         (
             ClaimState::Granted,
-            ClaimState::Active | ClaimState::Landed | ClaimState::Released
+            ClaimState::Active
+                | ClaimState::AwaitingMerge
+                | ClaimState::Landed
+                | ClaimState::Released
         ) | (
             ClaimState::Active,
             ClaimState::AwaitingMerge | ClaimState::Landed | ClaimState::Released,
@@ -2998,6 +3001,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_never_activated_claim_can_move_to_awaiting_merge() {
+        // denkhaus/work#2055: the reconciler's terminal arm settles a
+        // GRANTED claim whose run completed with a pull request — the
+        // resumed-completion shape, where the claim never activated
+        // (the run parked before its first use). The transition is the
+        // heal; the pre-fix state machine rejected it and the claim
+        // stayed granted past the run's exit.
+        let (_directory, store) = store().await;
+        let run_id = fabro_types::RunId::new();
+        let GrantOutcome::Granted(claim) = store
+            .grant(&request("denkhaus/work#1", run_id))
+            .await
+            .unwrap()
+        else {
+            panic!("first grant must win");
+        };
+        let settled = store
+            .await_merge(&claim.claim_id, "https://github.com/denkhaus/fabro/pull/1")
+            .await
+            .unwrap();
+        assert_eq!(settled.state, ClaimState::AwaitingMerge);
+        assert_eq!(
+            settled.pr_url.as_deref(),
+            Some("https://github.com/denkhaus/fabro/pull/1")
+        );
+    }
+
+    #[tokio::test]
     async fn invalid_transition_is_rejected() {
         let (_directory, store) = store().await;
         let run_id = fabro_types::RunId::new();
@@ -3008,12 +3039,14 @@ mod tests {
         else {
             panic!("first grant must win");
         };
+        // A terminal state never yields the claim back to the pool.
+        store.release(&claim.claim_id, "test").await.unwrap();
         let error = store
             .await_merge(&claim.claim_id, "https://github.com/denkhaus/fabro/pull/1")
             .await
             .unwrap_err();
         assert!(matches!(error, Error::InvalidClaimTransition {
-            from: ClaimState::Granted,
+            from: ClaimState::Released,
             to:   ClaimState::AwaitingMerge,
         }));
     }

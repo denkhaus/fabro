@@ -229,6 +229,21 @@ async fn invalid_transition_returns_conflict() {
         .as_str()
         .expect("work-item test step should succeed");
 
+    // A released claim is terminal: the pool never yields it again
+    // (the granted→awaiting_merge arm is legal since denkhaus/work#2055
+    // — the reconciler settles a never-activated claim of a completed
+    // run — so the invalid pin moves to the terminal side).
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/claims/{claim_id}/transition"),
+            &json!({"state": "released"}),
+        ))
+        .await
+        .expect("work-item test step should succeed");
+    let _ = response_json(response, StatusCode::OK, "release").await;
+
     let response = app
         .clone()
         .oneshot(json_request(
