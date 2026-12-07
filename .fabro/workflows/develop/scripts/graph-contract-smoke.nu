@@ -70,6 +70,15 @@
 #      x.preamble_output_max_lines), so the visible tail must carry the
 #      gate's real error, not cargo's compile chatter. The gate tees
 #      the FULL transcript to a temp file it names in the stage output.
+#   12. The post-review TS-client regen stage (denkhaus/work#1758,
+#      demand 2): the reviewer's Approved verdict hops through
+#      ts_client_regen before the reporter — NO direct reviewer ->
+#      reporter edge (the regen net must sit on every approved API run;
+#      a restored direct edge silently bypasses it), the node runs
+#      ts-client-regen.nu, and its reporter edge stays UNCONDITIONAL
+#      (the stage never reds — its failure arm records the
+#      deferred-action painpoint and exits green). The script's
+#      diff-scoped arms are pinned by ts-client-regen-smoke.nu.
 
 const GRAPH = ('.fabro/workflows/develop/workflow.fabro' | path expand)
 
@@ -160,8 +169,8 @@ def main [] {
     # REVIEWER carries no hide: its empty fs_write quarantines every
     # write anyway.
     let hiding_nodes = ($code | where {|l| ($l | str contains 'x.fs_hide')})
-    if ($hiding_nodes | length) != 5 {
-        fail $"the develop graph must carry exactly five delivery-exclusion hides — planner, implementer, tester, evidence, reporter on .agents/**: ($hiding_nodes | to json -r)"
+    if ($hiding_nodes | length) != 6 {
+        fail $"the develop graph must carry exactly six delivery-exclusion hides — planner, implementer, tester, evidence, reporter, ts_client_regen on .agents/**: ($hiding_nodes | to json -r)"
     }
     for node in ["tracker_guard" "claim_check" "gatebounce"] {
         if ($code | any {|l| ($l | str contains $node)}) {
@@ -371,6 +380,39 @@ def main [] {
         fail 'tester script lost --condensed (denkhaus/work#1772): the engine caps stage output — the condensed gate keeps the real error in the visible tail and tees the full transcript'
     }
 
+    # 12. The post-review TS-client regen stage (denkhaus/work#1758,
+    # demand 2): the Approved verdict hops through ts_client_regen
+    # before the reporter, and NO direct reviewer -> reporter edge may
+    # return — a restored direct edge silently bypasses the regen net
+    # on every approved API run. The node runs the diff-scoped script;
+    # its reporter edge stays UNCONDITIONAL (the stage never reds — the
+    # failure arm records the deferred-action painpoint and exits
+    # green, so facts report on every approved run).
+    if not ($lines | any {|l| ($l | str contains 'reviewer -> ts_client_regen') and ($l | str contains 'preferred_label=\"Approved\"')}) {
+        fail 'reviewer -> ts_client_regen (Approved) edge missing — the approved verdict must pass the diff-scoped TS-client regen before the reporter (work#1758)'
+    }
+    if ($code | any {|l| ($l | str contains 'reviewer -> reporter')}) {
+        fail 'a direct reviewer -> reporter edge exists — the regen net is bypassed: the Approved verdict must hop through ts_client_regen (work#1758)'
+    }
+    let regen_start = ($lines | enumerate | where {|e| ($e.item | str trim) == 'ts_client_regen ['} | get -o index | first | default null)
+    if $regen_start == null { fail 'ts_client_regen node not found' }
+    let regen_end = ($lines | enumerate | where {|e| $e.index > $regen_start and ($e.item | str trim) == ']'} | get -o index | first | default null)
+    if $regen_end == null { fail 'ts_client_regen node block not terminated' }
+    let regen_block = ($lines | skip ($regen_start + 1) | take ($regen_end - $regen_start - 1))
+    if not ($regen_block | any {|l| ($l | str trim | str trim -r -c ',') == 'script="nu .fabro/workflows/develop/scripts/ts-client-regen.nu"'}) {
+        fail 'ts_client_regen must run ts-client-regen.nu — the diff-scoped regen script (work#1758)'
+    }
+    if not ($regen_block | any {|l| ($l | str trim | str trim -r -c ',') == 'x.fs_hide=".agents/**"'}) {
+        fail 'ts_client_regen missing the .agents delivery exclusion — its checkpoint carries the regenerated client (the ADR-0051 committing-stage contract)'
+    }
+    let regen_exits = ($lines | where {|l| ($l | str contains 'ts_client_regen -> reporter')})
+    if (($regen_exits | length) != 1) {
+        fail $"ts_client_regen must have exactly ONE edge to reporter, found ($regen_exits | length) — the regen stage never reds, the reporter follows unconditionally (work#1758)"
+    }
+    if ($regen_exits | first | str contains 'condition=') {
+        fail 'the ts_client_regen -> reporter edge must stay UNCONDITIONAL — the failure arm records and exits green, so facts report on every approved run (work#1758)'
+    }
+
     # 9. the failed-exit claim hygiene (work#1545, promoted to the
     # platform by work#1620): the reconciler's terminal-run arm
     # releases the failed family's claims pre-verdict (the Rust hold
@@ -393,5 +435,5 @@ def main [] {
         fail 'planner prompt names no release tool — the candidate-iteration release-and-ask-again loop is unexecutable without fabro_work_release'
     }
 
-    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim through the platform (work#1620, the prose rule stays deleted), the failed-planner route ends red through its hop (work#1865), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the five committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772)'
+    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim through the platform (work#1620, the prose rule stays deleted), the failed-planner route ends red through its hop (work#1865), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the six committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772), the Approved verdict hops through the diff-scoped TS-client regen before the reporter (work#1758)'
 }

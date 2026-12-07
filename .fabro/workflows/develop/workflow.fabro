@@ -528,6 +528,38 @@ digraph Develop {
         max_retries=1
     ]
 
+    // Post-review TS-client regen (denkhaus/work#1758, demand 2): a
+    // deterministic command step between the reviewer's Approved
+    // verdict and the reporter. The implementer prompt regenerates the
+    // generated TS client in-run (operator decision 2026-11-29), but a
+    // dropped or failed regen stranded a manual host step on every
+    // spec change (run 01M8J7ARNM933J51MMYP6962JG); this stage is the
+    // net. Diff-scoped (ts-client-regen.nu): a run whose diff touches
+    // docs/public/api-reference/fabro-api.yaml and carries no client
+    // file regenerates via bun and leaves the changed files in the
+    // worktree — THIS stage's checkpoint commits and pushes them to the
+    // run branch before exit (run_branch.push), so both the
+    // gear-created PR path and a supervisor-created PR (work#1753)
+    // carry a complete client. Non-API runs print one skip line at zero
+    // runtime cost. The step cannot run: the deferred-action painpoint
+    // records through the observation channel (demand 3's failure arm)
+    // and the stage stays green — the reporter still reports, the chain
+    // adjudicates.
+    ts_client_regen [
+        label="TS client regen (diff-scoped)",
+        shape=parallelogram,
+        script="nu .fabro/workflows/develop/scripts/ts-client-regen.nu",
+        // The delivery exclusion (ADR-0051, narrowed fs_hide): the regen
+        // leaves generated files in the worktree and THIS stage's
+        // checkpoint carries them — the exclusion keeps a file a prior
+        // stage quarantined out of that commit.
+        x.fs_hide=".agents/**",
+        // java startup + openapi-generator + tsc on a cold cache; 5m
+        // stays far from the graph's 63m stall watchdog.
+        timeout="5m",
+        max_retries=1
+    ]
+
     // Already-landed park (work#1419, operator decision 2026-11-17): a
     // pass-through command node whose ONLY exit edge carries
     // x.kind="deadlock" — the tester-guard shape. The exit-kind
@@ -790,7 +822,14 @@ digraph Develop {
     // infrastructure hiccup, work preserved, the next run re-enters.
     evidence -> exit [x.kind="soft", label="Metadata failed (next run re-enters)"]
 
-    reviewer -> reporter  [label="Approved", condition="preferred_label=\"Approved\""]
+    // The Approved verdict hops through the diff-scoped TS-client regen
+    // stage (work#1758, demand 2) before the facts report — see the
+    // ts_client_regen node above. The regen stage never reds (its
+    // failure arm records the deferred-action painpoint and exits
+    // green), so the reporter follows unconditionally: facts report on
+    // every approved run.
+    reviewer -> ts_client_regen [label="Approved", condition="preferred_label=\"Approved\""]
+    ts_client_regen -> reporter [label="Client checked"]
     // Structural review-guard (fabro-6baf): conditions outrank unconditional
     // edges, so at nodes.reviewer.generation >= 3 the deadlock exit wins
     // over re-planning — the loop terminates without model compliance.
