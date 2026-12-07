@@ -197,6 +197,10 @@ WHERE completed_at_ms IS NULL
             .bind(project_id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM work_item_edges WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM work_observation_links WHERE project_id = ?")
             .bind(project_id)
             .execute(&mut *tx)

@@ -45,7 +45,7 @@ export interface WorkItem {
      */
     'locked'?: boolean;
     /**
-     * The keys of the items this item is blocked by (work#1682): while any blocker is open, the item is not grantable and not closable. The edges live in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the block and unblock doors) answer truthfully; a door that omits it makes no claim either way.
+     * The keys of the items this item is blocked by (work#1682): while any blocker is open, the item is not grantable — enforcement is hard on claim only, the close door stays free. The edges live in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the block and unblock doors) answer truthfully; a door that omits it makes no claim either way.
      */
     'blockedBy'?: Array<string>;
     /**

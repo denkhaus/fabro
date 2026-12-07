@@ -21,8 +21,8 @@ use fabro_store::platform_records::{PlatformRecord, WorkClaimedRecord, WorkRelea
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{RunId, SortDirection};
 use fabro_work::{
-    ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent,
-    WorkItem, WorkItemFilter, WorkProject,
+    ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent, WorkItem,
+    WorkItemFilter, WorkProject,
 };
 
 use super::super::super::{run_records, work_reconciler};

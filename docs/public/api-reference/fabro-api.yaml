@@ -9124,14 +9124,17 @@ paths:
       summary: Add a Blocked-By dependency edge to a work item
       description: >-
         The dependency-edge door (denkhaus/work#1682): the item named by
-        `itemKey` is not grantable by the claim pool or the grant door,
-        and not closable, while the item named by `blockedBy` is open —
-        a closed blocker makes the edge inert. Idempotent for an
-        existing edge. User-only: a run worker principal is refused
-        (the lane-move posture). Refused with 409 when the edge would
-        close a dependency cycle (the refusal names the chain) or when
-        the item would block itself; both item keys must name real
-        items (404).
+        `itemKey` is not grantable by the claim pool or the grant door
+        while the item named by `blockedBy` is open — enforcement is
+        hard on claim only (operator decision 2026-12-07), the close
+        door stays free; a closed blocker makes the edge inert.
+        Idempotent for an existing edge. User-only: a run worker
+        principal is refused (the lane-move posture). Both item keys
+        must name this project's tracker repo (400; cross-repo edges
+        land with the stage-2 foreign-key resolver, ADR-0058). Refused
+        with 409 when the edge would close a dependency cycle (the
+        refusal names the chain) or when the item would block itself;
+        both item keys must name real items (404).
       requestBody:
         required: true
         content:
@@ -9191,10 +9194,11 @@ paths:
       summary: Remove a Blocked-By dependency edge from a work item
       description: >-
         The dependency-edge door's lift (denkhaus/work#1682): the
-        blocked item becomes grantable and closable again (its other
-        edges, if any, still apply). Removing an absent edge succeeds —
-        the response just reports the item without it. User-only: a run
-        worker principal is refused.
+        blocked item becomes grantable again (claim-only enforcement;
+        the close door was never gated) — its other edges, if any,
+        still apply. Removing an absent edge succeeds — the response
+        just reports the item without it. User-only: a run worker
+        principal is refused.
       requestBody:
         required: true
         content:
@@ -9277,8 +9281,11 @@ paths:
         force-load from the forge and re-materialize — one item when the
         body names `itemKey`, the project's whole universe otherwise.
         The explicit door for foreign edits made directly at the forge;
-        ordinary reads stay write-invalidated only. User-only: a run
-        worker principal is refused (the door spends forge quota).
+        ordinary reads stay write-invalidated only. The refresh is also
+        the Blocked-By trailer backfill (work#1682): exact
+        `Blocked-By: <key>` body-trailer lines of the refreshed items
+        become native edges, idempotently. User-only: a run worker
+        principal is refused (the door spends forge quota).
       requestBody:
         required: true
         content:
@@ -22918,8 +22925,9 @@ components:
             type: string
           description: >-
             The keys of the items this item is blocked by (work#1682):
-            while any blocker is open, the item is not grantable and
-            not closable. The edges live in the store, not the tracker,
+            while any blocker is open, the item is not grantable —
+            enforcement is hard on claim only, the close door stays
+            free. The edges live in the store, not the tracker,
             so the field is optional — the doors that overlay it (list,
             single-item reads, the block and unblock doors) answer
             truthfully; a door that omits it makes no claim either way.
@@ -23167,8 +23175,9 @@ components:
     WorkItemBlockRequest:
       description: >-
         Add or remove one Blocked-By dependency edge (denkhaus/work#1682):
-        the item named by `itemKey` is not claimable and not closable
-        while the item named by `blockedBy` is open.
+        the item named by `itemKey` is not claimable while the item
+        named by `blockedBy` is open (claim-only enforcement; the close
+        door stays free).
       type: object
       required:
         - itemKey
@@ -23184,8 +23193,9 @@ components:
     WorkItemEdge:
       description: >-
         One native Blocked-By dependency edge (denkhaus/work#1682), as
-        the store holds it: the blocked item is not claimable and not
-        closable while the blocking item is open.
+        the store holds it: while the blocking item is open, the
+        blocked item is not claimable (claim-only enforcement; the
+        close door stays free).
       type: object
       required:
         - itemKey

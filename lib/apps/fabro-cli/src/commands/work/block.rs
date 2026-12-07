@@ -6,10 +6,12 @@ use crate::command_context::CommandContext;
 use crate::shared::print_json_pretty;
 
 /// Adds a Blocked-By dependency edge (denkhaus/work#1682): the item is
-/// not claimable (the pool skips it, the grant door refuses it) and not
-/// closable while the blocker is open; a closed blocker is inert. The
-/// server refuses a worker principal (the lane-move posture), an edge
-/// that would close a cycle (the message names the chain), and an edge
+/// not claimable while the blocker is open (the pool skips it, the
+/// grant door refuses it; the close door stays free — enforcement is
+/// hard on claim only) and a closed blocker is inert. The server
+/// refuses a worker principal (the lane-move posture), a key naming
+/// another tracker repo (the v1 boundary, ADR-0058), an edge that
+/// would close a cycle (the message names the chain), and an edge
 /// naming the item itself.
 pub(super) async fn block_command(args: &WorkBlockArgs, ctx: &CommandContext) -> Result<()> {
     let client = ctx.server().await?;
@@ -30,7 +32,7 @@ pub(super) async fn block_command(args: &WorkBlockArgs, ctx: &CommandContext) ->
         };
         fabro_util::printerr!(
             printer,
-            "Blocked {} on {} — claiming and closing are refused while the blocker is open.",
+            "Blocked {} on {} — claiming is refused while the blocker is open (closing stays free).",
             item.item_key,
             blockers
         );
@@ -39,8 +41,8 @@ pub(super) async fn block_command(args: &WorkBlockArgs, ctx: &CommandContext) ->
 }
 
 /// Removes a Blocked-By dependency edge (denkhaus/work#1682): the item
-/// becomes grantable and closable again — its other edges, if any, still
-/// apply. Removing an absent edge succeeds.
+/// becomes grantable again — its other edges, if any, still apply.
+/// Removing an absent edge succeeds.
 pub(super) async fn unblock_command(args: &WorkBlockArgs, ctx: &CommandContext) -> Result<()> {
     let client = ctx.server().await?;
     let item_key = resolve_item_key(client.as_ref(), &args.project, &args.selector).await?;
@@ -60,7 +62,7 @@ pub(super) async fn unblock_command(args: &WorkBlockArgs, ctx: &CommandContext) 
         };
         fabro_util::printerr!(
             printer,
-            "Unblocked {} from {} — the item is grantable and closable again ({}).",
+            "Unblocked {} from {} — the item is grantable again ({}).",
             item.item_key,
             blocked_by,
             blockers

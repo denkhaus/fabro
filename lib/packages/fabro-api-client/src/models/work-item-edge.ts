@@ -15,7 +15,7 @@
 
 
 /**
- * One native Blocked-By dependency edge (denkhaus/work#1682), as the store holds it: the blocked item is not claimable and not closable while the blocking item is open.
+ * One native Blocked-By dependency edge (denkhaus/work#1682), as the store holds it: while the blocking item is open, the blocked item is not claimable (claim-only enforcement; the close door stays free).
  */
 export interface WorkItemEdge {
     /**

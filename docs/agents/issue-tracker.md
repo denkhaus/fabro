@@ -81,16 +81,19 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
 - **Dependencies (native edges, work#1682)**: `fabro work --server …
   block --project fabro <selector> --on <blocker>` adds a Blocked-By
   edge; `unblock --project fabro <selector> --on <blocker>` lifts it.
-  Enforcement is hard: while a blocker is OPEN, the claim pool skips
-  the item, the grant door refuses it (409 `claim_blocked_by_open`),
-  and the close door refuses it (409 `close_blocked_by_open`; a forced
-  close overrides and lists what it rode over). A closed blocker makes
-  the edge inert. Cycle-closing and self edges are refused at creation.
-  `show` renders both directions (`blocked-by`, `blocks`); `list
-  --blocked` / `list --ready` filter the views (ready = open and
+  Enforcement is hard on CLAIM only (operator decision 2026-12-07):
+  while a blocker is OPEN, the claim pool skips the item and the grant
+  door refuses it (409 `claim_blocked_by_open`); the close door stays
+  free — ADR-0038's closure radius already governs closure. A closed
+  blocker makes the edge inert. Cycle-closing and self edges are
+  refused at creation; edge keys name the project's own tracker repo
+  (cross-repo edges land with the stage-2 foreign-key resolver,
+  ADR-0058). `show` renders both directions (`blocked-by`, `blocks`);
+  `list --blocked` / `list --ready` filter the views (ready = open and
   unblocked). The historical `Blocked-By: <key, …>` body-trailer lines
-  are LEGACY PROSE — nothing enforces them; adopt them by filing the
-  same edges with `block`.
+  are LEGACY PROSE — the server's refresh door backfills them into
+  native edges idempotently (one migration moment); `block` remains
+  the manual door.
 - **Upstream PRs** to `fabro-sh/fabro` are referenced from the item
   body; the item closes when the PR merges AND the fix landed on our
   branch. PRs themselves are not issues.

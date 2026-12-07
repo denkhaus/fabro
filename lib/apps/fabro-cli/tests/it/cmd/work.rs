@@ -75,7 +75,7 @@ fn help() {
       lane      Assign a work item to a lane, or clear its lane (`--lane none`)
       lock      Place the operator lock on a work item (blocks claiming; the lane stays untouched)
       unlock    Lift the operator lock from a work item
-      block     Add a Blocked-By dependency edge: the item is not claimable and not closable while the blocker is open (work#1682)
+      block     Add a Blocked-By dependency edge: the item is not claimable while the blocker is open (work#1682)
       unblock   Remove a Blocked-By dependency edge (work#1682)
       release   Release a work item's live claim back to the queue (the operator's door for a claim a finished run still holds; the run end itself is claim-blind — HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774)
       link      Link a work item to an observation record (ADR-0038 backfill)

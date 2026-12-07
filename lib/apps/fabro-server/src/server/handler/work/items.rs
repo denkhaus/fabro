@@ -1,6 +1,7 @@
 //! The work-item doors (arch gate 108, denkhaus/work#1937): item CRUD,
 //! close, lane, the operator lock, and the view refresh.
 
+use std::collections::HashMap;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -18,8 +19,10 @@ use fabro_api::types::{
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
 use fabro_types::{RunId, SortDirection};
-use fabro_work::{AddEdgeOutcome, MaterializedTracker, TrackerProvider, WorkClaim, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject};
-use std::collections::HashMap;
+use fabro_work::{
+    AddEdgeOutcome, MaterializedTracker, TrackerProvider, WorkClaim, WorkItem, WorkItemDraft,
+    WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject,
+};
 
 use super::claims::best_effort_clear_claim;
 use super::radius::closure_radius;
@@ -1199,12 +1202,6 @@ fn key_names_tracker_repo(key: &str, tracker_repo: &str) -> bool {
         None => false,
     }
 }
-
-/// The refresh door of the read-view materialization (ADR-0050):
-/// force-load from the forge and re-materialize — one item when the
-/// body names one, the project's whole universe otherwise. The explicit
-/// door for foreign edits made directly at the forge; ordinary reads
-/// stay write-invalidated only. User-only: the door spends forge quota,
 
 /// Stamps the operator-lock badge (denkhaus/work#1420) onto a served
 /// item: the lock lives in the store, not the tracker, so the

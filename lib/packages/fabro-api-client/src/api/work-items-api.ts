@@ -87,7 +87,7 @@ import type { WorkProjectUpsertRequest } from '../models';
 export const WorkItemsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door, and not closable, while the item named by `blockedBy` is open — a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -877,7 +877,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -1139,7 +1139,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable and closable again (its other edges, if any, still apply). Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -1373,7 +1373,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = WorkItemsApiAxiosParamCreator(configuration)
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door, and not closable, while the item named by `blockedBy` is open — a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -1615,7 +1615,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -1697,7 +1697,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable and closable again (its other edges, if any, still apply). Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -1776,7 +1776,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
     const localVarFp = WorkItemsApiFp(configuration)
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door, and not closable, while the item named by `blockedBy` is open — a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -1967,7 +1967,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.lockWorkItem(projectId, workItemLockRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -2031,7 +2031,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.transitionWorkClaim(claimId, workClaimTransitionRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable and closable again (its other edges, if any, still apply). Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -2093,7 +2093,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
  */
 export class WorkItemsApi extends BaseAPI {
     /**
-     * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door, and not closable, while the item named by `blockedBy` is open — a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+     * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
      * @summary Add a Blocked-By dependency edge to a work item
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemBlockRequest} workItemBlockRequest
@@ -2301,7 +2301,7 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+     * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
      * @summary Refresh the materialized work-item view from the forge
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -2371,7 +2371,7 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable and closable again (its other edges, if any, still apply). Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+     * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
      * @summary Remove a Blocked-By dependency edge from a work item
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemBlockRequest} workItemBlockRequest

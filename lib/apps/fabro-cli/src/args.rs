@@ -2717,8 +2717,8 @@ pub(crate) enum WorkCommand {
     Lock(WorkLockArgs),
     /// Lift the operator lock from a work item
     Unlock(WorkLockArgs),
-    /// Add a Blocked-By dependency edge: the item is not claimable and
-    /// not closable while the blocker is open (work#1682)
+    /// Add a Blocked-By dependency edge: the item is not claimable
+    /// while the blocker is open (work#1682)
     Block(WorkBlockArgs),
     /// Remove a Blocked-By dependency edge (work#1682)
     Unblock(WorkBlockArgs),

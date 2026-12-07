@@ -15,7 +15,7 @@
 
 
 /**
- * Add or remove one Blocked-By dependency edge (denkhaus/work#1682): the item named by `itemKey` is not claimable and not closable while the item named by `blockedBy` is open.
+ * Add or remove one Blocked-By dependency edge (denkhaus/work#1682): the item named by `itemKey` is not claimable while the item named by `blockedBy` is open (claim-only enforcement; the close door stays free).
  */
 export interface WorkItemBlockRequest {
     /**

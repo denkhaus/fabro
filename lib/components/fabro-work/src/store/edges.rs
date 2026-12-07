@@ -6,18 +6,23 @@
 //! creation, so the graph is a DAG by construction; the refresh door
 //! backfills exact Blocked-By: body trailers idempotently.
 
-use super::WorkStore;
-use crate::{Error, Result};
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
-use std::collections::HashMap;
 
-/// One Blocked-By dependency edge (denkhaus/work#1682): the blocked
-/// item is not claimable and not closable while the blocking item is
-/// open. Like the operator lock, the edge is assignment state in
-/// fabro's database — the forge never sees it. A closed blocker makes
-/// the edge inert; it is never auto-removed.
+use super::WorkStore;
+use crate::{Error, Result};
+
+/// One Blocked-By dependency edge (denkhaus/work#1682): while the
+/// blocking item is open, the blocked item is not claimable (the
+/// claim pool skips it, the grant door refuses it). Enforcement is
+/// hard on CLAIM only — the close door stays free (operator decision
+/// 2026-12-07; ADR-0038's closure radius already governs closure).
+/// Like the operator lock, the edge is assignment state in fabro's
+/// database — the forge never sees it. A closed blocker makes the
+/// edge inert; it is never auto-removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkItemEdge {
     pub project_id:   String,
@@ -36,16 +41,16 @@ pub enum AddEdgeOutcome {
     Duplicate,
 }
 
-
 impl WorkStore {
     /// Add one Blocked-By edge (denkhaus/work#1682): `blocked_key` is
-    /// not claimable and not closable while `blocking_key` is open.
-    /// Idempotent for an existing edge. Refused when the edge would
-    /// close a dependency cycle (the store walks the project's edge set
-    /// first, so the graph stays a DAG) or when it names an item as its
-    /// own blocker. The blocked item's live claims are untouched: the
-    /// edge governs FUTURE grants and the close door, not a claim a run
-    /// already holds.
+    /// not claimable while `blocking_key` is open (the pool skips it,
+    /// the grant door refuses it); the close door stays free. The
+    /// refresh door backfills these edges from exact Blocked-By: body
+    /// trailers, idempotently. Refused when the edge would close a
+    /// dependency cycle (the store walks the project's edge set first,
+    /// so the graph stays a DAG) or when it names an item as its own
+    /// blocker. The blocked item's live claims are untouched: the edge
+    /// governs FUTURE grants, not a claim a run already holds.
     pub async fn add_edge(
         &self,
         project_id: &str,
@@ -178,13 +183,13 @@ ORDER BY blocked_key, blocking_key
             })
             .collect()
     }
-
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::*;
     use super::*;
+    use crate::GrantOutcome;
+    use crate::store::test_support::*;
 
     /// THE DEPENDENCY-EDGE DOOR (denkhaus/work#1682): adding, reading
     /// back, idempotent re-add, and removal — the edge is assignment
@@ -322,6 +327,4 @@ mod tests {
             "the project deletion removed every edge"
         );
     }
-
-
 }

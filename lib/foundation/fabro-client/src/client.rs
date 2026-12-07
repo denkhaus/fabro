@@ -2938,7 +2938,8 @@ impl Client {
     }
 
     /// Add a Blocked-By dependency edge (denkhaus/work#1682): the item
-    /// is not claimable and not closable while the blocker is open.
+    /// is not claimable while the blocker is open (the close door stays
+    /// free — enforcement is hard on claim only).
     pub async fn block_work_item(
         &self,
         project_id: &str,
@@ -2962,7 +2963,8 @@ impl Client {
     }
 
     /// Remove a Blocked-By dependency edge (denkhaus/work#1682): the
-    /// item becomes grantable and closable again.
+    /// item becomes grantable again (claim-only enforcement; the close
+    /// door was never gated).
     pub async fn unblock_work_item(
         &self,
         project_id: &str,

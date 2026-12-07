@@ -4100,6 +4100,15 @@ mod dep_edges {
             })
         }
 
+        fn set_body(&self, number: u64, body: &str) {
+            let mut items = self.items.lock().expect("dep-edge tracker lock");
+            let item = items
+                .iter_mut()
+                .find(|item| item.item_key == format!("denkhaus/work#{number}"))
+                .expect("the dep-edge fixture item");
+            item.body = body.to_string();
+        }
+
         fn close_item(&self, number: u64) {
             let mut items = self.items.lock().expect("dep-edge tracker lock");
             let item = items
@@ -4448,13 +4457,15 @@ mod dep_edges {
         );
     }
 
-    /// The hard enforcement, end to end: while the blocker is open, the
-    /// pool skips the item and the grant door refuses it (409 naming
-    /// the blocker); a closed blocker makes the edge inert and the
-    /// grant wins; the close door refuses the blocked item (409) and
-    /// `force` overrides with the response listing the override.
+    /// The hard enforcement, end to end (claim only — the operator
+    /// decision of 2026-12-07): while the blocker is open, the pool
+    /// skips the item and the grant door refuses it (409 naming the
+    /// blocker); the close door stays FREE — ADR-0038's closure radius
+    /// already governs closure, and a second gate would double-gate
+    /// every landing; a closed blocker makes the edge inert and the
+    /// grant wins.
     #[tokio::test]
-    async fn open_blockers_refuse_claim_and_close_until_the_blocker_closes() {
+    async fn open_blockers_refuse_claim_until_the_blocker_closes() {
         let tracker = EdgeItemsTracker::new();
         let first_app = app(Arc::clone(&tracker)).await;
         block(&first_app, "denkhaus/work#1", "denkhaus/work#2").await;
@@ -4477,40 +4488,21 @@ mod dep_edges {
             "the grant refusal names the open blocker: {refused}"
         );
 
-        // The close door refuses the blocked item the same way.
-        let (_, close_refused) = door(
+        // The close door stays free while the edge stands (decision 1:
+        // no double gate) — the item closes normally.
+        let (_, closed) = door(
             &first_app,
             Method::POST,
             "/projects/fabro/work-items/close",
             &json!({"itemKey": "denkhaus/work#1", "reason": "landed"}),
-            StatusCode::CONFLICT,
-        )
-        .await;
-        assert!(
-            close_refused["errors"][0]["code"] == json!("close_blocked_by_open"),
-            "the close refusal carries its code: {close_refused}"
-        );
-
-        // `force` overrides: the close lands and the response lists what
-        // the override rode over.
-        let (_, forced) = door(
-            &first_app,
-            Method::POST,
-            "/projects/fabro/work-items/close",
-            &json!({"itemKey": "denkhaus/work#1", "reason": "landed", "force": true}),
             StatusCode::OK,
         )
         .await;
-        let overridden = forced["overriddenRadius"]
-            .as_array()
-            .expect("the overridden list")
-            .clone();
         assert_eq!(
-            overridden.len(),
-            1,
-            "the forced close lists the blocker it rode over: {forced}"
+            closed["item"]["itemKey"],
+            json!("denkhaus/work#1"),
+            "the close lands while the blocked-by edge stands: {closed}"
         );
-        assert_eq!(overridden[0]["itemKey"], json!("denkhaus/work#2"));
 
         // The blocker closes: the edge is inert, the grant wins. A fresh
         // app state would strand the earlier forced close, so this arm
@@ -4531,6 +4523,117 @@ mod dep_edges {
             granted["outcome"],
             json!("granted"),
             "a closed blocker no longer refuses the grant: {granted}"
+        );
+    }
+
+    /// The trailer backfill (work#1682, decision 3): the refresh door
+    /// parses exact Blocked-By: trailer lines from the refreshed items'
+    /// bodies into native edges, idempotently. The backfilled edge
+    /// enforces at the grant door; an unknown trailer key is skipped
+    /// (logged, never a refresh failure); a second refresh is a no-op.
+    #[tokio::test]
+    async fn the_refresh_backfills_blocked_by_trailers_into_edges() {
+        let tracker = EdgeItemsTracker::new();
+        tracker.set_body(
+            1,
+            "the spec\n\nBlocked-By: denkhaus/work#2, denkhaus/work#77\n",
+        );
+        let app = app(Arc::clone(&tracker)).await;
+
+        let report = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/refresh",
+            &json!({"itemKey": "denkhaus/work#1"}),
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(
+            report["refreshed"],
+            json!(1),
+            "the single-item refresh ran: {report}"
+        );
+
+        // The known trailer key became a native edge and enforces; the
+        // unknown key (#77) was skipped without failing the refresh.
+        let (_, refused) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"runId": RUN_A, "itemKey": "denkhaus/work#1", "lane": "loop"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert!(
+            refused["errors"][0]["code"] == json!("claim_blocked_by_open")
+                && refused["errors"][0]["detail"]
+                    .as_str()
+                    .expect("the refusal message")
+                    .contains("denkhaus/work#2"),
+            "the backfilled edge refuses the grant naming the blocker: {refused}"
+        );
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        let listed = edges["data"].as_array().expect("the edges list").clone();
+        assert_eq!(listed.len(), 1, "only the real edge is stored: {edges}");
+        assert_eq!(listed[0]["itemKey"], json!("denkhaus/work#1"));
+        assert_eq!(listed[0]["blockedBy"], json!("denkhaus/work#2"));
+
+        // The backfill is idempotent: a second refresh stores no
+        // duplicate (the store's unique row is the mutex).
+        door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/refresh",
+            &json!({"itemKey": "denkhaus/work#1"}),
+            StatusCode::OK,
+        )
+        .await;
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(
+            edges["data"].as_array().expect("the edges list").len(),
+            1,
+            "the second refresh backfills nothing new: {edges}"
+        );
+    }
+
+    /// The v1 repo boundary: an edge key naming another tracker repo
+    /// would resolve against this repo by bare number — the block door
+    /// refuses it loudly (ADR-0058's stage-2 foreign-key resolver is
+    /// the escape).
+    #[tokio::test]
+    async fn a_cross_repo_edge_key_is_refused_at_the_block_door() {
+        let app = app(EdgeItemsTracker::new()).await;
+        let (_, body) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": "denkhaus/work#1", "blockedBy": "denkhaus/fabro-proof#2"}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .expect("the refusal message")
+                .contains("tracker repo"),
+            "the refusal names the repo boundary: {body}"
         );
     }
 
