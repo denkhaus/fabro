@@ -32,7 +32,7 @@ CREATE TABLE run_orchestration_verdicts (
     PRIMARY KEY (run_id, field),
     CHECK (seq >= 1),
     CHECK (field IN ('merge', 'closable')),
-    CHECK (verdict IN ('parked', 'enabled', 'refused'))
+    CHECK (verdict IN ('parked', 'enabled', 'refused', 'verified'))
 );
 
 -- The field-first index: `latest_verdicts_by_run` reads one field's rows

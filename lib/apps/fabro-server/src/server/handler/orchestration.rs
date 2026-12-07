@@ -1011,7 +1011,9 @@ async fn mark_orchestration(
         // vouch with no claim to vouch for.
         return Err(ApiError::with_code(
             StatusCode::BAD_REQUEST,
-            "`verified` is a merge-field verdict — it settles a run whose demand the              adjudicator verified already satisfied; `closable` takes enabled, refused, or              parked"
+            "`verified` is a merge-field verdict — it settles a run whose demand the \
+             adjudicator verified already satisfied; `closable` takes enabled, refused, or \
+             parked"
                 .to_string(),
             "orchestration_verified_not_closable",
         ));

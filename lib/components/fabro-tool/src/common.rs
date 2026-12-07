@@ -789,15 +789,15 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         tool_definition::<crate::FabroRunMarkParams>(
             FABRO_RUN_MARK_TOOL_NAME,
             "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
-             `closable`, verdict `enabled`, `refused`, `parked` (an operator escalation the \
-             next pass resumes), or `verified`: enabled, refused, parked, or verified. \
-             `verified` is `merge` only: the adjudicator verified the target's park (its demand \
-             is already satisfied or its basis stale), so the target leaves the queue while its \
-             claim HOLDS until the close lands it (a `refused` verdict would release the claim \
-             first). The server refuses `verified` on `closable` with \
-             `orchestration_verified_not_closable`. `run` is the target's full run id; \
-             blank is refused. The server refuses a field this run's workflow did not declare \
-             under `[run.grants]`, and a run marking itself.",
+             `closable`, verdict `enabled`, `refused`, `parked`, or `verified` — `parked` is \
+             an operator escalation the next pass resumes, and `verified` is `merge` only: \
+             the adjudicator verified the target's park (its demand is already satisfied or \
+             its basis stale), so the target leaves the queue while its claim HOLDS until the \
+             close lands it (a `refused` verdict would release the claim first). The server \
+             refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
+             `run` is the target's full run id; blank is refused. The server refuses a field \
+             this run's workflow did not declare under `[run.grants]`, and a run marking \
+             itself.",
         ),
         tool_definition::<crate::FabroRunQueueParams>(
             FABRO_RUN_QUEUE_TOOL_NAME,
@@ -807,9 +807,10 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              `merge` or `closable`; `workflow` narrows to one workflow slug (a blank value is \
              refused). `verdict` is `enabled`, `refused`, or `verified` and lists exactly the \
              runs settled on it. `field=merge` + `verdict=verified` is the closing pass's \
-             verified worklist. `requires` is a `field=verdict` pair (for example `merge=enabled`) naming the \
-             OTHER field; it cannot combine with `verdict`, and a pair naming the queue's own \
-             field is refused. Re-read it to verify a packet summary before you verdict.",
+             verified worklist. `requires` is a `field=verdict` pair (for example \
+             `merge=enabled`) naming the OTHER field; it cannot combine with `verdict`, and a \
+             pair naming the queue's own field is refused. Re-read it to verify a packet \
+             summary before you verdict.",
         ),
         tool_definition::<crate::FabroRunMergeParams>(
             FABRO_RUN_MERGE_TOOL_NAME,

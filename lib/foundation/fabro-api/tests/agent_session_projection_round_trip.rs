@@ -9,6 +9,7 @@
 use std::any::{TypeId, type_name};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use fabro_api::types::{
@@ -107,7 +108,7 @@ fn a_populated_projection_matches_its_openapi_schema() {
     );
     assert_valid("AgentSessionProjection", &value);
     assert_declared(
-        &spec(),
+        spec(),
         &json!({ "$ref": "#/components/schemas/AgentSessionProjection" }),
         &value,
         "agent",
@@ -133,7 +134,7 @@ fn a_projection_taken_mid_write_declares_its_open_write() {
     );
     assert_valid("AgentSessionProjection", &value);
     assert_declared(
-        &spec(),
+        spec(),
         &json!({ "$ref": "#/components/schemas/AgentSessionProjection" }),
         &value,
         "agent",
@@ -148,7 +149,7 @@ fn a_stage_projection_carrying_the_fold_matches_its_openapi_schema() {
     assert!(value["agent"].is_object());
     assert_valid("StageProjection", &value);
     assert_declared(
-        &spec(),
+        spec(),
         &json!({ "$ref": "#/components/schemas/StageProjection" }),
         &value,
         "stage",
@@ -246,7 +247,7 @@ fn every_enum_variant_this_build_knows_is_in_the_spec() {
         let value = serde_json::to_value(retry).unwrap();
         assert_valid("LlmRetryClassification", &value);
         assert_declared(
-            &spec(),
+            spec(),
             &json!({ "$ref": "#/components/schemas/LlmRetryClassification" }),
             &value,
             "retry",
@@ -271,7 +272,7 @@ fn every_enum_variant_this_build_knows_is_in_the_spec() {
         let value = serde_json::to_value(&status).unwrap();
         assert_valid("AgentSessionSubagentStatus", &value);
         assert_declared(
-            &spec(),
+            spec(),
             &json!({ "$ref": "#/components/schemas/AgentSessionSubagentStatus" }),
             &value,
             "status",
@@ -512,7 +513,12 @@ fn llm_error() -> ErrorData {
     clippy::disallowed_methods,
     reason = "a synchronous test reads the spec from the repository once"
 )]
-fn spec() -> Value {
+/// The OpenAPI spec, parsed ONCE for the binary: every `assert_valid`
+/// call compiles a JSON-schema validator over the whole document, and
+/// re-reading and re-parsing the YAML per call walked the enum-variant
+/// test past the default profile's 3s hard kill (found on work#1968's
+/// gate run; the timeout reproduces on the trunk spec alone).
+static SPEC: LazyLock<Value> = LazyLock::new(|| {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../docs/public/api-reference/fabro-api.yaml"
@@ -520,12 +526,16 @@ fn spec() -> Value {
     .expect("the OpenAPI spec is in the repository");
     let yaml: serde_yaml::Value = serde_yaml::from_str(&text).expect("the spec parses");
     serde_json::to_value(yaml).expect("the spec is JSON-compatible")
+});
+
+fn spec() -> &'static Value {
+    &SPEC
 }
 
 /// Validates `value` against one component schema, with the whole document
 /// as the root so `$ref`s resolve.
 fn assert_valid(schema_name: &str, value: &Value) {
-    let mut root = spec();
+    let mut root = spec().clone();
     root["$ref"] = json!(format!("#/components/schemas/{schema_name}"));
     let validator = jsonschema::validator_for(&root).expect("the spec compiles as a JSON schema");
     let errors: Vec<String> = validator
