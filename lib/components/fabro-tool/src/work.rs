@@ -523,7 +523,8 @@ pub fn work_show_text(result: &WorkItem) -> String {
 
 /// The radius rendering: the work item, the size of its open radius,
 /// then one line per blocking work item — the listing a verdict leans
-/// on.
+/// on. Residual pointers print in BOTH arms (work#1667): a text reader
+/// must never lose them behind the blockers.
 pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
     if result.radius.is_empty() {
         // Soft residuals still show (work#1434): an empty BLOCKING
@@ -553,6 +554,17 @@ pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
             listed,
             "\n{} — {} [{}] prio {}",
             work_item.item_key, work_item.title, work_item.state, work_item.priority
+        );
+    }
+    // Mixed case (work#1667): blockers and residuals coexist — the
+    // residual pointers print here too, in the close's
+    // did-not-block line shape, so a text reader never loses them
+    // behind the blockers.
+    for residual in &result.residual {
+        let _ = write!(
+            listed,
+            "\nresidual pointer (painpoint/deferred-born, did not block): {} ({})",
+            residual.item_key, residual.title
         );
     }
     listed
@@ -917,6 +929,43 @@ mod tests {
                            residual, does not block)"
             ),
             "the residual pointer stays visible: {soft}"
+        );
+
+        // Mixed case (work#1667): a blocking radius WITH residuals
+        // prints both — the residual pointer rides behind the
+        // blockers in the close's did-not-block line shape.
+        let mixed = work_radius_text(&WorkItemRadiusResponse {
+            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:   vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
+            residual: vec![work_item("denkhaus/work#11", "Loop docs", "open")],
+        });
+        assert!(
+            mixed.contains("denkhaus/work#7 radius: 1 open work item(s):"),
+            "the head still names the work item and the radius size: {mixed}"
+        );
+        assert!(
+            mixed.contains("denkhaus/work#9 — Watchdog tuning [open] prio 2"),
+            "the blocking work item still leads: {mixed}"
+        );
+        assert!(
+            mixed.contains(
+                "residual pointer (painpoint/deferred-born, did not block): \
+                           denkhaus/work#11 (Loop docs)"
+            ),
+            "the residual pointer prints alongside the blockers: {mixed}"
+        );
+        let lines: Vec<&str> = mixed.lines().collect();
+        let blocker_line = lines
+            .iter()
+            .position(|line| line.contains("denkhaus/work#9"))
+            .expect("the blocker line exists");
+        let residual_line = lines
+            .iter()
+            .position(|line| line.contains("denkhaus/work#11"))
+            .expect("the residual line exists");
+        assert!(
+            residual_line > blocker_line,
+            "the residual pointer reads after the blockers: {mixed}"
         );
     }
 
