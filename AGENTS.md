@@ -183,6 +183,8 @@ The OpenAPI spec at `docs/public/api-reference/fabro-api.yaml` is the source of 
 
 Test-only helpers, fixture constructors, fake credentials, in-memory stores, panic-heavy setup code, and test environment shims must not be exposed from production modules or linked into normal builds.
 
+Running a single `fabro-server` integration test by name requires the feature flag spelled out: `cargo nextest run -p fabro-server --test it <name>` fails with "target `it` requires the features: `test-support`". The working invocation is `cargo nextest run -p fabro-server --features test-support --test it <name>`. `just verify` derives this correctly for the workflow's stages; a hand-run focused proof (e.g. a wrapped per-criterion check) must carry the flag itself.
+
 Put shared test helpers in a dedicated `test_support` module gated behind tests or an explicit feature:
 
 ```rust
