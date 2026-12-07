@@ -123,8 +123,15 @@ gate, review, exit"` names the item verbatim (the planner reads the goal
 as its spec and claims exactly that item; `--goal-file` reads longer
 goals from a file). The automation fire stays item-blind.
 
-- Always pass `--server https://mirtuell.net` explicitly (bench hygiene
-  rule; never rely on `FABRO_SERVER`). If the installed CLI is older than
+- Server targeting depends on the context you run in. On the host or a
+  bench (an interactive shell outside a run): pass
+  `--server https://mirtuell.net` explicitly (bench hygiene rule — never
+  rely on `FABRO_SERVER` there). Inside a run sandbox, `FABRO_SERVER`
+  names the run-channel socket (ADR-0035, `/run/fabro/channel.sock`) the
+  CLI must target: pass `--server "$FABRO_SERVER"` or omit `--server` so
+  the CLI picks the channel up — pointing a sandbox shell at
+  `https://mirtuell.net` fails with "Authentication required" (no auth
+  store there). If the installed CLI is older than
   the tree, use the tree build: `./target/debug/fabro …`.
 - **Work items** (the tracker, ADR-0032 — full conventions in
   `docs/agents/issue-tracker.md`): `fabro work list|show|create|close|lane|
