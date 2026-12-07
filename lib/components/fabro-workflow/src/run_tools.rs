@@ -1764,7 +1764,8 @@ mod tests {
                             "reason": null,
                             "decided_at": null,
                             "by_run": null
-                        }                    }]
+                        }
+                    }]
                 }));
             })
             .await;
