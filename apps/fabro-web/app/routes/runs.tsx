@@ -28,7 +28,7 @@ import type { CiStatus, CheckRun, CheckStatus, RunItem } from "../data/runs";
 import { EmptyState } from "../components/state";
 import { PullRequestChip } from "../components/pull-request-chip";
 import { SizeChip } from "../components/size-chip";
-import { WorkItemLink } from "../components/work-item-link";
+import { WorkItemLink, isWorkItemKey } from "../components/work-item-link";
 import {
   summarizeBatchDeleteRuns,
   summarizeBatchLifecycleAction,
@@ -567,9 +567,20 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
             stale={pr.workItemStateStale}
             className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide hover:underline"
           />
+        ) : isWorkItemKey(pr.claimedSeedId) ? (
+          // A key-shaped seed id that is not the run's current work
+          // item: the claim released or landed and the fold cleared the
+          // summary's field, but the association survives in the seed
+          // id (denkhaus/work#2058) — the chip stays linked and keeps
+          // the neutral gray, the released claim's state is not this
+          // tile's to color.
+          <WorkItemLink
+            itemKey={pr.claimedSeedId}
+            className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide hover:underline"
+          />
         ) : (
-          // A seed id that is not the run's work item stays the plain
-          // identity chip: its state is not the run's to color.
+          // A seed id that is not a work-item key stays the plain
+          // identity chip: it names no tracker item to link.
           <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
             {pr.claimedSeedId}
           </span>
