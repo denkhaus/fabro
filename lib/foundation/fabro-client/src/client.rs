@@ -2454,11 +2454,16 @@ impl Client {
         state: Option<&str>,
         page: Option<u32>,
         cursor: Option<&str>,
+        blocked: Option<bool>,
+        ready: Option<bool>,
     ) -> Result<types::WorkItemListResponse> {
         let state = state
             .map(str::parse::<types::ListWorkItemsState>)
             .transpose()
             .map_err(|err| anyhow::anyhow!("unknown work-item state: {err}"))?;
+        if blocked == Some(true) && ready == Some(true) {
+            anyhow::bail!("blocked and ready are mutually exclusive — pick one view");
+        }
         let response = self
             .send_api(|client| async move {
                 let mut request = client.list_work_items().project_id(project_id.to_string());
@@ -2482,6 +2487,12 @@ impl Client {
                 }
                 if let Some(cursor) = cursor {
                     request = request.cursor(cursor.to_string());
+                }
+                if let Some(blocked) = blocked {
+                    request = request.blocked(blocked);
+                }
+                if let Some(ready) = ready {
+                    request = request.ready(ready);
                 }
                 request.send().await
             })
@@ -2919,6 +2930,72 @@ impl Client {
                     .body(types::WorkItemLockRequest {
                         item_key: item_key.to_string(),
                     })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// Add a Blocked-By dependency edge (denkhaus/work#1682): the item
+    /// is not claimable and not closable while the blocker is open.
+    pub async fn block_work_item(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        blocked_by: &str,
+    ) -> Result<types::WorkItem> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .block_work_item()
+                    .project_id(project_id.to_string())
+                    .body(types::WorkItemBlockRequest {
+                        item_key:   item_key.to_string(),
+                        blocked_by: blocked_by.to_string(),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// Remove a Blocked-By dependency edge (denkhaus/work#1682): the
+    /// item becomes grantable and closable again.
+    pub async fn unblock_work_item(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        blocked_by: &str,
+    ) -> Result<types::WorkItem> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .unblock_work_item()
+                    .project_id(project_id.to_string())
+                    .body(types::WorkItemBlockRequest {
+                        item_key:   item_key.to_string(),
+                        blocked_by: blocked_by.to_string(),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
+    /// List a project's Blocked-By dependency edges (denkhaus/work#1682),
+    /// ordered by blocked key then blocking key.
+    pub async fn list_work_item_edges(
+        &self,
+        project_id: &str,
+    ) -> Result<types::WorkItemEdgeListResponse> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .list_work_item_edges()
+                    .project_id(project_id.to_string())
                     .send()
                     .await
             })

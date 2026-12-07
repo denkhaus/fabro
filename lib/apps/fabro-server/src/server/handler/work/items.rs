@@ -11,16 +11,15 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::Query as ExtraQuery;
 use chrono::Utc;
 use fabro_api::types::{
-    WorkItem as ApiWorkItem, WorkItemCloseRequest, WorkItemCloseResponse, WorkItemCreateRequest,
+    WorkItem as ApiWorkItem, WorkItemBlockRequest, WorkItemCloseRequest, WorkItemCloseResponse,
+    WorkItemCreateRequest, WorkItemEdge as ApiWorkItemEdge, WorkItemEdgeListResponse,
     WorkItemLaneRequest, WorkItemListResponse, WorkItemLockRequest, WorkItemRefreshRequest,
     WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest,
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
 use fabro_types::{RunId, SortDirection};
-use fabro_work::{
-    WorkClaim, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter,
-    WorkProject,
-};
+use fabro_work::{AddEdgeOutcome, MaterializedTracker, TrackerProvider, WorkClaim, WorkItem, WorkItemDraft, WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject};
+use std::collections::HashMap;
 
 use super::claims::best_effort_clear_claim;
 use super::radius::closure_radius;
@@ -185,23 +184,88 @@ pub(in crate::server::handler) async fn list_work_items(
         })
         .await
         .map_err(tracker_failed)?;
+    // The dependency-edge filters (work#1682): `blocked` keeps only
+    // items with an open blocker, `ready` only open items with none —
+    // the claimable view. The filter is store-side (the forge cannot
+    // see edges), so it applies AFTER the tracker page: the cursor
+    // keeps walking full RAW pages (a short served page is not the last
+    // one), and `total` answers null while the filter is active — the
+    // compound filter has no counting read, and the tracker's total
+    // would count items the filter drops.
+    let edge_filter = match (params.blocked, params.ready) {
+        (Some(true), Some(true)) => {
+            return Err(ApiError::bad_request(
+                "blocked and ready are mutually exclusive — pick one view",
+            ));
+        }
+        (Some(true), _) => Some(true),
+        (_, Some(true)) => Some(false),
+        // `blocked=false` / `ready=false` are the unfiltered listing —
+        // the flag is opt-in, never a negation.
+        _ => None,
+    };
     let total = listing.total;
+    let raw_len = listing.items.len();
     let items = listing.items;
+    let items = if let Some(want_blocked) = edge_filter {
+        let edges = state
+            .work_store()
+            .edges(&project.project_id)
+            .await
+            .map_err(store_error)?;
+        let mut blocker_open: HashMap<String, bool> = HashMap::new();
+        let mut blocked_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for edge in &edges {
+            let open = if let Some(open) = blocker_open.get(&edge.blocking_key) {
+                *open
+            } else {
+                let open = tracker
+                    .get(project, &edge.blocking_key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|item| item.state == "open");
+                blocker_open.insert(edge.blocking_key.clone(), open);
+                open
+            };
+            if open {
+                blocked_set.insert(edge.blocked_key.clone());
+            }
+        }
+        items
+            .into_iter()
+            .filter(|item| blocked_set.contains(&item.item_key) == want_blocked)
+            .filter(|item| want_blocked || item.state == "open")
+            .collect::<Vec<_>>()
+    } else {
+        items
+    };
     // The served-item read path (work#1488): ONE overlay of the
     // operator-lock badge — the store read happens once for the page.
     let served = served_items(&state, project, items).await?;
-    // The next-page cursor (work#1476), the full-page heuristic: a page
-    // that filled its page size MAY have more (the caller walks until a
-    // short page or a null cursor — the `gh --paginate` posture); a
-    // short page is the last one, whatever the total said.
-    let next_cursor = if served.len() == page_size {
+    // The next-page cursor (work#1476), the full-page heuristic — on the
+    // RAW page length, before the edge filter drops items: with
+    // `blocked`/`ready` active a short served page is NOT proof of the
+    // last page, so the cursor keeps walking until a short raw page. A
+    // page that filled its page size MAY have more (the caller walks
+    // until a short page or a null cursor — the `gh --paginate`
+    // posture); a short raw page is the last one, whatever the total
+    // said.
+    let next_cursor = if raw_len == page_size {
         Some(page.saturating_add(1).to_string())
     } else {
         None
     };
     let response = WorkItemListResponse {
         data: served,
-        total: total.map(|total| total.min(i64::MAX.unsigned_abs()).cast_signed()),
+        total: if edge_filter.is_some() {
+            // No counting read exists for the compound filter — the
+            // tracker's total counts items the filter drops. Null is
+            // the honest answer (the no-counting-read precedent).
+            None
+        } else {
+            total.map(|total| total.min(i64::MAX.unsigned_abs()).cast_signed())
+        },
         next_cursor,
         // The freshness line: the oldest row of the project's view, or
         // null when the provider serves none.
@@ -249,6 +313,12 @@ pub(in crate::server::handler) struct WorkItemQuery {
     /// The previous response's opaque next-page token (work#1476);
     /// absent or empty starts at the first page. Overrides `page`.
     cursor:    Option<String>,
+    /// Only items with at least one open blocker (work#1682); mutually
+    /// exclusive with `ready`.
+    blocked:   Option<bool>,
+    /// Only open items with no open blocker (work#1682) — the claimable
+    /// view; mutually exclusive with `blocked`.
+    ready:     Option<bool>,
 }
 
 /// One work item by key, including closed items (denkhaus/work#1235):
@@ -803,6 +873,69 @@ pub(in crate::server::handler) async fn refresh_work_item_view(
         complete = report.complete,
         "work-item view refreshed"
     );
+    // The trailer backfill (work#1682, operator decision 3 of
+    // 2026-12-07): the refresh is the one moment the forge truth and
+    // the edge table reconcile. The refreshed items' bodies are parsed
+    // for exact Blocked-By: trailer lines — today's canonical form —
+    // and every named key becomes a native edge, idempotently (a
+    // duplicate is a no-op). A trailer naming an unknown key or closing
+    // a cycle is logged and skipped: it never fails the refresh, and it
+    // never splits the brain — the edge table stays the operating
+    // truth.
+    let refreshed_items = if let Some(one) = item_key {
+        match tracker.get(&project, one).await {
+            Ok(Some(item)) => vec![item],
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(
+                    project = %project.project_id,
+                    item_key = one,
+                    error = ?error,
+                    "backfill skipped: the refreshed item could not be read back"
+                );
+                Vec::new()
+            }
+        }
+    } else {
+        // Page the whole refreshed view (one fixed size, bounded
+        // walk) — the backfill reads what the walk re-materialized.
+        let mut items = Vec::new();
+        let page_size = 100usize;
+        for page in 1..=500usize {
+            let batch = tracker
+                .list(&project, WorkItemFilter {
+                    lane: None,
+                    limit: page_size,
+                    query: None,
+                    label: None,
+                    priority: None,
+                    page,
+                    state: WorkItemStateFilter::All,
+                    sort: None,
+                    direction: SortDirection::default(),
+                })
+                .await;
+            match batch {
+                Ok(batch) => {
+                    let len = batch.len();
+                    items.extend(batch);
+                    if len < page_size {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project.project_id,
+                        error = ?error,
+                        "backfill stopped early: the refreshed listing failed"
+                    );
+                    break;
+                }
+            }
+        }
+        items
+    };
+    backfill_blocked_by_trailers(&state, &project, tracker.as_ref(), &refreshed_items).await;
     Ok(Json(WorkItemRefreshResponse {
         refreshed: i64::try_from(report.refreshed).unwrap_or(i64::MAX),
         changed:   i64::try_from(report.changed).unwrap_or(i64::MAX),
@@ -810,6 +943,268 @@ pub(in crate::server::handler) async fn refresh_work_item_view(
     })
     .into_response())
 }
+
+pub(in crate::server::handler) async fn block_work_item(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkItemBlockRequest>,
+) -> Result<Response, ApiError> {
+    if let fabro_types::Principal::Worker { run_id } = &auth.0 {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!("dependency edges are a user operation — run {run_id} may not block items"),
+        ));
+    }
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
+    let tracker = tracker_for(&state, &project).await?;
+    // The edge keys must name this project's tracker repo: a foreign
+    // key would resolve against this repo by bare number — the v1
+    // boundary, refused loudly (work#1682, ADR-0058).
+    for key in [&request.item_key, &request.blocked_by] {
+        if !key_names_tracker_repo(key, &project.tracker_repo) {
+            return Err(ApiError::bad_request(format!(
+                "item key {key} does not name this project's tracker repo {}; \
+                 cross-repo edges land with the stage-2 foreign-key resolver (ADR-0058)",
+                project.tracker_repo
+            )));
+        }
+    }
+    // Both endpoints name real items: an unknown key is a 404, not an
+    // edge row pointing into the void (the close door's item gate).
+    for key in [&request.item_key, &request.blocked_by] {
+        tracker
+            .get(&project, key)
+            .await
+            .map_err(tracker_failed)?
+            .ok_or_else(|| not_found("work item", key))?;
+    }
+    let outcome = state
+        .work_store()
+        .add_edge(&project.project_id, &request.item_key, &request.blocked_by)
+        .await
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                fabro_work::Error::WorkItemEdgeSelfLoop { .. }
+                | fabro_work::Error::WorkItemEdgeCycle { .. } => {
+                    ApiError::with_code(StatusCode::CONFLICT, message, "work_edge_cycle")
+                }
+                other => store_error(other),
+            }
+        })?;
+    tracing::info!(
+        project = %project.project_id,
+        blocked = %request.item_key,
+        blocking = %request.blocked_by,
+        added = matches!(outcome, AddEdgeOutcome::Added),
+        "dependency edge placed"
+    );
+    let item = tracker
+        .get(&project, &request.item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| not_found("work item", &request.item_key))?;
+    Ok(Json(served_item(&state, &project, item).await?).into_response())
+}
+
+/// The dependency-edge door's lift (denkhaus/work#1682): the blocked
+/// item becomes grantable again — its OTHER edges, if any, still
+/// apply. Removing an absent edge succeeds; the response just reports
+pub(in crate::server::handler) async fn unblock_work_item(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkItemBlockRequest>,
+) -> Result<Response, ApiError> {
+    if let fabro_types::Principal::Worker { run_id } = &auth.0 {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!("dependency edges are a user operation — run {run_id} may not unblock items"),
+        ));
+    }
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
+    let tracker = tracker_for(&state, &project).await?;
+    // The same repo boundary as the block door (work#1682, ADR-0058).
+    for key in [&request.item_key, &request.blocked_by] {
+        if !key_names_tracker_repo(key, &project.tracker_repo) {
+            return Err(ApiError::bad_request(format!(
+                "item key {key} does not name this project's tracker repo {}; \
+                 cross-repo edges land with the stage-2 foreign-key resolver (ADR-0058)",
+                project.tracker_repo
+            )));
+        }
+    }
+    let item = tracker
+        .get(&project, &request.item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| not_found("work item", &request.item_key))?;
+    let removed = state
+        .work_store()
+        .remove_edge(&project.project_id, &request.item_key, &request.blocked_by)
+        .await
+        .map_err(store_error)?;
+    tracing::info!(
+        project = %project.project_id,
+        blocked = %request.item_key,
+        blocking = %request.blocked_by,
+        removed,
+        "dependency edge lifted"
+    );
+    Ok(Json(served_item(&state, &project, item).await?).into_response())
+}
+
+/// The dependency-edge read (denkhaus/work#1682): every edge of the
+/// project, ordered by blocked key then blocking key. Workers read
+/// their own project's edges only — the foreign-read refusal the item
+pub(in crate::server::handler) async fn list_work_item_edges(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let project = caller.project();
+    let edges = state
+        .work_store()
+        .edges(&project.project_id)
+        .await
+        .map_err(store_error)?;
+    let data = edges
+        .into_iter()
+        .map(|edge| ApiWorkItemEdge {
+            item_key:   edge.blocked_key,
+            blocked_by: edge.blocking_key,
+            created_at: edge.created_at,
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(WorkItemEdgeListResponse { data }).into_response())
+}
+
+/// The open blockers of one item (denkhaus/work#1682): the blocking
+/// items of its dependency edges that are still OPEN — the enforcement
+/// set the claim pool, the grant door and the close door all consult.
+/// The same resolve-and-filter walk the closure radius runs (ADR-0038);
+/// a blocker the tracker cannot serve is skipped with a warn, never an
+/// The trailer backfill (work#1682, decision 3): for every refreshed
+/// item, parse its body's Blocked-By: trailer lines and place one
+/// native edge per named key, idempotently. A key naming no real item
+/// is skipped (the block door's 404 discipline — no edge rows pointing
+/// into the void); the store's own refusals (self edge, cycle) are
+/// logged and skipped too — a bad trailer is surfaced, never a refresh
+/// failure. Closed blockers are still recorded: the edge is inert
+/// while the blocker stays closed, and the dependency remains visible.
+async fn backfill_blocked_by_trailers(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    tracker: &MaterializedTracker,
+    items: &[WorkItem],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let store = state.work_store();
+    let mut placed = 0usize;
+    for item in items {
+        for blocker in parse_blocked_by_trailers(&item.body) {
+            if blocker == item.item_key {
+                tracing::warn!(
+                    project = %project.project_id,
+                    item_key = %item.item_key,
+                    "backfill skipped a self edge"
+                );
+                continue;
+            }
+            let known = match tracker.get(project, &blocker).await {
+                Ok(known) => known,
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project.project_id,
+                        blocked = %item.item_key,
+                        blocking = %blocker,
+                        error = ?error,
+                        "backfill skipped an unreadable trailer key"
+                    );
+                    continue;
+                }
+            };
+            if known.is_none() {
+                tracing::warn!(
+                    project = %project.project_id,
+                    blocked = %item.item_key,
+                    blocking = %blocker,
+                    "backfill skipped a trailer key naming no real item"
+                );
+                continue;
+            }
+            match store
+                .add_edge(&project.project_id, &item.item_key, &blocker)
+                .await
+            {
+                Ok(AddEdgeOutcome::Added) => {
+                    placed += 1;
+                    tracing::info!(
+                        project = %project.project_id,
+                        blocked = %item.item_key,
+                        blocking = %blocker,
+                        "backfilled a Blocked-By trailer into a native edge"
+                    );
+                }
+                Ok(AddEdgeOutcome::Duplicate) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project.project_id,
+                        blocked = %item.item_key,
+                        blocking = %blocker,
+                        error = ?error,
+                        "backfill skipped an unplaceable edge (cycle)"
+                    );
+                }
+            }
+        }
+    }
+    if placed > 0 {
+        tracing::info!(
+            project = %project.project_id,
+            edges = placed,
+            "Blocked-By trailer backfill complete"
+        );
+    }
+}
+
+/// The exact Blocked-By: trailer form (work#1682): a whole line that
+/// starts with the trailer name, one or more comma-separated item keys
+fn parse_blocked_by_trailers(body: &str) -> Vec<String> {
+    body.lines()
+        .filter_map(|line| line.trim().strip_prefix("Blocked-By:"))
+        .flat_map(|rest| rest.split(','))
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// The edge keys must name THIS project's tracker repo (work#1682 v1
+/// boundary): a key naming another repo would resolve against this
+/// repo by bare number — silently enforcing against the wrong item.
+/// Same-instance cross-repo edges land with the stage-2 foreign-key
+/// resolver (ADR-0058); until then a foreign key is refused loudly.
+fn key_names_tracker_repo(key: &str, tracker_repo: &str) -> bool {
+    match key.rsplit_once('#') {
+        Some((owner_repo, number)) => {
+            owner_repo == tracker_repo
+                && !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// The refresh door of the read-view materialization (ADR-0050):
+/// force-load from the forge and re-materialize — one item when the
+/// body names one, the project's whole universe otherwise. The explicit
+/// door for foreign edits made directly at the forge; ordinary reads
+/// stay write-invalidated only. User-only: the door spends forge quota,
 
 /// Stamps the operator-lock badge (denkhaus/work#1420) onto a served
 /// item: the lock lives in the store, not the tracker, so the
@@ -820,6 +1215,19 @@ pub(in crate::server::handler) async fn refresh_work_item_view(
 fn stamp_lock(item: ApiWorkItem, locked: bool) -> ApiWorkItem {
     ApiWorkItem {
         locked: Some(locked),
+        ..item
+    }
+}
+
+/// Stamps the dependency-edge overlay (work#1682) onto a served item,
+/// both directions: `blocked_by` (the item's blockers) and `blocks`
+/// (the items it blocks). Like the lock badge, the edges live in the
+/// store, not the tracker. The write doors that just moved an edge
+/// stamp from the store's post-write truth (through [`served_item`]).
+fn stamp_edges(item: ApiWorkItem, blocked_by: Vec<String>, blocks: Vec<String>) -> ApiWorkItem {
+    ApiWorkItem {
+        blocked_by,
+        blocks,
         ..item
     }
 }
@@ -843,11 +1251,26 @@ async fn served_items(
         .map_err(store_error)?
         .into_iter()
         .collect();
+    let edges = state
+        .work_store()
+        .edges(&project.project_id)
+        .await
+        .map_err(store_error)?;
     Ok(items
         .into_iter()
         .map(|item| {
             let locked = locked_items.contains(&item.item_key);
-            stamp_lock(api_item(item), locked)
+            let blocked_by = edges
+                .iter()
+                .filter(|edge| edge.blocked_key == item.item_key)
+                .map(|edge| edge.blocking_key.clone())
+                .collect::<Vec<_>>();
+            let blocks = edges
+                .iter()
+                .filter(|edge| edge.blocking_key == item.item_key)
+                .map(|edge| edge.blocked_key.clone())
+                .collect::<Vec<_>>();
+            stamp_edges(stamp_lock(api_item(item), locked), blocked_by, blocks)
         })
         .collect())
 }

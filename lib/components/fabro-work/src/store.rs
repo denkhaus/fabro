@@ -3,6 +3,7 @@
 //! `store/` submodules, one file per aggregate:
 //!
 //! * [`projects`] — the project registry (`work_projects`).
+//! * [`edges`] — the native Blocked-By dependency edges (`work_item_edges`).
 //! * [`claims`] — the claim ledger, lifecycle, events, run/item locks.
 //! * [`links`] — observation links and triage decisions.
 //! * [`outbox`] — the projection outbox and the claim label markers.
@@ -17,6 +18,7 @@
 //! retries.
 
 mod claims;
+mod edges;
 mod links;
 mod outbox;
 mod projects;
@@ -28,6 +30,7 @@ pub use claims::{
     ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest, TransferOutcome,
     TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent,
 };
+pub use edges::{AddEdgeOutcome, WorkItemEdge};
 use fabro_types::RunId;
 pub use links::{LinkOutcome, ObservationDecision, ObservationLink};
 pub use outbox::{ProjectionMarker, WorkOutboxEntry};

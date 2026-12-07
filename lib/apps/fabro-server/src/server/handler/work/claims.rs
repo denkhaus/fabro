@@ -21,7 +21,8 @@ use fabro_store::platform_records::{PlatformRecord, WorkClaimedRecord, WorkRelea
 use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
 use fabro_types::{RunId, SortDirection};
 use fabro_work::{
-    ClaimState, GrantOutcome, GrantRequest, WorkClaim, WorkClaimEvent, WorkItemFilter, WorkProject,
+    ClaimState, GrantOutcome, GrantRequest, TrackerProvider, WorkClaim, WorkClaimEvent,
+    WorkItem, WorkItemFilter, WorkProject,
 };
 
 use super::super::super::{run_records, work_reconciler};
@@ -182,6 +183,54 @@ pub(in crate::server::handler) async fn grant_claim(
     // (denkhaus/work#991): a foreign body runId is refused loudly.
     let run_id = bind_granted_run_id(&caller, run_id)?;
     let project = caller.project();
+    // Dependency-edge door (denkhaus/work#1682): an item with an OPEN
+    // blocker is not grantable — the pool skips it and this door
+    // refuses it, the same two nets the operator lock runs (the store's
+    // `grant` cannot refuse here: item state lives in the tracker, not
+    // the store). The refusal mirrors the lock's posture: the holding
+    // run's own repeat stays `AlreadyHeld`, never a refusal — an edge
+    // landing mid-run changes nothing for the run that holds the item.
+    let held_by_run = state
+        .work_store()
+        .active_claim_for_item(&project.project_id, &request.item_key)
+        .await
+        .map_err(store_error)?
+        .is_some_and(|claim| claim.run_id == run_id);
+    if !held_by_run {
+        // The blocker read degrades with its own posture (an unreadable
+        // blocker stays inert): a project with no resolvable tracker
+        // enforces no edges AT THIS DOOR — the claim pool (which needs
+        // the tracker for its listing anyway) is the mandated
+        // enforcement, and the store's grant uniqueness is the
+        // unchanged net. A fixture-less test app grants as it always
+        // did.
+        if let Ok(tracker) = tracker_for(&state, project).await {
+            let blockers = open_blockers(&state, project, &tracker, &request.item_key).await?;
+            if !blockers.is_empty() {
+                let listing = blockers
+                    .iter()
+                    .map(|item| format!("{} ({})", item.item_key, item.title))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                tracing::warn!(
+                    item_key = %request.item_key,
+                    open_blockers = blockers.len(),
+                    "grant refused: the item is blocked by an open item (work#1682)"
+                );
+                return Err(ApiError::with_code(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "item {} is blocked by {} open item(s) (work#1682): {listing}. The item \
+                         becomes grantable when every blocker closes, or when the edge is lifted \
+                         with the unblock door",
+                        request.item_key,
+                        blockers.len()
+                    ),
+                    "claim_blocked_by_open",
+                ));
+            }
+        }
+    }
     let outcome = state
         .work_store()
         .grant(&GrantRequest {
@@ -452,6 +501,29 @@ pub(in crate::server::handler) async fn claim_next(
         .into_iter()
         .collect();
 
+    // Dependency-edge door (denkhaus/work#1682): an item with an OPEN
+    // blocker is not grantable — the edge is the native Blocked-By
+    // mechanism, and the blocker's landing (its close) is what opens
+    // the item again. The same pool layer as the lock above; the grant
+    // door's own refusal is the second net. A closed blocker is inert,
+    // so the open-ness is resolved per blocker through the tracker and
+    // cached for the walk (one read per distinct blocker per pool pass).
+    let edge_blockers: HashMap<String, Vec<String>> = {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for edge in state
+            .work_store()
+            .edges(&project.project_id)
+            .await
+            .map_err(store_error)?
+        {
+            map.entry(edge.blocked_key)
+                .or_default()
+                .push(edge.blocking_key);
+        }
+        map
+    };
+    let mut blocker_open: HashMap<String, bool> = HashMap::new();
+
     // Lane backpressure (fabro-4580, ADR-0032): a lane grants only when its
     // open run PRs are drained. Cap 0 = refuse while ANY claim of the lane
     // awaits merge; the scheduler cannot fire a second overlapping run past
@@ -491,6 +563,34 @@ pub(in crate::server::handler) async fn claim_next(
                 "work pool: candidate item carries an operator lock; skipped (work#1420)"
             );
             continue;
+        }
+        if let Some(blockers) = edge_blockers.get(&item.item_key) {
+            let mut blocked = false;
+            for blocker in blockers {
+                let open = if let Some(open) = blocker_open.get(blocker) {
+                    *open
+                } else {
+                    let open = tracker
+                        .get(project, blocker)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|item| item.state == "open");
+                    blocker_open.insert(blocker.clone(), open);
+                    open
+                };
+                if open {
+                    blocked = true;
+                    break;
+                }
+            }
+            if blocked {
+                tracing::debug!(
+                    item_key = %item.item_key,
+                    "work pool: candidate item is blocked by an open item; skipped (work#1682)"
+                );
+                continue;
+            }
         }
         if claimed.contains(&item.item_key) {
             // The claim-hold arm of the pool policy (denkhaus/work#1457,
@@ -813,6 +913,46 @@ fn store_state(state: WorkClaimState) -> ClaimState {
         WorkClaimState::Landed => ClaimState::Landed,
         WorkClaimState::Released => ClaimState::Released,
     }
+}
+
+/// The OPEN blockers of one item (work#1682): every edge naming the
+/// item as `blocked_key` whose blocking item is currently open. A
+/// blocker the tracker cannot answer stays inert (the degrade posture
+/// the radius readers carry) — a failed read is a warning, never a
+/// refusal.
+pub(super) async fn open_blockers(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    tracker: &Arc<dyn TrackerProvider>,
+    item_key: &str,
+) -> Result<Vec<WorkItem>, ApiError> {
+    let edges = state
+        .work_store()
+        .edges(&project.project_id)
+        .await
+        .map_err(store_error)?;
+    let mut blocker_keys = edges
+        .into_iter()
+        .filter(|edge| edge.blocked_key == item_key)
+        .map(|edge| edge.blocking_key)
+        .collect::<Vec<_>>();
+    blocker_keys.sort_unstable();
+    blocker_keys.dedup();
+    let mut open = Vec::new();
+    for key in blocker_keys {
+        match tracker.get(project, &key).await {
+            Ok(Some(item)) if item.state == "open" => open.push(item),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    blocker = %key,
+                    error = ?error,
+                    "blocker read failed; an unreadable blocker stays inert, never a refusal"
+                );
+            }
+        }
+    }
+    Ok(open)
 }
 
 #[cfg(test)]

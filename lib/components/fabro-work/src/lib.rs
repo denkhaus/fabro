@@ -23,10 +23,10 @@ pub use forge_pr::{
 pub use hold::{GateVerdict, HoldReason, failed_pre_verdict, gate_verdict, hold_reason};
 pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
 pub use store::{
-    ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest, LinkOutcome,
-    ObservationDecision, ObservationLink, ProjectDeletion, ProjectionMarker, TransferOutcome,
-    TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent, WorkOutboxEntry, WorkProject,
-    WorkStore,
+    AddEdgeOutcome, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest,
+    LinkOutcome, ObservationDecision, ObservationLink, ProjectDeletion, ProjectionMarker,
+    TransferOutcome, TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent, WorkItemEdge,
+    WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,
@@ -58,6 +58,17 @@ pub enum Error {
     WorkClaimConflict(String),
     #[error("work item is locked: {0}")]
     WorkItemLocked(String),
+    #[error("an item cannot be blocked by itself: {item_key}")]
+    WorkItemEdgeSelfLoop { item_key: String },
+    #[error(
+        "adding the edge {blocked_key} blocked-by {blocking_key} closes a dependency cycle: \
+         {blocking_key} is already blocked by {blocked_key} through {chain}"
+    )]
+    WorkItemEdgeCycle {
+        blocked_key:  String,
+        blocking_key: String,
+        chain:        String,
+    },
     #[error("work outbox entry not found: {0}")]
     WorkOutboxEntryNotFound(String),
     #[error("invalid work claim state: {0}")]

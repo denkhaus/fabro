@@ -8,12 +8,13 @@ use axum::Router;
 use axum::routing::{get, post};
 
 use super::work::{
-    claim_next, close_work_item, create_work_item, create_work_item_comment, delete_project,
-    get_gate_verdict, get_work_item, get_work_item_radius, get_work_item_runs, grant_claim,
-    lane_work_item, link_observation, list_claim_events, list_claims, list_projects,
-    list_work_item_comments, list_work_items, lock_work_item, refresh_work_item_view,
-    release_claim, retrieve_claim, retrieve_project, retrieve_work_item, transition_claim,
-    unlink_observation, unlock_work_item, update_work_item, upsert_project,
+    block_work_item, claim_next, close_work_item, create_work_item, create_work_item_comment,
+    delete_project, get_gate_verdict, get_work_item, get_work_item_radius, get_work_item_runs,
+    grant_claim, lane_work_item, link_observation, list_claim_events, list_claims, list_projects,
+    list_work_item_comments, list_work_item_edges, list_work_items, lock_work_item,
+    refresh_work_item_view, release_claim, retrieve_claim, retrieve_project, retrieve_work_item,
+    transition_claim, unblock_work_item, unlink_observation, unlock_work_item, update_work_item,
+    upsert_project,
 };
 use crate::server::AppState;
 
@@ -75,6 +76,18 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/projects/{projectId}/work-items/unlock",
             post(unlock_work_item),
+        )
+        .route(
+            "/projects/{projectId}/work-items/block",
+            post(block_work_item),
+        )
+        .route(
+            "/projects/{projectId}/work-items/unblock",
+            post(unblock_work_item),
+        )
+        .route(
+            "/projects/{projectId}/work-items/edges",
+            get(list_work_item_edges),
         )
         .route(
             "/projects/{projectId}/work-items/refresh",

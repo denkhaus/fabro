@@ -44,4 +44,12 @@ export interface WorkItem {
      * The operator lock (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door; the lane is untouched. The lock lives in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the lock and unlock doors) answer truthfully; a door that omits it makes no claim either way.
      */
     'locked'?: boolean;
+    /**
+     * The keys of the items this item is blocked by (work#1682): while any blocker is open, the item is not grantable and not closable. The edges live in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the block and unblock doors) answer truthfully; a door that omits it makes no claim either way.
+     */
+    'blockedBy'?: Array<string>;
+    /**
+     * The keys of the items blocked by this item (work#1682), the reverse direction of `blockedBy`; optional for the same reason — only the overlaying doors answer it.
+     */
+    'blocks'?: Array<string>;
 }

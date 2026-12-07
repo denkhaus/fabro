@@ -1364,6 +1364,8 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            blocked_by: Vec::new(),
+            blocks:     Vec::new(),
         };
         let listed = work_list_text(std::slice::from_ref(&item), None);
         assert!(listed.starts_with("1 open work item(s):"));
@@ -1392,6 +1394,8 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            blocked_by: Vec::new(),
+            blocks:     Vec::new(),
         }
     }
 

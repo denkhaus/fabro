@@ -27,9 +27,9 @@ use fabro_api::types::WorkItem as ApiWorkItem;
 use fabro_types::RunId;
 use fabro_work::{TrackerProvider, WorkClaim, WorkItem, WorkProject};
 pub(super) use items::{
-    close_work_item, create_work_item, get_work_item, get_work_item_runs, lane_work_item,
-    list_work_items, lock_work_item, refresh_work_item_view, retrieve_work_item, unlock_work_item,
-    update_work_item,
+    block_work_item, close_work_item, create_work_item, get_work_item, get_work_item_runs,
+    lane_work_item, list_work_item_edges, list_work_items, lock_work_item, refresh_work_item_view,
+    retrieve_work_item, unblock_work_item, unlock_work_item, update_work_item,
 };
 pub(super) use projects::{delete_project, list_projects, retrieve_project, upsert_project};
 pub(super) use radius::{
@@ -487,5 +487,10 @@ fn api_item(item: WorkItem) -> ApiWorkItem {
         url:        item.url,
         created_at: item.created_at,
         closed_at:  item.closed_at,
+        // The dependency-edge overlay (work#1682) is store state, not
+        // tracker content: unset here, stamped by the served-item read
+        // path beside the lock badge.
+        blocked_by: Vec::new(),
+        blocks:     Vec::new(),
     }
 }

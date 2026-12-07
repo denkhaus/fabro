@@ -41,6 +41,24 @@ pub(super) async fn show_command(args: &WorkShowArgs, ctx: &CommandContext) -> R
                 "-".to_string()
             },
         ),
+        field_row(
+            use_color,
+            "blocked-by",
+            if item.blocked_by.is_empty() {
+                "-".to_string()
+            } else {
+                item.blocked_by.join(", ")
+            },
+        ),
+        field_row(
+            use_color,
+            "blocks",
+            if item.blocks.is_empty() {
+                "-".to_string()
+            } else {
+                item.blocks.join(", ")
+            },
+        ),
         field_row(use_color, "title", item.title.clone()),
         field_row(use_color, "url", item.url.clone()),
         field_row(
