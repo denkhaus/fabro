@@ -21,11 +21,11 @@ import type { GateActiveRun } from './gate-active-run';
 import type { WorkClaim } from './work-claim';
 
 /**
- * The push gate\'s classification, computed server-side over the ledger (denkhaus/work#1474): the active (non-terminal) runs of the full listing beside the project\'s live claims that hold the line. `open` is true exactly when both arrays are empty.
+ * The push gate\'s classification, computed server-side over the ledger (denkhaus/work#1474): the active (non-terminal) runs of the full listing beside the project\'s live claims that hold the line. `open` is true exactly when the `active` and `blocking` arrays are empty — the `parked` holds never close it (denkhaus/work#1591).
  */
 export interface GateVerdictResponse {
     /**
-     * True exactly when no active run and no blocking claim stands — the push is allowed.
+     * True exactly when no active run and no blocking claim stands — the push is allowed. Parked (needs-human) holds do not refuse the push.
      */
     'open': boolean;
     /**
@@ -36,4 +36,8 @@ export interface GateVerdictResponse {
      * The live claims that hold the line (line work in flight), the gate\'s condition (b).
      */
     'blocking': Array<WorkClaim>;
+    /**
+     * The live claims on parked needs-human runs — deliberate holds awaiting the operator\'s disposition (denkhaus/work#1591). They never block the push; the verdict names them so the operator can disposition them directly.
+     */
+    'parked': Array<WorkClaim>;
 }

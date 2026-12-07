@@ -121,9 +121,14 @@ pub fn hold_reason(
 /// Claim arm — a claim blocks while its work is genuinely in flight:
 /// - live states only (granted / active / awaiting_merge);
 /// - a claim on an ACTIVE run blocks;
-/// - a claim on a parked (`human_needed`) run blocks — the same park pin
-///   [`hold_reason`] names `ParkPinned`: the claim holds until the operator's
-///   disposition, never to a fresh lap's grant;
+/// - a claim on a parked (`human_needed`) run does NOT block — the park is a
+///   DELIBERATE hold (the same park pin [`hold_reason`] names `ParkPinned`: the
+///   claim stays pinned for the GRANT window, so the item never re-claims while
+///   the park stands), but a parked needs-human run is WAITING on the operator,
+///   not working — counting its claim as in flight is the hold-model blind spot
+///   that stranded the 2026-11-21 version-bump push (denkhaus/work#1591). The
+///   verdict reports those claims in `parked` instead, so the refusal can name
+///   them and the operator can disposition them directly;
 /// - a claim on another terminal run (succeeded / failed / dead) does NOT
 ///   block: the reconciler heals it (run status is the truth; the 2026-11-13
 ///   incident class — an orphan claim holding the trunk for an hour with
@@ -146,6 +151,11 @@ pub struct GateVerdict {
     pub active:   Vec<RunId>,
     /// The live claims that hold the line, the gate's condition (b).
     pub blocking: Vec<WorkClaim>,
+    /// The live claims on parked (`human_needed`) runs — deliberate
+    /// holds, not work in flight (denkhaus/work#1591). They do not
+    /// block the push, but the verdict names them so the refusal (and
+    /// the open line) can tell the operator what awaits disposition.
+    pub parked:   Vec<WorkClaim>,
 }
 
 /// Classify the push gate's two conditions over the captured inputs
@@ -157,30 +167,36 @@ pub fn gate_verdict(runs: &[(RunId, RunStatus)], claims: &[WorkClaim]) -> GateVe
         .filter(|(_, status)| !status.is_terminal())
         .map(|(id, _)| *id)
         .collect();
-    let blocking = claims
-        .iter()
-        .filter(|claim| {
-            // Live states only — landed and released claims hold nothing.
-            if claim.state.is_terminal() {
-                return false;
-            }
-            let Some((_, status)) = runs.iter().find(|(id, _)| *id == claim.run_id) else {
-                // No row resolves the claim's run (deleted run): the
-                // reconciler's grace window owns it, never the gate.
-                return false;
-            };
-            if matches!(status, RunStatus::HumanNeeded) {
-                // The park pin: a parked run's live claim holds until the
-                // operator's disposition (work#1072/#1419).
-                return true;
-            }
-            // A live state on a live run blocks; on any other terminal
-            // run it is the reconciler's to heal.
-            !status.is_terminal()
-        })
-        .cloned()
-        .collect();
-    GateVerdict { active, blocking }
+    let mut blocking = Vec::new();
+    let mut parked = Vec::new();
+    for claim in claims {
+        // Live states only — landed and released claims hold nothing.
+        if claim.state.is_terminal() {
+            continue;
+        }
+        let Some((_, status)) = runs.iter().find(|(id, _)| *id == claim.run_id) else {
+            // No row resolves the claim's run (deleted run): the
+            // reconciler's grace window owns it, never the gate.
+            continue;
+        };
+        if matches!(status, RunStatus::HumanNeeded) {
+            // A parked needs-human run is WAITING on the operator, not
+            // working (denkhaus/work#1591): its claim holds the item
+            // (the park pin, work#1072/#1419) but never the trunk.
+            parked.push(claim.clone());
+            continue;
+        }
+        // A live state on a live run blocks; on any other terminal
+        // run it is the reconciler's to heal.
+        if !status.is_terminal() {
+            blocking.push(claim.clone());
+        }
+    }
+    GateVerdict {
+        active,
+        blocking,
+        parked,
+    }
 }
 
 #[cfg(test)]
@@ -444,27 +460,44 @@ mod tests {
         assert_eq!(verdict.active, vec![parked_id()]);
     }
 
-    /// The gate's claim arm mirrors hold_reason's park pin: a live claim
-    /// on a parked run blocks; the parked run without a claim does not.
+    /// The gate's claim arm does NOT pin the park (denkhaus/work#1591):
+    /// a live claim on a parked `human_needed` run is a deliberate hold,
+    /// not work in flight — it lands in `parked`, never `blocking`; the
+    /// parked run without a claim stays quiet the same way. The claim
+    /// itself still holds for the GRANT window (`hold_reason` pins it).
     #[test]
-    fn gate_claim_arm_pins_the_park() {
+    fn gate_claim_arm_parks_needs_human_claims_instead_of_blocking() {
         let held = claim_on_run(ClaimState::Active, parked_id());
         let verdict = gate_verdict(&[entry(parked_id(), parked())], std::slice::from_ref(&held));
         assert_eq!(verdict.active, Vec::<RunId>::new());
-        assert_eq!(verdict.blocking, vec![held], "the parked claim blocks");
-        let verdict = gate_verdict(&[entry(parked_id(), parked())], &[]);
         assert!(
             verdict.blocking.is_empty(),
-            "a parked run without a claim never blocks"
+            "a parked needs-human claim never blocks the trunk"
         );
-        // Any live claim state holds on the parked run.
+        assert_eq!(
+            verdict.parked,
+            vec![held],
+            "the parked claim is named instead"
+        );
+        let verdict = gate_verdict(&[entry(parked_id(), parked())], &[]);
+        assert!(verdict.blocking.is_empty());
+        assert!(verdict.parked.is_empty());
+        // Any live claim state rides the parked arm the same way.
         for state in [ClaimState::Granted, ClaimState::AwaitingMerge] {
             let verdict = gate_verdict(&[entry(parked_id(), parked())], &[claim_on_run(
                 state,
                 parked_id(),
             )]);
-            assert_eq!(verdict.blocking.len(), 1, "{state:?} holds on the park");
+            assert!(verdict.blocking.is_empty(), "{state:?} parks, never blocks");
+            assert_eq!(verdict.parked.len(), 1, "{state:?} is named in parked");
         }
+        // The park pin itself stays for the grant window: the claim
+        // still holds its item against a fresh lap's grant.
+        assert_eq!(
+            hold_reason(&claim(ClaimState::Active), parked(), None),
+            Some(HoldReason::ParkPinned),
+            "the gate change never weakens the grant-window pin"
+        );
     }
 
     /// A live run blocks through both arms — work genuinely in flight.
