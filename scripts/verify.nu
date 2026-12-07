@@ -502,7 +502,7 @@ def stage-implementer [] {
         let manifests = (glob $"lib/*/($c)/Cargo.toml")
         if ($manifests | is-empty) { continue }
         if ((open ($manifests | first) | get -o features.test-support) == null) { continue }
-        print $"== clippy -p ($c) --features test-support (deny warnings) =="
+        print $"== clippy -p ($c) --features test-support \(deny warnings\) =="
         let t0 = (date now)
         let argv = ["cargo" $"+($PINNED_TOOLCHAIN)" "clippy" "-p" $c "--all-targets" "--features" "test-support" "--" "-D" "warnings"]
         let res = (do { ^cargo $'+($PINNED_TOOLCHAIN)' clippy -p $c --all-targets --features test-support -- -D warnings } | complete)
