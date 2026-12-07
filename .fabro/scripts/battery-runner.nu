@@ -311,6 +311,15 @@ const BATTERIES = [
     # dep-info points into a foreign tree must NOT survive the warm,
     # while a dependency artifact does (the vacuous-skip guard).
     'scripts/warm-target-pool-fixture.nu'
+    # API mock-sync battery (denkhaus/work#1773): the spec
+    # required-field sibling-grep gate must have teeth — an added
+    # required field missing from a sibling-anchored mock JSON builder
+    # REDs (the run-01M8KS3S6FZHBY8E49ME7AXED0 incident shape), a
+    # stale field after a removal REDs, the distinctive-sibling pick
+    # ignores a bystander sharing only a common property, and the
+    # git-mode base resolution is driven end to end over a scratch
+    # repo.
+    'scripts/api-mock-sync-fixtures.nu'
 ]
 
 def run-list [kind: string, paths: list<string>]: nothing -> bool {

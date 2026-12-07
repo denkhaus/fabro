@@ -66,7 +66,7 @@ fn orchestration_field_round_trips_both_fields() {
     }
 }
 
-use fabro_api::types::RunObservation;
+use fabro_api::types::{GlobalObservationState, RunObservation};
 use fabro_types::ObservationCategory;
 
 /// The generated `RunObservation.category` IS the canonical ADR-0038
@@ -87,6 +87,13 @@ fn observation_with_category(category: ObservationCategory) -> RunObservation {
         stage: None,
         linked_work_items: Vec::new(),
         recorded_at: None,
+        state: GlobalObservationState::Untriaged,
+        triage: fabro_api::types::ObservationTriageDecision {
+            decision:   None,
+            reason:     None,
+            decided_at: None,
+            by_run:     None,
+        },
     }
 }
 

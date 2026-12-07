@@ -15,6 +15,12 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { GlobalObservationState } from './global-observation-state';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ObservationTriageDecision } from './observation-triage-decision';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ObservationWorkItemLink } from './observation-work-item-link';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -50,4 +56,9 @@ export interface RunObservation {
      * When the record was appended.
      */
     'recorded_at'?: string | null;
+    /**
+     * The record\'s derived triage state — the same read-time derivation the global feed serves (links and decision row beside the archive overlay). The run detail view renders THIS server-derived state, never a client-side links-only guess (work#2031 decision 4): a reviewed record reads `reviewed` here.
+     */
+    'state': GlobalObservationState;
+    'triage': ObservationTriageDecision;
 }

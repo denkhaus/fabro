@@ -205,7 +205,8 @@ async fn list_global_observations(
     // page's.
     let mut resolver = LinkedItemResolver::new(&state);
     let mut links_by_run: HashMap<RunId, Vec<fabro_work::ObservationLink>> = HashMap::new();
-    let mut decisions_by_run: HashMap<RunId, HashMap<u64, (String, i64)>> = HashMap::new();
+    let mut decisions_by_run: HashMap<RunId, HashMap<u64, fabro_work::ObservationDecision>> =
+        HashMap::new();
     let mut stages_by_run: HashMap<RunId, HashMap<u64, String>> = HashMap::new();
     let mut observations = Vec::with_capacity(entries.len());
     for (entry_run, stored) in &entries {
@@ -224,8 +225,12 @@ async fn list_global_observations(
         )
         .await;
         let decision = decision_of_seq(&state, &mut decisions_by_run, entry_run, stored.seq).await;
-        let decision =
-            decision.map(|(decision, decided_at_ms)| (decision.as_str(), *decided_at_ms));
+        let decision_clock = decision.map(|decision| {
+            (
+                decision.decision.as_str(),
+                decision.decided_at.timestamp_millis(),
+            )
+        });
         // The archive outranks the links and the decision (work#1372):
         // filings and links written BEFORE the archive stay visible —
         // the wire row still carries them below — while the state reads
@@ -236,7 +241,7 @@ async fn list_global_observations(
             observation_triage::derive_triage(
                 record.category,
                 &states,
-                decision,
+                decision_clock,
                 chrono::Utc::now().timestamp_millis(),
             )
         };
@@ -250,7 +255,7 @@ async fn list_global_observations(
             continue;
         }
         observations.push(wire_global_observation(
-            entry_run, stored, record, triage, stage, links,
+            entry_run, stored, record, triage, stage, links, decision,
         ));
     }
     Ok(Json(GlobalObservationList {
@@ -261,7 +266,8 @@ async fn list_global_observations(
 }
 
 /// One stored observation record as the global feed serves it: the
-/// record's body beside its derived triage state and resolved links.
+/// record's body beside its derived triage state, its resolved links
+/// and its decision row (the triage block, work#2031).
 fn wire_global_observation(
     entry_run: &RunId,
     stored: &StoredPlatformRecord,
@@ -269,6 +275,7 @@ fn wire_global_observation(
     triage: ObservationState,
     stage: Option<String>,
     links: Vec<ObservationWorkItemLink>,
+    decision: Option<&fabro_work::ObservationDecision>,
 ) -> GlobalObservation {
     GlobalObservation {
         run_id: entry_run.to_string(),
@@ -280,6 +287,7 @@ fn wire_global_observation(
         stage,
         state: observation_triage::wire_state(triage),
         linked_work_items: links,
+        triage: observation_triage::wire_triage_decision(decision),
     }
 }
 
@@ -417,15 +425,17 @@ async fn triage_links_of_seq(
     (links, states)
 }
 
-/// One record's decision row (the wire decision beside its `decided_at`
-/// clock — the derivation's park TTL reads both), from the run's cached
-/// decision rows — one store read per run for the whole request.
+/// One record's decision row (ADR-0044), the full row the wire's triage
+/// block rides (work#2031: decision, reason, clock, writer — the
+/// derivation reads the decision beside its `decided_at` clock for the
+/// park TTL), from the run's cached decision rows — one store read per
+/// run for the whole request.
 async fn decision_of_seq<'a>(
     state: &AppState,
-    decisions_by_run: &'a mut HashMap<RunId, HashMap<u64, (String, i64)>>,
+    decisions_by_run: &'a mut HashMap<RunId, HashMap<u64, fabro_work::ObservationDecision>>,
     run_id: &RunId,
     seq: u64,
-) -> Option<&'a (String, i64)> {
+) -> Option<&'a fabro_work::ObservationDecision> {
     if !decisions_by_run.contains_key(run_id) {
         let decisions = state
             .work_store()
@@ -434,12 +444,7 @@ async fn decision_of_seq<'a>(
             .unwrap_or_default();
         let map = decisions
             .into_iter()
-            .map(|decision| {
-                (
-                    decision.seq,
-                    (decision.decision, decision.decided_at.timestamp_millis()),
-                )
-            })
+            .map(|decision| (decision.seq, decision))
             .collect();
         decisions_by_run.insert(*run_id, map);
     }
@@ -1349,8 +1354,12 @@ async fn list_observations(
     // distinct (project, item) through the per-request resolver
     // (work#1362): closed, open with a live claim (a run is working
     // it), or open. A FAILED read keeps nulls but marks them stale
-    // (denkhaus/work#1364); a not-found keeps honest nulls.
+    // (denkhaus/work#1364); a not-found keeps honest nulls. The same
+    // resolutions feed the state derivation beside the wire links, so
+    // the served `state` derives from exactly what the wire shows.
     let mut resolver = LinkedItemResolver::new(&state);
+    let mut states_of_seq: HashMap<u64, Vec<Option<observation_triage::LinkedItemState>>> =
+        HashMap::new();
     for (seq, pairs) in &pairs_of_seq {
         let Some(links) = links_of_seq.get_mut(seq) else {
             continue;
@@ -1358,16 +1367,22 @@ async fn list_observations(
         for (link, (project_id, item_key)) in links.iter_mut().zip(pairs) {
             match resolver.resolve(project_id, item_key).await {
                 LinkedItemResolution::Resolved(item) => {
+                    states_of_seq
+                        .entry(*seq)
+                        .or_default()
+                        .push(Some(item.state));
                     link.item_state = Some(LinkedItemState::into_wire(item.state));
                     link.item_url = Some(item.url);
                     link.item_state_stale = false;
                 }
                 LinkedItemResolution::Stale => {
+                    states_of_seq.entry(*seq).or_default().push(None);
                     link.item_state = None;
                     link.item_url = None;
                     link.item_state_stale = true;
                 }
                 LinkedItemResolution::NotFound => {
+                    states_of_seq.entry(*seq).or_default().push(None);
                     link.item_state = None;
                     link.item_url = None;
                     link.item_state_stale = false;
@@ -1375,17 +1390,63 @@ async fn list_observations(
             }
         }
     }
+    // The decision join (ADR-0044's read side, work#2031): each
+    // record's triage decision row — the block the wire carries beside
+    // the derived state. A store failure degrades to no decisions at
+    // all (the link-degradation precedent): the observations still
+    // list, the blocks read all-null, the loss is logged.
+    let decisions_of_seq: HashMap<u64, fabro_work::ObservationDecision> =
+        match state.work_store().decisions_for_run(&run_id).await {
+            Ok(decisions) => decisions
+                .into_iter()
+                .map(|decision| (decision.seq, decision))
+                .collect(),
+            Err(err) => {
+                tracing::warn!(
+                    run_id = %run_id,
+                    error = ?err,
+                    "observation decision read failed; the triage blocks degrade to nulls"
+                );
+                HashMap::new()
+            }
+        };
 
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let observations = records
         .iter()
         .filter_map(|stored| match &stored.record {
-            PlatformRecord::ObservationRecorded(record) => Some(wire_observation(
-                stored.seq,
-                stored.recorded_at,
-                record,
-                stage_of_seq.get(&stored.seq).cloned(),
-                links_of_seq.get(&stored.seq).cloned().unwrap_or_default(),
-            )),
+            PlatformRecord::ObservationRecorded(record) => {
+                let states = states_of_seq.get(&stored.seq).cloned().unwrap_or_default();
+                let derived = observation_triage::derive_triage(
+                    record.category,
+                    &states,
+                    decisions_of_seq.get(&stored.seq).map(|decision| {
+                        (
+                            decision.decision.as_str(),
+                            decision.decided_at.timestamp_millis(),
+                        )
+                    }),
+                    now_ms,
+                );
+                // The read-time archive rule (work#1372): the run's own
+                // archive IS the review decision — every record of an
+                // archived run reads terminal `archived` here too, the
+                // same overlay the global feed applies.
+                let triage = if projection.archived_at.is_some() {
+                    ObservationState::Archived
+                } else {
+                    derived
+                };
+                Some(wire_observation(
+                    stored.seq,
+                    stored.recorded_at,
+                    record,
+                    stage_of_seq.get(&stored.seq).cloned(),
+                    links_of_seq.get(&stored.seq).cloned().unwrap_or_default(),
+                    triage,
+                    decisions_of_seq.get(&stored.seq),
+                ))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1394,13 +1455,18 @@ async fn list_observations(
 
 /// One stored observation record as the API serves it. The category is
 /// the canonical `fabro_types::ObservationCategory` (reused through
-/// `with_replacement` — no parallel DTO, no bridge).
+/// `with_replacement` — no parallel DTO, no bridge). The `state` is the
+/// server's read-time derivation (work#2031 decision 4: the run tab
+/// renders it instead of re-deriving client-side); `triage` is the
+/// record's decision row as stored (all-null without one).
 fn wire_observation(
     seq: u64,
     recorded_at_ms: u64,
     record: &ObservationRecordedRecord,
     stage: Option<String>,
     linked_work_items: Vec<ObservationWorkItemLink>,
+    triage: ObservationState,
+    decision: Option<&fabro_work::ObservationDecision>,
 ) -> RunObservation {
     RunObservation {
         seq: seq.cast_signed(),
@@ -1411,5 +1477,7 @@ fn wire_observation(
         stage,
         linked_work_items,
         recorded_at: chrono::DateTime::from_timestamp_millis(recorded_at_ms.cast_signed()),
+        state: observation_triage::wire_state(triage),
+        triage: observation_triage::wire_triage_decision(decision),
     }
 }

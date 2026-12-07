@@ -167,6 +167,18 @@ The OpenAPI spec at `docs/public/api-reference/fabro-api.yaml` is the source of 
    conformance test is the net that catches the miss one build later.
 6. `cd lib/packages/fabro-api-client && bun run generate` — regenerates TypeScript Axios client
 
+7. Required-field change → sync sibling crates' mock JSON builders
+   (denkhaus/work#1773): adding or removing a REQUIRED field in a
+   response schema triggers a repo-wide search of hand-written mock
+   JSON builders, anchored on a sibling field name of that schema — the
+   proven search: grep all test code for `residualRadius` finds every
+   `WorkItemCloseResponse` mock in one search. `just verify` enforces
+   this via `scripts/lint-api-mock-sync.nu` (the api-mock-sync lane):
+   a mock mentioning the sibling but missing an added field, or still
+   carrying a removed one, fails the implementer lane — update every
+   fixture it names. The generated TS client is the generator's concern
+   (step 6), not this one.
+
 ### API type ownership
 
 - Treat OpenAPI as the source of truth for the wire contract, not as the automatic owner of Rust types.
