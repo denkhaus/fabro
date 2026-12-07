@@ -67,6 +67,16 @@ impl Storage {
         self.root.join("scratch")
     }
 
+    /// State home for the automation materializer's per-run staging
+    /// directory (work#1659). It sits OUTSIDE `scratch` so the run-scratch
+    /// reap never sweeps it: the materializer recreates the dir lazily, and
+    /// per-run temp dirs under it are removed by their own `TempDir`
+    /// guards, leaving only this empty structural dir.
+    #[must_use]
+    pub fn automation_state_dir(&self) -> PathBuf {
+        self.root.join("automations")
+    }
+
     #[must_use]
     pub fn objects_dir(&self) -> PathBuf {
         self.root.join("objects")
@@ -214,6 +224,22 @@ mod tests {
         assert_eq!(
             runtime.env_path(),
             std::path::Path::new("/tmp/fabro-data/server.env")
+        );
+    }
+
+    #[test]
+    fn automation_state_dir_lives_outside_the_run_scratch_root() {
+        let storage = Storage::new("/tmp/fabro-data");
+
+        let automation_state_dir = storage.automation_state_dir();
+
+        assert_eq!(
+            automation_state_dir,
+            std::path::Path::new("/tmp/fabro-data/automations")
+        );
+        assert!(
+            !automation_state_dir.starts_with(storage.scratch_dir()),
+            "the automation state home must never sit under the run scratch root"
         );
     }
 
