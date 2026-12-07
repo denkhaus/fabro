@@ -2819,13 +2819,20 @@ pub(crate) struct WorkCreateArgs {
     /// Lane to file the item in (translated through the project's lane labels)
     #[arg(long)]
     pub(crate) lane:         Option<String>,
-    /// Item type (files the `type:<t>` label)
+    /// Item type: task, bug, feature or epic — files the `type:<t>` label
+    ///
+    /// Mandatory on every filing (work#2026, operator decision
+    /// 2026-12-07): the server refuses a create without both this and
+    /// --priority.
     #[arg(long = "type", value_enum)]
-    pub(crate) item_type:    Option<WorkItemTypeArg>,
-    /// Item priority 0-4 (files the `prio:pN` label; default stays the
-    /// tracker's p2)
+    pub(crate) item_type:    WorkItemTypeArg,
+    /// Item priority 0-4 — files the `prio:pN` label
+    ///
+    /// Mandatory on every filing (work#2026): the server refuses a
+    /// create without both this and --type. No silent default — name
+    /// the priority.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=4))]
-    pub(crate) priority:     Option<u8>,
+    pub(crate) priority:     u8,
     /// Raw tracker label; repeatable or comma-separated
     #[arg(long = "label", value_delimiter = ',')]
     pub(crate) labels:       Vec<String>,

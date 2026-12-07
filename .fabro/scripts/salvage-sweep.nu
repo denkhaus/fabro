@@ -65,7 +65,9 @@ def main [
     let today = (date now | format date '%Y-%m-%d')
     let body = ('SALVAGE POINTER (fabro-f312 sweep, ' + $today + '): terminal run ' + $run.run_id + ' — ' + $goal_short + ' — carries noteworthy stranded work (' + ($analysis.changed | into string) + ' changed lines, ' + ($analysis.new_files | into string) + ' new files, ' + ($analysis.work_filings | into string) + ' work-item tool filings); affected item: ' + $analysis.affected_item + '. Export: FABRO_SERVER=' + $server + ' fabro dump --output <dir> ' + $run.run_id + '. Review the stage diffs, land the work via PR citing the run, then close this pointer.')
     let title = ('salvage: run ' + $run.run_id + ' carries noteworthy stranded work')
-    let filed = (do { $body | ^fabro work --server $server create --project fabro --title $title --body-file - --label salvage --label revision --label 'prio:p2' --label 'type:task' --json } | complete)
+    # The mandatory filing flags (work#2026): the CLI refuses a create
+    # without --priority and --type — a salvage pointer is a task.
+    let filed = (do { $body | ^fabro work --server $server create --project fabro --title $title --body-file - --label salvage --label revision --priority 2 --type task --json } | complete)
     if ($filed.exit_code != 0) {
       print -e $"salvage-sweep: work create failed for ($run.run_id) — ($filed.stderr | str substring 0..120)"
       print $"sweep:skip:file-failed ($run.run_id)"
