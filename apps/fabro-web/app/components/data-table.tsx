@@ -107,6 +107,7 @@ export function DataTable<Row extends { id: string }>({
   emptyLabel,
   swrKey,
   renderDetail,
+  rowDecisionBar,
 }: {
   columns: Array<DataTableColumn<Row>>;
   filters: DataTableFilter[];
@@ -121,6 +122,17 @@ export function DataTable<Row extends { id: string }>({
    * on links and controls inside a row never toggle.
    */
   renderDetail?: (row: Row) => React.ReactNode;
+  /**
+   * Optional decision-bar marker (work#2057): names the rows whose
+   * triage decision exists. A marked row carries a visible orange
+   * vertical bar at the left row edge (~3px, full row height); every
+   * other row carries the same-width border transparent, so both row
+   * kinds keep the identical first-column geometry and only the color
+   * is binary. The bar is purely visual — the click/Enter drawer
+   * contract is untouched. Surfaces without the prop render no border
+   * at all.
+   */
+  rowDecisionBar?: (row: Row) => boolean;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -268,10 +280,17 @@ export function DataTable<Row extends { id: string }>({
               ) : (
                 rows.map((row) => {
                     const expanded = renderDetail != null && expandedId === row.id;
+                    // The decision bar (work#2057): the marker's rows
+                    // carry the orange left edge, the rest the same
+                    // width transparent — equal geometry, binary color.
+                    // Exactly one border-left-color class lands per row.
+                    const decisionBarClass = rowDecisionBar
+                      ? `border-l-[3px] ${rowDecisionBar(row) ? "border-l-orange-500" : "border-l-transparent"}`
+                      : "";
                     return (
                       <Fragment key={row.id}>
                         <tr
-                          className="border-b border-line align-top hover:bg-overlay/40 last:border-b-0"
+                          className={`border-b border-line align-top hover:bg-overlay/40 last:border-b-0 ${decisionBarClass}`}
                           onClick={
                             renderDetail
                               ? (event) => {
