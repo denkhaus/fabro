@@ -256,8 +256,11 @@ impl<S: Send + Sync> FromRequestParts<S> for RequiredRunToolActor {
 /// capability — the minted token of a full-access Ask Fabro session's
 /// backend. A plain run worker (a read-only session's
 /// `agent:run_tools` token) is refused: the archaeology doors are the
-/// supervisor registry's data plane.
-pub(crate) struct RequiredSupervisorActor;
+/// supervisor registry's data plane. The same actor gate serves the
+/// work-comment write door (denkhaus/work#1753): the supervisor's
+/// writes carry the principal so the comment body's mandatory
+/// provenance block names the actor behind the forge account.
+pub(crate) struct RequiredSupervisorActor(pub(crate) fabro_types::Principal);
 
 impl<S: Send + Sync> FromRequestParts<S> for RequiredSupervisorActor {
     type Rejection = ApiError;
@@ -268,7 +271,7 @@ impl<S: Send + Sync> FromRequestParts<S> for RequiredSupervisorActor {
             .get::<AuthContextSlot>()
             .cloned()
             .unwrap_or_else(AuthContextSlot::initial);
-        require_supervisor_actor(&slot).map(|_| Self)
+        require_supervisor_actor(&slot).map(Self)
     }
 }
 

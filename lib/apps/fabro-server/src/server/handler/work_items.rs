@@ -16,11 +16,12 @@ use fabro_api::types::{
     WorkClaimGrantRequest, WorkClaimGrantResponse, WorkClaimListResponse, WorkClaimNextOutcome,
     WorkClaimNextRequest, WorkClaimNextResponse, WorkClaimReleaseRequest, WorkClaimState,
     WorkClaimTransitionRequest, WorkItem as ApiWorkItem, WorkItemCloseRequest,
-    WorkItemCloseResponse, WorkItemCommentList, WorkItemCreateRequest, WorkItemLaneRequest,
-    WorkItemListResponse, WorkItemLockRequest, WorkItemRadiusResponse, WorkItemRefreshRequest,
-    WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest, WorkObservationLinkOutcome,
-    WorkObservationLinkRequest, WorkObservationLinkResponse, WorkObservationUnlinkResponse,
-    WorkProject as ApiWorkProject, WorkProjectListResponse, WorkProjectUpsertRequest,
+    WorkItemCloseResponse, WorkItemCommentCreateRequest, WorkItemCommentList,
+    WorkItemCreateRequest, WorkItemLaneRequest, WorkItemListResponse, WorkItemLockRequest,
+    WorkItemRadiusResponse, WorkItemRefreshRequest, WorkItemRefreshResponse, WorkItemRunsList,
+    WorkItemUpdateRequest, WorkObservationLinkOutcome, WorkObservationLinkRequest,
+    WorkObservationLinkResponse, WorkObservationUnlinkResponse, WorkProject as ApiWorkProject,
+    WorkProjectListResponse, WorkProjectUpsertRequest,
 };
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, WorkClaimedRecord, WorkLandedRecord, WorkReleasedRecord,
@@ -37,7 +38,8 @@ use super::super::{
     run_records, work_claim_pool,
 };
 use crate::principal_middleware::{
-    AuthContextSlot, RequestAuth, RequiredRunManagementActor, RequiredUser, request_worker_scopes,
+    AuthContextSlot, RequestAuth, RequiredRunManagementActor, RequiredSupervisorActor,
+    RequiredUser, request_worker_scopes,
 };
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -77,7 +79,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/projects/{projectId}/work-items/{itemKey}/comments",
-            get(list_work_item_comments),
+            get(list_work_item_comments).post(create_work_item_comment),
         )
         .route(
             "/projects/{projectId}/work-items/unlink",
@@ -1190,8 +1192,9 @@ async fn get_work_item_radius(
 /// runs. The adjudicator parks a policy fork as a `parked-fork:` note on
 /// the run; the operator answers on the work item; the next pass reads
 /// the answer here. Same authorization and item-existence gate as the
-/// radius read: the project's workers may read, comment writing stays
-/// the human's surface (tracker/UI).
+/// radius read: the project's workers may read; comment writing is the
+/// human's surface (tracker/UI) or the supervisor write door below
+/// (denkhaus/work#1753), which provenance-marks every comment it lands.
 async fn list_work_item_comments(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -1214,6 +1217,102 @@ async fn list_work_item_comments(
     // contract, AGENTS.md API type ownership): no adapter, the wire
     // shape is the canonical shape.
     Ok(Json(WorkItemCommentList { comments }).into_response())
+}
+
+/// The comment WRITE verb (denkhaus/work#1753, ADR-0056): one comment on
+/// a work item through the server-side tracker-provider write. The
+/// actor is a user or a supervisor worker (the full-access Ask Fabro
+/// supervisor's registry grants the tool twin `fabro_work_comment_create`);
+/// a plain run worker is refused — reading stays open to every worker,
+/// writing is the supervisor's and the human's. The tracker posts under
+/// the forge account whatever credentials the server holds, so the body
+/// carries a MANDATORY machine-readable provenance block naming the
+/// acting principal — stamped HERE, never trusted from the caller: the
+/// body the caller sends is prose, the marking is the door's.
+async fn create_work_item_comment(
+    auth: RequiredSupervisorActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path((project_id, item_key)): Path<(String, String)>,
+    Json(request): Json<WorkItemCommentCreateRequest>,
+) -> Result<Response, ApiError> {
+    let caller =
+        resolve_caller_project_for_principal(&state, &auth.0, &auth_slot, &project_id).await?;
+    let project = caller.project();
+    let tracker = tracker_for(&state, project).await?;
+    tracker
+        .get(project, &item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| ApiError::not_found("Work item not found."))?;
+    let body = request.body.trim();
+    if body.is_empty() {
+        return Err(ApiError::bad_request(
+            "comment body must not be blank; write the answer the item's channel needs",
+        ));
+    }
+    let marked = provenance_marked_body(body, &auth.0);
+    tracker
+        .comment(project, &item_key, &marked)
+        .await
+        .map_err(tracker_failed)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The provenance block every comment written through the write door
+/// carries (denkhaus/work#1753): a trailing `via fabro …` block naming
+/// the acting principal. The forge author is the server's tracker
+/// account for every comment this door lands, so the body itself must
+/// name the actor behind it — humans and gears read the author from the
+/// comment text. Server-stamped by construction: no caller-supplied
+/// body reaches the tracker without the block.
+fn provenance_marked_body(body: &str, principal: &fabro_types::Principal) -> String {
+    let actor = match principal {
+        fabro_types::Principal::User(user) => format!("fabro user {}", user.login),
+        fabro_types::Principal::Worker { run_id } => {
+            format!("fabro supervisor, worker run {run_id}")
+        }
+        _ => "fabro".to_string(),
+    };
+    format!("{body}\n\n---\nvia {actor}")
+}
+
+#[cfg(test)]
+mod comment_write_tests {
+    use fabro_types::test_support::test_principal;
+    use fabro_types::{Principal, RunId};
+
+    use super::provenance_marked_body;
+
+    /// Every principal shape the door serves gets the mandatory block:
+    /// the prose rides first, untouched, and the trailing `via fabro`
+    /// line names the actor — the marking is machine-readable by the
+    /// fixed `---` + `via fabro` prefix (denkhaus/work#1753).
+    #[test]
+    fn every_actor_gets_the_machine_readable_provenance_block() {
+        let user = test_principal();
+        let Principal::User(ref expected_user) = user else {
+            panic!("the fixture principal is a user");
+        };
+        let marked = provenance_marked_body("exempt — the residual ships as-is", &user);
+        assert!(
+            marked.starts_with("exempt — the residual ships as-is\n\n---\nvia fabro user "),
+            "the prose rides first and the block follows: {marked}"
+        );
+        assert!(
+            marked.ends_with(&format!("via fabro user {}", expected_user.login)),
+            "the block names the user's login: {marked}"
+        );
+
+        let run_id = RunId::new();
+        let worker = Principal::Worker { run_id };
+        let marked = provenance_marked_body("an answer", &worker);
+        assert_eq!(
+            marked,
+            format!("an answer\n\n---\nvia fabro supervisor, worker run {run_id}"),
+            "the worker block names the supervisor's run anchor"
+        );
+    }
 }
 
 /// The closure radius of one work item (ADR-0038), split blocking vs
@@ -1363,7 +1462,7 @@ async fn link_observation(
     Json(request): Json<WorkObservationLinkRequest>,
 ) -> Result<Response, ApiError> {
     refuse_worker(&auth, "write observation links")?;
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     let run_id = parse_link_run_id(&request.run_id)?;
     let seq = u64::from(request.seq);
     let outcome = state
@@ -1399,7 +1498,7 @@ async fn unlink_observation(
     Json(request): Json<WorkObservationLinkRequest>,
 ) -> Result<Response, ApiError> {
     refuse_worker(&auth, "write observation links")?;
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     let run_id = parse_link_run_id(&request.run_id)?;
     let removed = state
         .work_store()
@@ -1498,7 +1597,7 @@ async fn lane_work_item(
             format!("lane assignment is a user operation — run {run_id} may not move lanes"),
         ));
     }
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     // Same validation posture as `--lane` on create (the CLI's
     // `lane_label`): an unknown lane is refused, naming the declared
     // lanes, so a typo never silently unlans the item.
@@ -1545,7 +1644,7 @@ async fn lock_work_item(
             format!("the item lock is a user operation — run {run_id} may not lock items"),
         ));
     }
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     let tracker = tracker_for(&state, &project).await?;
     // The lock names a real item: an unknown key is a 404, not a lock
     // row pointing into the void (the close door's item gate).
@@ -1585,7 +1684,7 @@ async fn unlock_work_item(
             format!("the item lock is a user operation — run {run_id} may not unlock items"),
         ));
     }
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     let tracker = tracker_for(&state, &project).await?;
     let item = tracker
         .get(&project, &request.item_key)
@@ -1624,7 +1723,7 @@ async fn refresh_work_item_view(
             format!("the view refresh is a user operation — run {run_id} may not refresh it"),
         ));
     }
-    let project = resolve_project(&state, &auth, &project_id).await?;
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
     let item_key = request.item_key.as_deref().map(str::trim);
     if item_key == Some("") {
         return Err(ApiError::bad_request(
@@ -2100,13 +2199,13 @@ async fn load_project(state: &Arc<AppState>, project_id: &str) -> Result<WorkPro
 /// has no `self`; every literal id takes the direct path.
 async fn resolve_project(
     state: &Arc<AppState>,
-    auth: &RequiredRunManagementActor,
+    principal: &fabro_types::Principal,
     project_id: &str,
 ) -> Result<WorkProject, ApiError> {
     if project_id != "self" {
         return load_project(state, project_id).await;
     }
-    let fabro_types::Principal::Worker { run_id } = &auth.0 else {
+    let fabro_types::Principal::Worker { run_id } = principal else {
         return Err(ApiError::bad_request(
             "project `self` resolves through a run-scoped caller; a user names the project id",
         ));
@@ -2194,9 +2293,22 @@ async fn resolve_caller_project(
     auth_slot: &AuthContextSlot,
     project_id: &str,
 ) -> Result<WorkCaller, ApiError> {
-    match &auth.0 {
+    resolve_caller_project_for_principal(state, &auth.0, auth_slot, project_id).await
+}
+
+/// The same caller/project resolution keyed on the raw principal, so a
+/// supervisor-actor extractor (the comment write door, denkhaus/work#1753)
+/// shares the runless-supervisor `self` handling with every management
+/// door: the supervisor's explicit project id is authoritative.
+async fn resolve_caller_project_for_principal(
+    state: &Arc<AppState>,
+    principal: &fabro_types::Principal,
+    auth_slot: &AuthContextSlot,
+    project_id: &str,
+) -> Result<WorkCaller, ApiError> {
+    match principal {
         fabro_types::Principal::User(_) => Ok(WorkCaller::User {
-            project: resolve_project(state, auth, project_id).await?,
+            project: resolve_project(state, principal, project_id).await?,
         }),
         fabro_types::Principal::Worker { run_id } => {
             let own = run_own_project_if_any(state, run_id).await?;
@@ -2237,7 +2349,8 @@ async fn resolve_caller_project(
                 ))
             }
         }
-        // RequiredRunManagementActor passes only users and scoped workers.
+        // The management-actor extractors pass only users and scoped
+        // workers; the supervisor actor is one of those two arms.
         _ => Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "work routes serve users and run workers only",
@@ -2862,7 +2975,7 @@ mod resolve_self_tests {
         )
         .await;
         let auth = RequiredRunManagementActor(Principal::Worker { run_id });
-        let project = resolve_project(&state, &auth, "self").await.unwrap();
+        let project = resolve_project(&state, &auth.0, "self").await.unwrap();
         assert_eq!(project.project_id, "fabro");
         assert_eq!(project.target_repo.as_deref(), Some("denkhaus/fabro"));
     }
@@ -2886,7 +2999,7 @@ mod resolve_self_tests {
         )
         .await;
         let auth = RequiredRunManagementActor(Principal::Worker { run_id });
-        let error = resolve_project(&state, &auth, "self")
+        let error = resolve_project(&state, &auth.0, "self")
             .await
             .expect_err("no project is bound to the run's target repo");
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
@@ -2897,7 +3010,7 @@ mod resolve_self_tests {
         let state = state();
         let run_id = create_run_with_target(&state, RunTarget::None {}).await;
         let auth = RequiredRunManagementActor(Principal::Worker { run_id });
-        let error = resolve_project(&state, &auth, "self")
+        let error = resolve_project(&state, &auth.0, "self")
             .await
             .expect_err("a run without a git target has no `self` project");
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);
@@ -3888,7 +4001,7 @@ mod resolve_self_tests {
         let auth = RequiredRunManagementActor(Principal::Webhook {
             delivery_id: "delivery".to_string(),
         });
-        let error = resolve_project(&state, &auth, "self")
+        let error = resolve_project(&state, &auth.0, "self")
             .await
             .expect_err("`self` is reserved for run-scoped callers");
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);

@@ -29,6 +29,9 @@ use crate::gather::{
 };
 use crate::observation::{DEFAULT_FEED_LIMIT, MAX_FEED_LIMIT};
 use crate::run_files::RUN_FILES_MAX_DEPTH;
+use crate::run_pull_request::{
+    DEFAULT_PULL_REQUEST_CREATE_TIMEOUT_MS, MAX_PULL_REQUEST_CREATE_TIMEOUT_MS,
+};
 use crate::search::{MAX_SEARCH_FIRST, MAX_SEARCH_RUN_IDS};
 use crate::session_read::MIN_MAX_TOKENS;
 use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
@@ -41,13 +44,14 @@ use crate::{
     FABRO_RUN_CREATE_TOOL_NAME, FABRO_RUN_DIFFS_TOOL_NAME, FABRO_RUN_EVENTS_TOOL_NAME,
     FABRO_RUN_FILE_TOOL_NAME, FABRO_RUN_FILES_TOOL_NAME, FABRO_RUN_GATHER_TOOL_NAME,
     FABRO_RUN_GET_TOOL_NAME, FABRO_RUN_INTERACT_TOOL_NAME, FABRO_RUN_MARK_TOOL_NAME,
-    FABRO_RUN_MERGE_TOOL_NAME, FABRO_RUN_PAIR_TOOL_NAME, FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME,
-    FABRO_RUN_QUEUE_TOOL_NAME, FABRO_RUN_SEARCH_TOOL_NAME, FABRO_RUN_SET_TITLE_TOOL_NAME,
-    FABRO_RUN_WAIT_TOOL_NAME, FABRO_SESSION_READ_TOOL_NAME, FABRO_SESSION_SEARCH_TOOL_NAME,
-    FABRO_WORK_CLOSE_TOOL_NAME, FABRO_WORK_COMMENTS_TOOL_NAME, FABRO_WORK_CREATE_TOOL_NAME,
-    FABRO_WORK_LIST_TOOL_NAME, FABRO_WORK_NEXT_TOOL_NAME, FABRO_WORK_RADIUS_TOOL_NAME,
-    FABRO_WORK_RELEASE_TOOL_NAME, FABRO_WORK_SHOW_TOOL_NAME, FABRO_WORK_UPDATE_TOOL_NAME,
-    FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
+    FABRO_RUN_MERGE_TOOL_NAME, FABRO_RUN_PAIR_TOOL_NAME, FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
+    FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME, FABRO_RUN_QUEUE_TOOL_NAME, FABRO_RUN_SEARCH_TOOL_NAME,
+    FABRO_RUN_SET_TITLE_TOOL_NAME, FABRO_RUN_WAIT_TOOL_NAME, FABRO_SESSION_READ_TOOL_NAME,
+    FABRO_SESSION_SEARCH_TOOL_NAME, FABRO_WORK_CLOSE_TOOL_NAME,
+    FABRO_WORK_COMMENT_CREATE_TOOL_NAME, FABRO_WORK_COMMENTS_TOOL_NAME,
+    FABRO_WORK_CREATE_TOOL_NAME, FABRO_WORK_LIST_TOOL_NAME, FABRO_WORK_NEXT_TOOL_NAME,
+    FABRO_WORK_RADIUS_TOOL_NAME, FABRO_WORK_RELEASE_TOOL_NAME, FABRO_WORK_SHOW_TOOL_NAME,
+    FABRO_WORK_UPDATE_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
 };
 
 /// One row: the tool name, then `(what is limited, the fragment the
@@ -211,6 +215,31 @@ fn pins() -> Pins {
         (FABRO_WORK_COMMENTS_TOOL_NAME, vec![
             ("item key", "a blank value is refused".to_string()),
             ("project", "project to use this run's project".to_string()),
+        ]),
+        (FABRO_WORK_COMMENT_CREATE_TOOL_NAME, vec![
+            ("item key", "a blank value of either is refused".to_string()),
+            ("body", "a blank value of either is refused".to_string()),
+            ("project", "project to use this run's project".to_string()),
+            // The provenance contract (denkhaus/work#1753): the door
+            // stamps the block, the caller never writes it.
+            ("provenance", "the marking is the door's".to_string()),
+        ]),
+        (FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME, vec![
+            ("target", "full id".to_string()),
+            ("model", "a blank value is refused".to_string()),
+            (
+                "timeout",
+                format!("at most {MAX_PULL_REQUEST_CREATE_TIMEOUT_MS}"),
+            ),
+            (
+                "timeout default",
+                format!("{DEFAULT_PULL_REQUEST_CREATE_TIMEOUT_MS}"),
+            ),
+            ("pending", "call again to continue waiting".to_string()),
+            (
+                "merge discipline",
+                "the merger gear and the human own it".to_string(),
+            ),
         ]),
         (FABRO_OBSERVATION_RECORD_TOOL_NAME, vec![
             (

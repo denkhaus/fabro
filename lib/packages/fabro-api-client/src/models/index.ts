@@ -639,6 +639,7 @@ export * from './work-item';
 export * from './work-item-close-request';
 export * from './work-item-close-response';
 export * from './work-item-comment';
+export * from './work-item-comment-create-request';
 export * from './work-item-comment-list';
 export * from './work-item-create-request';
 export * from './work-item-lane-request';

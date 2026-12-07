@@ -80,16 +80,24 @@ pub(crate) const ASK_FABRO_RUN_TOOL_NAMES: &[&str] = &[
 /// `fabro_work_next` / `fabro_work_update` / `fabro_work_release`,
 /// which can never pass from the runless shape.
 pub(crate) const ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES: &[&str] = &[
-    // Run control: run creation only — verdicts and merges stay with
-    // the declared-grant runs and the human (ADR-0054).
+    // Run control: run creation and the supervisor's pull-request
+    // create door (denkhaus/work#1753, ADR-0056) — verdicts and merges
+    // stay with the declared-grant runs and the human (ADR-0054); the
+    // PR door's own actor check (`RequireRunScoped`) accepts the
+    // supervisor worker token for any run.
     fabro_tool::FABRO_RUN_CREATE_TOOL_NAME,
-    // The work tracker: reads plus the filing write; claim-bound verbs
-    // (next/update/release) and the close door are worker-run doors an
-    // Ask Fabro session cannot satisfy (ADR-0054).
+    fabro_tool::FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
+    // The work tracker: reads, the filing write, and the
+    // provenance-marked comment write (denkhaus/work#1753 — the door
+    // stamps the `via fabro` block naming the acting principal);
+    // claim-bound verbs (next/update/release) and the close door are
+    // worker-run doors an Ask Fabro session cannot satisfy
+    // (ADR-0054).
     fabro_tool::FABRO_WORK_LIST_TOOL_NAME,
     fabro_tool::FABRO_WORK_SHOW_TOOL_NAME,
     fabro_tool::FABRO_WORK_CREATE_TOOL_NAME,
     fabro_tool::FABRO_WORK_COMMENTS_TOOL_NAME,
+    fabro_tool::FABRO_WORK_COMMENT_CREATE_TOOL_NAME,
     fabro_tool::FABRO_WORK_RADIUS_TOOL_NAME,
     // Observations: reads only — recording belongs to a workflow stage
     // (ADR-0038), and triage decisions ride the `observation_triage`

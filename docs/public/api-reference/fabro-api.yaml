@@ -8818,9 +8818,12 @@ paths:
         note on the run and the work item carries the demand; the
         operator answers on the work item; the next pass reads the
         answer here, and a fresh operator comment resolves the fork.
-        This is the read twin of the comment door: writing stays the
-        human's surface (tracker/UI), reading is open to every worker
-        of the project. Same authorization as the radius read.
+        This is the read twin of the comment door: reading is open to
+        every worker of the project, and writing is the human's
+        surface (tracker/UI) or the supervisor write door
+        (`createWorkItemComment`, denkhaus/work#1753 — every comment
+        it lands carries the mandatory provenance block). Same
+        authorization as the radius read.
       responses:
         "200":
           description: The item's comments, oldest first (empty when nobody answered yet)
@@ -8830,6 +8833,67 @@ paths:
                 $ref: "#/components/schemas/WorkItemCommentList"
         "403":
           description: Not a run-management actor of this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createWorkItemComment
+      tags: [Work]
+      summary: Comment on a Work Item
+      description: |
+        The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one
+        comment on the work item through the server-side
+        tracker-provider write. Authorized for users and worker tokens
+        carrying the supervisor capability (the full-access Ask Fabro
+        supervisor's registry grants its tool twin
+        `fabro_work_comment_create`); a plain run worker is refused —
+        reading stays open to every worker, writing is the supervisor's
+        and the human's. The server appends the MANDATORY
+        machine-readable provenance block (a trailing `via fabro …`
+        block naming the acting principal) to the body before the
+        comment reaches the tracker, so humans and gears read the
+        author behind the forge account: the body the caller sends is
+        prose, the marking is the door's.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemCommentCreateRequest"
+      responses:
+        "204":
+          description: >-
+            Comment written — the provenance-marked body landed on the
+            tracker item.
+        "400":
+          description: Blank comment body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            Not a supervisor actor (a plain run worker is refused; the
+            read verb stays open to every worker).
           content:
             application/json:
               schema:
@@ -17269,6 +17333,22 @@ components:
         A work item's comments in chronological order (oldest first) —
         the comment READ verb of the answer channel (ADR-0039 stage D
         part 2).
+
+    WorkItemCommentCreateRequest:
+      description: |
+        The comment WRITE verb (denkhaus/work#1753): the body one actor
+        posts on a work item through the server-side tracker-provider
+        write. The server appends the mandatory machine-readable
+        provenance block naming the actor before the comment reaches
+        the tracker — the body you send is the prose, the marking is
+        the door's, never the caller's.
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          description: The comment body (the prose). Blank is refused.
 
     WorkItemRadiusResponse:
       type: object

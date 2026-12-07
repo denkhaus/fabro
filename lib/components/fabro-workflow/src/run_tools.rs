@@ -351,6 +351,23 @@ pub(crate) async fn execute_fabro_run_tool(
             let summary = fabro_tool::push_resolution_text(&result);
             render_fabro_tool_result(&summary, &result)
         }
+        fabro_tool::FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME => {
+            let params =
+                parse_fabro_tool_args::<fabro_tool::FabroRunPullRequestCreateParams>(name, args)?;
+            // The supervisor's PR-create door (denkhaus/work#1753): the
+            // target is always explicit — the supervisor opens pull
+            // requests for OTHER (completed) runs, and the door's actor
+            // check (which accepts the supervisor worker token) is the
+            // gate. The tool polls the creation the same way
+            // fabro_run_wait polls a run.
+            let result = fabro_tool::run_pull_request_create(
+                Arc::clone(&services.backend),
+                fabro_tool::ValidatedRunPullRequestCreate::try_from(params)?,
+            )
+            .await?;
+            let summary = fabro_tool::run_pull_request_create_text(&result);
+            render_fabro_tool_result(&summary, &result)
+        }
         fabro_tool::FABRO_OBSERVATION_LIST_TOOL_NAME => {
             let params =
                 parse_fabro_tool_args::<fabro_tool::FabroObservationListParams>(name, args)?;
@@ -378,6 +395,20 @@ pub(crate) async fn execute_fabro_run_tool(
             let result =
                 fabro_tool::work_comments(Arc::clone(&services.backend), validated).await?;
             let summary = fabro_tool::work_comments_text(&item_key, &result.comments);
+            render_fabro_tool_result(&summary, &result)
+        }
+        fabro_tool::FABRO_WORK_COMMENT_CREATE_TOOL_NAME => {
+            let params =
+                parse_fabro_tool_args::<fabro_tool::FabroWorkCommentCreateParams>(name, args)?;
+            // The supervisor's comment write (denkhaus/work#1753): the
+            // server stamps the mandatory provenance block — the tool
+            // passes the prose, the door owns the marking.
+            let result = fabro_tool::work_comment_create(
+                Arc::clone(&services.backend),
+                fabro_tool::ValidatedWorkCommentCreate::try_from(params)?,
+            )
+            .await?;
+            let summary = fabro_tool::work_comment_create_text(&result);
             render_fabro_tool_result(&summary, &result)
         }
         fabro_tool::FABRO_OBSERVATION_RECORD_TOOL_NAME => {
@@ -1822,6 +1853,118 @@ mod tests {
         );
         assert!(body.contains("denkhaus"), "{body}");
         assert!(body.contains("exempt"), "{body}");
+    }
+
+    /// `fabro_work_comment_create` (denkhaus/work#1753): the answer
+    /// channel's supervisor voice — the dispatch reaches the SAME
+    /// comment-write endpoint the door serves, and the summary names
+    /// the provenance contract (the marking is the door's, so a text
+    /// reader never mistakes the landed comment for unmarked prose).
+    #[tokio::test]
+    async fn work_comment_create_dispatch_writes_the_answer_channel() {
+        let server = httpmock::MockServer::start_async().await;
+        let written = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/api/v1/projects/fabro/work-items/denkhaus%2Fwork%237/comments")
+                    .json_body(json!({"body": "exempt — the residual ships as-is"}));
+                then.status(204);
+            })
+            .await;
+        let client = fabro_client::Client::new_no_proxy(&server.url("")).unwrap();
+        let services = FabroRunToolServices {
+            backend:        Arc::new(ClientBackend::new(Arc::new(client))),
+            current_run_id: Some(RunId::new()),
+            stage:          None,
+        };
+        let output = execute_fabro_run_tool(
+            "fabro_work_comment_create",
+            json!({"project": "fabro", "itemKey": "denkhaus/work#7", "body": "exempt — \
+                   the residual ships as-is"}),
+            &services,
+        )
+        .await
+        .expect("the comment write dispatches");
+        written.assert_calls_async(1).await;
+        let (head, body) = output.split_once('\n').expect("summary then JSON body");
+        assert!(
+            head.starts_with("commented on denkhaus/work#7 (provenance-marked by the door):"),
+            "the summary names the item and the provenance contract: {head}"
+        );
+        assert!(body.contains("denkhaus/work#7"), "{body}");
+        assert!(body.contains("exempt"), "{body}");
+    }
+
+    /// `fabro_run_pull_request_create` (denkhaus/work#1753): the tool
+    /// twin of `fabro pr create` — the dispatch fires the SAME async
+    /// door (202 + the pending creation), polls the creation record the
+    /// Location header names, and answers with the created pull
+    /// request's URL.
+    #[tokio::test]
+    async fn run_pull_request_create_dispatch_fires_and_polls_to_success() {
+        let server = httpmock::MockServer::start_async().await;
+        let run_id: RunId = "01KRBZW4DW0000000000000010".parse().unwrap();
+        let link = json!({
+            "owner": "denkhaus",
+            "repo": "fabro",
+            "number": 501
+        });
+        let pending = json!({
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "status": "pending",
+            "model": "anthropic/claude",
+            "force": false,
+            "requested_at": "2026-12-07T12:00:00Z",
+            "updated_at": "2026-12-07T12:00:00Z"
+        });
+        let fired = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path(format!("/api/v1/runs/{run_id}/pull_request"))
+                    .json_body(json!({"force": false}));
+                then.status(202).json_body(pending);
+            })
+            .await;
+        let settled = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path(format!("/api/v1/runs/{run_id}/pull_request/creation"));
+                then.status(200).json_body(json!({
+                    "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                    "status": "succeeded",
+                    "model": "anthropic/claude",
+                    "force": false,
+                    "requested_at": "2026-12-07T12:00:00Z",
+                    "updated_at": "2026-12-07T12:00:05Z",
+                    "pull_request": link
+                }));
+            })
+            .await;
+        let client = fabro_client::Client::new_no_proxy(&server.url("")).unwrap();
+        let services = FabroRunToolServices {
+            backend:        Arc::new(ClientBackend::new(Arc::new(client))),
+            current_run_id: Some(RunId::new()),
+            stage:          None,
+        };
+        let output = execute_fabro_run_tool(
+            "fabro_run_pull_request_create",
+            json!({"run": run_id.to_string(), "timeoutMs": 10_000}),
+            &services,
+        )
+        .await
+        .expect("the PR create dispatches");
+        fired.assert_calls_async(1).await;
+        settled.assert_calls_async(1).await;
+        let (head, body) = output.split_once('\n').expect("summary then JSON body");
+        assert!(
+            head.starts_with(&format!("pull request for run {run_id}: ")),
+            "the summary names the run and the pull request: {head}"
+        );
+        assert!(
+            head.contains("https://github.com/denkhaus/fabro/pull/501"),
+            "the summary carries the pull request URL: {head}"
+        );
+        assert!(body.contains("created"), "{body}");
     }
 
     struct MockAskBackend {

@@ -329,6 +329,9 @@ mod next_item {
         cleared:  AsyncMutex<Vec<(String, String)>>,
         filters:  AsyncMutex<Vec<WorkItemFilter>>,
         comments: Mutex<Vec<WorkItemComment>>,
+        /// The comment write door's record (denkhaus/work#1753): every
+        /// (item key, body) the `comment` write landed, in order.
+        written:  AsyncMutex<Vec<(String, String)>>,
     }
 
     impl FakeTracker {
@@ -382,6 +385,7 @@ mod next_item {
                 cleared:  AsyncMutex::new(Vec::new()),
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(Vec::new()),
+                written:  AsyncMutex::new(Vec::new()),
             })
         }
 
@@ -399,6 +403,7 @@ mod next_item {
                 cleared:  AsyncMutex::new(Vec::new()),
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(comments),
+                written:  AsyncMutex::new(Vec::new()),
             })
         }
     }
@@ -566,12 +571,18 @@ mod next_item {
             Ok(())
         }
 
+        /// The comment write record (denkhaus/work#1753): every body the
+        /// write door landed, exactly as the tracker would receive it.
         async fn comment(
             &self,
             _project: &WorkProject,
-            _item_key: &str,
-            _body: &str,
+            item_key: &str,
+            body: &str,
         ) -> anyhow::Result<()> {
+            self.written
+                .lock()
+                .await
+                .push((item_key.to_string(), body.to_string()));
             Ok(())
         }
 
@@ -1103,6 +1114,101 @@ mod next_item {
             response.status(),
             StatusCode::NOT_FOUND,
             "an unknown item answers 404 before any comment read"
+        );
+    }
+
+    /// The comment WRITE verb over HTTP (denkhaus/work#1753): the door
+    /// lands the body on the tracker MANDATORILY provenance-marked — the
+    /// server appends the `via fabro` block naming the acting principal,
+    /// so the author is readable behind the forge account. A blank body
+    /// is refused 400 and a missing item 404 before any write.
+    #[tokio::test]
+    async fn comment_write_lands_the_provenance_marked_body() {
+        let tracker = FakeTracker::with_items(vec![item(7, 1)]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api(
+                        "/projects/fabro/work-items/denkhaus%2Fwork%237/comments",
+                    ))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "body": "exempt — the residual ships as-is"
+                        }))
+                        .expect("comment write body should serialize"),
+                    ))
+                    .expect("comment write request should build"),
+            )
+            .await
+            .expect("comment write request should run");
+        assert_eq!(
+            response.status(),
+            StatusCode::NO_CONTENT,
+            "the write lands with no content"
+        );
+
+        let written = tracker.written.lock().await;
+        assert_eq!(written.len(), 1, "exactly one comment landed: {written:?}");
+        assert_eq!(written[0].0, "denkhaus/work#7");
+        let body = &written[0].1;
+        assert!(
+            body.starts_with("exempt — the residual ships as-is"),
+            "the prose rides first, untouched: {body}"
+        );
+        assert!(
+            body.contains("\n\n---\nvia fabro user "),
+            "the mandatory provenance block is server-stamped: {body}"
+        );
+        drop(written);
+
+        // A blank body is refused with a teaching error before any write.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api(
+                        "/projects/fabro/work-items/denkhaus%2Fwork%237/comments",
+                    ))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({"body": "   "}))
+                            .expect("blank body should serialize"),
+                    ))
+                    .expect("blank comment request should build"),
+            )
+            .await
+            .expect("blank comment request should run");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        // A missing item answers 404 before any comment write.
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api(
+                        "/projects/fabro/work-items/denkhaus%2Fwork%2399/comments",
+                    ))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({"body": "an answer"}))
+                            .expect("missing item body should serialize"),
+                    ))
+                    .expect("missing item request should build"),
+            )
+            .await
+            .expect("missing item request should run");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let written = tracker.written.lock().await;
+        assert_eq!(
+            written.len(),
+            1,
+            "no refused call wrote a comment: {written:?}"
         );
     }
 
