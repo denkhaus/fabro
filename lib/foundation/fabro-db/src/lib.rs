@@ -111,6 +111,12 @@ pub const OBSERVATION_TRIAGE_FILING_BLOCKED_MIGRATION_SQL: &str =
 pub const OBSERVATION_TRIAGE_NONE_MIGRATION_SQL: &str =
     include_str!("../migrations/2026120601_observation_triage_none.sql");
 
+/// The materialized latest-verdict migration (`run_orchestration_verdicts`,
+/// work#1621), exposed so fixtures in other crates can install the
+/// production schema without a filesystem path into this crate.
+pub const RUN_ORCHESTRATION_VERDICTS_MIGRATION_SQL: &str =
+    include_str!("../migrations/2026120701_run_orchestration_verdicts.sql");
+
 /// The Ask Fabro session record migration, exposed so fixtures in other
 /// crates can install the production schema without a filesystem path into
 /// this crate.

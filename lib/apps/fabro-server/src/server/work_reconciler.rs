@@ -219,12 +219,13 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
     };
     report.projects = projects.len();
     // The acceptance fold's verdict maps (denkhaus/work#1555): read
-    // once per pass, shared by every claim of every project — the
-    // per-run `latest_verdict_of_run` scans the records table per call,
-    // so a per-claim read would pay a full scan per row. A read failure
-    // degrades to EMPTY maps: without verdicts nothing releases (the
-    // hold posture — a failed read never frees an item), and the next
-    // pass re-reads.
+    // once per pass, shared by every claim of every project — one
+    // indexed SELECT per field over the materialized latest-verdict
+    // table (work#1621); the per-run `latest_verdict_of_run` is the
+    // same O(1) lookup, but the batch form stays one read per pass.
+    // A read failure degrades to EMPTY maps: without verdicts nothing
+    // releases (the hold posture — a failed read never frees an item),
+    // and the next pass re-reads.
     let (merge_verdicts, closable_verdicts) = match super::acceptance::verdict_maps(state).await {
         Ok(maps) => maps,
         Err(error) => {

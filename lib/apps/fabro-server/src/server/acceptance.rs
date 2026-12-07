@@ -11,8 +11,9 @@
 //! the input shapes stay identical across consumers — the B1 finding's
 //! "one derived reader" is this module plus the pure function, never a
 //! per-surface re-derivation. Verdict maps are read once per batch
-//! (`latest_verdicts_by_run`) and shared across the batch's claims; a
-//! single claim resolves its own reads.
+//! (`latest_verdicts_by_run`, one indexed SELECT per field over the
+//! materialized latest-verdict table — work#1621) and shared across
+//! the batch's claims; a single claim resolves its own reads.
 
 use std::collections::HashMap;
 
@@ -32,10 +33,10 @@ pub(crate) struct ClaimVerdicts {
 }
 
 /// The latest verdict per run for BOTH orchestration fields the fold
-/// reads — the batch read (two store folds, shared by every claim of a
-/// pass or a queue page). Never per-claim: `latest_verdict_of_run`
-/// scans the records table per call, and a batch that called it per
-/// claim would pay a full scan per row.
+/// reads — the batch read (two indexed SELECTs over the materialized
+/// latest-verdict table, work#1621, shared by every claim of a pass or
+/// a queue page). One read per batch stays cheaper than per-claim
+/// `latest_verdict_of_run` round trips, even though both are O(1) now.
 pub(crate) async fn verdict_maps(
     state: &AppState,
 ) -> Result<(
