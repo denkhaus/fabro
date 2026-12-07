@@ -27,6 +27,12 @@ import type { AutomationQuietCause } from './automation-quiet-cause';
 import type { AutomationScheduleBreakerState } from './automation-schedule-breaker-state';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AutomationScheduleHealth } from './automation-schedule-health';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AutomationScheduleHealthPolicy } from './automation-schedule-health-policy';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AutomationScheduleSkipState } from './automation-schedule-skip-state';
 // May contain unused imports in some cases
 // @ts-ignore

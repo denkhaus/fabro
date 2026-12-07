@@ -44,6 +44,9 @@ fn schedule(id: &str, expression: &str, enabled: bool) -> AutomationTrigger {
         provider_window: None,
         skip: None,
         quiet_cause: None,
+        health_policy: None,
+        enabled_at: None,
+        health: None,
     })
 }
 
@@ -1059,4 +1062,129 @@ expression = "0 3 * * *"
 "#
     )
     .into_bytes()
+}
+
+/// The health door's enablement anchor (denkhaus/work#1931, work#1928):
+/// a replace that KEEPS the trigger enabled carries the prior row's
+/// timestamp forward (a revision-only edit never resets the grace
+/// clock), a disabled -> enabled flip re-arms it now, and a trigger
+/// inserted disabled carries no anchor.
+#[tokio::test]
+async fn replace_carries_enablement_for_kept_enabled_and_rearms_on_a_flip() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let created = store.create(draft("enablement", true)).await.unwrap();
+    let a_first = created
+        .triggers
+        .iter()
+        .find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id.as_str() == "a-first" => {
+                Some(schedule.enabled_at)
+            }
+            _ => None,
+        })
+        .flatten();
+    let z_last = created
+        .triggers
+        .iter()
+        .find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id.as_str() == "z-last" => {
+                Some(schedule.enabled_at)
+            }
+            _ => None,
+        })
+        .flatten();
+    assert!(a_first.is_some(), "a trigger created enabled is stamped");
+    assert!(
+        z_last.is_none(),
+        "a trigger created disabled is not stamped"
+    );
+
+    // A replace keeping the trigger enabled carries the stamp forward.
+    let mut kept = replacement("Kept", "0 1 * * *");
+    // Same trigger id and enabled state as the created "a-first".
+    kept.triggers = vec![
+        schedule("a-first", "0 1 * * *", true),
+        AutomationTrigger::Api(ApiTrigger {
+            id:      AutomationTriggerId::new("api").unwrap(),
+            enabled: true,
+        }),
+    ];
+    let current = store.get(&created.id).await.unwrap().unwrap().revision;
+    let replaced = store.replace(&created.id, &current, kept).await.unwrap();
+    let replaced_stamp = replaced
+        .triggers
+        .iter()
+        .find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id.as_str() == "a-first" => {
+                Some(schedule.enabled_at)
+            }
+            _ => None,
+        })
+        .flatten();
+    assert_eq!(
+        replaced_stamp, a_first,
+        "a replace that keeps the trigger enabled carries the anchor forward"
+    );
+
+    // A disabled -> enabled flip re-arms the anchor now.
+    let mut disabled = replacement("Paused", "0 1 * * *");
+    disabled.triggers = vec![schedule("a-first", "0 1 * * *", false)];
+    let current = store.get(&created.id).await.unwrap().unwrap().revision;
+    store
+        .replace(&created.id, &current, disabled)
+        .await
+        .unwrap();
+    let mut reenabled = replacement("Re-armed", "0 1 * * *");
+    reenabled.triggers = vec![schedule("a-first", "0 1 * * *", true)];
+    let current = store.get(&created.id).await.unwrap().unwrap().revision;
+    let reenabled = store
+        .replace(&created.id, &current, reenabled)
+        .await
+        .unwrap();
+    let rearmed_stamp = reenabled
+        .triggers
+        .iter()
+        .find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id.as_str() == "a-first" => {
+                Some(schedule.enabled_at)
+            }
+            _ => None,
+        })
+        .flatten();
+    assert!(
+        rearmed_stamp.is_some_and(|stamp| stamp > a_first.unwrap_or_default()),
+        "the disabled -> enabled flip re-arms the anchor: {rearmed_stamp:?}"
+    );
+}
+
+/// The declared health policy round-trips the store (denkhaus/work#1931).
+#[tokio::test]
+async fn the_declared_health_policy_round_trips_the_store() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let mut with_policy = draft("health-policy", true);
+    if let AutomationTrigger::Schedule(schedule) = &mut with_policy.triggers[0] {
+        schedule.health_policy = Some(fabro_automation::ScheduleHealthPolicy {
+            stall_intervals:     Some(2),
+            grace_minutes:       Some(15),
+            lap_latency_minutes: Some(90),
+        });
+    }
+    let created = store.create(with_policy).await.unwrap();
+    let stored = store.get(&created.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.triggers.iter().find_map(|trigger| match trigger {
+            AutomationTrigger::Schedule(schedule) if schedule.id.as_str() == "z-last" => {
+                schedule.health_policy
+            }
+            _ => None,
+        }),
+        Some(fabro_automation::ScheduleHealthPolicy {
+            stall_intervals:     Some(2),
+            grace_minutes:       Some(15),
+            lap_latency_minutes: Some(90),
+        }),
+        "the declared policy persists and reads back"
+    );
 }

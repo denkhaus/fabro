@@ -44,6 +44,7 @@ use crate::jwt_auth::{AuthMode, ConfiguredAuth};
 use crate::principal_middleware::{AuthContextSlot, RequestAuthContext};
 use crate::sandbox_access::SandboxInventory;
 use crate::server::automation_breaker::AutomationBreakerNotifier;
+use crate::server::automation_health::AutomationHealthNotifier;
 use crate::server::handler::runs;
 use crate::server::handler::runs::CreateRunFromIntentRequest;
 use crate::server::{
@@ -113,6 +114,7 @@ pub struct TestAppStateBuilder {
     automation_materializer:      Option<TestAutomationRunMaterializer>,
     automation_definition_reader: Option<TestAutomationWorkflowDefinitionReader>,
     automation_breaker_notifier:  Option<Arc<dyn AutomationBreakerNotifier>>,
+    automation_health_notifier:   Option<Arc<dyn AutomationHealthNotifier>>,
     work_tracker:                 Option<Arc<dyn fabro_work::TrackerProvider>>,
     /// Whether the scripted tracker sits UNDER the materializing adapter
     /// (ADR-0050) instead of replacing it — the IT seam for read-view
@@ -145,6 +147,7 @@ impl Default for TestAppStateBuilder {
             automation_materializer:      None,
             automation_definition_reader: None,
             automation_breaker_notifier:  None,
+            automation_health_notifier:   None,
             work_tracker:                 None,
             work_tracker_materialized:    false,
             github_api_base_url:          None,
@@ -242,6 +245,18 @@ impl TestAppStateBuilder {
         notifier: Arc<dyn AutomationBreakerNotifier>,
     ) -> Self {
         self.automation_breaker_notifier = Some(notifier);
+        self
+    }
+
+    /// Capture automation health alarm notifications instead of posting to
+    /// Slack (denkhaus/work#1931). Test-only builder: the only caller is
+    /// a cfg(test) scheduler test.
+    #[cfg(test)]
+    pub(crate) fn automation_health_notifier(
+        mut self,
+        notifier: Arc<dyn AutomationHealthNotifier>,
+    ) -> Self {
+        self.automation_health_notifier = Some(notifier);
         self
     }
 
@@ -413,6 +428,7 @@ impl TestAppStateBuilder {
             work_tracker_override: self.work_tracker,
             work_tracker_override_materialized: self.work_tracker_materialized,
             automation_breaker_notifier_override: self.automation_breaker_notifier,
+            automation_health_notifier_override: self.automation_health_notifier,
         })
     }
 }
@@ -2026,6 +2042,8 @@ pub fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
         automation_breaker_notifier_override: None,
+        #[cfg(any(test, feature = "test-support"))]
+        automation_health_notifier_override: None,
     };
     build_app_state(config).expect("test app state should build")
 }

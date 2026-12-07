@@ -10464,6 +10464,83 @@ components:
             fires are attempted but not succeeding. Null when the line is
             not quiet (a success within the watchdog tick window).
             Read-only; input values are stripped; never persisted.
+        health_policy:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AutomationScheduleHealthPolicy"
+          description: >-
+            The DECLARED health policy (denkhaus/work#1931): the stall
+            window in tick intervals, the grace window after a fresh
+            enablement, and the lap-latency window for hung runs. Input
+            on create/replace; part of the automation revision; null
+            uses the engine defaults.
+        enabled_at:
+          type: ["string", "null"]
+          format: date-time
+          description: >-
+            When this trigger was (last) enabled (denkhaus/work#1931):
+            the grace arm's anchor, stamped by the store on the
+            disabled -> enabled flip and on create, carried across a
+            replace that keeps the trigger enabled. Read-only; input
+            values are stripped.
+        health:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AutomationScheduleHealth"
+          description: >-
+            The derived health state (denkhaus/work#1931): the declared
+            policy evaluated server-side over the run history and the
+            trigger's own facts. Four benign arms — `exempt` (disabled),
+            `grace` (fresh enablement), `in_flight` (a lap is running),
+            `healthy` (a fresh pass, skip, or a quiet with a known
+            cause) — and two alarm arms, `stalled` (the silent stall)
+            and `hung` (a run past the lap-latency window). A trip emits
+            one event plus one aggregated notification; the facility
+            never auto-repairs (ADR-0019). Read-only; input values are
+            stripped; never persisted.
+
+    AutomationScheduleHealthPolicy:
+      description: >-
+        The declared health policy of one schedule trigger
+        (denkhaus/work#1931): every window optional, the engine default
+        applies when unset.
+      type: object
+      additionalProperties: false
+      properties:
+        stall_intervals:
+          type: ["integer", "null"]
+          description: >-
+            Stall window in cron tick intervals. Null uses the engine
+            default (3 — the watchdog tick window).
+          example: 3
+        grace_minutes:
+          type: ["integer", "null"]
+          description: >-
+            Grace window after a fresh enablement, in minutes: the
+            re-arm itself must never read as a stall (work#1928). Null
+            uses the engine default (60).
+          example: 60
+        lap_latency_minutes:
+          type: ["integer", "null"]
+          description: >-
+            Lap-latency window in minutes: a non-gated run in flight
+            longer than this is hung (work#1438). Null uses the engine
+            default (120).
+          example: 120
+
+    AutomationScheduleHealth:
+      description: >-
+        The derived health state of one schedule trigger
+        (denkhaus/work#1931), evaluated server-side over the declared
+        policy.
+      type: string
+      enum:
+        - exempt
+        - grace
+        - in_flight
+        - healthy
+        - stalled
+        - hung
 
     AutomationQuietCause:
       description: >-

@@ -1,5 +1,6 @@
 mod breaker;
 mod error;
+mod health;
 mod id;
 mod migrations;
 mod model;
@@ -12,6 +13,10 @@ pub use breaker::{
 };
 pub use error::{AutomationStoreError, AutomationValidationError};
 pub use fabro_types::GitHubRepositorySlug;
+pub use health::{
+    ActiveRunFact, DEFAULT_GRACE_MINUTES, DEFAULT_LAP_LATENCY_MINUTES, DEFAULT_STALL_INTERVALS,
+    HealthFacts, ScheduleHealth, ScheduleHealthPolicy,
+};
 pub use id::{AutomationId, AutomationRevision, AutomationRevisionParseError, AutomationTriggerId};
 pub use migrations::{
     EnvironmentSelectorBackfillReport, ImportReport, backfill_environment_selectors,

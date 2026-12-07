@@ -50,6 +50,8 @@ methods = ["dev-token"]
         work_tracker_override_materialized: false,
         #[cfg(any(test, feature = "test-support"))]
         automation_breaker_notifier_override: None,
+        #[cfg(any(test, feature = "test-support"))]
+        automation_health_notifier_override: None,
     }) else {
         panic!("build_app_state should require SESSION_SECRET")
     };

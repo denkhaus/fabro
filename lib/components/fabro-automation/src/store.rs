@@ -45,7 +45,9 @@ macro_rules! select_automations_sql {
                 t.breaker_last_run_id AS trigger_breaker_last_run_id,
                 t.breaker_paused_at_ms AS trigger_breaker_paused_at_ms,
                 t.provider_windows AS trigger_provider_windows,
-                t.skip_state AS trigger_skip_state
+                t.skip_state AS trigger_skip_state,
+                t.health_policy AS trigger_health_policy,
+                t.enabled_at_ms AS trigger_enabled_at_ms
             FROM automations AS a
             LEFT JOIN automation_triggers AS t ON t.automation_id = a.id
             ",
@@ -282,22 +284,28 @@ impl AutomationStore {
 
     pub async fn create(&self, draft: AutomationDraft) -> Result<Automation, AutomationStoreError> {
         let (id, replace) = draft.into();
-        let (automation, _) = Automation::from_replace(id.clone(), replace)?;
+        let (mut automation, _) = Automation::from_replace(id.clone(), replace)?;
         let mut transaction = self.pool.begin().await?;
-        if !insert_automation_ignoring_conflict(&mut transaction, &automation).await? {
+        let stamped = insert_automation_ignoring_conflict(&mut transaction, &automation).await?;
+        if let Some(stamped) = stamped {
+            // The store returns exactly what a subsequent read would
+            // return: the enablement stamps the insert wrote
+            // (denkhaus/work#1931).
+            apply_enablement(&mut automation, &stamped);
+        } else {
             return Err(AutomationStoreError::AlreadyExists { id });
         }
         transaction.commit().await?;
         Ok(automation)
     }
-
     pub async fn replace(
         &self,
         id: &AutomationId,
         expected: &AutomationRevision,
         draft: AutomationReplace,
     ) -> Result<Automation, AutomationStoreError> {
-        let (automation, _) = Automation::from_replace(id.clone(), draft)?;
+        let now = chrono::Utc::now();
+        let (mut automation, _) = Automation::from_replace(id.clone(), draft)?;
         let target = stored_git_target(&automation);
         let workflow_source = automation.workflow_source.as_ref();
         let mut transaction = self.pool.begin().await?;
@@ -366,11 +374,38 @@ impl AutomationStore {
             return Err(revision_mismatch_error(&mut transaction, id, expected).await?);
         }
 
+        // The health door's enablement anchor (denkhaus/work#1931,
+        // work#1928): the grace clock re-arms ONLY on a real
+        // disabled -> enabled flip — a replace that keeps the trigger
+        // enabled carries the prior row's timestamp forward, so a
+        // revision-only edit (a name, an environment flip) never resets
+        // the grace, and a re-enabled trigger starts its grace now.
+        let prior_enablement: std::collections::HashMap<String, Option<i64>> =
+            sqlx::query_as::<_, (String, Option<i64>)>(
+                "SELECT id, enabled_at_ms FROM automation_triggers WHERE automation_id = ?",
+            )
+            .bind(id.as_str())
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .collect();
         sqlx::query("DELETE FROM automation_triggers WHERE automation_id = ?")
             .bind(id.as_str())
             .execute(&mut *transaction)
             .await?;
-        insert_schedule_triggers(&mut transaction, &automation).await?;
+        let stamped = insert_schedule_triggers(&mut transaction, &automation, |trigger| {
+            trigger.enabled.then(|| {
+                prior_enablement
+                    .get(trigger.id.as_str())
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| now.timestamp_millis())
+            })
+        })
+        .await?;
+        // The returned automation mirrors the enablement stamps the
+        // insert wrote (a subsequent read returns the same).
+        apply_enablement(&mut automation, &stamped);
         transaction.commit().await?;
         Ok(automation)
     }
@@ -487,6 +522,9 @@ impl StoredAutomation {
             provider_window: stored_provider_window(row, &self.id)?,
             skip: stored_skip_state(row, &self.id)?,
             quiet_cause: None,
+            health_policy: stored_health_policy(row, &self.id)?,
+            enabled_at: stored_enabled_at(row, &self.id)?,
+            health: None,
         });
         Ok(())
     }
@@ -510,6 +548,15 @@ impl StoredAutomation {
             .schedule_triggers
             .iter()
             .map(|trigger| (trigger.id.clone(), trigger.skip.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        // The enablement timestamp rides the same rule
+        // (denkhaus/work#1931): runtime state the normalization strips
+        // and the store re-attaches from the row. The declared health
+        // POLICY is input and survives normalization on its own.
+        let enabled_at_by_id = self
+            .schedule_triggers
+            .iter()
+            .map(|trigger| (trigger.id.clone(), trigger.enabled_at))
             .collect::<std::collections::HashMap<_, _>>();
         // `from_stored` canonicalizes trigger order and the manual API trigger.
         let mut triggers = self
@@ -541,6 +588,7 @@ impl StoredAutomation {
                 trigger.breaker = breaker_by_id.get(&trigger.id).cloned().flatten();
                 trigger.provider_window = window_by_id.get(&trigger.id).cloned().flatten();
                 trigger.skip = skip_by_id.get(&trigger.id).cloned().flatten();
+                trigger.enabled_at = enabled_at_by_id.get(&trigger.id).copied().flatten();
             }
         }
         Ok(automation)
@@ -582,7 +630,27 @@ fn automations_from_rows(rows: &[SqliteRow]) -> Result<Vec<Automation>, Automati
 pub(crate) async fn insert_automation_ignoring_conflict(
     transaction: &mut Transaction<'_, Sqlite>,
     automation: &Automation,
-) -> Result<bool, AutomationStoreError> {
+) -> Result<
+    Option<std::collections::HashMap<AutomationTriggerId, Option<chrono::DateTime<chrono::Utc>>>>,
+    AutomationStoreError,
+> {
+    insert_automation_ignoring_conflict_at(transaction, automation, chrono::Utc::now()).await
+}
+
+/// The insert with an explicit clock (the legacy import passes a fixed
+/// instant; `create` stamps the import's now). Enabled triggers are
+/// stamped `enabled_at` at the insert instant — the health door's
+/// grace arm anchors there (denkhaus/work#1931, work#1928). Returns
+/// the stamps written (so the caller can mirror them), or `None` on
+/// the id conflict.
+pub(crate) async fn insert_automation_ignoring_conflict_at(
+    transaction: &mut Transaction<'_, Sqlite>,
+    automation: &Automation,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<
+    Option<std::collections::HashMap<AutomationTriggerId, Option<chrono::DateTime<chrono::Utc>>>>,
+    AutomationStoreError,
+> {
     let target = stored_git_target(automation);
     let workflow_source = automation.workflow_source.as_ref();
     let result = sqlx::query(
@@ -629,10 +697,13 @@ pub(crate) async fn insert_automation_ignoring_conflict(
     .execute(&mut **transaction)
     .await?;
     if result.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(None);
     }
-    insert_schedule_triggers(transaction, automation).await?;
-    Ok(true)
+    let stamped = insert_schedule_triggers(transaction, automation, move |trigger| {
+        trigger.enabled.then(|| now.timestamp_millis())
+    })
+    .await?;
+    Ok(Some(stamped))
 }
 
 fn stored_workflow_source(
@@ -744,6 +815,44 @@ fn stored_skip_state(
         })
 }
 
+/// The declared health policy loaded from a trigger row
+/// (denkhaus/work#1931): a JSON object written at insert/replace (the
+/// policy is input, part of the revision); NULL means the engine
+/// defaults apply.
+fn stored_health_policy(
+    row: &SqliteRow,
+    id: &AutomationId,
+) -> Result<Option<crate::ScheduleHealthPolicy>, AutomationStoreError> {
+    let Some(stored) = row
+        .try_get::<Option<String>, _>("trigger_health_policy")?
+        .filter(|stored| !stored.is_empty())
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str::<crate::ScheduleHealthPolicy>(&stored)
+        .map(Some)
+        .map_err(|source| AutomationStoreError::StoredHealthPolicy {
+            id: id.clone(),
+            source,
+        })
+}
+
+/// The enablement timestamp loaded from a trigger row
+/// (denkhaus/work#1931): the health door's grace arm anchor, stamped by
+/// the store on the disabled -> enabled flip; NULL on legacy rows and
+/// triggers inserted disabled.
+fn stored_enabled_at(
+    row: &SqliteRow,
+    id: &AutomationId,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, AutomationStoreError> {
+    row.try_get::<Option<i64>, _>("trigger_enabled_at_ms")?
+        .map(|enabled_at_ms| {
+            chrono::DateTime::from_timestamp_millis(enabled_at_ms)
+                .ok_or_else(|| AutomationStoreError::StoredTriggerShape { id: id.clone() })
+        })
+        .transpose()
+}
+
 fn stored_model_providers(
     row: &SqliteRow,
     id: &AutomationId,
@@ -768,17 +877,40 @@ fn stored_git_target(automation: &Automation) -> &GitRunTarget {
         .expect("stored automations have already passed Git-only validation")
 }
 
+/// Insert the schedule trigger rows, returning the enablement
+/// timestamp each row was stamped with (denkhaus/work#1931) so the
+/// caller can mirror the persisted runtime state onto the returned
+/// automation.
 async fn insert_schedule_triggers(
     transaction: &mut Transaction<'_, Sqlite>,
     automation: &Automation,
-) -> Result<(), AutomationStoreError> {
+    enabled_at_ms: impl Fn(&ScheduleTrigger) -> Option<i64>,
+) -> Result<
+    std::collections::HashMap<AutomationTriggerId, Option<chrono::DateTime<chrono::Utc>>>,
+    AutomationStoreError,
+> {
+    let mut stamped = std::collections::HashMap::new();
     for trigger in automation.schedule_triggers() {
+        let stored_health_policy = trigger
+            .health_policy
+            .map(|policy| serde_json::to_string(&policy))
+            .transpose()
+            .map_err(|source| AutomationStoreError::HealthPolicyEncode {
+                id: automation.id.clone(),
+                source,
+            })?;
+        let trigger_enabled_at_ms = enabled_at_ms(trigger);
+        stamped.insert(
+            trigger.id.clone(),
+            trigger_enabled_at_ms.and_then(chrono::DateTime::from_timestamp_millis),
+        );
         sqlx::query(
             r"
             INSERT INTO automation_triggers (
-                automation_id, id, enabled, expression, breaker_threshold
+                automation_id, id, enabled, expression, breaker_threshold,
+                health_policy, enabled_at_ms
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ",
         )
         .bind(automation.id.as_str())
@@ -786,10 +918,26 @@ async fn insert_schedule_triggers(
         .bind(trigger.enabled)
         .bind(&trigger.expression)
         .bind(trigger.breaker_threshold.map(i64::from))
+        .bind(stored_health_policy)
+        .bind(trigger_enabled_at_ms)
         .execute(&mut **transaction)
         .await?;
     }
-    Ok(())
+    Ok(stamped)
+}
+
+/// Mirror the persisted enablement stamps onto the automation the store
+/// returns from create/replace, so the caller sees exactly what a
+/// subsequent read would return.
+fn apply_enablement(
+    automation: &mut Automation,
+    stamped: &std::collections::HashMap<AutomationTriggerId, Option<chrono::DateTime<chrono::Utc>>>,
+) {
+    for trigger in &mut automation.triggers {
+        if let AutomationTrigger::Schedule(schedule) = trigger {
+            schedule.enabled_at = stamped.get(&schedule.id).copied().flatten();
+        }
+    }
 }
 
 async fn current_revision(

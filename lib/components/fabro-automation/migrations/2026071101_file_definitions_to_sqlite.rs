@@ -38,7 +38,10 @@ pub async fn import_legacy_directory_once(
     let mut imported_ids = Vec::new();
     let mut skipped_rows = 0;
     for automation in &automations {
-        if store::insert_automation_ignoring_conflict(&mut transaction, automation).await? {
+        if store::insert_automation_ignoring_conflict(&mut transaction, automation)
+            .await?
+            .is_some()
+        {
             imported_ids.push(automation.id.to_string());
         } else {
             skipped_rows += 1;

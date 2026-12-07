@@ -142,7 +142,7 @@ pub(crate) async fn dispatch(
             )
             .await
         }
-        RunCommands::Diff(args) => diff::run(args, base_ctx).await,
+        RunCommands::Diff(args) => Box::pin(diff::run(args, base_ctx)).await,
         RunCommands::Events(args) => {
             let styles = Styles::detect_stdout();
             Box::pin(events::run(&args, &styles, base_ctx)).await

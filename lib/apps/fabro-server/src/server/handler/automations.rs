@@ -72,7 +72,7 @@ async fn list_automations(
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
     let mut data = state.automation_store().list().await?;
-    stamp_quiet_causes(state.as_ref(), &mut data).await;
+    stamp_trigger_read_models(state.as_ref(), &mut data).await;
     let total = data.len();
     Ok((
         StatusCode::OK,
@@ -84,16 +84,18 @@ async fn list_automations(
         .into_response())
 }
 
-/// Stamp every automation's schedule triggers with the one quiet-cause
-/// verdict (denkhaus/work#1459): the classification of "why is the
-/// schedule quiet" computed ONCE server-side where the trigger facts
-/// (provider window, breaker, skip) meet the run history — the CLI drift
-/// flags, the watchdog gear and the scheduler's lag watchdog consume the
-/// verdict instead of each re-deriving it. A failed run read leaves the
-/// verdicts unstamped (`None`, healthy-shaped) rather than refusing the
-/// listing: the definition rows stay readable even when the history door
-/// is down.
-async fn stamp_quiet_causes(state: &AppState, automations: &mut [Automation]) {
+/// Stamp every automation's schedule triggers with the two derived
+/// read-model verdicts: the quiet-cause verdict (denkhaus/work#1459 —
+/// "why is the schedule quiet", classified once server-side where the
+/// trigger facts meet the run history) and the health state
+/// (denkhaus/work#1931 — the DECLARED policy evaluated over the run
+/// history and the trigger's own facts, incl. the in-flight lap the
+/// lap-latency alarm reads). The CLI drift flags, the status door and
+/// the scheduler's watchdogs consume the verdicts instead of each
+/// re-deriving them. A failed run read leaves the verdicts unstamped
+/// (`None`, healthy-shaped) rather than refusing the listing: the
+/// definition rows stay readable even when the history door is down.
+async fn stamp_trigger_read_models(state: &AppState, automations: &mut [Automation]) {
     let now = Utc::now();
     let runs = match state.stores.run_summaries.list_all(now).await {
         Ok(runs) => runs,
@@ -127,6 +129,11 @@ async fn stamp_quiet_causes(state: &AppState, automations: &mut [Automation]) {
             }
         }
     }
+    // The health facts need the in-flight lap too — derived from the same
+    // run list the quiet-cause facts come from (the store's
+    // active-run rule minus the concluded quota park).
+    let health_facts =
+        super::super::automation_health::health_facts_from_runs(automations, &runs, now);
     for automation in automations.iter_mut() {
         let key = automation.id.to_string();
         let facts = QuietCauseFacts {
@@ -135,6 +142,9 @@ async fn stamp_quiet_causes(state: &AppState, automations: &mut [Automation]) {
             newest_attempt: newest_attempt.get(&key).copied(),
         };
         QuietCause::stamp_automation(automation, &facts, &QuietCauseParams::default());
+        if let Some(health_facts) = health_facts.get(&key) {
+            fabro_automation::ScheduleHealth::stamp_automation(automation, health_facts);
+        }
     }
 }
 
@@ -341,7 +351,7 @@ async fn get_automation(
     let id = parse_path_id(id)?;
     match state.automation_store().get(&id).await? {
         Some(mut automation) => {
-            stamp_quiet_causes(state.as_ref(), std::slice::from_mut(&mut automation)).await;
+            stamp_trigger_read_models(state.as_ref(), std::slice::from_mut(&mut automation)).await;
             Ok(automation_with_etag_response(StatusCode::OK, automation))
         }
         None => Err(ApiError::not_found(format!("automation not found: {id}"))),

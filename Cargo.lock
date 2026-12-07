@@ -2814,6 +2814,7 @@ dependencies = [
 name = "fabro-slack"
 version = "0.362.0-fork.53"
 dependencies = [
+ "chrono",
  "fabro-http",
  "fabro-interview",
  "fabro-static",

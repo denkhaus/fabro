@@ -45,9 +45,10 @@ pub struct ScheduleBreakerState {
 /// (`Succeeded{Boundary}` park points, `Failed{SoftStop}`, `Failed{Deadlock}`)
 /// and ordinary failures count; other successes reset the count.
 /// `HumanNeeded` (#1072) neither counts nor resets: a human decision
-/// request is not a fault, and the watchdog owns gear-stall visibility —
-/// a repeated ask must never park the automation out from under the
-/// operator it is waiting for.
+/// request is not a fault, and the automation HEALTH facility owns
+/// stall visibility (denkhaus/work#1931 — the assignment the retired
+/// project watchdog gear used to carry) — a repeated ask must never
+/// park the automation out from under the operator it is waiting for.
 #[must_use]
 pub fn counts_as_breaker_failure(status: RunStatus) -> bool {
     matches!(

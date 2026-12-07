@@ -36,6 +36,10 @@ pub(super) async fn status_command(
                         "enabled": row.enabled,
                         "last_success": row.last_success,
                         "drift": row.flags,
+                        // denkhaus/work#1931: the declared policy's
+                        // derived health state per schedule trigger, as
+                        // the server stamped it.
+                        "health": row.health,
                     })
                 })
                 .collect();
@@ -72,6 +76,11 @@ struct StatusRow {
     /// consumers never re-grep the prose (a reword would silently disarm
     /// them).
     fire_drift:   bool,
+    /// The derived health state per schedule trigger
+    /// (denkhaus/work#1931), as the server stamped it on the read
+    /// model: (trigger expression, state name). Rendered as flags for
+    /// the two ALARM arms, carried in full for the JSON stream.
+    health:       Vec<(String, String)>,
 }
 
 async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
@@ -98,6 +107,19 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
         // The single derivation site: the structured signal is taken from
         // the same flags the table renders.
         let fire_drift = flags.iter().any(|flag| flag.starts_with("fire drift"));
+        // The server's derived health states per schedule trigger
+        // (denkhaus/work#1931); alarm arms render as flags in
+        // `drift_flags`, the full list rides the row.
+        let health = schedule_triggers(automation)
+            .map(|schedule| {
+                (
+                    schedule.expression.clone(),
+                    schedule
+                        .health
+                        .map_or_else(|| "unknown".to_string(), |health| health.to_string()),
+                )
+            })
+            .collect::<Vec<_>>();
         rows.push(StatusRow {
             id: automation.id.to_string(),
             schedule,
@@ -105,6 +127,7 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
             last_success: last_success(&runs),
             flags,
             fire_drift,
+            health,
         });
     }
     Ok(rows)
@@ -159,6 +182,21 @@ fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>)
         }
     }
 
+    // The declared policy's ALARM arms (denkhaus/work#1931): the
+    // derived health state rides the trigger read model; `stalled` and
+    // `hung` render as their own flags beside fire drift. Benign arms
+    // (exempt, grace, in_flight, healthy) stay silent — the `ok` cell
+    // already says healthy, and the quiet-cause flags name the known
+    // causes.
+    for schedule in schedule_triggers(automation) {
+        if schedule
+            .health
+            .is_some_and(fabro_automation::ScheduleHealth::is_alarm)
+        {
+            flags.push(health_alarm_flag(schedule));
+        }
+    }
+
     for schedule in schedule_triggers(automation).filter_map(|schedule| {
         schedule
             .breaker
@@ -176,6 +214,27 @@ fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>)
     }
 
     flags
+}
+
+/// One ALARM health state's flag (denkhaus/work#1931): `stalled` names
+/// the declared window the line produced nothing in; `hung` names the
+/// run past the declared lap-latency window. Surfaced beside fire
+/// drift — a hung line can look like a healthy in-flight lap to every
+/// other signal.
+fn health_alarm_flag(schedule: &ScheduleTrigger) -> String {
+    match schedule.health {
+        Some(fabro_automation::ScheduleHealth::Stalled) => format!(
+            "health: stalled — schedule {} enabled but nothing produced within the declared stall \
+             window (no run, no skip, no completion)",
+            schedule.expression,
+        ),
+        Some(fabro_automation::ScheduleHealth::Hung) => format!(
+            "health: hung — schedule {} has a run that never terminated within the declared \
+             lap-latency window",
+            schedule.expression,
+        ),
+        _ => unreachable!("health_alarm_flag only renders the two alarm arms"),
+    }
 }
 
 /// The provider-window hold state (denkhaus/work#1411): a closed window
@@ -379,6 +438,7 @@ mod tests {
             last_success: None,
             flags: flags.iter().map(|flag| (*flag).to_string()).collect(),
             fire_drift: flags.iter().any(|flag| (*flag).starts_with("fire drift")),
+            health: Vec::new(),
         }
     }
 
@@ -661,6 +721,7 @@ mod tests {
             last_success: last_success(&runs),
             flags:        flags.clone(),
             fire_drift:   flags.iter().any(|flag| flag.starts_with("fire drift")),
+            health:       Vec::new(),
         };
         assert!(!row.fire_drift);
         assert!(
@@ -691,6 +752,55 @@ mod tests {
     /// A schedule the door classified `drift_lag` (no skip record, no
     /// success in the window) renders the drift rule's never-attempted
     /// quiet.
+    /// The declared health policy's two ALARM arms
+    /// (denkhaus/work#1931) render as their own flags beside fire
+    /// drift: `stalled` (the silent stall) and `hung` (a run past the
+    /// lap-latency window). Benign arms stay silent.
+    #[test]
+    fn health_alarm_states_render_as_flags_and_benign_states_stay_silent() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 7, 9, 15, 0).unwrap();
+        let automation = |health: Option<&str>| {
+            automation_json(
+                "merger",
+                "Merger",
+                "merge",
+                None,
+                &serde_json::json!({
+                    "id": "schedule",
+                    "type": "schedule",
+                    "enabled": true,
+                    "expression": "*/15 * * * *",
+                    "health": health,
+                }),
+            )
+        };
+
+        // `stalled` rides beside the drift flags (the quiet-cause door
+        // says drift_lag for the same line — both surfaces carry it).
+        let flags = drift_flags(&automation(Some("stalled")), &[], now);
+        assert!(
+            flags.iter().any(|flag| flag.starts_with("health: stalled")),
+            "the stalled alarm renders: {flags:?}"
+        );
+
+        // `hung` renders even though the line is not quiet at all.
+        let flags = drift_flags(&automation(Some("hung")), &[], now);
+        assert!(
+            flags.iter().any(|flag| flag.starts_with("health: hung")),
+            "the hung alarm renders: {flags:?}"
+        );
+
+        // Benign arms stay silent: a graced, in-flight or healthy line
+        // renders no health flag (the quiet-cause flags name causes).
+        for health in ["exempt", "grace", "in_flight", "healthy"] {
+            let flags = drift_flags(&automation(Some(health)), &[], now);
+            assert!(
+                !flags.iter().any(|flag| flag.starts_with("health: ")),
+                "the {health} arm stays silent: {flags:?}"
+            );
+        }
+    }
+
     #[test]
     fn no_skip_record_keeps_the_drift_rule() {
         let now = Utc.with_ymd_and_hms(2026, 11, 17, 16, 25, 0).unwrap();

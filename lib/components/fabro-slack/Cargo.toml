@@ -13,6 +13,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+chrono.workspace = true
 fabro-interview = { path = "../fabro-interview" }
 fabro-types = { path = "../../foundation/fabro-types" }
 fabro-http.workspace = true
