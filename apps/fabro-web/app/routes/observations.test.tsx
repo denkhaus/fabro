@@ -486,3 +486,66 @@ describe("ObservationsFeedView triage decision drawer (work#2031)", () => {
     expect(textFromNode(renderer.toJSON())).toContain("No triage decision recorded.");
   });
 });
+
+// denkhaus/work#2057: the decision bar — a feed row whose triage
+// decision exists carries the visible orange vertical bar at the left
+// row edge; a row without one carries the same-width border
+// transparent. Binary: the bar names only the decision's existence,
+// never its kind (per-kind coloring is deliberately deferred). The
+// bar is purely visual — the drawer contract is untouched.
+describe("ObservationsFeedView decision bar (work#2057)", () => {
+  afterEach(() => {
+    currentFeed = undefined;
+    activeRenderer?.unmount();
+    activeRenderer = null;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  function rowWithTriage(triage: unknown) {
+    return {
+      run_id: "01M6SGVZ4V1D",
+      seq: 11,
+      category: "painpoint",
+      state: "reviewed",
+      text: "the bar marks the decision",
+      recorded_at: "2026-12-07T09:00:00Z",
+      linked_work_items: [],
+      triage,
+    };
+  }
+
+  test("a decided row carries the orange left-edge bar", async () => {
+    const renderer = await flushRows(
+      renderFeed(
+        [rowWithTriage({ decision: "no_filing", reason: "own noise", decided_at: "2026-12-07T09:05:00Z", by_run: "01JTRIAGER000000000000000" })],
+        "/observations?page=34",
+      ),
+    );
+    const rows = renderer.root.findAll(
+      (node) =>
+        node.type === "tr" &&
+        String((node.props as { className?: string }).className ?? "").includes("align-top"),
+    );
+    expect(rows).toHaveLength(1);
+    const className = String((rows[0]!.props as { className?: string }).className);
+    expect(className).toContain("border-l-[3px]");
+    expect(className).toContain("border-l-orange-500");
+    expect(className).not.toContain("border-l-transparent");
+  });
+
+  test("a row without a decision carries no orange — the equal transparent border keeps the columns aligned", async () => {
+    const renderer = await flushRows(
+      renderFeed([rowWithTriage({ decision: null, reason: null, decided_at: null, by_run: null })], "/observations?page=35"),
+    );
+    const rows = renderer.root.findAll(
+      (node) =>
+        node.type === "tr" &&
+        String((node.props as { className?: string }).className ?? "").includes("align-top"),
+    );
+    expect(rows).toHaveLength(1);
+    const className = String((rows[0]!.props as { className?: string }).className);
+    expect(className).toContain("border-l-[3px]");
+    expect(className).toContain("border-l-transparent");
+    expect(className).not.toContain("border-l-orange-500");
+  });
+});

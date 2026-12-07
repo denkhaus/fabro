@@ -102,7 +102,9 @@ const ITEM_STATE_LABEL: Record<string, string> = {
 // 96rem like the other two tables); the old own `max-w-5xl` is gone.
 // The triage decision rides a row drawer (work#2031), and the state
 // badge serves the server's derivation — the client-side links-only
-// model is retired to a skew fallback.
+// model is retired to a skew fallback. The decision bar (work#2057):
+// a row whose triage decision exists carries the orange vertical bar
+// at the left row edge — drawer untouched.
 export const handle = { wide: true };
 
 export default function RunObservations() {
@@ -218,7 +220,7 @@ export default function RunObservations() {
               return (
                 <Fragment key={observation.seq}>
                   <tr
-                    className="cursor-pointer border-b border-line align-top last:border-b-0"
+                    className={`cursor-pointer border-b border-line align-top last:border-b-0 border-l-[3px] ${observation.triage?.decision != null ? "border-l-orange-500" : "border-l-transparent"}`}
                     onClick={(event) => {
                       const target = event.target as HTMLElement | null;
                       if (target?.closest?.("a, button, select, input, textarea, label")) return;

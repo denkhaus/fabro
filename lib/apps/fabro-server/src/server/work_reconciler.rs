@@ -1390,6 +1390,171 @@ mod tests {
         );
     }
 
+    /// The run-exit claim release over a RESUMED terminal completion
+    /// (denkhaus/work#2055's second gap): a run that succeeded, parked
+    /// on its publish channel, and resumed to succeeded still reaches
+    /// the reconciler's terminal arm. The resumed PR run's claim moves
+    /// to `awaiting_merge` (the 01M98DE5S6/#1698 shape — a granted
+    /// claim that outlived the resumed exit), and the resumed PR-less
+    /// run with a refused verdict releases (the KQNKZ shape). The
+    /// ladder is the REAL record stream through `run_records` — the
+    /// fold's park/resume channel is the shape under test, not a
+    /// hand-seeded terminal row.
+    #[tokio::test]
+    async fn a_resumed_terminal_completion_still_settles_its_claim() {
+        use fabro_store::platform_records::{
+            PlatformRecord, PullRequestLinkedRecord, RunCreatedRecord, RunLifecycleKind,
+        };
+
+        use crate::server::run_records;
+
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let with_pr = fabro_types::RunId::new();
+        let without_pr = fabro_types::RunId::new();
+
+        for run_id in [with_pr, without_pr] {
+            let granted = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key: format!("denkhaus/work/{run_id}"),
+                    run_id,
+                    lane: "loop".to_string(),
+                })
+                .await
+                .expect("grant");
+            assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+            run_records::append(
+                &state,
+                run_id,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         fabro_types::test_support::test_run_spec(),
+                    title:        None,
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            )
+            .await
+            .expect("the created record appends");
+            // The queue ladder, the terminal success, the publish-park
+            // flip, and the resume — the real sweep sequence.
+            let completed = fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            };
+            let parked = fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            };
+            for (kind, status) in [
+                (RunLifecycleKind::Runnable, fabro_types::RunStatus::Runnable),
+                (RunLifecycleKind::Starting, fabro_types::RunStatus::Starting),
+                (RunLifecycleKind::Running, fabro_types::RunStatus::Running),
+                (RunLifecycleKind::Succeeded, completed),
+                (RunLifecycleKind::Blocked, parked),
+                (RunLifecycleKind::Succeeded, completed),
+            ] {
+                run_records::lifecycle(&state, run_id, run_records::transition(kind, status))
+                    .await
+                    .expect("the ladder step appends");
+            }
+        }
+
+        // The PR run's open pull request: the terminal arm moves its
+        // claim to awaiting_merge with the URL.
+        run_records::append(
+            &state,
+            with_pr,
+            PlatformRecord::PullRequestLinked(PullRequestLinkedRecord {
+                owner:  "denkhaus".to_string(),
+                repo:   "fabro".to_string(),
+                number: 7,
+            }),
+        )
+        .await
+        .expect("the pull request link appends");
+        // The PR-less run's refused verdict: the terminal arm releases.
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &without_pr,
+                &PlatformRecord::RunOrchestration(
+                    fabro_store::platform_records::RunOrchestrationRecord {
+                        field:   fabro_types::OrchestrationField::Merge,
+                        verdict: fabro_types::OrchestrationVerdict::Refused,
+                        by_run:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("verdict seed");
+
+        // Fixture self-checks: the fold resumed BOTH runs to terminal
+        // succeeded (a silent fold failure fails loudly here, never
+        // passes the claim assertions vacuously).
+        for run_id in [with_pr, without_pr] {
+            let projection = run_records::projection(&state, run_id)
+                .await
+                .expect("the projection reads")
+                .expect("the projection exists");
+            assert_eq!(
+                projection.status,
+                fabro_types::RunStatus::Succeeded {
+                    reason: fabro_types::SuccessReason::Completed,
+                },
+                "the resumed run reads terminal succeeded"
+            );
+        }
+        let pr_projection = run_records::projection(&state, with_pr)
+            .await
+            .expect("the projection reads")
+            .expect("the projection exists");
+        assert!(
+            pr_projection.pull_request.is_some(),
+            "fixture check: the PR run's projection carries its pull request link"
+        );
+
+        // Two passes: the settle is idempotent — the first pass moves
+        // or releases, the second finds nothing to repeat.
+        let _ = run_pass(&state).await;
+        let _ = run_pass(&state).await;
+
+        let claim = store
+            .active_claim_for_run(&with_pr)
+            .await
+            .expect("claim read")
+            .expect("the PR run's claim lives at awaiting_merge");
+        assert_eq!(
+            claim.state,
+            fabro_work::ClaimState::AwaitingMerge,
+            "the resumed PR run's claim moved off granted"
+        );
+        assert!(
+            claim.pr_url.is_some(),
+            "the awaiting-merge claim carries the pull request URL"
+        );
+        assert!(
+            store
+                .active_claim_for_run(&without_pr)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the resumed refused run no longer holds a live claim"
+        );
+        let released = store
+            .released_claims_of_run(&without_pr)
+            .await
+            .expect("released claims read");
+        assert!(
+            released.iter().any(|claim| claim.release_reason.as_deref()
+                == Some("merge refused: the adjudicator rejected the run")),
+            "the resumed completion released through the verdict's own reason: {released:?}"
+        );
+    }
+
     /// Owner park pinning (work#1345): a failed run dragged to blocked is
     /// `Blocked { owner_pending }` — NON-terminal — so the reconciler
     /// holds its claim indefinitely: no other run can pick the item while

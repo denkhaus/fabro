@@ -1,0 +1,2470 @@
+//! The claim-ledger doors (arch gate 108, denkhaus/work#1937): the
+//! server-owned claim mutex — list, grant, next, retrieve, transition,
+//! release, events, and the push gate's verdict door.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use chrono::Utc;
+use fabro_api::types::{
+    GateActiveRun, GateVerdictResponse, WorkClaim as ApiWorkClaim,
+    WorkClaimEvent as ApiWorkClaimEvent, WorkClaimEventListResponse, WorkClaimGrantOutcome,
+    WorkClaimGrantRequest, WorkClaimGrantResponse, WorkClaimListResponse, WorkClaimNextOutcome,
+    WorkClaimNextRequest, WorkClaimNextResponse, WorkClaimReleaseRequest, WorkClaimState,
+    WorkClaimTransitionRequest,
+};
+use fabro_store::platform_records::{PlatformRecord, WorkClaimedRecord, WorkReleasedRecord};
+use fabro_store::{RunSummaryListQuery, RunSummaryVisibility};
+use fabro_types::{RunId, SortDirection};
+use fabro_work::{
+    ClaimState, GrantOutcome, GrantRequest, WorkClaim, WorkClaimEvent, WorkItemFilter, WorkProject,
+};
+
+use super::super::super::{run_records, work_reconciler};
+use super::{
+    api_item, bind_claim_to_caller, bind_granted_run_id, not_found, resolve_caller_project,
+    store_error, tracker_failed, tracker_for,
+};
+use crate::error::ApiError;
+use crate::principal_middleware::{RequestAuth, RequiredRunManagementActor};
+use crate::server::{AppState, work_claim_pool};
+
+pub(in crate::server::handler) async fn list_claims(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Response, ApiError> {
+    // Workers read their own project's ledger only (denkhaus/work#991).
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let claims = state
+        .work_store()
+        .active_claims(&caller.project().project_id)
+        .await
+        .map_err(store_error)?;
+    let response = WorkClaimListResponse {
+        data: claims
+            .into_iter()
+            .map(api_claim)
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Json(response).into_response())
+}
+
+/// How many run rows one gate-verdict page reads. The listing is paged
+/// only to bound one request's memory; the verdict walks EVERY page —
+/// the full listing is the door's input, never a sample.
+const GATE_RUNS_PAGE_LIMIT: u32 = 500;
+
+/// The claim-hold verdict door (denkhaus/work#1474): the push gate's
+/// classification, computed server-side over the ledger. The run arm
+/// walks the FULL run listing (visibility all — the door classifies
+/// terminality itself through `fabro_work::gate_verdict`, never the
+/// server's `is_active` scoping), minus the SHELF: archived runs are
+/// shelved (work#1952 — the archive is the outcome shelf, not a flight
+/// state), so the door drops them before classification; a claim on a
+/// shelved run resolves to no row and rides to the reconciler, the
+/// same territory as a claim on a deleted run. The claim arm reads the
+/// project's live claims. The classification lives in `fabro-work`
+/// beside the hold seam, so a waiting-family change lands there alone
+/// and this door re-tests it. A claim on a parked `human_needed` run is
+/// a deliberate hold, not work in flight (denkhaus/work#1591): it never
+/// blocks the push, but the verdict names it in `parked` so the
+/// operator can disposition it directly. Callers fail closed: an
+/// unreachable door is a refused gate, never an open one.
+pub(in crate::server::handler) async fn get_gate_verdict(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let project_id = caller.project().project_id.clone();
+    let claims = state
+        .work_store()
+        .active_claims(&project_id)
+        .await
+        .map_err(store_error)?;
+    let mut runs = Vec::new();
+    let mut kinds = HashMap::new();
+    let mut offset = 0;
+    loop {
+        let query = RunSummaryListQuery {
+            visibility: RunSummaryVisibility::All,
+            limit: GATE_RUNS_PAGE_LIMIT,
+            offset,
+            ..RunSummaryListQuery::default()
+        };
+        let page = state
+            .stores
+            .run_summaries
+            .list(&query, Utc::now())
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = ?err,
+                    project_id = %project_id,
+                    "gate verdict run listing read failed"
+                );
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Reading the run listing for the gate verdict failed.",
+                )
+            })?;
+        for run in page.data {
+            // The SHELF exclusion (work#1952, the loop's retro sprint
+            // 108): an archived run is SHELVED — the archive is the
+            // outcome shelf, not a flight state. The gate's
+            // flight-check excludes it entirely: no active listing, and
+            // a claim on a shelved run rides to the reconciler (the
+            // same territory as a claim on a deleted run). Live
+            // evidence: the 2026-12-05 deploy window — two archived
+            // blocked parks kept the trunk gate closed while nothing
+            // was in flight.
+            if run.lifecycle.archived {
+                continue;
+            }
+            kinds.insert(run.id, run.lifecycle.status.kind());
+            runs.push((run.id, run.lifecycle.status));
+        }
+        if !page.has_more {
+            break;
+        }
+        offset += GATE_RUNS_PAGE_LIMIT;
+    }
+    let verdict = fabro_work::gate_verdict(&runs, &claims);
+    let response = GateVerdictResponse {
+        open:     verdict.active.is_empty() && verdict.blocking.is_empty(),
+        active:   verdict
+            .active
+            .iter()
+            .map(|run_id| GateActiveRun {
+                run_id:      run_id.to_string(),
+                status_kind: kinds
+                    .get(run_id)
+                    .map_or_else(|| "unknown".to_string(), ToString::to_string),
+            })
+            .collect(),
+        blocking: verdict
+            .blocking
+            .into_iter()
+            .map(api_claim)
+            .collect::<Result<_, _>>()?,
+        // The deliberate holds (denkhaus/work#1591): claims on parked
+        // needs-human runs never block, but the verdict names them so
+        // the operator can disposition them directly.
+        parked:   verdict
+            .parked
+            .into_iter()
+            .map(api_claim)
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Json(response).into_response())
+}
+
+pub(in crate::server::handler) async fn grant_claim(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkClaimGrantRequest>,
+) -> Result<Response, ApiError> {
+    let run_id = request
+        .run_id
+        .parse::<RunId>()
+        .map_err(|err| ApiError::bad_request(format!("invalid runId: {err}")))?;
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    // Workers grant into their own project for their OWN run only
+    // (denkhaus/work#991): a foreign body runId is refused loudly.
+    let run_id = bind_granted_run_id(&caller, run_id)?;
+    let project = caller.project();
+    let outcome = state
+        .work_store()
+        .grant(&GrantRequest {
+            project_id: project.project_id.clone(),
+            item_key: request.item_key.clone(),
+            run_id,
+            lane: request.lane,
+        })
+        .await
+        .map_err(store_error)?;
+    let (outcome, claim, item_key) = match outcome {
+        GrantOutcome::Granted(claim) => {
+            let key = claim.item_key.clone();
+            (WorkClaimGrantOutcome::Granted, claim, key)
+        }
+        GrantOutcome::AlreadyHeld(claim) => {
+            let key = claim.item_key.clone();
+            (WorkClaimGrantOutcome::AlreadyHeld, claim, key)
+        }
+        GrantOutcome::Conflict(claim) => {
+            let key = claim.item_key.clone();
+            (WorkClaimGrantOutcome::Conflict, claim, key)
+        }
+    };
+    // The granted item rides along (tool parity with /next: one call
+    // returns claim + item; null when the tracker cannot serve it).
+    let mut item = None;
+    if matches!(
+        outcome,
+        WorkClaimGrantOutcome::Granted | WorkClaimGrantOutcome::AlreadyHeld
+    ) {
+        if let Ok(tracker) = tracker_for(&state, project).await {
+            item = tracker.get(project, &item_key).await.ok().flatten();
+        }
+    }
+    Ok(Json(WorkClaimGrantResponse {
+        outcome,
+        claim: api_claim(claim)?,
+        item: item.map(api_item),
+    })
+    .into_response())
+}
+
+pub(in crate::server::handler) async fn retrieve_claim(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(claim_id): Path<String>,
+) -> Result<Response, ApiError> {
+    validate_claim_id(&claim_id)?;
+    let claim = state
+        .work_store()
+        .claim(&claim_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| not_found("work claim", &claim_id))?;
+    bind_claim_to_caller(&auth, &claim)?;
+    Ok(Json(api_claim(claim)?).into_response())
+}
+
+pub(in crate::server::handler) async fn transition_claim(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(claim_id): Path<String>,
+    Json(request): Json<WorkClaimTransitionRequest>,
+) -> Result<Response, ApiError> {
+    validate_claim_id(&claim_id)?;
+    // The binding check runs BEFORE the store mutation: a foreign claim
+    // is refused without side effects (denkhaus/work#991).
+    load_bound_claim(&state, &auth, &claim_id).await?;
+    let claim = state
+        .work_store()
+        .transition(
+            &claim_id,
+            store_state(request.state),
+            request.reason.as_deref(),
+            request.pr_url.as_deref(),
+        )
+        .await
+        .map_err(store_error)?;
+    if claim.state.holds_item() {
+        if let Ok(Some(project)) = state.work_store().project(&claim.project_id).await {
+            best_effort_clear_claim(&state, &project, &claim).await;
+        }
+    } else {
+        append_work_record(
+            &state,
+            claim.run_id,
+            PlatformRecord::WorkReleased(WorkReleasedRecord {
+                claim_id:   claim.claim_id.clone(),
+                project_id: claim.project_id.clone(),
+                item_key:   claim.item_key.clone(),
+                reason:     claim
+                    .release_reason
+                    .clone()
+                    .unwrap_or_else(|| claim.state.as_str().to_string()),
+            }),
+        )
+        .await;
+    }
+    Ok(Json(api_claim(claim)?).into_response())
+}
+
+pub(in crate::server::handler) async fn release_claim(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(claim_id): Path<String>,
+    Json(request): Json<WorkClaimReleaseRequest>,
+) -> Result<Response, ApiError> {
+    validate_claim_id(&claim_id)?;
+    // The binding check runs BEFORE the store mutation: a foreign claim
+    // is refused without side effects (denkhaus/work#991).
+    load_bound_claim(&state, &auth, &claim_id).await?;
+    let claim = state
+        .work_store()
+        .release(&claim_id, &request.reason)
+        .await
+        .map_err(store_error)?;
+    if let Ok(Some(project)) = state.work_store().project(&claim.project_id).await {
+        best_effort_clear_claim(&state, &project, &claim).await;
+    }
+    append_work_record(
+        &state,
+        claim.run_id,
+        PlatformRecord::WorkReleased(WorkReleasedRecord {
+            claim_id:   claim.claim_id.clone(),
+            project_id: claim.project_id.clone(),
+            item_key:   claim.item_key.clone(),
+            reason:     format!("released: {}", request.reason),
+        }),
+    )
+    .await;
+    Ok(Json(api_claim(claim)?).into_response())
+}
+
+pub(in crate::server::handler) async fn list_claim_events(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(claim_id): Path<String>,
+) -> Result<Response, ApiError> {
+    validate_claim_id(&claim_id)?;
+    // Workers read their own claims' event streams only
+    // (denkhaus/work#991).
+    let claim = state
+        .work_store()
+        .claim(&claim_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| not_found("work claim", &claim_id))?;
+    bind_claim_to_caller(&auth, &claim)?;
+    let events = state
+        .work_store()
+        .events(&claim_id)
+        .await
+        .map_err(store_error)?;
+    let response = WorkClaimEventListResponse {
+        data: events.into_iter().map(api_event).collect(),
+    };
+    Ok(Json(response).into_response())
+}
+
+fn validate_claim_id(claim_id: &str) -> Result<(), ApiError> {
+    uuid::Uuid::parse_str(claim_id)
+        .map(|_| ())
+        .map_err(|_| ApiError::bad_request("claimId must be a UUID"))
+}
+
+pub(in crate::server::handler) async fn claim_next(
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkClaimNextRequest>,
+) -> Result<Response, ApiError> {
+    let run_id = request
+        .run_id
+        .parse::<RunId>()
+        .map_err(|err| ApiError::bad_request(format!("invalid runId: {err}")))?;
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    // Workers claim next in their own project for their OWN run only
+    // (denkhaus/work#991): a foreign body runId is refused loudly.
+    let run_id = bind_granted_run_id(&caller, run_id)?;
+    let project = caller.project();
+    let tracker = state
+        .work_tracker_for_project(project)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                error = ?error,
+                project_id = %project.project_id,
+                "tracker provider is not available"
+            );
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tracker provider is not available",
+            )
+        })?;
+    let items = tracker
+        .list(project, WorkItemFilter {
+            lane:      Some(request.lane.clone()),
+            // The claim pool reads OPEN items on one bounded page
+            // (work#1488): `Open` is the claimable reality, not `All`.
+            limit:     work_claim_pool::CLAIM_POOL.page,
+            query:     None,
+            label:     None,
+            priority:  None,
+            page:      1,
+            state:     work_claim_pool::CLAIM_POOL.state,
+            sort:      None,
+            direction: SortDirection::default(),
+        })
+        .await
+        .map_err(tracker_failed)?;
+    let live_claims: std::collections::HashMap<String, fabro_work::WorkClaim> = state
+        .work_store()
+        .active_claims(&project.project_id)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|claim| (claim.item_key.clone(), claim))
+        .collect();
+    let mut claimed: std::collections::HashSet<String> = live_claims.keys().cloned().collect();
+
+    // Misroute skip (denkhaus/work#1179): a run that released an item —
+    // misroute, stale basis, planner skip — is never re-granted the same
+    // item for the rest of the run's lifetime (denkhaus/work#1186); a
+    // windowed skip expired under runs that outlive the window and
+    // re-served every released item in a release-and-ask livelock.
+    // Without the skip the lane head cycles over items no run of the
+    // lane can land and never surfaces the lower-priority landable
+    // candidates; with it, a run that declined every open lane item
+    // gets an empty claim. The skip is per run; another run stays free
+    // to claim the skipped item.
+    let released_by_run = state
+        .work_store()
+        .released_claims_of_run(&run_id)
+        .await
+        .map_err(store_error)?;
+    claimed.extend(released_by_run.into_iter().map(|claim| claim.item_key));
+
+    // Durable stale-basis skip (denkhaus/work#1377): an item whose
+    // LATEST release is a stale-basis verdict stays out of the pool —
+    // the per-run skip above deliberately does not protect other runs
+    // (#1186), so the next lap would otherwise re-offer, re-verify, and
+    // re-burn a full run on a landed-but-open item until the human
+    // triage closes it. The verdict expires when the ITEM moves past it
+    // (any touch bumps `updated_at`; an unknown timestamp counts as
+    // unmoved — suppressing a possibly actionable item is the cheap
+    // error, re-burning a run is the expensive one) and dies with the
+    // item's closure. The human triage close stays the only way the
+    // item leaves the tracker.
+    let stale_basis = state
+        .work_store()
+        .stale_basis_verdicts(&project.project_id)
+        .await
+        .map_err(store_error)?;
+
+    // Operator lock door (denkhaus/work#1420): an item carrying an
+    // operator-held lock is not grantable — regardless of lane, with no
+    // expiry (the operator lifts it). The same pool layer as the
+    // stale-basis skip above; the grant door's own refusal (the store's
+    // `grant`) is the second net. The lane is untouched by the lock, so
+    // the item still lists under its lane for re-routing decisions.
+    let locked_items: std::collections::HashSet<String> = state
+        .work_store()
+        .locked_items(&project.project_id)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .collect();
+
+    // Lane backpressure (fabro-4580, ADR-0032): a lane grants only when its
+    // open run PRs are drained. Cap 0 = refuse while ANY claim of the lane
+    // awaits merge; the scheduler cannot fire a second overlapping run past
+    // the grant even when it forgets the guard.
+    let awaiting_merge = state
+        .work_store()
+        .active_claims_of_lane(&project.project_id, &request.lane)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|claim| claim.state == ClaimState::AwaitingMerge)
+        .count();
+    if awaiting_merge > usize::try_from(project.backpressure_open_pr_cap.max(0)).unwrap_or(0) {
+        let blocking = state
+            .work_store()
+            .active_claims_of_lane(&project.project_id, &request.lane)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .find(|claim| claim.state == ClaimState::AwaitingMerge);
+        let blocking_item = match blocking.as_ref() {
+            Some(claim) => tracker.get(project, &claim.item_key).await.ok().flatten(),
+            None => None,
+        };
+        return Ok(Json(WorkClaimNextResponse {
+            outcome: WorkClaimNextOutcome::Blocked,
+            claim:   blocking.map(api_claim).transpose()?,
+            item:    blocking_item.map(api_item),
+        })
+        .into_response());
+    }
+
+    for item in items {
+        if locked_items.contains(&item.item_key) {
+            tracing::debug!(
+                item_key = %item.item_key,
+                "work pool: candidate item carries an operator lock; skipped (work#1420)"
+            );
+            continue;
+        }
+        if claimed.contains(&item.item_key) {
+            // The claim-hold arm of the pool policy (denkhaus/work#1457,
+            // ADR-0045 P1): a candidate whose live claim HOLDS stays out
+            // of the pool — the park pin included (work#1419,
+            // work#1448): a parked `human_needed` run's claim yields to
+            // nothing but its operator's disposition, never to a fresh
+            // lap's grant (the production burn on denkhaus/work#1312).
+            // A live claim whose hold has lapsed (`hold_reason` answers
+            // None — a refused verdict or the failed family's
+            // pre-verdict release, denkhaus/work#1620, pending the
+            // reconciler's heal)
+            // falls through to the grant attempt: the ledger stays the
+            // arbiter (ADR-0032 decision 2) and the unique index refuses
+            // a true collision. Released-by-run entries in `claimed` are
+            // the misroute skip (#1179/#1186) — no hold to consult.
+            if let Some(claim) = live_claims.get(&item.item_key) {
+                if live_claim_holds(&state, claim).await {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+        if let Some(released_at) = stale_basis.get(&item.item_key) {
+            let moved_past = item
+                .updated_at
+                .is_some_and(|updated| updated > *released_at);
+            if !moved_past {
+                continue;
+            }
+        }
+        match state
+            .work_store()
+            .grant(&GrantRequest {
+                project_id: project.project_id.clone(),
+                item_key: item.item_key.clone(),
+                run_id,
+                lane: request.lane.clone(),
+            })
+            .await
+            .map_err(store_error)?
+        {
+            GrantOutcome::Granted(claim) => {
+                // The claim committed; the tracker projection is eventual. A
+                // failed projection enqueues the durable outbox job.
+                if let Err(error) = tracker
+                    .project_claim(project, &item.item_key, &claim.run_id.to_string())
+                    .await
+                {
+                    tracing::warn!(
+                        claim_id = %claim.claim_id,
+                        error = %error,
+                        "tracker claim projection failed; queued for retry"
+                    );
+                    let _ = state
+                        .work_store()
+                        .enqueue(
+                            "claim.projected",
+                            serde_json::json!({
+                                "claim_id": claim.claim_id,
+                                "project_id": claim.project_id,
+                                "item_key": claim.item_key,
+                                "run_id": claim.run_id.to_string(),
+                            }),
+                            &format!("claim-projected:{}:granted", claim.claim_id),
+                        )
+                        .await;
+                } else {
+                    // The write-through door records what the forge just
+                    // proved (denkhaus/work#1857): an unset marker would
+                    // read as "never projected" and put the reconciler's
+                    // healing sweep back on the forge for this claim. The
+                    // grant's own outbox job still drains and marks, so a
+                    // failed marker write here is logged, not fatal.
+                    if let Err(error) = state
+                        .work_store()
+                        .mark_label_projected(&claim.claim_id, chrono::Utc::now())
+                        .await
+                    {
+                        tracing::warn!(
+                            claim_id = %claim.claim_id,
+                            error = ?error,
+                            "tracker claim projection marker write failed; the outbox job marks on drain"
+                        );
+                    }
+                }
+                append_work_record(
+                    &state,
+                    run_id,
+                    PlatformRecord::WorkClaimed(WorkClaimedRecord {
+                        claim_id:   claim.claim_id.clone(),
+                        project_id: claim.project_id.clone(),
+                        item_key:   claim.item_key.clone(),
+                        lane:       claim.lane.clone(),
+                    }),
+                )
+                .await;
+                return Ok(Json(WorkClaimNextResponse {
+                    outcome: WorkClaimNextOutcome::Granted,
+                    claim:   Some(api_claim(claim)?),
+                    item:    Some(api_item(item)),
+                })
+                .into_response());
+            }
+            GrantOutcome::AlreadyHeld(claim) => {
+                let held_item = tracker
+                    .get(project, &claim.item_key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .or(Some(item));
+                return Ok(Json(WorkClaimNextResponse {
+                    outcome: WorkClaimNextOutcome::AlreadyHeld,
+                    claim:   Some(api_claim(claim)?),
+                    item:    held_item.map(api_item),
+                })
+                .into_response());
+            }
+            GrantOutcome::Conflict(_) => {
+                claimed.insert(item.item_key.clone());
+            }
+        }
+    }
+
+    // The loop skips every candidate when this run already holds an item.
+    if let Some(claim) = state
+        .work_store()
+        .active_claim_for_run(&run_id)
+        .await
+        .map_err(store_error)?
+    {
+        let held_item = tracker.get(project, &claim.item_key).await.ok().flatten();
+        return Ok(Json(WorkClaimNextResponse {
+            outcome: WorkClaimNextOutcome::AlreadyHeld,
+            claim:   Some(api_claim(claim)?),
+            item:    held_item.map(api_item),
+        })
+        .into_response());
+    }
+
+    Ok(Json(WorkClaimNextResponse {
+        outcome: WorkClaimNextOutcome::Empty,
+        claim:   None,
+        item:    None,
+    })
+    .into_response())
+}
+
+/// The pool policy's hold classification for one live claim
+/// (denkhaus/work#1457): fetches the owning run's status and its latest
+/// merge verdict, then asks the claim-hold seam (`fabro_work::hold_reason`).
+/// `true` = the claim holds and the item stays out of the pool. A run the
+/// store cannot serve counts as holding: the reconciler's orphan grace
+/// owns that release, and the pool never races a claim it cannot classify.
+async fn live_claim_holds(state: &AppState, claim: &fabro_work::WorkClaim) -> bool {
+    let Some(projection) = run_records::projection(state, claim.run_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        tracing::debug!(
+            claim_id = %claim.claim_id,
+            run_id = %claim.run_id,
+            item_key = %claim.item_key,
+            "work pool: candidate's claim names a run without a served projection; holding"
+        );
+        return true;
+    };
+    let verdict = work_reconciler::merge_verdict_of_run(state, claim.run_id).await;
+    match fabro_work::hold_reason(claim, projection.status, verdict) {
+        Some(reason) => {
+            tracing::debug!(
+                claim_id = %claim.claim_id,
+                run_id = %claim.run_id,
+                item_key = %claim.item_key,
+                hold = %reason,
+                "work pool: candidate item is claimed and holds"
+            );
+            true
+        }
+        None => false,
+    }
+}
+
+/// Append a work record to the run's stream, best effort: the claim in the
+/// store is the authority; the record is audit. A failed append is logged,
+/// never fatal to the claim path.
+async fn append_work_record(state: &Arc<AppState>, run_id: RunId, record: PlatformRecord) {
+    if let Err(error) = run_records::append(state, run_id, record).await {
+        tracing::warn!(run_id = %run_id, error = %error, "work record append failed");
+    }
+}
+
+/// Loads the claim AND binds it to the caller in one step — the
+/// transition/release twins share exactly this shape (code-review
+/// sprint 55+56 finding: one helper instead of two inline copies), and
+/// the binding runs BEFORE any store mutation.
+async fn load_bound_claim(
+    state: &Arc<AppState>,
+    auth: &RequiredRunManagementActor,
+    claim_id: &str,
+) -> Result<WorkClaim, ApiError> {
+    validate_claim_id(claim_id)?;
+    let claim = state
+        .work_store()
+        .claim(claim_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| not_found("work claim", claim_id))?;
+    bind_claim_to_caller(auth, &claim)?;
+    Ok(claim)
+}
+
+/// Clear the run-id claim label after a release, best effort: the claim
+/// record is already terminal; a failed projection enqueues the outbox job.
+pub(super) async fn best_effort_clear_claim(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    claim: &WorkClaim,
+) {
+    let tracker = match state.work_tracker_for_project(project).await {
+        Ok(tracker) => tracker,
+        Err(error) => {
+            tracing::warn!(error = %error, "tracker unavailable for claim clear");
+            return;
+        }
+    };
+    if let Err(error) = tracker
+        .clear_claim(project, &claim.item_key, &claim.run_id.to_string())
+        .await
+    {
+        tracing::warn!(
+            claim_id = %claim.claim_id,
+            error = %error,
+            "tracker claim clear failed; queued for retry"
+        );
+        let _ = state
+            .work_store()
+            .enqueue(
+                "claim.cleared",
+                serde_json::json!({
+                    "claim_id": claim.claim_id,
+                    "project_id": claim.project_id,
+                    "item_key": claim.item_key,
+                    "run_id": claim.run_id.to_string(),
+                }),
+                &format!("claim-cleared:{}", claim.claim_id),
+            )
+            .await;
+        return;
+    }
+    // The write-through door records what the forge just proved
+    // (denkhaus/work#1857): the clear marker keeps the reconciler's
+    // awaiting-merge arm off the forge and makes a label collection
+    // due. A failed write is logged, never fatal: the transition's own
+    // outbox job (enqueued with the state change) drains, clears again
+    // and marks in its completion transaction.
+    if let Err(error) = state
+        .work_store()
+        .mark_label_cleared(&claim.claim_id, chrono::Utc::now())
+        .await
+    {
+        tracing::warn!(
+            claim_id = %claim.claim_id,
+            error = ?error,
+            "tracker claim clear marker write failed; the outbox job marks on drain"
+        );
+    }
+}
+
+fn api_claim(claim: WorkClaim) -> Result<ApiWorkClaim, ApiError> {
+    Ok(ApiWorkClaim {
+        claim_id:       uuid::Uuid::parse_str(&claim.claim_id).map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stored claim has an invalid id",
+            )
+        })?,
+        granted_at:     claim.granted_at,
+        item_key:       claim.item_key,
+        lane:           claim.lane,
+        pr_url:         claim.pr_url,
+        project_id:     claim.project_id,
+        release_reason: claim.release_reason,
+        released_at:    claim.released_at,
+        run_id:         claim.run_id.to_string(),
+        state:          api_state(claim.state),
+        updated_at:     claim.updated_at,
+    })
+}
+
+fn api_event(event: WorkClaimEvent) -> ApiWorkClaimEvent {
+    ApiWorkClaimEvent {
+        at:         event.at,
+        claim_id:   event.claim_id,
+        from_state: event.from_state.map(api_state),
+        reason:     event.reason,
+        run_id:     event.run_id.to_string(),
+        seq:        event.seq,
+        to_state:   api_state(event.to_state),
+    }
+}
+
+fn api_state(state: ClaimState) -> WorkClaimState {
+    match state {
+        ClaimState::Granted => WorkClaimState::Granted,
+        ClaimState::Active => WorkClaimState::Active,
+        ClaimState::AwaitingMerge => WorkClaimState::AwaitingMerge,
+        ClaimState::Landed => WorkClaimState::Landed,
+        ClaimState::Released => WorkClaimState::Released,
+    }
+}
+
+fn store_state(state: WorkClaimState) -> ClaimState {
+    match state {
+        WorkClaimState::Granted => ClaimState::Granted,
+        WorkClaimState::Active => ClaimState::Active,
+        WorkClaimState::AwaitingMerge => ClaimState::AwaitingMerge,
+        WorkClaimState::Landed => ClaimState::Landed,
+        WorkClaimState::Released => ClaimState::Released,
+    }
+}
+
+#[cfg(test)]
+mod resolve_self_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use chrono::Utc;
+    use fabro_api::types::WorkClaimNextRequest;
+    use fabro_static::EnvVars;
+    use fabro_store::platform_records::PlatformRecord;
+    use fabro_types::{GitRunTarget, Principal, RunId, RunTarget, SystemActorKind, WorkflowPath};
+    use fabro_work::{TrackerProvider, WorkItem, WorkItemFilter};
+
+    use super::super::{
+        WorkCaller, bind_claim_to_caller, bind_granted_run_id, require_claim_held_by_run,
+        resolve_caller_project, resolve_project,
+    };
+    use super::get_gate_verdict;
+    use crate::principal_middleware::{
+        AuthContextSlot, RequestAuth, RequestAuthContext, RequiredRunManagementActor,
+    };
+    use crate::server::{AppState, run_records};
+    use crate::test_support::TestAppStateBuilder;
+    use crate::worker_token::WorkerScopeSet;
+
+    const MINIMAL_DOT: &str = r#"digraph Test {
+        graph [goal="Test"]
+        start [shape=Mdiamond]
+        exit  [shape=Msquare]
+        start -> exit
+    }"#;
+
+    fn state() -> Arc<AppState> {
+        TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .build()
+    }
+
+    async fn create_run_with_target(state: &Arc<AppState>, target: RunTarget) -> RunId {
+        let entrypoint = WorkflowPath::new("workflow.fabro").unwrap();
+        let files = BTreeMap::from([(entrypoint.clone(), MINIMAL_DOT.to_string())]);
+        let version =
+            fabro_types::WorkflowVersion::new(entrypoint, files, BTreeMap::new()).unwrap();
+        let version = fabro_workflow_version::ValidatedWorkflowVersion::new(version).unwrap();
+        let workflow_version_id =
+            fabro_workflow_version::WorkflowVersionStore::new(state.store_ref().blobs())
+                .put(&version)
+                .await
+                .unwrap();
+        let run_id = RunId::new();
+        let response = Box::pin(crate::server::handler::runs::create_run_from_intent(
+            Arc::clone(state),
+            crate::server::handler::runs::CreateRunFromIntentRequest {
+                intent:          fabro_api::types::RunIntent {
+                    workflow_version_id,
+                    target,
+                    args: fabro_api::types::RunIntentArgs::default(),
+                    environment_id: None,
+                    parent_id: None,
+                    title: None,
+                    goal: None,
+                    force: None,
+                },
+                explicit_run_id: Some(run_id),
+                actor:           Principal::System {
+                    system_kind: SystemActorKind::Engine,
+                },
+                headers:         HeaderMap::new(),
+                automation:      None,
+            },
+        ))
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::CREATED,
+            "the fixture run must be created"
+        );
+        run_id
+    }
+
+    fn bound_project() -> fabro_work::WorkProject {
+        fabro_work::WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              Some("denkhaus/fabro".to_string()),
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "fabro:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn self_resolves_to_the_project_bound_to_the_runs_target_repo() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+        let project = resolve_project(&state, &auth.0, "self").await.unwrap();
+        assert_eq!(project.project_id, "fabro");
+        assert_eq!(project.target_repo.as_deref(), Some("denkhaus/fabro"));
+    }
+
+    #[tokio::test]
+    async fn self_with_an_unbound_target_repo_is_not_found() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/other".to_string(),
+                branch: "main".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+        let error = resolve_project(&state, &auth.0, "self")
+            .await
+            .expect_err("no project is bound to the run's target repo");
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn self_without_a_git_target_is_refused() {
+        let state = state();
+        let run_id = create_run_with_target(&state, RunTarget::None {}).await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+        let error = resolve_project(&state, &auth.0, "self")
+            .await
+            .expect_err("a run without a git target has no `self` project");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn self_flows_through_next_and_lands_in_the_bound_projects_ledger() {
+        use fabro_api::types::WorkClaimNextRequest;
+        use fabro_work::TrackerProvider;
+
+        use super::claim_next;
+
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+
+        let response = claim_next(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("self".to_string()),
+            axum::Json(WorkClaimNextRequest {
+                run_id: run_id.to_string(),
+                lane:   "loop".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["outcome"], "granted", "the run claims through `self`");
+
+        // The claim must live under the RESOLVED project, never a literal
+        // `self` row (the ledger split the raw path id used to cause).
+        let claims = state.work_store().active_claims("fabro").await.unwrap();
+        assert_eq!(
+            claims.len(),
+            1,
+            "the grant lands in the bound project's ledger"
+        );
+        assert_eq!(claims[0].item_key, "denkhaus/work#1");
+        let ghost = state.work_store().active_claims("self").await.unwrap();
+        assert!(
+            ghost.is_empty(),
+            "no claim may land under the literal `self`"
+        );
+    }
+
+    /// THE LOCK DOOR AT THE POOL (denkhaus/work#1420): the lane's sole
+    /// open candidate carries an operator lock — claim_next answers
+    /// EMPTY, no claim row lands, and the lane label is untouched. The
+    /// lane stays visible for re-routing; the lock is the only hold.
+    #[tokio::test]
+    async fn an_operator_locked_item_is_never_granted_by_claim_next() {
+        use fabro_api::types::WorkClaimNextRequest;
+        use fabro_work::TrackerProvider;
+
+        use super::claim_next;
+
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        // The lock lands only on an unclaimed item — this one.
+        state
+            .work_store()
+            .lock_item("fabro", "denkhaus/work#1")
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+
+        let response = claim_next(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+            axum::Json(WorkClaimNextRequest {
+                run_id: run_id.to_string(),
+                lane:   "loop".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["outcome"], "empty",
+            "the locked candidate is skipped, the pool is empty"
+        );
+        assert!(
+            state
+                .work_store()
+                .active_claims("fabro")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no claim may land for a locked item"
+        );
+        // The unlock restores grantability — the same run, same pool.
+        assert!(
+            state
+                .work_store()
+                .unlock_item("fabro", "denkhaus/work#1")
+                .await
+                .unwrap(),
+            "the unlock lifts a placed lock"
+        );
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+        let response = claim_next(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+            axum::Json(WorkClaimNextRequest {
+                run_id: run_id.to_string(),
+                lane:   "loop".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["outcome"], "granted", "the unlocked item grants again");
+    }
+
+    /// THE CLAIM-HOLD VERDICT DOOR (denkhaus/work#1474): a live run with
+    /// a granted claim refuses the gate — the run arm and the claim arm
+    /// both name it, computed server-side over the ledger.
+    #[tokio::test]
+    async fn the_gate_verdict_door_blocks_on_live_line_work() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#1".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+
+        let response = get_gate_verdict(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["open"], false, "live line work refuses the gate");
+        let active: Vec<String> = body["active"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["run_id"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            active.contains(&run_id.to_string()),
+            "the run arm names the live run: {active:?}"
+        );
+        let blocking = body["blocking"].as_array().unwrap();
+        assert_eq!(blocking.len(), 1, "the claim arm names the live claim");
+        assert_eq!(blocking[0]["itemKey"], "denkhaus/work#1");
+        assert_eq!(blocking[0]["runId"], run_id.to_string());
+    }
+
+    /// The idle line: no runs, no claims — the door answers open.
+    #[tokio::test]
+    async fn the_gate_verdict_door_opens_on_an_idle_line() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::User(fabro_types::UserPrincipal {
+            identity:    fabro_types::IdpIdentity::new("https://issuer.test", "user-1")
+                .expect("issuer and subject are non-empty"),
+            login:       "tester".to_string(),
+            auth_method: fabro_types::AuthMethod::DevToken,
+            avatar_url:  None,
+        }));
+
+        let response = get_gate_verdict(
+            auth,
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["open"], true, "an idle line opens the gate");
+        assert_eq!(
+            body["active"].as_array().unwrap().len(),
+            0,
+            "no active runs"
+        );
+        assert_eq!(
+            body["blocking"].as_array().unwrap().len(),
+            0,
+            "no blocking claims"
+        );
+    }
+
+    /// The SHELF exclusion (work#1952, retro sprint 108): an archived
+    /// run is SHELVED — the archive is the outcome shelf, not a flight
+    /// state. The incident's exact shape (the 2026-12-05 deploy window):
+    /// a blocked park with a held claim kept the trunk gate closed; the
+    /// archive shelf opens it again — the shelved run is never active,
+    /// and a claim on it rides to the reconciler, never the gate.
+    #[tokio::test]
+    async fn the_gate_verdict_door_shelves_archived_runs() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#1".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        // The control: unarchived, the live claim refuses the gate.
+        let response = get_gate_verdict(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["open"], false, "the control: unarchived work refuses");
+
+        // The shelf: the operator archives the run — the gate opens.
+        run_records::append(state.as_ref(), run_id, PlatformRecord::RunArchived)
+            .await
+            .unwrap();
+        let response = get_gate_verdict(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("fabro".to_string()),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["open"], true, "a shelved run opens the gate");
+        assert_eq!(
+            body["active"].as_array().unwrap().len(),
+            0,
+            "an archived run is never active"
+        );
+        assert_eq!(
+            body["blocking"].as_array().unwrap().len(),
+            0,
+            "a claim on a shelved run rides to the reconciler, never the gate"
+        );
+    }
+
+    /// One open candidate item, static fixture — the shape the original
+    /// `claim_next` grant test drives.
+    struct OneItemTracker;
+    #[async_trait::async_trait]
+    impl TrackerProvider for OneItemTracker {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(vec![WorkItem {
+                item_key:   "denkhaus/work#1".to_string(),
+                title:      "Item 1".to_string(),
+                body:       "the spec".to_string(),
+                state:      "open".to_string(),
+                labels:     vec!["lane:loop".to_string()],
+                priority:   1,
+                url:        "https://github.com/denkhaus/work/issues/1".to_string(),
+                updated_at: Some(Utc::now()),
+                created_at: None,
+                closed_at:  None,
+            }])
+        }
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(None)
+        }
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One candidate item whose `updated_at` the test can move — the
+    /// seam the stale-basis skip's expiry arm (work#1377) reads.
+    struct MoveableItemTracker {
+        updated_at: std::sync::Mutex<chrono::DateTime<Utc>>,
+    }
+    #[async_trait::async_trait]
+    impl TrackerProvider for MoveableItemTracker {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(vec![WorkItem {
+                item_key:   "denkhaus/work#1".to_string(),
+                title:      "Item 1".to_string(),
+                body:       "the spec".to_string(),
+                state:      "open".to_string(),
+                labels:     vec!["lane:loop".to_string()],
+                priority:   1,
+                url:        "https://github.com/denkhaus/work/issues/1".to_string(),
+                updated_at: Some(*self.updated_at.lock().unwrap()),
+                created_at: None,
+                closed_at:  None,
+            }])
+        }
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(None)
+        }
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn claim_next_for_run(
+        state: &Arc<crate::server::AppState>,
+        run_id: RunId,
+    ) -> serde_json::Value {
+        let response = super::claim_next(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(state)),
+            Path("self".to_string()),
+            axum::Json(WorkClaimNextRequest {
+                run_id: run_id.to_string(),
+                lane:   "loop".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// The durable stale-basis skip (denkhaus/work#1377): a released
+    /// stale-basis verdict keeps the item out of the NEXT run's claim
+    /// pool. The per-run released-claims skip (#1186) deliberately does
+    /// not protect other runs, so without this set every
+    /// landed-but-open item burned one full run per lap until the human
+    /// triage closed it (observed on work#1363, 2026-11-16). The
+    /// verdict expires when the item moves past it — and a misroute
+    /// release never suppresses (its own test below).
+    #[tokio::test]
+    async fn a_stale_basis_release_keeps_the_item_out_of_the_next_runs_pool() {
+        let tracker = Arc::new(MoveableItemTracker {
+            updated_at: std::sync::Mutex::new(Utc::now() - chrono::Duration::hours(1)),
+        });
+        let bumpable = Arc::clone(&tracker);
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let git_target = || {
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            })
+        };
+
+        let first_run = create_run_with_target(&state, git_target()).await;
+        let first = claim_next_for_run(&state, first_run).await;
+        assert_eq!(
+            first["outcome"], "granted",
+            "the pool grants the fresh item"
+        );
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        // The planner's stale-basis exit: release with the verdict
+        // (the planner prompt's exact words).
+        state
+            .work_store()
+            .release(&claim_id, "stale basis")
+            .await
+            .unwrap();
+
+        let second_run = create_run_with_target(&state, git_target()).await;
+        let second = claim_next_for_run(&state, second_run).await;
+        assert_eq!(
+            second["outcome"], "empty",
+            "the stale-basis verdict suppresses the item for the NEXT run (work#1377): {second}"
+        );
+
+        // The item moves past the verdict (any human or system touch
+        // bumps updated_at): the pool offers it again.
+        *bumpable.updated_at.lock().unwrap() = Utc::now() + chrono::Duration::hours(1);
+        let third_run = create_run_with_target(&state, git_target()).await;
+        let third = claim_next_for_run(&state, third_run).await;
+        assert_eq!(
+            third["outcome"], "granted",
+            "a touch after the verdict re-offers the item: {third}"
+        );
+    }
+
+    /// The misroute release is per-run scope only (#1186): it never
+    /// suppresses the item for other runs — only the stale-basis
+    /// verdict does (work#1377).
+    #[tokio::test]
+    async fn a_misroute_release_never_suppresses_the_item_for_other_runs() {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let git_target = || {
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            })
+        };
+        let first_run = create_run_with_target(&state, git_target()).await;
+        let first = claim_next_for_run(&state, first_run).await;
+        assert_eq!(first["outcome"], "granted");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        state
+            .work_store()
+            .release(&claim_id, "misroute")
+            .await
+            .unwrap();
+
+        let second_run = create_run_with_target(&state, git_target()).await;
+        let second = claim_next_for_run(&state, second_run).await;
+        assert_eq!(
+            second["outcome"], "granted",
+            "a misroute release stays per-run — other runs are offered the item: {second}"
+        );
+    }
+
+    /// THE HEADLINE PIN (denkhaus/work#1457, ADR-0045 P1; the production
+    /// burn on denkhaus/work#1312, runs 01M7NWYS…/01M7QB9Y…): a grant
+    /// attempt against a live claim held by a parked `human_needed` run
+    /// is REFUSED — the pool's hold arm skips the item, the fresh lap
+    /// gets nothing, and the parked run's claim stays live. A parked run
+    /// is a WAITING state to the hold seam (ADR-0045): the claim yields
+    /// to nothing but its operator's disposition, never to a new grant.
+    #[tokio::test]
+    async fn a_grant_against_a_live_claim_held_by_a_parked_run_is_refused() {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        // Lap one: the run claims the lane's only item…
+        let parked_run = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let first = claim_next_for_run(&state, parked_run).await;
+        assert_eq!(first["outcome"], "granted", "lap one claims the item");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+
+        // …then parks: the decision request (status human_needed,
+        // terminal today, a WAITING state to the hold seam).
+        let mut projection = fabro_types::RunProjection::new(
+            "parked run".to_string(),
+            fabro_types::RunSpec {
+                run_id:              parked_run,
+                settings:            fabro_types::WorkflowSettings::default(),
+                graph:               fabro_types::RunGraph::new("test"),
+                graph_source:        None,
+                workflow_slug:       Some("develop".to_string()),
+                workflow_version_id: None,
+                target:              None,
+                automation:          None,
+                source_directory:    None,
+                labels:              std::collections::HashMap::new(),
+                provenance:          fabro_types::test_support::test_run_provenance(),
+                definition_blob:     None,
+                spec_blob:           None,
+                git:                 None,
+                fork_source_ref:     None,
+                admission:           fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.status = fabro_types::RunStatus::HumanNeeded;
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &parked_run,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(parked_run.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+
+        // Lap two: a fresh run asks for the lane. The item's live claim
+        // is held by a parked run — the grant attempt must NOT grant.
+        let next_run = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let second = claim_next_for_run(&state, next_run).await;
+        assert_eq!(
+            second["outcome"], "empty",
+            "the parked run's claim holds the item out of the pool: {second}"
+        );
+
+        // The parked run's claim is untouched — the burn's re-claim
+        // stampede is structurally refused, and the operator's
+        // disposition stays the only release.
+        let held = state
+            .work_store()
+            .active_claim_for_run(&parked_run)
+            .await
+            .expect("claim read")
+            .expect("the parked run's claim stays live");
+        assert_eq!(held.claim_id, claim_id);
+        assert_ne!(
+            held.state,
+            fabro_work::ClaimState::Released,
+            "the park pin: the claim never yields to a fresh lap"
+        );
+    }
+
+    async fn claim_next_ask(
+        state: &Arc<crate::server::AppState>,
+        principal: &Principal,
+        run_id: RunId,
+    ) -> serde_json::Value {
+        let response = super::claim_next(
+            RequiredRunManagementActor(principal.clone()),
+            plain_auth_slot(),
+            State(Arc::clone(state)),
+            Path("self".to_string()),
+            axum::Json(fabro_api::types::WorkClaimNextRequest {
+                run_id: run_id.to_string(),
+                lane:   "loop".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// The write-through doors record what the forge proved
+    /// (denkhaus/work#1857): the grant door marks the projection, the
+    /// clear after a release marks the clear. An unset marker would read
+    /// as "never projected" and put the reconciler's sweep back on the
+    /// forge.
+    #[tokio::test]
+    async fn the_write_through_doors_mark_the_claim_label_state() {
+        let tracker = Arc::new(MoveableItemTracker {
+            updated_at: std::sync::Mutex::new(Utc::now()),
+        });
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        let project = bound_project();
+        state.work_store().upsert_project(&project).await.unwrap();
+
+        let run = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let granted = claim_next_for_run(&state, run).await;
+        assert_eq!(granted["outcome"], "granted", "{granted}");
+        let claim_id = granted["claim"]["claimId"].as_str().unwrap().to_string();
+
+        let projected = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            projected.label_projected_at.is_some(),
+            "the grant door marked the projection it wrote through"
+        );
+        assert_eq!(projected.label_cleared_at, None);
+
+        let released = state.work_store().release(&claim_id, "test").await.unwrap();
+        super::best_effort_clear_claim(&state, &project, &released).await;
+        let cleared = state.work_store().claim(&claim_id).await.unwrap().unwrap();
+        assert!(
+            cleared.label_cleared_at.is_some(),
+            "the clear marked the claim"
+        );
+        assert_eq!(
+            cleared.label_projected_at, None,
+            "the markers are exclusive"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_that_releases_every_lane_item_gets_an_empty_claim() {
+        use chrono::Utc;
+        use fabro_work::{TrackerProvider, WorkItem, WorkItemFilter};
+
+        struct TwoItemTracker;
+        fn item(key: &str, priority: i64) -> WorkItem {
+            WorkItem {
+                item_key: key.to_string(),
+                title: format!("Item {key}"),
+                body: "the spec".to_string(),
+                state: "open".to_string(),
+                labels: vec!["lane:loop".to_string()],
+                priority,
+                url: format!("https://github.com/denkhaus/work/issues/{key}"),
+                updated_at: Some(Utc::now()),
+                created_at: None,
+                closed_at: None,
+            }
+        }
+        #[async_trait::async_trait]
+        impl TrackerProvider for TwoItemTracker {
+            async fn list(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _filter: WorkItemFilter,
+            ) -> anyhow::Result<Vec<WorkItem>> {
+                Ok(vec![item("denkhaus/work#1", 1), item("denkhaus/work#2", 2)])
+            }
+            async fn get(
+                &self,
+                _project: &fabro_work::WorkProject,
+                item_key: &str,
+            ) -> anyhow::Result<Option<WorkItem>> {
+                Ok(Some(item(item_key, 1)))
+            }
+            async fn create(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _draft: fabro_work::WorkItemDraft,
+            ) -> anyhow::Result<WorkItem> {
+                anyhow::bail!("not needed")
+            }
+            async fn update(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _item_key: &str,
+                _title: Option<&str>,
+                _body: Option<&str>,
+            ) -> anyhow::Result<WorkItem> {
+                anyhow::bail!("not needed")
+            }
+            async fn close(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _item_key: &str,
+                _reason: &str,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            async fn comment(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _item_key: &str,
+                _body: &str,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            async fn project_claim(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _item_key: &str,
+                _run_id: &str,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            async fn clear_claim(
+                &self,
+                _project: &fabro_work::WorkProject,
+                _item_key: &str,
+                _run_id: &str,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(TwoItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        // claim → release all → claim returns none, no re-grant
+        // (denkhaus/work#1186): the same-run release skip is run-lifetime
+        // long, so exhausting the lane ends the loop instead of cycling.
+        let worker = Principal::Worker { run_id };
+        let mut granted_items = Vec::new();
+        for _ in 0..2 {
+            let body = claim_next_ask(&state, &worker, run_id).await;
+            assert_eq!(body["outcome"], "granted", "the lane still has items");
+            let claim_id = body["claim"]["claimId"].as_str().unwrap().to_string();
+            granted_items.push(body["item"]["itemKey"].as_str().unwrap().to_string());
+            state
+                .work_store()
+                .release(&claim_id, "misroute")
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            granted_items,
+            vec!["denkhaus/work#1".to_string(), "denkhaus/work#2".to_string()],
+            "the run claims each lane item exactly once"
+        );
+        let body = claim_next_ask(&state, &worker, run_id).await;
+        assert_eq!(
+            body["outcome"], "empty",
+            "a run that released every open lane item gets an empty claim, no re-grant"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_run_caller_cannot_use_self() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::Webhook {
+            delivery_id: "delivery".to_string(),
+        });
+        let error = resolve_project(&state, &auth.0, "self")
+            .await
+            .expect_err("`self` is reserved for run-scoped callers");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    }
+
+    fn foreign_project() -> fabro_work::WorkProject {
+        fabro_work::WorkProject {
+            project_id:               "other".to_string(),
+            display_name:             "Other".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              Some("denkhaus/other".to_string()),
+            project_label:            "project:other".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "fabro:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        }
+    }
+
+    /// A run on denkhaus/fabro is scoped to project fabro: `self` and the
+    /// literal id both pass, every other project — reads included — is
+    /// refused with the scope in the message (denkhaus/work#991).
+    #[tokio::test]
+    async fn a_worker_is_bound_to_its_own_project_beyond_it_refused() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        state
+            .work_store()
+            .upsert_project(&foreign_project())
+            .await
+            .unwrap();
+        let run_id = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+
+        let caller = resolve_caller_project(
+            &state,
+            &auth,
+            &worker_auth_slot(WorkerScopeSet::run_worker_with_agent_run_tools()).0,
+            "self",
+        )
+        .await
+        .unwrap();
+        assert_eq!(caller.project().project_id, "fabro");
+        let caller = resolve_caller_project(
+            &state,
+            &auth,
+            &worker_auth_slot(WorkerScopeSet::run_worker_with_agent_run_tools()).0,
+            "fabro",
+        )
+        .await
+        .unwrap();
+        assert_eq!(caller.project().project_id, "fabro");
+
+        let error = resolve_caller_project(
+            &state,
+            &auth,
+            &worker_auth_slot(WorkerScopeSet::run_worker_with_agent_run_tools()).0,
+            "other",
+        )
+        .await
+        .expect_err("a foreign project is beyond the run's scope — reads included");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// The request's auth slot for a worker token carrying `scopes`.
+    fn worker_auth_slot(scopes: WorkerScopeSet) -> RequestAuth {
+        let context = RequestAuthContext::authenticated_worker(RunId::new(), scopes);
+        RequestAuth(AuthContextSlot(Arc::new(std::sync::Mutex::new(context))))
+    }
+
+    /// An empty auth slot for direct handler calls whose caller is a user
+    /// (no worker scopes to read).
+    fn plain_auth_slot() -> RequestAuth {
+        RequestAuth(AuthContextSlot::initial())
+    }
+
+    /// A runless supervisor token (ADR-0046: the runless session's
+    /// throwaway run id, supervisor scope) is served by the explicit
+    /// project id — the shared resolution every work door passes through
+    /// (denkhaus/work#1709).
+    #[tokio::test]
+    async fn a_runless_supervisor_resolves_the_explicit_project() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&foreign_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::Worker {
+            run_id: RunId::new(),
+        });
+        let auth_slot = worker_auth_slot(WorkerScopeSet::run_worker_supervisor());
+
+        let caller = resolve_caller_project(&state, &auth, &auth_slot.0, "other")
+            .await
+            .expect("the explicit project is authoritative for a runless supervisor");
+        assert_eq!(caller.project().project_id, "other");
+
+        let error = resolve_caller_project(&state, &auth, &auth_slot.0, "missing")
+            .await
+            .expect_err("an unknown project id stays a not-found");
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Without a project the runless supervisor gets the teaching error
+    /// that names the fix, never the phantom run lookup
+    /// (denkhaus/work#1709).
+    #[tokio::test]
+    async fn a_runless_supervisor_without_a_project_gets_the_teaching_error() {
+        let state = state();
+        let run_id = RunId::new();
+        let auth = RequiredRunManagementActor(Principal::Worker { run_id });
+        let auth_slot = worker_auth_slot(WorkerScopeSet::run_worker_supervisor());
+
+        let error = resolve_caller_project(&state, &auth, &auth_slot.0, "self")
+            .await
+            .expect_err("`self` has no run to resolve through");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        let message = error.to_string();
+        assert!(
+            message.contains("runless session passes the project id explicitly"),
+            "the error teaches the fix: {message}"
+        );
+        assert!(
+            !message.contains("cannot resolve"),
+            "no phantom run lookup: {message}"
+        );
+    }
+
+    /// The supervisor capability is what earns the runless widening: a
+    /// plain worker token whose run is gone resolves no project — an
+    /// explicit id included (denkhaus/work#1709).
+    #[tokio::test]
+    async fn a_plain_worker_without_a_run_resolves_no_project() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&foreign_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::Worker {
+            run_id: RunId::new(),
+        });
+        let auth_slot = worker_auth_slot(WorkerScopeSet::run_worker_with_agent_run_tools());
+
+        let error = resolve_caller_project(&state, &auth, &auth_slot.0, "other")
+            .await
+            .expect_err("a vanished run earns no explicit-project path");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    }
+
+    use tower::ServiceExt as _;
+    /// One item for the list and the show reads of the runless door pin.
+    struct RunlessDoorTracker;
+    #[async_trait::async_trait]
+    impl TrackerProvider for RunlessDoorTracker {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(vec![Self::item()])
+        }
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok((item_key == "denkhaus/work#1709").then(Self::item))
+        }
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("not needed")
+        }
+    }
+
+    impl RunlessDoorTracker {
+        fn item() -> WorkItem {
+            WorkItem {
+                item_key:   "denkhaus/work#1709".to_string(),
+                title:      "Runless supervisor".to_string(),
+                body:       "the spec".to_string(),
+                state:      "open".to_string(),
+                labels:     vec!["project:fabro".to_string()],
+                priority:   1,
+                url:        "https://github.com/denkhaus/work/issues/1709".to_string(),
+                updated_at: Some(Utc::now()),
+                created_at: None,
+                closed_at:  None,
+            }
+        }
+    }
+
+    async fn runless_supervisor_call(
+        state: &Arc<AppState>,
+        path_and_query: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let app = crate::test_support::build_test_router(Arc::clone(state));
+        // The runless session's token: a throwaway run id that names no
+        // run, the supervisor scope (handler/sessions.rs).
+        let token = state.test_issue_worker_token_supervisor(&RunId::new());
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::GET)
+                    .uri(format!("/api/v1{path_and_query}"))
+                    .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .expect("request builds"),
+            )
+            .await
+            .expect("request runs");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the body reads");
+        let body = serde_json::from_slice(&body).expect("the body is JSON");
+        (status, body)
+    }
+
+    /// End to end over the router: the runless supervisor token lists and
+    /// shows work items with an explicit project, and the same token
+    /// without one gets the teaching error (denkhaus/work#1709).
+    #[tokio::test]
+    async fn a_runless_supervisor_token_lists_and_shows_with_an_explicit_project() {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(RunlessDoorTracker))
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let (status, body) = runless_supervisor_call(
+            &state,
+            "/projects/fabro/work-items/item?itemKey=denkhaus%2Fwork%231709",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the show read is served: {body}");
+        assert_eq!(
+            body["itemKey"], "denkhaus/work#1709",
+            "the show body: {body}"
+        );
+
+        let (status, body) =
+            runless_supervisor_call(&state, "/projects/fabro/work-items?limit=5").await;
+        assert_eq!(status, StatusCode::OK, "the list read is served: {body}");
+        assert_eq!(body["data"].as_array().expect("a list").len(), 1);
+
+        let (status, body) =
+            runless_supervisor_call(&state, "/projects/self/work-items?limit=5").await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "the teaching error: {body}"
+        );
+        let text = body.to_string();
+        assert!(
+            text.contains("runless session passes the project id explicitly"),
+            "the error teaches the fix: {text}"
+        );
+    }
+
+    /// A user names any project; `self` stays reserved for runs.
+    #[tokio::test]
+    async fn a_user_resolves_any_project() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        state
+            .work_store()
+            .upsert_project(&foreign_project())
+            .await
+            .unwrap();
+        let auth = RequiredRunManagementActor(Principal::User(fabro_types::UserPrincipal {
+            identity:    fabro_types::IdpIdentity::new("https://issuer.test", "user-1")
+                .expect("issuer and subject are non-empty"),
+            login:       "tester".to_string(),
+            auth_method: fabro_types::AuthMethod::DevToken,
+            avatar_url:  None,
+        }));
+        let caller = resolve_caller_project(
+            &state,
+            &auth,
+            &worker_auth_slot(WorkerScopeSet::run_worker_with_agent_run_tools()).0,
+            "other",
+        )
+        .await
+        .unwrap();
+        assert_eq!(caller.project().project_id, "other");
+    }
+
+    /// Claim-owning routes bind to the run: a worker touches only claims
+    /// whose run is its own; a user touches any (denkhaus/work#991).
+    #[tokio::test]
+    async fn a_claim_belongs_to_its_run_for_workers() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let holder = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let stranger = RunId::new();
+        let granted = state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#7".to_string(),
+                run_id:     holder,
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap();
+        let claim = match granted {
+            fabro_work::GrantOutcome::Granted(claim) => claim,
+            other => panic!("the fixture grant must succeed: {other:?}"),
+        };
+
+        bind_claim_to_caller(
+            &RequiredRunManagementActor(Principal::Worker { run_id: holder }),
+            &claim,
+        )
+        .expect("the holding run touches its own claim");
+        bind_claim_to_caller(
+            &RequiredRunManagementActor(Principal::User(fabro_types::UserPrincipal {
+                identity:    fabro_types::IdpIdentity::new("https://issuer.test", "user-1")
+                    .expect("issuer and subject are non-empty"),
+                login:       "tester".to_string(),
+                auth_method: fabro_types::AuthMethod::DevToken,
+                avatar_url:  None,
+            })),
+            &claim,
+        )
+        .expect("a user touches any claim");
+
+        let error = bind_claim_to_caller(
+            &RequiredRunManagementActor(Principal::Worker { run_id: stranger }),
+            &claim,
+        )
+        .expect_err("a foreign run's claim is beyond the worker's scope");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// grant/next pin the body runId to the authenticated run for
+    /// workers: a foreign runId is refused loudly, never stamped over
+    /// (denkhaus/work#991).
+    #[test]
+    fn grant_pins_the_body_run_id_for_workers() {
+        let run_a = RunId::new();
+        let run_b = RunId::new();
+        let caller = WorkCaller::RunWorker {
+            run_id:  run_a,
+            project: bound_project(),
+        };
+        assert_eq!(bind_granted_run_id(&caller, run_a).unwrap(), run_a);
+        let error = bind_granted_run_id(&caller, run_b)
+            .expect_err("a foreign body runId is refused, not stamped over");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+
+        let caller = WorkCaller::User {
+            project: bound_project(),
+        };
+        assert_eq!(
+            bind_granted_run_id(&caller, run_b).unwrap(),
+            run_b,
+            "users keep granting for any run"
+        );
+    }
+
+    /// Close and update are claim-bound for workers: the run must HOLD a
+    /// live claim on the item — another run's claim and no claim at all
+    /// are both beyond scope (denkhaus/work#991).
+    #[tokio::test]
+    async fn close_and_update_require_a_live_claim_held_by_the_run() {
+        let state = state();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        let holder = create_run_with_target(
+            &state,
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            }),
+        )
+        .await;
+        let stranger = RunId::new();
+        state
+            .work_store()
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#9".to_string(),
+                run_id:     holder,
+                lane:       "loop".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let holder_caller = WorkCaller::RunWorker {
+            run_id:  holder,
+            project: bound_project(),
+        };
+        require_claim_held_by_run(&state, &holder_caller, "denkhaus/work#9")
+            .await
+            .expect("the holding run closes and edits its claimed item");
+
+        let stranger_caller = WorkCaller::RunWorker {
+            run_id:  stranger,
+            project: bound_project(),
+        };
+        let error = require_claim_held_by_run(&state, &stranger_caller, "denkhaus/work#9")
+            .await
+            .expect_err("an item another run holds is beyond scope");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+
+        let error = require_claim_held_by_run(&state, &stranger_caller, "denkhaus/work#404")
+            .await
+            .expect_err("an unclaimed item is beyond a worker's scope too");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+
+        let user_caller = WorkCaller::User {
+            project: bound_project(),
+        };
+        require_claim_held_by_run(&state, &user_caller, "denkhaus/work#9")
+            .await
+            .expect("a user closes and edits without holding a claim");
+    }
+}

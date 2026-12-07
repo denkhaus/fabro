@@ -28,7 +28,9 @@ import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } fro
  * expands the full block — decision, reason, decided clock, writing
  * run — where one exists, the dash line where none does. Never a
  * column: the remark must not appear in the table view, only the
- * detail.
+ * detail. The decision bar (work#2057): a row whose triage decision
+ * exists carries the orange vertical bar at the left row edge — the
+ * decision's existence reads before any click, drawer untouched.
  */
 
 export const handle = { wide: true };
@@ -213,6 +215,10 @@ export default function ObservationsFeedView() {
           byRun={row.byRun}
         />
       )}
+      // The decision bar (work#2057): the orange left edge marks
+      // exactly the rows whose triage decision exists — binary, never
+      // the kind (per-kind coloring is deliberately deferred).
+      rowDecisionBar={(row) => row.decision != null}
       fetcher={async ({ page, limit, sort, filters }) => {
         const response = await observationsApi.listObservations(
           (filters.category as "painpoint" | "note" | "deferred") ?? undefined,
