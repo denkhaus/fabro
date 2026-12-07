@@ -28,7 +28,7 @@
 //! for the scan interval, and a run that finished during a restart is
 //! picked up by the scan's lookback.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -48,10 +48,13 @@ use fabro_types::{
 };
 use tokio::process::Command as TokioCommand;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::task::{self, JoinHandle, JoinSet};
+use tokio::task::{self, JoinHandle};
 use tokio::{fs, time};
 use tracing::{Instrument as _, info, info_span, warn};
 
+use super::fork_bounded_work_supervisor::{
+    BoundedWorkConfig, ScanFn, WorkerFn, can_dispatch, run_bounded_work_supervisor,
+};
 use super::{AppState, run_records};
 
 /// How often the scan re-reads the store for publish candidates.
@@ -64,7 +67,7 @@ const PUBLISH_BACKLOG_LOOKBACK: Duration = Duration::from_hours(2);
 const PUBLISH_SCAN_LIMIT: u32 = 128;
 /// Publishes waiting for a worker at most; the store scan re-offers what
 /// does not fit.
-const PUBLISH_QUEUE_CAPACITY: usize = MAX_CONCURRENT_PUBLISHES * 8;
+pub(crate) const PUBLISH_QUEUE_CAPACITY: usize = MAX_CONCURRENT_PUBLISHES * 8;
 /// Publishes in flight at once; the work is a local git push, so the
 /// bound guards token mints and GitHub pressure, not CPU.
 const MAX_CONCURRENT_PUBLISHES: usize = 2;
@@ -73,9 +76,6 @@ const MAX_CONCURRENT_PUBLISHES: usize = 2;
 /// the pull request creation budget.
 const PUBLISH_ATTEMPTS: u32 = 3;
 const PUBLISH_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Stop retrying a run after this many worker attempts that could not
-/// even record a durable outcome (store errors).
-const MAX_WORKER_FAILURES_PER_RUN: u32 = 3;
 /// How long the in-place transient retry waits before its one extra
 /// push: the GitHub 5xx window (the "Internal Server Error" rejection
 /// class, denkhaus/work#1952) outlives the fast attempt budget's short
@@ -110,52 +110,9 @@ fn push_permissions() -> serde_json::Value {
     serde_json::json!({ "contents": "write" })
 }
 
-/// The publish queue: the run ids waiting for a worker, deduplicated
-/// and bounded.
-pub(super) struct RunPublishQueue {
-    capacity: usize,
-    ordered:  BTreeSet<RunId>,
-}
-
-impl RunPublishQueue {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            ordered: BTreeSet::new(),
-        }
-    }
-
-    fn push(&mut self, run_id: RunId) -> bool {
-        if self.ordered.len() >= self.capacity || !self.ordered.insert(run_id) {
-            return false;
-        }
-        true
-    }
-
-    fn pop(&mut self) -> Option<RunId> {
-        self.ordered.pop_first()
-    }
-}
-
-impl Default for RunPublishQueue {
-    fn default() -> Self {
-        Self::new(PUBLISH_QUEUE_CAPACITY)
-    }
-}
-
 impl AppState {
     pub(super) fn enqueue_run_publish(&self, run_id: RunId) -> bool {
-        self.run_publish_queue
-            .lock()
-            .expect("run publish queue lock poisoned")
-            .push(run_id)
-    }
-
-    fn pop_run_publish(&self) -> Option<RunId> {
-        self.run_publish_queue
-            .lock()
-            .expect("run publish queue lock poisoned")
-            .pop()
+        self.run_publish_work.enqueue(run_id, Utc::now())
     }
 }
 
@@ -439,7 +396,7 @@ pub(super) async fn process_run_publish(state: &AppState, run_id: RunId) -> anyh
         Ok(_) => return Ok(()),
         Err(err) => return Err(err.into()),
     }
-    let _publish_guard = state.run_publish_locks.lock(run_id).await;
+    let _publish_guard = state.run_publish_work.locks().lock(run_id).await;
     if publish_settled(state, &run_id).await? {
         return Ok(());
     }
@@ -764,7 +721,7 @@ pub(super) async fn redrive_stranded_run(
         Ok(_) => return Ok(PublishRedrive::Idle),
         Err(err) => return Err(err.into()),
     }
-    let _publish_guard = state.run_publish_locks.lock(run_id).await;
+    let _publish_guard = state.run_publish_work.locks().lock(run_id).await;
     let Some(run_state) = run_records::projection(state, run_id).await? else {
         return Ok(PublishRedrive::Idle);
     };
@@ -1076,7 +1033,7 @@ pub(crate) async fn request_pull_request_if_enabled(state: &AppState, run_id: &R
     }
     // The create lock keeps the endpoint and this request from racing on
     // the same append; under it, the projection is the latest word.
-    let _create_guard = state.pull_request_create_locks.lock(*run_id).await;
+    let _create_guard = state.pull_request_creation_work.locks().lock(*run_id).await;
     let Ok(Some(run_state)) = run_records::projection(state, *run_id).await else {
         return;
     };
@@ -1161,14 +1118,13 @@ async fn publish_pr_model(state: &AppState, run_state: &RunProjection) -> Option
 }
 
 /// The scan: candidates are succeeded repository runs without an
-/// outcome record, finished after the cutoff. `queued` mirrors the
-/// AppState queue so a signal does not double-enqueue between scans.
+/// outcome record, finished after the cutoff. The AppState queue
+/// deduplicates, so a signal that raced a scan cannot double-enqueue.
 async fn recover_publish_candidates(
     state: &AppState,
     cutoff_ms: i64,
     active: &HashMap<task::Id, RunId>,
     failures: &HashMap<RunId, u32>,
-    queued: &mut HashSet<RunId>,
 ) -> anyhow::Result<()> {
     let candidates = state
         .stores
@@ -1177,30 +1133,18 @@ async fn recover_publish_candidates(
         .await?;
     let mut enqueued = 0;
     for run_id in candidates {
-        if queued.contains(&run_id) || !can_dispatch(&run_id, active, failures) {
+        if !can_dispatch(&run_id, active, failures) {
             continue;
         }
         if !state.enqueue_run_publish(run_id) {
             break;
         }
-        queued.insert(run_id);
         enqueued += 1;
     }
     if enqueued > 0 {
         tracing::debug!(enqueued, "Recovered run branch publish candidates");
     }
     Ok(())
-}
-
-/// Whether the supervisor may hand `run_id` to a worker right now: not
-/// already being processed, and not past the store-failure retry cap.
-fn can_dispatch(
-    run_id: &RunId,
-    active: &HashMap<task::Id, RunId>,
-    failures: &HashMap<RunId, u32>,
-) -> bool {
-    !active.values().any(|active_id| active_id == run_id)
-        && failures.get(run_id).copied().unwrap_or(0) < MAX_WORKER_FAILURES_PER_RUN
 }
 
 /// Whether a projector signal is worth a publish worker: the run's
@@ -1220,122 +1164,81 @@ fn boot_cutoff_ms(started_at: chrono::DateTime<chrono::Utc>) -> i64 {
         .timestamp_millis()
 }
 
-async fn run_publish_supervisor(state: Arc<AppState>) {
-    let shutdown = state.shutdown_token();
-    let mut workers = JoinSet::new();
-    let mut active: HashMap<task::Id, RunId> = HashMap::new();
-    let mut failures: HashMap<RunId, u32> = HashMap::new();
-    let mut queued: HashSet<RunId> = HashSet::new();
-    let mut scan_requested = true;
-    let cutoff_ms = boot_cutoff_ms(chrono::Utc::now());
-    let mut scan_interval = time::interval(PUBLISH_SCAN_INTERVAL);
-    scan_interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-
+pub(crate) fn spawn_run_publish_supervisor(state: Arc<AppState>) -> JoinHandle<()> {
     // The projector signals after every committed pass; a run that
     // finishes while the server lives is published without waiting for
-    // the scan.
+    // the scan. The forwarder keeps the supervisor loop itself free of
+    // lane-specific wake sources (work#1458: one loop shape).
+    tokio::spawn(run_publish_signal_forwarder(Arc::clone(&state)));
+
+    let scan_state = Arc::clone(&state);
+    let cutoff_ms = boot_cutoff_ms(Utc::now());
+    let scan: ScanFn = Arc::new(
+        move |active: &HashMap<task::Id, RunId>, failures: &HashMap<RunId, u32>| {
+            let state = Arc::clone(&scan_state);
+            Box::pin(async move {
+                recover_publish_candidates(&state, cutoff_ms, active, failures).await
+            })
+        },
+    );
+    let worker_state = Arc::clone(&state);
+    let worker: WorkerFn = Arc::new(move |run_id| {
+        let state = Arc::clone(&worker_state);
+        Box::pin(
+            async move { process_run_publish(&state, run_id).await }
+                .instrument(info_span!("run_publish", run_id = %run_id)),
+        )
+    });
+    tokio::spawn(
+        async move {
+            run_bounded_work_supervisor(
+                state.shutdown_token(),
+                &state.run_publish_work,
+                BoundedWorkConfig {
+                    concurrency:   MAX_CONCURRENT_PUBLISHES,
+                    scan_interval: PUBLISH_SCAN_INTERVAL,
+                },
+                "run_publish",
+                scan,
+                worker,
+            )
+            .await;
+        }
+        .instrument(info_span!("run_publish_supervisor")),
+    )
+}
+
+/// Forwards projector signals into the publish lane: a publishable
+/// signal enqueues its run and wakes the supervisor; a lagged signal
+/// (missed commits) asks for a rescan. A dropped projector sender makes
+/// recv() Ready(Err(Closed)) on EVERY poll — an unguarded arm then spins
+/// without a single await (fabro-629b). The guard parks the arm once the
+/// channel is gone; the supervisor's scan interval keeps the lane alive.
+async fn run_publish_signal_forwarder(state: Arc<AppState>) {
+    let shutdown = state.shutdown_token();
     let mut signals = state.petri_projector.subscribe();
-    // A dropped projector sender makes recv() Ready(Err(Closed)) on EVERY
-    // poll — an unguarded select arm then spins the loop without a single
-    // await (fabro-629b: 100% single-core, zero syscalls, runtime
-    // starvation). The guard parks the arm once the channel is gone; the
-    // scheduler notify and the scan interval keep the loop alive.
     let mut signals_open = true;
 
     loop {
-        if scan_requested {
-            if let Err(error) =
-                recover_publish_candidates(&state, cutoff_ms, &active, &failures, &mut queued).await
-            {
-                warn!(%error, "Failed to scan for run branch publishes");
-            }
-            scan_requested = false;
-        }
-
-        while active.len() < MAX_CONCURRENT_PUBLISHES {
-            let Some(run_id) = state.pop_run_publish() else {
-                break;
-            };
-            queued.remove(&run_id);
-            if !can_dispatch(&run_id, &active, &failures) {
-                continue;
-            }
-            let state = Arc::clone(&state);
-            let handle = workers.spawn(
-                async move { process_run_publish(&state, run_id).await }
-                    .instrument(info_span!("run_publish", run_id = %run_id)),
-            );
-            active.insert(handle.id(), run_id);
-        }
-
-        if shutdown.is_cancelled() {
-            break;
-        }
-
         tokio::select! {
             () = shutdown.cancelled() => break,
-            () = state.run_publish_scheduler_notified() => {},
             signaled = signals.recv(), if signals_open => {
                 match signaled {
                     Ok(run_id) => {
                         if signal_is_publishable(&state, &run_id).await
-                            && !queued.contains(&run_id)
-                            && state.enqueue_run_publish(run_id)
+                            && state.run_publish_work.enqueue(run_id, Utc::now())
                         {
-                            queued.insert(run_id);
+                            state.run_publish_work.notify();
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        scan_requested = true;
+                        state.run_publish_work.request_scan();
                     }
                     Err(RecvError::Closed) => signals_open = false,
-                }
-            },
-            _ = scan_interval.tick() => scan_requested = true,
-            // join_next_with_id is Ready(None) FOREVER once the JoinSet is
-            // empty — an unguarded arm spins the whole loop without a
-            // single await (fabro-629b, live-proven by instrumented rig:
-            // 584M iterations, active=0). Park it while no worker runs.
-            joined = workers.join_next_with_id(), if !active.is_empty() => {
-                match joined {
-                    Some(Ok((task_id, result))) => {
-                        let run_id = active.remove(&task_id);
-                        match (run_id, result) {
-                            (Some(run_id), Ok(())) => {
-                                failures.remove(&run_id);
-                            }
-                            (Some(run_id), Err(err)) => {
-                                *failures.entry(run_id).or_default() += 1;
-                                warn!(run_id = %run_id, error = %err, "Run branch publish worker failed");
-                            }
-                            (None, result) => {
-                                warn!(?result, "Run branch publish worker finished without a tracked run id");
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        if let Some(run_id) = active.remove(&err.id()) {
-                            *failures.entry(run_id).or_default() += 1;
-                            warn!(run_id = %run_id, error = %err, "Run branch publish worker stopped unexpectedly");
-                        } else {
-                            warn!(error = %err, "Run branch publish worker stopped unexpectedly");
-                        }
-                    }
-                    None => {},
                 }
             }
         }
     }
-
-    while let Some(joined) = workers.join_next().await {
-        if let Err(err) = joined {
-            warn!(error = %err, "Run branch publish worker stopped during shutdown");
-        }
-    }
-}
-
-pub(crate) fn spawn_run_publish_supervisor(state: Arc<AppState>) -> JoinHandle<()> {
-    tokio::spawn(run_publish_supervisor(state).instrument(info_span!("run_publish_supervisor")))
 }
 
 #[cfg(test)]
@@ -1353,30 +1256,6 @@ mod tests {
         let expected = (now - chrono::Duration::from_std(PUBLISH_BACKLOG_LOOKBACK).unwrap())
             .timestamp_millis();
         assert_eq!(cutoff, expected);
-    }
-
-    #[test]
-    fn publish_queue_deduplicates_and_bounds() {
-        let first = RunId::new();
-        let second = RunId::new();
-        let (first, second) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        let overflow = RunId::new();
-        let mut queue = RunPublishQueue::new(2);
-
-        assert!(queue.push(first));
-        assert!(!queue.push(first));
-        assert!(queue.push(second));
-        assert!(!queue.push(overflow));
-        assert_eq!(queue.pop(), Some(first));
-        assert_eq!(queue.pop(), Some(second));
-        assert_eq!(queue.pop(), None);
-
-        assert!(queue.push(overflow));
-        assert_eq!(queue.pop(), Some(overflow));
     }
 
     /// The transient classification (denkhaus/work#1952): the GitHub 5xx

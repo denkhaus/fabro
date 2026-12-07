@@ -5,7 +5,7 @@
 //! after a server restart), runs them under a bounded worker pool, and
 //! records a durable success or failure result.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,10 +13,13 @@ use fabro_store::platform_records::{
     PlatformRecord, PullRequestCreatedRecord, PullRequestFailedRecord,
 };
 use fabro_types::{PullRequestCreation, PullRequestCreationId, RunId};
-use tokio::task::{self, JoinHandle, JoinSet};
+use tokio::task::{self, JoinHandle};
 use tokio::time;
 use tracing::{Instrument as _, info_span, warn};
 
+use super::fork_bounded_work_supervisor::{
+    BoundedWorkConfig, ScanFn, WorkerFn, can_dispatch, run_bounded_work_supervisor,
+};
 use super::handler::pull_requests::{
     RunPrInputs, load_server_github_credentials, server_github_context,
 };
@@ -25,52 +28,9 @@ use super::{AppState, pull_request, run_records};
 const PULL_REQUEST_CREATION_TIMEOUT: Duration = Duration::from_mins(10);
 const PULL_REQUEST_CREATION_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_PULL_REQUEST_CREATIONS: usize = 4;
-const PULL_REQUEST_CREATION_QUEUE_CAPACITY: usize = MAX_CONCURRENT_PULL_REQUEST_CREATIONS * 4;
-/// Stop retrying a run after this many worker attempts that could not even
-/// record a durable failure (store errors). Without a cap, such a run would
-/// re-run the whole attempt — including the LLM call — on every scan.
-const MAX_WORKER_FAILURES_PER_RUN: u32 = 3;
-
-pub(super) struct PendingPullRequestCreationQueue {
-    capacity: usize,
-    ordered:  BTreeSet<(chrono::DateTime<chrono::Utc>, RunId)>,
-    run_ids:  HashSet<RunId>,
-}
-
-impl PendingPullRequestCreationQueue {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            ordered: BTreeSet::new(),
-            run_ids: HashSet::new(),
-        }
-    }
-
-    fn push(&mut self, run_id: RunId, requested_at: chrono::DateTime<chrono::Utc>) -> bool {
-        if self.ordered.len() >= self.capacity || !self.run_ids.insert(run_id) {
-            return false;
-        }
-        self.ordered.insert((requested_at, run_id));
-        true
-    }
-
-    fn pop(&mut self) -> Option<RunId> {
-        let (_, run_id) = self.ordered.pop_first()?;
-        self.run_ids.remove(&run_id);
-        Some(run_id)
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.ordered.len()
-    }
-}
-
-impl Default for PendingPullRequestCreationQueue {
-    fn default() -> Self {
-        Self::new(PULL_REQUEST_CREATION_QUEUE_CAPACITY)
-    }
-}
+/// Waiting creations at most; the scan re-offers what does not fit.
+pub(crate) const PULL_REQUEST_CREATION_QUEUE_CAPACITY: usize =
+    MAX_CONCURRENT_PULL_REQUEST_CREATIONS * 4;
 
 impl AppState {
     pub(super) fn enqueue_pull_request_creation(
@@ -78,17 +38,8 @@ impl AppState {
         run_id: RunId,
         requested_at: chrono::DateTime<chrono::Utc>,
     ) -> bool {
-        self.pull_request_creation_queue
-            .lock()
-            .expect("pull request creation queue lock poisoned")
-            .push(run_id, requested_at)
-    }
-
-    fn pop_pull_request_creation(&self) -> Option<RunId> {
-        self.pull_request_creation_queue
-            .lock()
-            .expect("pull request creation queue lock poisoned")
-            .pop()
+        self.pull_request_creation_work
+            .enqueue(run_id, requested_at)
     }
 }
 
@@ -130,7 +81,7 @@ pub(in crate::server) async fn process_pull_request_creation(
     state: Arc<AppState>,
     run_id: RunId,
 ) -> anyhow::Result<()> {
-    let _create_guard = state.pull_request_create_locks.lock(run_id).await;
+    let _create_guard = state.pull_request_creation_work.locks().lock(run_id).await;
     let Some(run_state) = run_records::projection(&state, run_id).await? else {
         return Ok(());
     };
@@ -243,9 +194,39 @@ async fn attempt_pull_request_creation(
 }
 
 pub(crate) fn spawn_pull_request_creation_supervisor(state: Arc<AppState>) -> JoinHandle<()> {
+    let scan_state = Arc::clone(&state);
+    let scan: ScanFn = Arc::new(
+        move |active: &HashMap<task::Id, RunId>, failures: &HashMap<RunId, u32>| {
+            let state = Arc::clone(&scan_state);
+            Box::pin(async move {
+                recover_pending_pull_request_creations(&state, active, failures).await
+            })
+        },
+    );
+    let worker_state = Arc::clone(&state);
+    let worker: WorkerFn = Arc::new(move |run_id| {
+        let state = Arc::clone(&worker_state);
+        Box::pin(
+            process_pull_request_creation(state, run_id)
+                .instrument(info_span!("pull_request_creation", run_id = %run_id)),
+        )
+    });
     tokio::spawn(
-        run_pull_request_creation_supervisor(state)
-            .instrument(info_span!("pull_request_creation_supervisor")),
+        async move {
+            run_bounded_work_supervisor(
+                state.shutdown_token(),
+                &state.pull_request_creation_work,
+                BoundedWorkConfig {
+                    concurrency:   MAX_CONCURRENT_PULL_REQUEST_CREATIONS,
+                    scan_interval: PULL_REQUEST_CREATION_SCAN_INTERVAL,
+                },
+                "pull_request_creation",
+                scan,
+                worker,
+            )
+            .await;
+        }
+        .instrument(info_span!("pull_request_creation_supervisor")),
     )
 }
 
@@ -302,148 +283,4 @@ pub(super) async fn recover_pending_pull_request_creations(
         "Recovered pending pull request creations"
     );
     Ok(())
-}
-
-/// Whether the supervisor may hand `run_id` to a worker right now: not
-/// already being processed, and not past the store-failure retry cap.
-fn can_dispatch(
-    run_id: &RunId,
-    active: &HashMap<task::Id, RunId>,
-    failures: &HashMap<RunId, u32>,
-) -> bool {
-    !active.values().any(|active_id| active_id == run_id)
-        && failures.get(run_id).copied().unwrap_or(0) < MAX_WORKER_FAILURES_PER_RUN
-}
-
-async fn run_pull_request_creation_supervisor(state: Arc<AppState>) {
-    let shutdown = state.shutdown_token();
-    let mut workers = JoinSet::new();
-    let mut active: HashMap<task::Id, RunId> = HashMap::new();
-    let mut failures: HashMap<RunId, u32> = HashMap::new();
-    let mut scan_requested = true;
-    let mut scan_interval = time::interval(PULL_REQUEST_CREATION_SCAN_INTERVAL);
-    scan_interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-
-    loop {
-        if scan_requested {
-            if let Err(error) =
-                recover_pending_pull_request_creations(&state, &active, &failures).await
-            {
-                warn!(%error, "Failed to scan queued pull request creations");
-            }
-            scan_requested = false;
-        }
-
-        while active.len() < MAX_CONCURRENT_PULL_REQUEST_CREATIONS {
-            let Some(run_id) = state.pop_pull_request_creation() else {
-                break;
-            };
-            if !can_dispatch(&run_id, &active, &failures) {
-                continue;
-            }
-            let handle = workers.spawn(
-                process_pull_request_creation(Arc::clone(&state), run_id)
-                    .instrument(info_span!("pull_request_creation", run_id = %run_id)),
-            );
-            active.insert(handle.id(), run_id);
-        }
-
-        if shutdown.is_cancelled() {
-            break;
-        }
-
-        if workers.is_empty() {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                () = state.pull_request_scheduler_notified() => {},
-                _ = scan_interval.tick() => scan_requested = true,
-            }
-            continue;
-        }
-
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            () = state.pull_request_scheduler_notified() => {},
-            _ = scan_interval.tick() => scan_requested = true,
-            joined = workers.join_next_with_id() => {
-                match joined {
-                    Some(Ok((task_id, result))) => {
-                        let run_id = active.remove(&task_id);
-                        match (run_id, result) {
-                            (Some(run_id), Ok(())) => {
-                                failures.remove(&run_id);
-                            }
-                            (Some(run_id), Err(err)) => {
-                                // Deliberately no immediate rescan: the run's
-                                // creation is still pending, and re-picking it
-                                // now would retry the whole attempt in a tight
-                                // loop. The next interval tick retries it.
-                                *failures.entry(run_id).or_default() += 1;
-                                warn!(run_id = %run_id, error = %err, "Pull request creation worker failed");
-                            }
-                            (None, result) => {
-                                warn!(?result, "Pull request creation worker finished without a tracked run id");
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        if let Some(run_id) = active.remove(&err.id()) {
-                            *failures.entry(run_id).or_default() += 1;
-                            warn!(run_id = %run_id, error = %err, "Pull request creation worker stopped unexpectedly");
-                        } else {
-                            warn!(error = %err, "Pull request creation worker stopped unexpectedly");
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-
-    while let Some(joined) = workers.join_next().await {
-        if let Err(err) = joined {
-            warn!(error = %err, "Pull request creation worker stopped during shutdown");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::{DateTime, Utc};
-
-    use super::PendingPullRequestCreationQueue;
-
-    fn dt(value: &str) -> DateTime<Utc> {
-        value.parse().expect("test timestamp should parse")
-    }
-
-    #[test]
-    fn pull_request_creation_queue_deduplicates_orders_and_bounds_work() {
-        let requested_at = dt("2026-08-31T12:00:00Z");
-        let earlier = requested_at - chrono::Duration::seconds(1);
-        let tied_low = fabro_types::RunId::new();
-        let tied_high = fabro_types::RunId::new();
-        let (tied_low, tied_high) = if tied_low < tied_high {
-            (tied_low, tied_high)
-        } else {
-            (tied_high, tied_low)
-        };
-        let oldest = fabro_types::RunId::new();
-        let overflow = fabro_types::RunId::new();
-        let mut queue = PendingPullRequestCreationQueue::new(3);
-
-        assert!(queue.push(tied_high, requested_at));
-        assert!(queue.push(oldest, earlier));
-        assert!(queue.push(tied_low, requested_at));
-        assert!(!queue.push(tied_high, requested_at));
-        assert!(!queue.push(overflow, requested_at));
-        assert_eq!(queue.len(), 3);
-        assert_eq!(queue.pop(), Some(oldest));
-        assert_eq!(queue.pop(), Some(tied_low));
-        assert_eq!(queue.pop(), Some(tied_high));
-        assert_eq!(queue.pop(), None);
-
-        assert!(queue.push(overflow, requested_at));
-        assert_eq!(queue.pop(), Some(overflow));
-    }
 }
