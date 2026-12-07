@@ -308,6 +308,33 @@ describe("WorkItemDetail", () => {
     expect(text).toContain("no linked runs");
     expect(runBadges(renderer.toJSON())).toEqual([]);
   });
+
+  // The operator lock's detail indicator (denkhaus/work#2058): a
+  // served `locked: true` renders the badge — the live case read
+  // locked-in-the-store as free-to-claim. An unlocked item (or a door
+  // that omitted the field) renders nothing, never a fake verdict.
+  // Distinct keys per test: SWR's global cache would replay the first
+  // test's unlocked entry for the same key otherwise.
+  test("renders the lock badge for a locked item", async () => {
+    const renderer = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#16", locked: true }),
+    );
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("locked");
+    // The badge's tooltip names the lock's consequence.
+    expect(JSON.stringify(renderer.toJSON())).toContain("not grantable by the claim pool");
+  });
+
+  test("renders no lock badge when the item is unlocked or the field is absent", async () => {
+    const unlocked = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#17", locked: false }),
+    );
+    expect(textFromNode(unlocked.toJSON())).not.toContain("locked");
+    const silent = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#18" }),
+    );
+    expect(textFromNode(silent.toJSON())).not.toContain("locked");
+  });
 });
 
 describe("WorkItemsView", () => {
@@ -343,6 +370,35 @@ describe("WorkItemsView", () => {
     const text = textFromNode(renderer!.toJSON());
     expect(text).toMatch(/12\s+item/);
     expect(text).toMatch(/page\s+1\s+\/\s+2/);
+  });
+
+  // The operator lock's table indicator (denkhaus/work#2058): a locked
+  // row wears the badge beside its key; an unlocked row stays clean.
+  test("renders the lock badge beside a locked row's key", async () => {
+    listResult = {
+      data: [
+        { ...ITEM, itemKey: "denkhaus/work#1", locked: true },
+        { ...ITEM, itemKey: "denkhaus/work#2" },
+      ],
+      total: 2,
+    };
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const router = createMemoryRouter([
+      { path: "/work", element: <WorkItemsView /> },
+      { path: "/work/item", element: <div>detail</div> },
+      // A page the SWR-key space of the other describes does not ride
+      // (their dedupe windows would replay this test's rows otherwise).
+    ], { initialEntries: ["/work?page=21"] });
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(<RouterProvider router={router} />);
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const json = JSON.stringify(renderer!.toJSON());
+    // Exactly one badge on the page: the locked row's.
+    expect(json.split("not grantable by the claim pool")).toHaveLength(2);
   });
 });
 

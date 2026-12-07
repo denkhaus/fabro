@@ -499,20 +499,38 @@ describe("board tile (denkhaus/work#1164)", () => {
     expect(json).toContain("text-mint");
   });
 
-  test("an unknown state keeps the shared neutral look, and a mismatched seed id stays the plain chip", () => {
+  test("an unknown state keeps the shared neutral look, and a non-key seed id stays the plain chip", () => {
     const unknown = renderTile(
       tileItem({ workItem: "DENKHAUS/WORK#1145" }),
     );
     expect(unknown).toContain("/work/item?key=DENKHAUS%2FWORK%231145");
     expect(unknown).toContain("text-fg-3");
-    // A seed id that is NOT the run's current work item carries no
-    // state of its own: it stays the identity chip, not a colored link.
-    const mismatch = renderTile(
-      tileItem({ workItem: "denkhaus/work#9999", workItemState: "merged" }),
+    // A seed id that is NOT a work-item key carries no tracker item to
+    // link: it stays the identity chip, not a colored link.
+    const plain = renderTile(
+      tileItem({ claimedSeedId: "seed-fabro-9711", workItem: undefined }),
     );
-    expect(mismatch).not.toContain("/work/item");
-    expect(mismatch).toContain("text-fg-muted");
-    expect(mismatch).not.toContain("text-mint");
+    expect(plain).not.toContain("/work/item");
+    expect(plain).toContain("text-fg-muted");
+    expect(plain).not.toContain("text-mint");
+  });
+
+  // The released claim's association survives the exit
+  // (denkhaus/work#2058): the fold cleared the summary's
+  // `current_work_item`, but the key-shaped seed id still names the
+  // item — the chip stays LINKED (grayed, the released claim's state
+  // is not this tile's to color), never blanked to an unlinked stub.
+  test("a released claim's key-shaped seed id renders linked in the neutral gray (work#2058)", () => {
+    const released = renderTile(
+      tileItem({ claimedSeedId: "denkhaus/work#1682", workItem: undefined }),
+    );
+    expect(released).toContain("/work/item?key=denkhaus%2Fwork%231682");
+    expect(released).toContain("denkhaus/work#1682");
+    // The grayed treatment stays (the shared vocabulary's neutral),
+    // the state colors do not come back without a live claim.
+    expect(released).toContain("text-fg-3");
+    expect(released).not.toContain("text-mint");
+    expect(released).not.toContain("text-amber");
   });
 
   test("a fresh tile brightens the time element; an old tile reads relative days", () => {
