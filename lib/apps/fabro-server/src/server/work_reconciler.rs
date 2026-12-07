@@ -22,8 +22,9 @@
 //!   sweep was the standing tracker-quota consumer, denkhaus/work#1838).
 //! - **tracker-independent orphans**: a claim whose run record is gone releases
 //!   after the grace window; a claim whose run is terminal moves to
-//!   `awaiting_merge` (PR open) or releases (no PR) — run status is the truth,
-//!   wall-clock age is not (no 6-hour timer).
+//!   `awaiting_merge` (PR open) or releases (no PR — the failed family
+//!   pre-verdict, denkhaus/work#1620, otherwise the verdict arms) — run status
+//!   is the truth, wall-clock age is not (no 6-hour timer).
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
 //!
@@ -655,10 +656,13 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
 /// tracker closed while this claim still holds — releases as the stuck
 /// window's healing. Every other fold state holds, and the claim-hold
 /// seam ([`fabro_work::hold_reason`], denkhaus/work#1457) names WHY
-/// (the park pin included, ADR-0045 P1). On this path (live claim,
-/// stored projection, terminal run, no pull request) fold and hold seam
-/// cannot disagree: the hold seam releases exactly the refused verdict,
-/// which is exactly the fold's refused arm. The orphan grace above
+/// (the park pin included, ADR-0045 P1) — except the failed family
+/// (denkhaus/work#1620): a terminal-failed run with no verdict never
+/// enters the adjudicator's queue, so the hold seam releases it
+/// pre-verdict. That status arm is the hold seam's alone (the fold is
+/// item-level and status-blind); the refused verdict stays the one
+/// release both name — the hold seam releases exactly the fold's
+/// refused arm. The orphan grace above
 /// stays OUTSIDE the fold by design — a gone run record is not an
 /// acceptance row (the hold seam's module doc carries the same note).
 async fn reconcile_run_state(
@@ -743,12 +747,12 @@ async fn reconcile_run_state(
             )
             .await;
         }
-        other => match fabro_work::hold_reason(
-            claim,
-            projection.status,
-            verdicts.0.get(&claim.run_id).copied(),
-        ) {
-            Some(reason) => {
+        other => {
+            if let Some(reason) = fabro_work::hold_reason(
+                claim,
+                projection.status,
+                verdicts.0.get(&claim.run_id).copied(),
+            ) {
                 tracing::debug!(
                     claim_id = %claim.claim_id,
                     run_id = %claim.run_id,
@@ -756,17 +760,24 @@ async fn reconcile_run_state(
                     hold = %reason,
                     "work reconciler: terminal run without a pull request holds its claim"
                 );
+            } else {
+                // work#1620: `None` names whichever release fired — the
+                // failed family's pre-verdict release (no verdict yet,
+                // the run never reaches the adjudicator) or the refused
+                // verdict (the fold's closable evidence can outrank a
+                // stale refusal, landing the row here instead of the
+                // fold's refused arm above).
+                let reason = if fabro_work::failed_pre_verdict(
+                    projection.status,
+                    verdicts.0.get(&claim.run_id).copied(),
+                ) {
+                    "run failed pre-verdict"
+                } else {
+                    "merge refused: the adjudicator rejected the run"
+                };
+                release_verdict(state, claim, reason, report).await;
             }
-            None => {
-                release_verdict(
-                    state,
-                    claim,
-                    "merge refused: the adjudicator rejected the run",
-                    report,
-                )
-                .await;
-            }
-        },
+        }
     }
 }
 
@@ -1140,14 +1151,16 @@ mod tests {
         );
     }
 
-    /// The verdict-driven release (ADR-0039 stage E): a terminal run
-    /// WITHOUT a pull request no longer releases its claim at
-    /// run-terminal — the claim holds until the adjudicator's verdict.
-    /// `merge: refused` releases (the adjudicator rejected the run);
-    /// no verdict yet holds (the adjudicator will verdict; the lock span
-    /// is claim to merge-complete).
+    /// The verdict-driven release (ADR-0039 stage E) beside the
+    /// pre-verdict release (denkhaus/work#1620): a terminal run WITHOUT
+    /// a pull request no longer releases its claim at run-terminal —
+    /// the claim holds until the adjudicator's verdict, EXCEPT the
+    /// failed family with no verdict yet: such a run never enters the
+    /// adjudicator's queue, so the reconciler releases it with the
+    /// named reason instead. `merge: refused` releases with its own
+    /// reason (the adjudicator rejected the run).
     #[tokio::test]
-    async fn a_refused_run_releases_its_claim_and_an_unadjudicated_one_holds() {
+    async fn a_refused_run_and_a_failed_pre_verdict_run_both_release() {
         let tracker = Arc::new(ScriptedTracker::default());
         let (state, store) = state_with(Arc::clone(&tracker)).await;
         let refused_run = fabro_types::RunId::new();
@@ -1245,24 +1258,45 @@ mod tests {
             .map(|claim| claim.run_id)
             .collect::<Vec<_>>();
         assert!(
-            active.contains(&pending_run),
-            "the unadjudicated run's claim HOLDS until the adjudicator verdicts"
+            !active.contains(&pending_run),
+            "the failed pre-verdict run's claim released (denkhaus/work#1620)"
         );
         assert!(
             !active.contains(&refused_run),
             "the refused run's claim released on the verdict"
         );
+        let released = store
+            .released_claims_of_run(&pending_run)
+            .await
+            .expect("released claims read");
+        assert!(
+            released
+                .iter()
+                .any(|claim| claim.release_reason.as_deref() == Some("run failed pre-verdict")),
+            "the failed pre-verdict release carries the named reason"
+        );
+        let released = store
+            .released_claims_of_run(&refused_run)
+            .await
+            .expect("released claims read");
+        assert!(
+            released.iter().any(|claim| claim.release_reason.as_deref()
+                == Some("merge refused: the adjudicator rejected the run")),
+            "the refused release carries the verdict's reason"
+        );
     }
 
-    /// THE SOFT-STOP PIN (denkhaus/work#1774): the incident's exact
-    /// ending — a run that ends `failed / soft_stop` with no pull
-    /// request and no verdict — does NOT release its claim. The run-end
-    /// path is claim-blind: the reconciler pass holds the claim
-    /// (AdjudicationPending) until the adjudicator verdicts; the
-    /// operator door (`fabro work release`, this item) is the manual way
-    /// out of a stale hold.
+    /// The soft-stop ending (denkhaus/work#1774's incident, superseded
+    /// for the no-verdict case by denkhaus/work#1620): a run that ends
+    /// `failed / soft_stop` with no pull request and no verdict is the
+    /// failed family — the reconciler's terminal-run arm RELEASES its
+    /// claim with the named pre-verdict reason (the run never enters
+    /// the adjudicator's queue, so the stage-E hold was a forever-hold
+    /// and the operator door the only way out). The run-end path stays
+    /// claim-blind (work#1774): the release is the reconciler's, and
+    /// the next lap's preflight salvage check owns the stranded diff.
     #[tokio::test]
-    async fn a_terminal_soft_stop_run_keeps_its_claim_granted() {
+    async fn a_terminal_soft_stop_run_releases_its_claim_pre_verdict() {
         let tracker = Arc::new(ScriptedTracker::default());
         let (state, store) = state_with(Arc::clone(&tracker)).await;
         let soft_stop_run = fabro_types::RunId::new();
@@ -1326,20 +1360,33 @@ mod tests {
         .expect("projection row seed");
         tx.commit().await.expect("seed commit");
 
-        // Two passes: the pin holds — the claim-blind run end never
-        // releases, the claim stays granted for the adjudicator.
+        // Two passes: the release is idempotent — the first pass
+        // releases (the failed family, pre-verdict), the second finds
+        // no live claim and releases nothing again.
         let _ = run_pass(&state).await;
         let _ = run_pass(&state).await;
 
-        let claim = store
-            .active_claim_for_run(&soft_stop_run)
+        assert!(
+            store
+                .active_claim_for_run(&soft_stop_run)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the soft-stop run no longer holds a live claim"
+        );
+        let released = store
+            .released_claims_of_run(&soft_stop_run)
             .await
-            .expect("claim read")
-            .expect("claim still live");
+            .expect("released claims read");
         assert_eq!(
-            claim.state,
-            fabro_work::ClaimState::Granted,
-            "the soft-stop run's claim stays granted across reconciler passes"
+            released.len(),
+            1,
+            "exactly one release across two reconciler passes"
+        );
+        assert_eq!(
+            released[0].release_reason.as_deref(),
+            Some("run failed pre-verdict"),
+            "the soft-stop ending releases with the work#1620 named reason"
         );
     }
 
