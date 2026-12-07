@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 
 import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
+import { ObservationTriageDetail } from "../components/observation-triage-detail";
 import { observationsApi } from "../lib/api-client";
 import { formatAbsoluteDateTime } from "../lib/format";
 import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } from "../components/badges";
@@ -23,6 +24,11 @@ import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } fro
  * — the recording stage's label, deep-linked into the run detail view.
  * The badge and filter carry `none` (work#2000): a note's birth state —
  * a note cannot be triaged, nothing owed, nothing decided.
+ * The triage decision rides a row drawer (work#2031): clicking a row
+ * expands the full block — decision, reason, decided clock, writing
+ * run — where one exists, the dash line where none does. Never a
+ * column: the remark must not appear in the table view, only the
+ * detail.
  */
 
 export const handle = { wide: true };
@@ -37,6 +43,10 @@ interface FeedRow {
   triage: string;
   text: string;
   recordedAt: string;
+  decision: string | null;
+  reason: string | null;
+  decidedAt: string | null;
+  byRun: string | null;
   items: Array<{ key: string; url: string | null; state: string | null; stale: boolean }>;
 }
 
@@ -192,6 +202,17 @@ export default function ObservationsFeedView() {
       columns={COLUMNS}
       filters={FILTERS}
       emptyLabel="No observations recorded yet."
+      // The triage decision's read surface (work#2031): the drawer
+      // renders the full block where a decision exists, the dash line
+      // where none does — never a column.
+      renderDetail={(row) => (
+        <ObservationTriageDetail
+          decision={row.decision}
+          reason={row.reason}
+          decidedAt={row.decidedAt}
+          byRun={row.byRun}
+        />
+      )}
       fetcher={async ({ page, limit, sort, filters }) => {
         const response = await observationsApi.listObservations(
           (filters.category as "painpoint" | "note" | "deferred") ?? undefined,
@@ -223,6 +244,13 @@ export default function ObservationsFeedView() {
           triage: item.state ?? "none",
           text: item.text ?? "",
           recordedAt: formatAbsoluteDateTime(item.recorded_at ?? null),
+          // The triage decision row (work#2031). The client types the
+          // block required, but a skew server predating the field omits
+          // it — `?.` keeps the drawer honest instead of throwing.
+          decision: item.triage?.decision ?? null,
+          reason: item.triage?.reason ?? null,
+          decidedAt: item.triage?.decided_at ?? null,
+          byRun: item.triage?.by_run ?? null,
           items: (item.linked_work_items ?? [])
             .map((link) => ({
               key: link.item_key ?? "",

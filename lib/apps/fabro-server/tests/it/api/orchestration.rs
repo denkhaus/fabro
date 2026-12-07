@@ -1690,6 +1690,166 @@ async fn the_observations_read_resolves_the_claim_ledgers_in_progress() {
     );
 }
 
+/// The triage decision's read surface (work#2031): the decision row the
+/// manage door writes rides BOTH observation reads — the run's list and
+/// the global feed — as the full triage block (decision, reason,
+/// decided_at, by_run); a record without a decision carries the
+/// all-null block. The run list's `state` is the server's derivation
+/// (decision 4): a decided-and-linkless record reads `reviewed` there —
+/// the client-side links-only guess rendered it untriaged, the drift
+/// this slice fixes — a fresh painpoint reads `untriaged`, a note reads
+/// its birth state `none`.
+#[tokio::test]
+async fn the_triage_decision_rides_the_observation_reads() {
+    let (app, state, store) = orchestration_app();
+    let recording = RunId::new();
+    let triager = RunId::new();
+    seed_run(
+        &store,
+        recording,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        triager,
+        "triager",
+        fabro_server::test_support::test_grants_triage_writer(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    for (category, text) in [
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "decided painpoint",
+        ),
+        (
+            fabro_types::ObservationCategory::Painpoint,
+            "fresh painpoint",
+        ),
+        (fabro_types::ObservationCategory::Note, "a plain note"),
+    ] {
+        records
+            .append(
+                &recording,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category,
+                        text: text.to_owned(),
+                        execution: 1,
+                        firing: 1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation seed");
+    }
+    seed_work_project(&state).await;
+    let triager_token = state.test_issue_worker_token_with_run_tools(&triager);
+
+    // The triager decides seq 1 through the manage door (ADR-0044: the
+    // reason is mandatory at every write door; the park of work#1585
+    // never enters — `no_filing` writes the decision alone).
+    let reason = "the merger painpoint is the run-end hook's own friction; no item warranted";
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(api("/observations/manage"))
+        .header(header::AUTHORIZATION, format!("Bearer {triager_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "runId": recording.to_string(),
+                "seq": 1,
+                "action": "no_filing",
+                "reason": reason,
+            }))
+            .expect("manage body serializes"),
+        ))
+        .expect("manage request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    response_json(response, StatusCode::OK, "triager decides").await;
+
+    // The run's observations read carries the block: the decided record
+    // exposes decision, reason, clock and writer beside the server's
+    // derived `reviewed`; the untouched records carry the all-null
+    // block and their own derived states.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api(&format!("/runs/{recording}/observations")))
+        .header(header::AUTHORIZATION, format!("Bearer {triager_token}"))
+        .body(Body::empty())
+        .expect("run observations request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "run observations").await;
+    let observations = body["observations"].as_array().expect("observations array");
+    assert_eq!(observations.len(), 3, "every record lists: {body}");
+    let decided = observations
+        .iter()
+        .find(|record| record["text"] == "decided painpoint")
+        .expect("the decided record lists");
+    assert_eq!(
+        decided["state"], "reviewed",
+        "the server derives reviewed for the linkless no_filing record: {decided}"
+    );
+    assert_eq!(decided["triage"]["decision"], "no_filing");
+    assert_eq!(
+        decided["triage"]["reason"], reason,
+        "the reason is READABLE"
+    );
+    assert!(
+        decided["triage"]["decided_at"].is_string(),
+        "the decision's clock rides the block: {decided}"
+    );
+    assert_eq!(
+        decided["triage"]["by_run"],
+        json!(triager.to_string()),
+        "the writing run is named: {decided}"
+    );
+    let fresh = observations
+        .iter()
+        .find(|record| record["text"] == "fresh painpoint")
+        .expect("the fresh record lists");
+    assert_eq!(fresh["state"], "untriaged");
+    assert_eq!(
+        fresh["triage"],
+        json!({"decision": null, "reason": null, "decided_at": null, "by_run": null}),
+        "a record without a decision carries the all-null block: {fresh}"
+    );
+    let note = observations
+        .iter()
+        .find(|record| record["text"] == "a plain note")
+        .expect("the note lists");
+    assert_eq!(note["state"], "none", "a note's birth state (work#2000)");
+
+    // The global feed carries the same block for the same record.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations"))
+        .header(header::AUTHORIZATION, format!("Bearer {triager_token}"))
+        .body(Body::empty())
+        .expect("feed request builds");
+    let response = app.oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "observations feed").await;
+    let feed = body["observations"].as_array().expect("feed array");
+    let decided = feed
+        .iter()
+        .find(|record| record["text"] == "decided painpoint")
+        .expect("the decided record is in the feed");
+    assert_eq!(decided["state"], "reviewed");
+    assert_eq!(decided["triage"]["decision"], "no_filing");
+    assert_eq!(decided["triage"]["reason"], reason);
+    assert_eq!(decided["triage"]["by_run"], json!(triager.to_string()));
+    assert!(
+        feed.iter().any(|record| record["text"] == "fresh painpoint"
+            && record["triage"]["reason"] == Value::Null),
+        "the feed's undecided records carry nulls too: {body}"
+    );
+}
+
 /// The global observations feed: records across runs, newest first,
 /// with the triage filter riding the MATERIALIZED state (work#1385) and
 /// a live claim reading in_progress — the link write's materialization
