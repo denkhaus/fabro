@@ -48,7 +48,7 @@ write-shim-state $state {
 }
 
 def packet [run: string]: nothing -> any {
-    {run_id: $run, work_item: null, painpoints: [], routed_notes: [], radius_items: 0, has_pull_request: false}
+    {run_id: $run, work_item: null, painpoints: [], routed_notes: [], radius_items: 0, has_pull_request: false, comments: null}
 }
 
 # --- Arm 0: the missing-server refusal stays loud (the fact failure

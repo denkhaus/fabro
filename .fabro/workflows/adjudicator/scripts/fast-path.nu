@@ -66,7 +66,7 @@
 use ../../../scripts/lib/fact_head.nu [parse-head, head-of]
 use ../../../scripts/lib/terminal_status.nu [is-human-needed-kind]
 use ../../../scripts/lib/work_channel.nu [
-    server, cli, observation-list-argv, observation-record-argv, work-radius-argv, work-show-argv, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
+    server, cli, observation-list-argv, observation-record-argv, work-radius-argv, work-show-argv, work-comments-argv, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
 ]
 
 const CALLER = 'adjudicator-fast-path'
@@ -166,6 +166,7 @@ def packet [
     observations: list<any>,
     radius_items: int,
     has_pr: bool,
+    comments: any = null,
 ]: nothing -> record {
     {
         run_id: $run_id,
@@ -176,6 +177,12 @@ def packet [
         notes: (note-texts $observations),
         radius_items: $radius_items,
         has_pull_request: $has_pr,
+        # The pre-fetched answer channel (work#1854): the parked
+        # re-entry's item comments, [] when the channel is empty, null
+        # when the pre-fetch failed (the agent reads the live door
+        # then). Pending-escalation packets carry null — no answer is
+        # expected on them.
+        comments: $comments,
     }
 }
 
@@ -231,6 +238,29 @@ def read-radius [project: string, work_item: string]: nothing -> list<any> {
     if ($parsed | describe | str starts-with "record") {
         $parsed | get -o radius | default []
     } else { [] }
+}
+
+# One work item's comments through the read door (denkhaus/work#1854):
+# the ANSWER CHANNEL pre-fetched for a parked re-entry's packet, so a
+# slow tracker cannot force the agent pass to read the comments door
+# live (the 30s-timeout blind re-park). SOFT by design — unlike the
+# radius/show reads, a failed or unparseable comments read degrades to
+# null and the agent falls back to the live door: this pre-fetch
+# exists precisely because the door can be slow, and a slow door must
+# never fail the sweep. [] (an empty answer channel) is a SUCCESS
+# answer, distinct from null (the pre-fetch failed).
+def read-comments [project: string, work_item: string]: nothing -> any {
+    if ($work_item | is-empty) { return null }
+    let srv = (server $CALLER)
+    let res = (cli $CALLER (work-comments-argv $srv $project $work_item))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): comments pre-fetch failed for ($work_item) \(soft\): ($res.stderr | str trim | str substring 0..240)"
+        return null
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    if ($parsed | describe | str starts-with "record") {
+        $parsed | get -o comments | default []
+    } else { null }
 }
 
 # One work item's updatedAt through the read door (work#1523): the
@@ -325,7 +355,11 @@ def main [--smoke]: nothing -> nothing {
                 continue
             }
             $skipped_parked = ($skipped_parked | append $run_id)
-            $packets = ($packets | append (packet $run_id $work_item "parked" (distinct-painpoints $observations) (routed-notes $observations) $observations (read-radius $project $work_item | length) $has_pr))
+            # work#1854: the parked re-entry's packet carries the
+            # pre-fetched comments (the answer channel) — the agent
+            # reads the answer from the packet, never the live door,
+            # so a slow tracker cannot force a blind re-park.
+            $packets = ($packets | append (packet $run_id $work_item "parked" (distinct-painpoints $observations) (routed-notes $observations) $observations (read-radius $project $work_item | length) $has_pr (read-comments $project $work_item)))
             continue
         }
 

@@ -27,7 +27,7 @@ const ADJUDICATOR_RUN = "01ADJUDICATOR00000000000000A"
 const LANDED_NOTE_A = "already landed: denkhaus/work#4 — fix in 6d7cf0f0b; per criterion: schema pins PASS (worktree grep), vendor pins PASS (worktree); residual: none"
 const LANDED_NOTE_B = "ALREADY LANDED: denkhaus/work#5 — fix in 15e3525f9; per criterion: c1 PASS (worktree); residual: the follow-up stays open"
 let state = (mktemp -t adjudicator-fast-path.XXXXXX.json)
-write-shim-state $state {
+const SWEEP_FIXTURE = {
     items: [
         {itemKey: "denkhaus/work#1", title: "Make the frobnicator queue bounded", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#2", title: "Clean the residual cache key", body: "the item body", state: "open", labels: [], updatedAt: "2026-11-20T11:00:00Z"}
@@ -110,8 +110,14 @@ write-shim-state $state {
     ],
     radius: {
         "denkhaus/work#2": [{itemKey: "denkhaus/work#3", title: "The radius blocker", state: "open"}]
+    },
+    # work#1854: the fresh re-entry's answer channel — the operator's
+    # comment the pre-fetch must carry into the packet verbatim.
+    comments: {
+        "denkhaus/work#7": [{author: "the-operator", body: "the answer: republish the fork", createdAt: "2026-11-20T10:25:00Z"}]
     }
 }
+write-shim-state $state $SWEEP_FIXTURE
 
 # --- The sweep drive (engine-mode argv; the routing envelope must land)
 let sweep = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $state [] $ADJUDICATOR_RUN)
@@ -241,6 +247,27 @@ if (($show_log | where {|l| $l.flags?.project? != "fabro"}) | length) != 0 {
     fail $"the show read must carry the entry's project: ($show_log | to json -r)"
 }
 
+# --- work#1854: the answer channel rides the parked re-entry packet ---
+# Every fresh re-entry packet carries the PRE-FETCHED comments — the
+# operator's answer verbatim — so the agent pass never needs the live
+# comments door (the 30s-timeout blind re-park). Both fresh parked
+# re-entries pre-fetch (the plain parked run's channel is empty: []),
+# a pending-escalation packet carries null (no answer is expected on
+# it), and the pre-fetch read the entry's own project.
+if $fresh_packet.comments != [{author: "the-operator", body: "the answer: republish the fork", createdAt: "2026-11-20T10:25:00Z"}] {
+    fail $"the fresh re-entry packet must carry the pre-fetched answer channel verbatim: ($fresh_packet | to json -r)"
+}
+let comments_log = (open --raw $state | from json | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'work') and (($l.argv | get -o 1 | default '') == 'comments')
+})
+let comments_keys = ($comments_log | each {|l| $l.argv | last})
+if $comments_keys != ["denkhaus/work#2", "denkhaus/work#7"] {
+    fail $"exactly the two fresh re-entries' comments are pre-fetched, once each: ($comments_log | to json -r)"
+}
+if (($comments_log | where {|l| $l.flags?.project? != "fabro"}) | length) != 0 {
+    fail $"the comments pre-fetch must carry the entry's project: ($comments_log | to json -r)"
+}
+
 # work#1419: the already-landed completions park DIRECTLY, LLM-free —
 # the planner's evidence note IS the verdict. The claim holds (no
 # refused mark: the reconciler releases a refusal back into the queue —
@@ -356,11 +383,17 @@ if $painpoint_packet.work_item != "denkhaus/work#2" {
 if $painpoint_packet.radius_items != 1 {
     fail $"the packet carries the open radius count: ($painpoint_packet | to json -r)"
 }
+if $painpoint_packet.comments != null {
+    fail $"a pending-escalation packet carries comments: null — no answer is expected on it: ($painpoint_packet | to json -r)"
+}
 if not $painpoint_packet.has_pull_request { fail "the packet carries the pull-request state" }
 let parked_packet = ($packets | where {|p| $p.run_id == "01PARKEDRUN00000000000000000"} | get -o 0 | default null)
 if $parked_packet == null { fail "the parked run must re-enter as a packet" }
 if $parked_packet.verdict != "parked" {
     fail $"the parked packet names its escalation state: ($parked_packet | to json -r)"
+}
+if $parked_packet.comments != [] {
+    fail $"an empty answer channel rides the packet as an empty list — a success read, never a null pre-fetch: ($parked_packet | to json -r)"
 }
 # #1146: unclassified notes ride the packet context — the agent pass
 # reads them whenever it runs; they never trigger anything themselves
@@ -375,6 +408,34 @@ if (($merge_marks | where {|m| $m.runId == "01PARKEDRUN00000000000000000"}) | le
 # The workflow filter kept the smoke run out; the live run never queued.
 if ("01SMOKERUN000000000000000000" in $packet_ids) { fail "the smoke workflow's run leaked through the filter" }
 if ("01LIVERUN00000000000000000000" in ($marks | get runId)) { fail "a live run was marked" }
+
+# --- work#1854 soft arm: a failed comments door degrades, never dies --
+# The pre-fetch exists BECAUSE the door can be slow: a failing comments
+# read (the shim's commentsFail key) must leave the sweep green, the
+# packet served, and the packet's comments null — the agent falls back
+# to the live door.
+let soft_state = (mktemp -t adjudicator-fast-path-soft.XXXXXX.json)
+write-shim-state $soft_state ($SWEEP_FIXTURE | insert commentsFail ["denkhaus/work#7"])
+let soft = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $soft_state [] $ADJUDICATOR_RUN)
+if $soft.exit_code != 0 {
+    fail $"a failed comments pre-fetch must never fail the sweep: exit ($soft.exit_code): ($soft.stderr | str substring 0..300)"
+}
+if not ($soft.stderr | str contains "comments pre-fetch failed") {
+    fail $"the soft degradation must name the failed pre-fetch: ($soft.stderr | str substring 0..300)"
+}
+let soft_envelope = (try { $soft.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null })
+let soft_adjudication = ($soft_envelope | get -o context_updates | default {} | get -o 'output.adjudication' | default null)
+if $soft_adjudication == null {
+    fail $"the soft lap still carries the adjudication record: ($soft.stdout | str substring 0..300)"
+}
+let soft_fresh = ($soft_adjudication | get -o packets | default [] | where {|p| $p.run_id == "01PARKEDFRESH00000000000000"} | get -o 0 | default null)
+if $soft_fresh == null {
+    fail "the soft lap still serves the fresh re-entry as a packet"
+}
+if $soft_fresh.comments != null {
+    fail $"a failed pre-fetch rides the packet as comments: null \(the live door is the fallback\): ($soft_fresh | to json -r)"
+}
+rm -f $soft_state
 
 # --- The empty-worklist drive: everything the fast path marks is
 # settled; the packets' runs stay queued (the agent pass owns them), so

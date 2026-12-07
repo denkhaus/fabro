@@ -30,6 +30,7 @@
 #    marks?: [{runId,field,verdict,byRun}],
 #    observations?: [{runId,seq,category,text,triage?,recorded_at?}],
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
+#    commentsFail?: ["<itemKey>"...] (the comments door fails for these keys — work#1854),
 #    radius?: {"<itemKey>": [{itemKey,title,state}...]}}
 #    pullRequests?: [{id,title,state,url,labels,headBranch?,conflicted?,failed?}],
 #    sessionMerges?: [{id,at}]}
@@ -298,12 +299,19 @@ def main [
         ["work" "comments"] => {
             # The comment READ verb's fake (ADR-0039 stage D part 2): the
             # item must exist (the endpoint's 404 gate), then its
-            # fixture comments come back oldest first, untouched.
+            # fixture comments come back oldest first, untouched. A key
+            # in state.commentsFail fails the call (work#1854's soft
+            # pre-fetch pin: the door can be slow and its caller must
+            # degrade, not die).
             let logged = (enter (arm-spec "work" "comments") $p $s $argv $stdin_text $provided)
             let key = ($positional | get -o 0 | default '')
             let work_item = ($logged.items | where {|it| $it.itemKey == $key} | get -o 0 | default null)
             if $work_item == null {
                 print -e $"no work item '($key)' in the shim state"
+                exit 1
+            }
+            if ($key in ($logged | get -o commentsFail | default [])) {
+                print -e $"the comments door failed for '($key)' [comments_door_failed]"
                 exit 1
             }
             let comments = ($logged | get -o comments | default {} | get -o $key | default [])

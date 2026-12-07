@@ -36,6 +36,17 @@ use crate::{AuthEntry, OAuthEntry, StoredSubject, sse};
 
 const DEFAULT_CONTROL_PLANE_REQUEST_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(30);
+/// The work-comments read's own request budget (denkhaus/work#1854):
+/// the server-side door walks TWO forge round trips (the item's
+/// existence gate and the comment listing), each eligible for the
+/// tracker's 8s rate-limit backoff budget (denkhaus/work#1656) plus
+/// the body transfer of a comment-heavy item. The 30s control-plane
+/// default starves that real latency into the opaque client timeouts
+/// that forced blind re-parks, so the comments read carries its own
+/// budget — every surface (the run tool, the CLI verb, the
+/// adjudicator's packet pre-fetch) reads the answer channel with the
+/// endpoint's real latency.
+const WORK_COMMENTS_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
 const DEFAULT_HEALTH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Matches the `Retry-After` the server sends on the 202
 /// (`PULL_REQUEST_CREATION_RETRY_AFTER` in `fabro-server`).
@@ -568,8 +579,12 @@ impl Client {
             .expect("client state lock should not be poisoned") = state;
     }
 
-    async fn with_request_timeout<T>(&self, future: impl Future<Output = T>) -> Result<T> {
-        let Some(timeout) = self.request_timeout else {
+    async fn with_request_timeout<T>(
+        &self,
+        timeout: Option<std::time::Duration>,
+        future: impl Future<Output = T>,
+    ) -> Result<T> {
+        let Some(timeout) = timeout else {
             return Ok(future.await);
         };
 
@@ -628,10 +643,33 @@ impl Client {
         >,
         E: serde::Serialize + std::fmt::Debug + Send + Sync + 'static,
     {
+        self.send_api_with_budget(self.request_timeout, request)
+            .await
+    }
+
+    /// [`send_api`] with an explicit request budget: a read whose
+    /// endpoint's real latency outgrows the control-plane default
+    /// (the work-comments door, denkhaus/work#1854) passes its own
+    /// timeout; `None` never caps the call.
+    async fn send_api_with_budget<T, E, F, Fut>(
+        &self,
+        timeout: Option<std::time::Duration>,
+        request: F,
+    ) -> Result<progenitor_client::ResponseValue<T>>
+    where
+        F: FnOnce(fabro_api::ApiClient) -> Fut + Clone,
+        Fut: Future<
+            Output = std::result::Result<
+                progenitor_client::ResponseValue<T>,
+                progenitor_client::Error<E>,
+            >,
+        >,
+        E: serde::Serialize + std::fmt::Debug + Send + Sync + 'static,
+    {
         self.run_channel_compatibility_probe().await?;
         let state = self.current_state();
         match self
-            .with_request_timeout(Box::pin(request.clone()(state.client.clone())))
+            .with_request_timeout(timeout, Box::pin(request.clone()(state.client.clone())))
             .await?
         {
             Ok(response) => Ok(response),
@@ -642,7 +680,7 @@ impl Client {
                         self.refresh_access_token(failed_token).await?;
                         let state = self.current_state();
                         let retry_response = self
-                            .with_request_timeout(Box::pin(request(state.client.clone())))
+                            .with_request_timeout(timeout, Box::pin(request(state.client.clone())))
                             .await?;
                         return match retry_response {
                             Ok(response) => Ok(response),
@@ -849,7 +887,10 @@ impl Client {
     {
         let state = self.current_state();
         let response = self
-            .with_request_timeout(Box::pin(request.clone()(state.http_client.clone())))
+            .with_request_timeout(
+                self.request_timeout,
+                Box::pin(request.clone()(state.http_client.clone())),
+            )
             .await?
             .map_err(Into::into)?;
         match classify_http_response(response).await? {
@@ -860,7 +901,10 @@ impl Client {
                         self.refresh_access_token(failed_token).await?;
                         let state = self.current_state();
                         let response = self
-                            .with_request_timeout(Box::pin(request(state.http_client.clone())))
+                            .with_request_timeout(
+                                self.request_timeout,
+                                Box::pin(request(state.http_client.clone())),
+                            )
                             .await?
                             .map_err(Into::into)?;
                         return classify_http_response(response).await;
@@ -2495,14 +2539,21 @@ impl Client {
         item_key: &str,
     ) -> Result<types::WorkItemCommentList> {
         let response = self
-            .send_api(|client| async move {
-                client
-                    .list_work_item_comments()
-                    .project_id(project_id.to_string())
-                    .item_key(item_key.to_string())
-                    .send()
-                    .await
-            })
+            .send_api_with_budget(
+                // The door's own latency budget (denkhaus/work#1854):
+                // two forge round trips with backoff plus a
+                // comment-heavy body transfer outgrow the 30s
+                // control-plane default.
+                Some(WORK_COMMENTS_REQUEST_TIMEOUT),
+                |client| async move {
+                    client
+                        .list_work_item_comments()
+                        .project_id(project_id.to_string())
+                        .item_key(item_key.to_string())
+                        .send()
+                        .await
+                },
+            )
             .await?;
         Ok(response.into_inner())
     }
@@ -5027,6 +5078,64 @@ mod tests {
         };
         assert_eq!(refreshed.access_token, "access-refreshed");
         assert_eq!(refreshed.refresh_token, "refresh-refreshed");
+        server.abort();
+    }
+
+    /// The work-comments read carries its OWN latency budget
+    /// (denkhaus/work#1854): against a server slower than the
+    /// control-plane default, a default-budget read (the radius door)
+    /// times out while the comments read still completes — the answer
+    /// channel must not starve on the 30s default that forced blind
+    /// re-parks.
+    #[tokio::test]
+    async fn work_item_comments_outlives_the_control_plane_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0_u8; 4096];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                let body = if request.contains("/comments") {
+                    r#"{"comments":[{"author":"octo","body":"the operator's answer"}]}"#
+                } else {
+                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residual":[]}"#
+                };
+                // Slower than the 50ms control-plane budget below, well
+                // inside the comments door's own budget.
+                time::sleep(Duration::from_millis(150)).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let target = ServerTarget::http_url(format!("http://{addr}")).unwrap();
+        let client = Client::builder()
+            .target(target)
+            .request_timeout(Duration::from_millis(50))
+            .connect()
+            .await
+            .unwrap();
+
+        let radius = client
+            .work_item_radius("fabro", "denkhaus/work#7")
+            .await
+            .unwrap_err();
+        assert!(
+            radius.to_string().contains("timed out"),
+            "the radius read keeps the control-plane budget: {radius}"
+        );
+        let comments = client
+            .work_item_comments("fabro", "denkhaus/work#7")
+            .await
+            .unwrap();
+        assert_eq!(comments.comments.len(), 1);
+        assert_eq!(comments.comments[0].author, "octo");
         server.abort();
     }
 

@@ -16,7 +16,12 @@ painpoints (already deduplicated on the fact head — trust the list, do
 not recount), its routed notes (deterministic escalation classes,
 below), its remaining notes (context only — they never triggered
 anything), the number of open work items in its closure radius, and
-whether it carries a pull request. The run's observations may also
+whether it carries a pull request. A parked re-entry's packet also
+carries `comments` (work#1854): the item's comments pre-fetched by the
+fast path — the answer channel. `[]` means the channel is empty (no
+answer yet); `null` means the pre-fetch failed and the live
+`fabro_work_comments` door is your fallback. A pending-escalation
+packet carries `comments: null` — no answer is expected on it. The run's observations may also
 carry `deferred` records (work#1775 — postponed follow-on work): they
 appear in NO packet field by design — a deferred is not run friction,
 never triggered the escalation, and is the triager's disposition, not
@@ -101,7 +106,11 @@ reads a work item, `fabro_work_comments` reads the operator's answers
 on it (a parked run with a fresh operator comment is your signal to
 re-adjudicate it — the comment is the answer channel). Verify before
 you verdict; never mark from the packet summary alone when a tool read
-could contradict it.
+could contradict it. One door reads from the PACKET first: a parked
+re-entry's `comments` field is the pre-fetched answer channel
+(work#1854) — read it there before calling `fabro_work_comments`, and
+call the live door only when the packet's `comments` is null (the
+pre-fetch failed) or you suspect it went stale mid-pass.
 
 ## Observations — every pass
 
@@ -162,8 +171,10 @@ adjudicated: the run, the verdict, and the reason in a sentence.
   journal must agree with your own mark calls.
 - The pull-request state in the packet is the fast path's read; trust
   it for routing, verify with reads when the verdict hinges on it.
-- A parked run that reappears in a later pass: read the work item's
-  comments first — the operator's answer may resolve the fork.
+- A parked run that reappears in a later pass: read the answer channel
+  first — its packet's `comments` field (pre-fetched, work#1854), the
+  live `fabro_work_comments` door only when the field is null. The
+  operator's answer may resolve the fork.
 - You never file painpoint follow-ups (the triager's jurisdiction,
   ADR-0044 — the tranche-demand item is the one exception). Verdicts,
   the routed filing, notes: the platform doors are your only writes.
