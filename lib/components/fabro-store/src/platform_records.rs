@@ -1658,6 +1658,29 @@ impl PlatformRecordStore {
             })
             .transpose()
     }
+
+    /// The LATEST verdict RECORD one run carries on one orchestration
+    /// field (denkhaus/work#1968): the verdict plus the run that wrote
+    /// it (`by_run`), which the verdict-only folds drop. The close door
+    /// reads it to check WHO vouched for a `verified` park — the
+    /// provenance is the record's, never a note's. `None` means the
+    /// field is pending on that run.
+    pub async fn latest_verdict_record_of_run(
+        &self,
+        field: OrchestrationField,
+        run_id: &RunId,
+    ) -> Result<Option<RunOrchestrationRecord>> {
+        Ok(self
+            .read_kind(run_id, PlatformRecordKind::RunOrchestration)
+            .await?
+            .into_iter()
+            .map(|stored| stored.record)
+            .filter_map(|record| match record {
+                PlatformRecord::RunOrchestration(record) if record.field == field => Some(record),
+                _ => None,
+            })
+            .next_back())
+    }
 }
 
 fn decode_row(row: &SqliteRow) -> Result<StoredPlatformRecord> {
@@ -3116,5 +3139,65 @@ mod tests {
             Some(Verdict::Refused),
             "each field backfills independently"
         );
+    }
+
+    /// The provenance read (denkhaus/work#1968): the latest verdict
+    /// record carries its WRITER, the verdict-only folds drop it. The
+    /// record is the latest on the NAMED field, whatever came after it
+    /// on the other field.
+    #[tokio::test]
+    async fn latest_verdict_record_of_run_carries_the_writer() {
+        use OrchestrationVerdict as Verdict;
+
+        let store = store();
+        let run = RunId::new();
+        let writer = RunId::new();
+        let verdict = |field, verdict, by_run| {
+            PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                field,
+                verdict,
+                by_run,
+            })
+        };
+        assert!(
+            store
+                .latest_verdict_record_of_run(OrchestrationField::Merge, &run)
+                .await
+                .expect("the pending read")
+                .is_none(),
+            "no record: the field is pending"
+        );
+        store
+            .append(
+                &run,
+                &verdict(OrchestrationField::Merge, Verdict::Parked, None),
+                None,
+            )
+            .await
+            .expect("the park stores");
+        store
+            .append(
+                &run,
+                &verdict(OrchestrationField::Merge, Verdict::Verified, Some(writer)),
+                None,
+            )
+            .await
+            .expect("the verified verdict stores");
+        store
+            .append(
+                &run,
+                &verdict(OrchestrationField::Closable, Verdict::Enabled, None),
+                None,
+            )
+            .await
+            .expect("the closable verdict stores");
+
+        let latest = store
+            .latest_verdict_record_of_run(OrchestrationField::Merge, &run)
+            .await
+            .expect("the verdict record read")
+            .expect("the merge verdict exists");
+        assert_eq!(latest.verdict, Verdict::Verified, "the latest merge record");
+        assert_eq!(latest.by_run, Some(writer), "the record names its writer");
     }
 }

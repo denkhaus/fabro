@@ -79,6 +79,11 @@ pub enum AcceptanceState {
     /// The merge verdict is `enabled` — the PR is approved — and the
     /// merger has not integrated yet.
     WaitingForClosable,
+    /// The adjudicator verified the run's park (denkhaus/work#1968,
+    /// ADR-0039 decision 6's second arm): the demand is already satisfied
+    /// or its basis is stale, nothing merges, and the claim HOLDS until
+    /// the close lands it. The closing pass retries that close.
+    VerifiedAwaitingClose,
     /// Integration happened (the `closable` verdict is `enabled`, or
     /// the PR is observed merged) and the item is not closed — the
     /// ordinary pre-close state, and the landed-but-open failure class
@@ -167,6 +172,12 @@ pub fn acceptance_fold(item_open: bool, claims: &[ClaimFold<'_>]) -> AcceptanceS
         || live.pr_state == Some(PullRequestState::Merged)
     {
         return AcceptanceState::ClosableLanded;
+    }
+    if live.merge_verdict == Some(OrchestrationVerdict::Verified) {
+        // The verified park holds the claim for its close
+        // (denkhaus/work#1968): checked before the refused arm because
+        // the two verdicts differ exactly in whether the claim releases.
+        return AcceptanceState::VerifiedAwaitingClose;
     }
     if live.merge_verdict == Some(OrchestrationVerdict::Refused) {
         return AcceptanceState::MergeRefused;
@@ -355,6 +366,26 @@ mod tests {
             )],),
             AcceptanceState::WaitingForClosable,
             "a refused closable verdict is NOT integration: still waiting"
+        );
+    }
+
+    /// The verified park (denkhaus/work#1968): an open item whose live
+    /// claim carries `merge=verified` is waiting for its close, and the
+    /// item state still outranks it — a closed item is the
+    /// closed-with-live-claim window whatever the verdict says.
+    #[test]
+    fn a_verified_merge_verdict_waits_for_the_close_and_holds_the_claim() {
+        let row = claim(ClaimState::Active, "07");
+        let verified = fold_with(&row, Some(OrchestrationVerdict::Verified), None, None);
+        assert_eq!(
+            fold_state(true, &[verified]),
+            AcceptanceState::VerifiedAwaitingClose,
+            "the verified verdict holds the live claim for the close"
+        );
+        assert_eq!(
+            fold_state(false, &[verified]),
+            AcceptanceState::ClosedUnlanded,
+            "a closed item outranks the verdict: the stuck window the close heals"
         );
     }
 

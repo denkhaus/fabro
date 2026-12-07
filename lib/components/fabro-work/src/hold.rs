@@ -22,6 +22,11 @@
 //!    post-flip (work#1908) the interview-frozen `human_needed` run; every
 //!    other terminal state holds until the adjudicator verdicts.
 //!
+//! Across every live claim shape, a `verified` merge verdict
+//! (denkhaus/work#1968) HOLDS the claim under `VerifiedAwaitingClose`: the
+//! adjudicator verified the run's park, and the claim stays until the close
+//! lands it — the one verdict that settles the run without releasing anything.
+//!
 //! The orphan grace is NOT an arm here: a claim whose run record is gone
 //! releases through the reconciler's grace window, which stays where it
 //! is (work_reconciler.rs). The ledger stays the authority (ADR-0032
@@ -60,6 +65,12 @@ pub enum HoldReason {
     /// The claim sits at `awaiting_merge`: an open pull request is not
     /// an available item. The merger and the closing pass land it.
     AwaitingMerge,
+    /// The adjudicator verified the run's park (denkhaus/work#1968):
+    /// the demand is already satisfied or its basis is stale, and the
+    /// verdict HOLDS the claim until the close lands it. A refusal
+    /// would release the claim before the close door could read it —
+    /// this arm is what keeps `verified` distinct from `refused`.
+    VerifiedAwaitingClose,
 }
 
 /// Whether this claim holds its work item, and under what name. `None`
@@ -72,6 +83,11 @@ pub fn hold_reason(
 ) -> Option<HoldReason> {
     match claim.state {
         ClaimState::Landed | ClaimState::Released => None,
+        // The verified verdict holds EVERY live claim shape through the
+        // close (denkhaus/work#1968): the close door reads the claim.
+        _ if merge_verdict == Some(OrchestrationVerdict::Verified) => {
+            Some(HoldReason::VerifiedAwaitingClose)
+        }
         ClaimState::AwaitingMerge => {
             if merge_verdict == Some(OrchestrationVerdict::Refused) {
                 // ADR-0039 stage E: a PR the adjudicator refused never
@@ -311,6 +327,38 @@ mod tests {
     /// The post-flip park (work#1908): `blocked(parked)` is non-terminal,
     /// so its live claim holds through ordinary uniqueness (RunActive) —
     /// the same protection the owner park (work#1345) rides.
+    /// The verified verdict holds the claim THROUGH the close
+    /// (denkhaus/work#1968): the park pin yields to a refusal, so the
+    /// settling verdict must not be the refusal — a `verified` claim on
+    /// a parked `human_needed` run, on a failed run, and on a run at
+    /// `awaiting_merge` all hold under their own name, and only the
+    /// close (the item closing) releases them.
+    #[test]
+    fn a_verified_verdict_holds_the_claim_through_the_close() {
+        let held = claim(ClaimState::Active);
+        assert_eq!(
+            hold_reason(&held, parked(), Some(OrchestrationVerdict::Verified)),
+            Some(HoldReason::VerifiedAwaitingClose),
+            "the park pin yields to a refusal only: verified keeps the claim"
+        );
+        assert_eq!(
+            hold_reason(&held, failed(), Some(OrchestrationVerdict::Verified)),
+            Some(HoldReason::VerifiedAwaitingClose),
+            "a terminal run's verified claim holds for the close"
+        );
+        let awaiting = claim(ClaimState::AwaitingMerge);
+        assert_eq!(
+            hold_reason(&awaiting, failed(), Some(OrchestrationVerdict::Verified)),
+            Some(HoldReason::VerifiedAwaitingClose),
+            "an awaiting-merge claim holds under the verified verdict too"
+        );
+        assert_eq!(
+            hold_reason(&held, parked(), Some(OrchestrationVerdict::Refused)),
+            None,
+            "the refused verdict still releases: the two verdicts differ here"
+        );
+    }
+
     #[test]
     fn a_blocked_parked_runs_live_claim_holds_run_active() {
         let held = claim(ClaimState::Active);

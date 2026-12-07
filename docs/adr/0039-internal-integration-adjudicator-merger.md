@@ -8,6 +8,12 @@ window). Extends ADR-0038's observation records into the orchestration
 substrate. Subsumes the dogfood-gate retirement epic
 (denkhaus/work#1081) as its premise. Epic carrier:
 denkhaus/work#1107.
+Amended 2026-12-06 (denkhaus/work#1968, the operator's contract):
+decision 6 gains a second close arm and a fourth `merge` verdict —
+`verified`. Whether something really landed is an AGENT STEP (the
+line never certifies itself), and the close is authorized by the
+ADJUDICATOR'S VERDICT, never by a note. The details sit in decision 6
+and in "The verified park" below.
 
 ## Context
 
@@ -63,10 +69,12 @@ will not use.
 6. **Orchestration fields** (glossary): two enum fields on the run
    record, one writer each — `merge: pending|parked|enabled|refused`
    (the adjudicator writes) and
-   `closable: pending|parked|enabled|refused` (the merger writes).
-   `parked` in both fields is an operator escalation (adjudication
-   policy fork; unresolvable merge conflict). Dataset fields are the
-   ONLY coupling between workflows — no messaging conventions.
+   `closable: pending|parked|enabled|refused` (the merger writes), and
+   `merge` alone takes a fourth value, `verified` (denkhaus/work#1968,
+   below). `parked` in both fields is an operator escalation
+   (adjudication policy fork; unresolvable merge conflict). Dataset
+   fields are the ONLY coupling between workflows — no messaging
+   conventions.
 7. **Mechanical fast path, agent where judgment is needed**: the
    trivial case (no markers, no painpoints, empty radius) closes
    mechanically without an LLM call; the agent pass runs only where
@@ -98,6 +106,36 @@ will not use.
     (stage-D part-2 grill) narrows decision 3: the adjudicator
     reviews the runs of the workflows on its worklist (initially
     `develop`), not literally every run in the store.
+
+## The verified park (decision 6, second arm — denkhaus/work#1968)
+
+The close door authorizes a worker's close under one of two arms; both
+LAND the claim:
+
+- **merge-complete** — the claim run's latest `closable` verdict is
+  `enabled` (the merger integrated and smoked the pull request);
+- **adjudicator-verified** — the claim run's latest `merge` verdict is
+  `verified`, and the verdict RECORD's writer (`by_run`) is a run of a
+  workflow declaring `work_item_close` (ADR-0052). The provenance is
+  the record's: a note on the run — the planner's `already landed:`
+  note, the lap's own journal — is never the marker.
+
+`merge: verified` means the adjudicator verified the run's park
+against the tree, per criterion: the item's demand is already
+satisfied, or the run's basis is stale. Nothing merges and nothing is
+refused. The verdict settles the run (it leaves the adjudication
+queue) and HOLDS the claim under `VerifiedAwaitingClose` — the park pin
+yields to a refusal, so the settling verdict must not be the refusal;
+the close lands the claim. `verified` is legal on `merge` only.
+
+Three fixed principles bind the shape: the adjudicator is the
+verifier; the line never certifies itself; the claim holds until the
+close. The already-landed park therefore re-enters the agent pass
+UNGATED every lap (the one exception to the work#1523 item-movement
+gate) until the blocked review settles it or the operator
+dispositions it; the review's order is mark, close, note. The closing
+pass sweeps `merge=verified` beside `closable=enabled`, so a close the
+radius deferred never strands a run that already left the queue.
 
 ## Stage-G decisions (grilled 2026-11-06, sprint 80)
 

@@ -2347,12 +2347,71 @@ async fn require_claim_held_by_run(
     }
 }
 
-/// Resolve the worker-close authority (ADR-0039 stage E). `Ok(None)` is
-/// the user path (unchanged). A worker's workflow must declare the
-/// `work_item_close` grant (ADR-0052) AND the item's claim must belong to
-/// a run whose `closable` verdict is `enabled` — the returned claim is
-/// the one the close will LAND. Every other worker shape refuses,
-/// teaching the rule it broke.
+/// Whether the latest `merge=verified` verdict on a run was written by a
+/// CLOSE-AUTHORIZED workflow (denkhaus/work#1968): the provenance check
+/// of the verified arm below. The verdict record names its writer
+/// (`by_run`); the writer's workflow must declare `work_item_close` —
+/// the adjudicator's declaration, never its name. A record no run
+/// wrote, or one a workflow without the grant wrote, vouches for
+/// nothing. A writer whose projection cannot be read is logged and
+/// refuses the same way: the door fails closed on provenance.
+async fn verified_by_close_authorized_writer(
+    state: &Arc<AppState>,
+    claim_run: &RunId,
+) -> Result<bool, ApiError> {
+    let record = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .latest_verdict_record_of_run(fabro_types::OrchestrationField::Merge, claim_run)
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("reading the merge verdict record failed: {error}"),
+            )
+        })?;
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    if record.verdict != fabro_types::OrchestrationVerdict::Verified {
+        return Ok(false);
+    }
+    let Some(writer) = record.by_run else {
+        // No run wrote it (a server-side or operator write): nobody
+        // vouched.
+        return Ok(false);
+    };
+    match super::orchestration::grants_for_writer(state, &writer).await {
+        Ok(grants) => Ok(grants.work_item_close),
+        Err(_unresolvable_writer) => {
+            tracing::warn!(
+                claim_run_id = %claim_run,
+                writer_run_id = %writer,
+                "close refused: the verified verdict's writer run does not resolve"
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Resolve the worker-close authority (ADR-0039 stage E, decision 6 as
+/// amended by denkhaus/work#1968). `Ok(None)` is the user path
+/// (unchanged). A worker's workflow must declare the `work_item_close`
+/// grant (ADR-0052) AND the item's claim must belong to a run that
+/// settled under one of two arms — the returned claim is the one the
+/// close will LAND:
+///
+/// - merge-complete: the claim run's `closable` verdict is `enabled` (the
+///   merger integrated and smoked the pull request);
+/// - adjudicator-verified: the claim run's latest `merge` verdict is
+///   `verified`, written by a run of a workflow that declares `work_item_close`
+///   — the adjudicator verified the run's park against the tree (the demand
+///   already satisfied, the basis stale). The provenance is the VERDICT
+///   RECORD's; a note on the run, the lap's own journal included, is never the
+///   marker.
+///
+/// Every other worker shape refuses, teaching the rule it broke.
 async fn worker_close_authority(
     state: &Arc<AppState>,
     auth: &RequiredRunManagementActor,
@@ -2370,7 +2429,8 @@ async fn worker_close_authority(
             StatusCode::FORBIDDEN,
             "only a run whose workflow declares `work_item_close = true` under `[run.grants]` \
              closes work items — a run never closes its own item; the closing pass closes it \
-             once another run enabled closable (ADR-0039 decisions 1 and 6, ADR-0052)",
+             once another run enabled closable or verified the park (ADR-0039 decisions 1 \
+             and 6, ADR-0052)",
             "close_not_adjudicator",
         ));
     }
@@ -2402,11 +2462,22 @@ async fn worker_close_authority(
         })?;
     match verdict {
         Some(fabro_types::OrchestrationVerdict::Enabled) => Ok(Some(claim)),
+        _ if verified_by_close_authorized_writer(state, &claim.run_id).await? => {
+            // The second arm (denkhaus/work#1968): adjudicator-verified.
+            tracing::info!(
+                claim_run_id = %claim.run_id,
+                item_key = %item_key,
+                "work item close authorized by an adjudicator-verified merge verdict"
+            );
+            Ok(Some(claim))
+        }
         verdict => Err(ApiError::with_code(
             StatusCode::FORBIDDEN,
             format!(
-                "item {item_key} waits for `closable: enabled` on its run — the close is \
-                 merge-complete, and the merger's latest verdict is {} (ADR-0039 decision 6)",
+                "item {item_key} waits for `closable: enabled` on its run, or for a \
+                 `merge: verified` verdict a work_item_close workflow wrote — the close is \
+                 merge-complete or adjudicator-verified, and the claim run's latest closable \
+                 verdict is {} (ADR-0039 decision 6)",
                 verdict.map_or_else(
                     || "none (never adjudicated)".to_string(),
                     |verdict| verdict.to_string()

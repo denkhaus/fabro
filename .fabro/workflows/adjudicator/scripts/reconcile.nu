@@ -18,6 +18,9 @@
 #        merge queue, verdict=pending     -> HOLE (the pass left a
 #          packet unsettled; the soft exit keeps the queue for the
 #          next pass — gap-safe, never a silent Reconciled)
+#        merge queue, verdict=verified    -> verified (work#1968: the
+#          blocked review settled the park; the closing pass lands
+#          its close)
 #        neither queue                    -> refused (the refusal
 #          frees the run from every queue)
 #   3. ONE note observation records the classification verbatim — the
@@ -83,10 +86,12 @@ def main [--smoke]: nothing -> nothing {
     # merge=enabled requirement = enabled).
     let merge_entries = (read-queue-hard $CALLER 'merge' $WORKFLOW)
     let enabled_entries = (read-queue-hard $CALLER 'closable' $WORKFLOW '' 'merge=enabled')
+    let verified_entries = (read-queue-hard $CALLER 'merge' $WORKFLOW 'verified')
 
     mut enabled = []
     mut parked = []
     mut refused = []
+    mut verified = []
     mut holes = []
     for id in $ids {
         let merge_entry = ($merge_entries | where {|e| $e.run.id == $id} | get -o 0)
@@ -97,6 +102,8 @@ def main [--smoke]: nothing -> nothing {
             $holes = ($holes | append $id)
         } else if $merge_entry != null and $merge_entry.verdict == 'parked' {
             $parked = ($parked | append $id)
+        } else if ($verified_entries | where {|e| $e.run.id == $id} | is-not-empty) {
+            $verified = ($verified | append $id)
         } else {
             $refused = ($refused | append $id)
         }
@@ -107,7 +114,7 @@ def main [--smoke]: nothing -> nothing {
     # stage — the idempotent retry re-writes it). Empty classes render
     # as `-` so the line is grep-stable.
     let spell = {|ids| if ($ids | is-empty) { '-' } else { $ids | str join ',' } }
-    let truth = $"verdict: reconcile ($ids | length) packets — enabled (do $spell $enabled); parked (do $spell $parked); refused (do $spell $refused); holes (do $spell $holes)"
+    let truth = $"verdict: reconcile ($ids | length) packets — enabled (do $spell $enabled); parked (do $spell $parked); verified (do $spell $verified); refused (do $spell $refused); holes (do $spell $holes)"
     let srv = (server $CALLER)
     let res = (cli $CALLER (observation-record-argv $srv 'note' $truth))
     if $res.exit_code != 0 {
@@ -121,6 +128,7 @@ def main [--smoke]: nothing -> nothing {
         packets: $ids,
         enabled: $enabled,
         parked: $parked,
+        verified: $verified,
         refused: $refused,
         holes: $holes,
         truth: $truth,

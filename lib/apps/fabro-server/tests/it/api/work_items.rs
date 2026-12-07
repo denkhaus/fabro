@@ -2182,6 +2182,261 @@ mod closure_radius {
         );
     }
 
+    /// The adjudicator-verified close (denkhaus/work#1968, ADR-0039
+    /// decision 6's second arm): the claim run carries NO closable
+    /// verdict (nothing merged — the demand was already on trunk), but
+    /// the adjudicator wrote `merge=verified` on it. The close lands
+    /// and the claim LANDS with it: the verdict held the claim through
+    /// the close (a refusal would have released it first).
+    #[tokio::test]
+    async fn an_adjudicator_verified_claim_run_closes_without_a_closable_verdict() {
+        use fabro_store::platform_records::RunOrchestrationRecord;
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        let tracker = RadiusTracker::with_items(vec![item(1, "open")]);
+        let (app, state, records) = app_with_state(Arc::clone(&tracker)).await;
+        let adjudicator = seed_adjudicator_run(&state).await;
+        let parked = RunId::new();
+
+        let granted = body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/claims",
+                &json!({
+                    "itemKey": "denkhaus/work#1",
+                    "runId": parked.to_string(),
+                    "lane": "loop"
+                }),
+            )
+            .await,
+        )
+        .await;
+        let claim_id = granted["claim"]["claimId"]
+            .as_str()
+            .expect("the seeded claim id")
+            .to_string();
+
+        records
+            .append(
+                &parked,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Verified,
+                    by_run:  Some(adjudicator),
+                }),
+                None,
+            )
+            .await
+            .expect("verified verdict seed");
+
+        let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+        let closed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/close"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#1",
+                            "reason": "adjudicator-verified: already landed in abc1234 (work#1968)"
+                        }))
+                        .expect("close fixture serializes"),
+                    ))
+                    .expect("close request builds"),
+            )
+            .await
+            .expect("close request runs");
+        let close_status = closed.status();
+        let close_body = axum::body::to_bytes(closed.into_body(), usize::MAX)
+            .await
+            .expect("close body");
+        assert_eq!(
+            close_status,
+            StatusCode::OK,
+            "the verified verdict authorizes the close: {}",
+            String::from_utf8_lossy(&close_body)
+        );
+        let claim = body_json(
+            json_call(
+                &app,
+                Method::GET,
+                &format!("/claims/{claim_id}"),
+                &json!({}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            claim["state"], "landed",
+            "the adjudicator-verified close lands the claim: {claim}"
+        );
+    }
+
+    /// The provenance guard (denkhaus/work#1968): the verdict authorizes
+    /// the close only when a CLOSE-AUTHORIZED workflow wrote it. A
+    /// `verified` record with no writer run, or one a workflow without
+    /// `work_item_close` wrote, refuses with the same code the
+    /// no-verdict close gets.
+    #[tokio::test]
+    async fn a_verified_verdict_without_a_close_authorized_writer_closes_nothing() {
+        use fabro_store::platform_records::RunOrchestrationRecord;
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        let tracker = RadiusTracker::with_items(vec![item(1, "open"), item(2, "open")]);
+        let (app, state, records) = app_with_state(Arc::clone(&tracker)).await;
+        let adjudicator = seed_adjudicator_run(&state).await;
+        // A run of a workflow that declares nothing (the develop line's
+        // shape): it writes no close-authorized verdict.
+        let unauthorized = fabro_server::test_support::create_test_run_with_target(
+            &state,
+            "denkhaus/fabro",
+            "denkhaus",
+        )
+        .await;
+
+        for (number, by_run) in [(1, None), (2, Some(unauthorized))] {
+            let parked = RunId::new();
+            body_json(
+                json_call(
+                    &app,
+                    Method::POST,
+                    "/projects/fabro/claims",
+                    &json!({
+                        "itemKey": format!("denkhaus/work#{number}"),
+                        "runId": parked.to_string(),
+                        "lane": "loop"
+                    }),
+                )
+                .await,
+            )
+            .await;
+            records
+                .append(
+                    &parked,
+                    &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                        field: OrchestrationField::Merge,
+                        verdict: OrchestrationVerdict::Verified,
+                        by_run,
+                    }),
+                    None,
+                )
+                .await
+                .expect("verified verdict seed");
+
+            let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+            let refused = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(api("/projects/fabro/work-items/close"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "itemKey": format!("denkhaus/work#{number}"),
+                                "reason": "the lap's own note says so"
+                            }))
+                            .expect("close fixture serializes"),
+                        ))
+                        .expect("close request builds"),
+                )
+                .await
+                .expect("close request runs");
+            let status = refused.status();
+            let bytes = axum::body::to_bytes(refused.into_body(), usize::MAX)
+                .await
+                .expect("refusal body");
+            let detail = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "a verified verdict without a close-authorized writer must refuse: {detail}"
+            );
+            assert!(
+                detail.contains("close_not_closable"),
+                "the refusal names the code: {detail}"
+            );
+        }
+    }
+
+    /// The lap's own note is NEVER the marker (denkhaus/work#1968): a
+    /// claim run parked with the planner's `already landed:` note on it
+    /// — the operator's old closing evidence — refuses the worker close.
+    /// Only the adjudicator's verdict vouches.
+    #[tokio::test]
+    async fn the_laps_own_already_landed_note_authorizes_no_close() {
+        use fabro_store::platform_records::RunOrchestrationRecord;
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        let tracker = RadiusTracker::with_items(vec![item(1, "open")]);
+        let (app, state, records) = app_with_state(Arc::clone(&tracker)).await;
+        let adjudicator = seed_adjudicator_run(&state).await;
+        let parked = RunId::new();
+
+        body_json(
+            json_call(
+                &app,
+                Method::POST,
+                "/projects/fabro/claims",
+                &json!({
+                    "itemKey": "denkhaus/work#1",
+                    "runId": parked.to_string(),
+                    "lane": "loop"
+                }),
+            )
+            .await,
+        )
+        .await;
+        records
+            .append(
+                &parked,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Parked,
+                    by_run:  Some(adjudicator),
+                }),
+                None,
+            )
+            .await
+            .expect("parked verdict seed");
+        seed_observation(&records, &parked.to_string(), false).await;
+
+        let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+        let refused = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/close"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#1",
+                            "reason": "already landed per the note"
+                        }))
+                        .expect("close fixture serializes"),
+                    ))
+                    .expect("close request builds"),
+            )
+            .await
+            .expect("close request runs");
+        let status = refused.status();
+        let bytes = axum::body::to_bytes(refused.into_body(), usize::MAX)
+            .await
+            .expect("refusal body");
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a parked run's note authorizes no close: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
     /// ADR-0052 (denkhaus/work#1716): the engine knows no workflow by
     /// name. A run whose entrypoint sits in the `adjudicator` directory
     /// but whose workflow declares nothing closes no item — the name

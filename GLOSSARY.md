@@ -175,9 +175,11 @@ pre-archive state untouched.
 ## Orchestration fields
 
 The two coupling fields on the run record (ADR-0039), one writer
-each: `merge: pending|parked|enabled|refused` (the adjudicator
-writes) and `closable: pending|parked|enabled|refused` (the merger
-writes). Dataset fields are the ONLY coupling between the scheduler
+each: `merge: pending|parked|enabled|refused|verified` (the adjudicator
+writes; `verified` — ADR-0039 decision 6, second arm — settles a park
+the adjudicator verified against the tree and HOLDS its claim until the
+close lands it) and `closable: pending|parked|enabled|refused` (the
+merger writes). Dataset fields are the ONLY coupling between the scheduler
 gears — no messaging conventions. `parked` is a verdict the field's
 owning writer issues (the adjudicator parks `merge`, the merger parks
 `closable`): no door lets a non-gear principal — operator, user, or

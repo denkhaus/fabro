@@ -90,10 +90,17 @@ digraph Adjudicator {
         x.tools="read_file,grep,glob",
         x.fs_write="",
         // The pass-one toolbox: verdicts (fabro_run_mark), the read
-        // doors' tool twins (door symmetry), follow-up filings, and
-        // the observation recorder (the presence contract — every
-        // agent session records its observations through the tool).
-        x.fabro_tools="fabro_run_mark,fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_observation_record",
+        // doors' tool twins (door symmetry), follow-up filings, the
+        // observation recorder (the presence contract — every agent
+        // session records its observations through the tool), and the
+        // close arm (work#1968): the blocked review verifies a parked
+        // run's already-landed or stale basis per criterion, marks the
+        // run merge=verified (the claim HOLDS through the close), and
+        // closes the item with its citation. The door accepts that
+        // verdict only from a workflow declaring work_item_close —
+        // this workflow's [run.grants] declaration, the grant lint's
+        // row. A park the review does not confirm stays untouched.
+        x.fabro_tools="fabro_run_mark,fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_work_close,fabro_observation_record",
         x.observations="required"
     ]
 
@@ -135,10 +142,12 @@ digraph Adjudicator {
     ]
 
     // The closing pass (stage E, pass two's mechanical half): after the
-    // merge-queue work, ONE LLM-free command stage reads the
-    // verdict-flipped queue (closable = enabled — runs the merger
-    // merged and smoked) and closes every entry whose run claimed a
-    // work item. The close lands the claim server-side (merge-complete,
+    // merge-queue work, ONE LLM-free command stage reads the two
+    // verdict-flipped queues — closable = enabled (runs the merger
+    // merged and smoked) and merge = verified (work#1968: runs the
+    // agent pass's blocked review verified as already landed or stale
+    // and may have left unclosed on an open radius) — and closes every
+    // entry whose run claimed a work item. The close lands the claim server-side (merge-complete,
     // decision 6 — the adjudicator is the only closer); the door's own
     // refusals make the sweep idempotent (no live claim = already
     // closed; open radius = retry next pass).

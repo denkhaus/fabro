@@ -154,9 +154,32 @@ pub enum OrchestrationField {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum OrchestrationVerdict {
+    /// An open operator escalation: the run stays queued and re-enters
+    /// every pass until resolved.
     Parked,
+    /// The run's work is approved for integration.
     Enabled,
+    /// The run's work is rejected: the run leaves every queue and the
+    /// claim releases.
     Refused,
+    /// The adjudicator verified the run's park against the tree
+    /// (denkhaus/work#1968): the demand is already satisfied or its
+    /// basis is stale, so there is nothing to merge and nothing to
+    /// refuse. The run leaves the queue, and the claim HOLDS until the
+    /// close lands it — only this verdict (written by a workflow that
+    /// declares `work_item_close`, so the close door can check who
+    /// vouched) authorizes the close of an item no merger enabled.
+    Verified,
+}
+
+impl OrchestrationVerdict {
+    /// Whether the verdict settles the run on its field: a settled run
+    /// leaves the adjudication queue and never re-enters it. `parked`
+    /// is the one unsettled verdict — an open escalation.
+    #[must_use]
+    pub fn is_settled(self) -> bool {
+        matches!(self, Self::Enabled | Self::Refused | Self::Verified)
+    }
 }
 
 /// What a recorded observation entry is: a friction worth acting on (a

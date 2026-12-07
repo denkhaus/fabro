@@ -34,10 +34,12 @@ pub struct FabroRunQueueParams {
     /// workflow's runs.
     pub workflow: Option<String>,
     /// List exactly the runs settled on this verdict instead of the
-    /// unsettled anti-join. Optional (stage E). `enabled` or `refused`;
-    /// `field=closable` + `verdict=enabled` is the closing pass's
-    /// worklist — runs the merger merged, whose work items may now
-    /// close. `pending` and `parked` are refused: they ARE the default
+    /// unsettled anti-join. Optional (stage E). `enabled`, `refused`, or
+    /// `verified`; `field=closable` + `verdict=enabled` is the closing
+    /// pass's worklist — runs the merger merged, whose work items may
+    /// now close — and `field=merge` + `verdict=verified` its second
+    /// worklist: the runs the adjudicator verified as already landed or
+    /// stale. `pending` and `parked` are refused: they ARE the default
     /// queue.
     pub verdict:  Option<FabroSettledVerdict>,
 }
@@ -51,6 +53,9 @@ pub struct FabroRunQueueParams {
 pub enum FabroSettledVerdict {
     Enabled,
     Refused,
+    /// The adjudicator's verified park (denkhaus/work#1968): the
+    /// verified-close worklist when read on `merge`.
+    Verified,
 }
 
 impl From<FabroSettledVerdict> for fabro_types::OrchestrationVerdict {
@@ -58,6 +63,7 @@ impl From<FabroSettledVerdict> for fabro_types::OrchestrationVerdict {
         match value {
             FabroSettledVerdict::Enabled => Self::Enabled,
             FabroSettledVerdict::Refused => Self::Refused,
+            FabroSettledVerdict::Verified => Self::Verified,
         }
     }
 }

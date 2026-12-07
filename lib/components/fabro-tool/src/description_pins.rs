@@ -146,14 +146,30 @@ fn pins() -> Pins {
         ]),
         (FABRO_RUN_MARK_TOOL_NAME, vec![
             ("fields", "merge or closable".to_string()),
-            ("verdicts", "enabled, refused, or parked".to_string()),
+            (
+                "verdicts",
+                "enabled, refused, parked, or verified".to_string(),
+            ),
+            ("verified field", "verified on closable".to_string()),
+            (
+                "verified code",
+                "orchestration_verified_not_closable".to_string(),
+            ),
+            (
+                "verified hold",
+                "its claim HOLDS until the close lands it".to_string(),
+            ),
             ("target", "full run id".to_string()),
             ("grant", "refuses a field".to_string()),
             ("self", "marking itself".to_string()),
         ]),
         (FABRO_RUN_QUEUE_TOOL_NAME, vec![
             ("fields", "merge or closable".to_string()),
-            ("verdict", "enabled or refused".to_string()),
+            ("verdict", "enabled, refused, or verified".to_string()),
+            (
+                "verified worklist",
+                "field=merge + verdict=verified".to_string(),
+            ),
             ("requires shape", "field=verdict pair".to_string()),
             ("requires other field", "the OTHER field".to_string()),
             (
@@ -244,6 +260,29 @@ fn pins() -> Pins {
             ("page cap", format!("at most {MAX_WORK_LIST_LIMIT}")),
             ("blank filters", "blank filter value is refused".to_string()),
             ("clamped", "clamped".to_string()),
+        ]),
+        (FABRO_WORK_CLOSE_TOOL_NAME, vec![
+            ("reason", "blank reason is refused".to_string()),
+            ("grant", "work_item_close under [run.grants]".to_string()),
+            ("grant code", "close_not_adjudicator".to_string()),
+            ("claim code", "close_no_live_claim".to_string()),
+            (
+                "arm one",
+                "closable: enabled (the merger integrated its pull request)".to_string(),
+            ),
+            (
+                "arm two",
+                "merge: verified (the adjudicator verified the run's park".to_string(),
+            ),
+            (
+                "provenance",
+                "only when a workflow declaring work_item_close wrote it".to_string(),
+            ),
+            ("verdict code", "close_not_closable".to_string()),
+            ("radius code", "close_radius_open".to_string()),
+            ("no force", "this tool never forces".to_string()),
+            ("lands", "close LANDS the claim".to_string()),
+            ("project", "project to use this run's project".to_string()),
         ]),
         (FABRO_WORK_CREATE_TOOL_NAME, vec![
             (

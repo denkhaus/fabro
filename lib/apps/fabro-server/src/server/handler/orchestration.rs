@@ -884,6 +884,7 @@ async fn list_queue(
             Some(OrchestrationVerdict::Parked) => RunQueueEntryVerdict::Parked,
             Some(OrchestrationVerdict::Enabled) => RunQueueEntryVerdict::Enabled,
             Some(OrchestrationVerdict::Refused) => RunQueueEntryVerdict::Refused,
+            Some(OrchestrationVerdict::Verified) => RunQueueEntryVerdict::Verified,
             _ => RunQueueEntryVerdict::Pending,
         };
         let (work_item, project, acceptance) = match claim_by_run.get(&run.id) {
@@ -950,6 +951,9 @@ fn wire_acceptance(state: fabro_work::AcceptanceState) -> RunQueueEntryAcceptanc
         fabro_work::AcceptanceState::WaitingForClosable => {
             RunQueueEntryAcceptance::WaitingForClosable
         }
+        fabro_work::AcceptanceState::VerifiedAwaitingClose => {
+            RunQueueEntryAcceptance::VerifiedAwaitingClose
+        }
         fabro_work::AcceptanceState::ClosableLanded => RunQueueEntryAcceptance::ClosableLanded,
         fabro_work::AcceptanceState::ClosedUnlanded => RunQueueEntryAcceptance::ClosedUnlanded,
         fabro_work::AcceptanceState::LandedClosed => RunQueueEntryAcceptance::LandedClosed,
@@ -1001,6 +1005,22 @@ async fn mark_orchestration(
                 grants.verdict_fields, request.field
             ),
             "orchestration_field_not_owned",
+        ));
+    }
+    if request.verdict == OrchestrationVerdict::Verified
+        && request.field != OrchestrationField::Merge
+    {
+        // The verified park (denkhaus/work#1968) is a MERGE verdict:
+        // it says nothing merges because the adjudicator verified the
+        // demand already satisfied. On `closable` it would read as a
+        // vouch with no claim to vouch for.
+        return Err(ApiError::with_code(
+            StatusCode::BAD_REQUEST,
+            "`verified` is a merge-field verdict — it settles a run whose demand the \
+             adjudicator verified already satisfied; `closable` takes enabled, refused, or \
+             parked"
+                .to_string(),
+            "orchestration_verified_not_closable",
         ));
     }
 

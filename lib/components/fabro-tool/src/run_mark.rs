@@ -55,6 +55,7 @@ pub enum FabroOrchestrationVerdict {
     Parked,
     Enabled,
     Refused,
+    Verified,
 }
 
 impl From<FabroOrchestrationVerdict> for OrchestrationVerdict {
@@ -63,6 +64,7 @@ impl From<FabroOrchestrationVerdict> for OrchestrationVerdict {
             FabroOrchestrationVerdict::Parked => Self::Parked,
             FabroOrchestrationVerdict::Enabled => Self::Enabled,
             FabroOrchestrationVerdict::Refused => Self::Refused,
+            FabroOrchestrationVerdict::Verified => Self::Verified,
         }
     }
 }
@@ -77,8 +79,11 @@ pub struct FabroRunMarkParams {
     /// adjudicator's) or `closable` (the merger's). The server refuses a
     /// field the caller's workflow does not own.
     pub field:   FabroOrchestrationField,
-    /// The verdict: `enabled`, `refused`, or `parked` (an open operator
-    /// escalation the next pass resumes).
+    /// The verdict: `enabled`, `refused`, `parked` (an open operator
+    /// escalation the next pass resumes), or `verified` (a `merge`-only
+    /// verdict: the adjudicator verified the run's park — the demand is
+    /// already satisfied or its basis stale; the run leaves the queue,
+    /// its claim holds until the close lands it).
     pub verdict: FabroOrchestrationVerdict,
 }
 
@@ -139,6 +144,7 @@ pub async fn mark_run(
                 OrchestrationVerdict::Parked => FabroOrchestrationVerdict::Parked,
                 OrchestrationVerdict::Enabled => FabroOrchestrationVerdict::Enabled,
                 OrchestrationVerdict::Refused => FabroOrchestrationVerdict::Refused,
+                OrchestrationVerdict::Verified => FabroOrchestrationVerdict::Verified,
             },
             by_run:  outcome.by_run,
         })

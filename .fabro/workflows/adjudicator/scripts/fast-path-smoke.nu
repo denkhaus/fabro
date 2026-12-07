@@ -318,7 +318,7 @@ for call in $mark_calls {
     let parts = ($pair | split row '=')
     let field = ($parts | get -o 0 | default '')
     let verdict = ($parts | get -o 1 | default '')
-    if ($parts | length) != 2 or not (($field in ['merge' 'closable']) and ($verdict in ['enabled' 'refused' 'parked'])) {
+    if ($parts | length) != 2 or not (($field in ['merge' 'closable']) and ($verdict in ['enabled' 'refused' 'parked' 'verified'])) {
         fail $"the mark argv's field=verdict pair drifted: ($call.argv | str join ' ')"
     }
 }
@@ -393,7 +393,9 @@ if not ($empty_run.stdout | str contains '"Queue empty"') {
 # --- work#1953: the parked-only queue. A queue holding ONLY gated
 # parked runs (the pre-settle-era orphan shape — no packets, nothing for
 # the agent pass) routes the sweep label, never "Queue empty": the
-# settle stage must see the parks.
+# settle stage must see the parks. The gated shape here is a REAL
+# question (a policy fork): since work#1968 the already-landed park is
+# the one ungated re-entry (its own arm below).
 let parked_only_state = (mktemp -t adjudicator-parked-only.XXXXXX.json)
 write-shim-state $parked_only_state {
     items: [
@@ -401,13 +403,13 @@ write-shim-state $parked_only_state {
     ],
     claims: [], nextKey: 9002, log: [],
     runs: [
-        {runId: "01GATEDLANDED0000000000000", workflowSlug: "develop", status: "succeeded", title: "the gated already-landed park", pullRequest: null, claimedItem: "denkhaus/work#6", project: "fabro", completedAt: "2026-11-20T10:00:00Z"}
+        {runId: "01GATEDLANDED0000000000000", workflowSlug: "develop", status: "succeeded", title: "the gated policy-fork park", pullRequest: null, claimedItem: "denkhaus/work#6", project: "fabro", completedAt: "2026-11-20T10:00:00Z"}
     ],
     marks: [
         {runId: "01GATEDLANDED0000000000000", field: "merge", verdict: "parked", byRun: "01PREVPASS0000000000000000"}
     ],
     observations: [
-        {runId: "01GATEDLANDED0000000000000", seq: 1, category: "note", text: "already landed: denkhaus/work#6 — fix in 0a07bacd9; per criterion: c1 PASS; residual: none"}
+        {runId: "01GATEDLANDED0000000000000", seq: 1, category: "note", text: "parked-fork: should the residual file as unfinished or exempt?"}
     ],
     radius: {}
 }
@@ -426,8 +428,8 @@ if $parked_only_record == null {
 if ($parked_only_record | get -o packets | default []) != [] {
     fail $"the parked-only lap serves no packets: ($parked_only_record | to json -r)"
 }
-if ($parked_only_record | get -o parked_sweep | default []) != [{run_id: "01GATEDLANDED0000000000000", work_item: "denkhaus/work#6", project: "fabro", already_landed: true}] {
-    fail $"the gated already-landed park rides the sweep surface with its shape signal: ($parked_only_record | to json -r)"
+if ($parked_only_record | get -o parked_sweep | default []) != [{run_id: "01GATEDLANDED0000000000000", work_item: "denkhaus/work#6", project: "fabro", already_landed: false}] {
+    fail $"the gated park rides the sweep surface with its shape signal: ($parked_only_record | to json -r)"
 }
 # The fast path never re-marks a parked run (the settle stage owns the
 # stale-park sweep).
@@ -436,6 +438,46 @@ if ((($parked_only_marks | where {|m| $m.byRun == $ADJUDICATOR_RUN}) | length) !
     fail $"the fast path marks nothing on a parked-only queue: ($parked_only_marks | to json -r)"
 }
 rm -f $parked_only_state
+
+# --- work#1968: the already-landed park re-enters UNGATED. The same
+# gated shape (the item never moved after the run completed) with the
+# planner's already-landed note becomes a PACKET — whether something
+# really landed is an agent step (the blocked review), never a gate.
+# The re-entry is bounded by the review: merge=verified settles the run
+# and it leaves the queue.
+let landed_reentry_state = (mktemp -t adjudicator-landed-reentry.XXXXXX.json)
+write-shim-state $landed_reentry_state {
+    items: [
+        {itemKey: "denkhaus/work#6", title: "The landed item", body: "the item body", state: "open", labels: [], updatedAt: "2026-11-20T09:00:00Z"}
+    ],
+    claims: [], nextKey: 9003, log: [],
+    runs: [
+        {runId: "01GATEDLANDED0000000000000", workflowSlug: "develop", status: "succeeded", title: "the gated already-landed park", pullRequest: null, claimedItem: "denkhaus/work#6", project: "fabro", completedAt: "2026-11-20T10:00:00Z"}
+    ],
+    marks: [
+        {runId: "01GATEDLANDED0000000000000", field: "merge", verdict: "parked", byRun: "01PREVPASS0000000000000000"}
+    ],
+    observations: [
+        {runId: "01GATEDLANDED0000000000000", seq: 1, category: "note", text: "already landed: denkhaus/work#6 — fix in 0a07bacd9; per criterion: c1 PASS; residual: none"}
+    ],
+    radius: {}
+}
+let landed_reentry = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $landed_reentry_state [] $ADJUDICATOR_RUN)
+if $landed_reentry.exit_code != 0 {
+    fail $"the already-landed re-entry sweep must exit 0: ($landed_reentry.stderr | str substring 0..300)"
+}
+if not ($landed_reentry.stdout | str contains '"Runs pending adjudication"') {
+    fail $"an already-landed park re-enters the agent pass, never the sweep-only label: ($landed_reentry.stdout | str substring 0..240)"
+}
+let landed_reentry_envelope = (try { $landed_reentry.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null })
+let landed_packets = ($landed_reentry_envelope | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [])
+if ($landed_packets | get -o run_id | default []) != ["01GATEDLANDED0000000000000"] {
+    fail $"the already-landed park becomes the lap's packet: ($landed_packets | to json -r)"
+}
+if ($landed_packets.0.verdict | default '') != "parked" {
+    fail $"the re-entry packet names its parked verdict state: ($landed_packets.0 | to json -r)"
+}
+rm -f $landed_reentry_state
 
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state

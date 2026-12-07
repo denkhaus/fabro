@@ -54,10 +54,17 @@
 # verdict rationale (the mark-run note, the work#1419 code-review
 # fold — a bare enum park reproduces "No reason was recorded." in a new
 # costume). `parked` HOLDS the claim (the reconciler releases
-# only a refused verdict), so the item waits pinned for the operator to
-# close it citing the note or release it with new info; no skip either
-# (the parked run re-enters every pass). The old shape refused these
-# runs, releasing the claim every lap — the work#1300 burn this parks.
+# only a refused verdict), so the item waits pinned until the park
+# settles; no skip either. The old shape refused these runs, releasing
+# the claim every lap — the work#1300 burn this parks.
+#
+# The parked re-entry of this shape is UNGATED (work#1968, the
+# operator's contract 2026-12-06): whether something really landed is
+# an AGENT STEP. The already-landed park re-enters the agent pass as a
+# packet every lap until the blocked review settles it — merge=verified
+# (the claim holds through the close; the item closes on the verdict) —
+# or the operator dispositions it. The other parked shapes stay under
+# the work#1523 item-movement gate below.
 #
 # FACT FAILURE DISCIPLINE (user decision 2026-11-01): a door call that
 # fails FAILS THE STAGE — exit non-zero, the engine retries; never
@@ -304,8 +311,16 @@ def main [--smoke]: nothing -> nothing {
             # (no item channel exists to read).
             let completed_at = ($entry.run | get -o timestamps | default {} | get -o completed_at | default null)
             let item_updated = (read-item-updated $project $work_item)
-            let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at))
             let observations = (read-observations $run_id)
+            # work#1968: the already-landed park is the ONE gated shape
+            # that re-enters regardless of item movement — the agent
+            # pass's blocked review verifies it against the tree and
+            # settles it with merge=verified (the run then leaves the
+            # queue, so the re-entry is bounded by the review itself).
+            # The gate cannot feed itself for every other park: the
+            # operator's comment stays the mover.
+            let landed = (has-already-landed-note $observations)
+            let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at)) and (not $landed)
             # work#1953: the parked sweep surface — EVERY parked entry
             # the queue holds (gated AND re-entered alike) rides the
             # adjudication record with the claim's item/project and the
@@ -318,7 +333,7 @@ def main [--smoke]: nothing -> nothing {
                 run_id: $run_id,
                 work_item: (null-if-empty $work_item),
                 project: (null-if-empty $project),
-                already_landed: (has-already-landed-note $observations),
+                already_landed: $landed,
             })
             if $gated {
                 $parked_waiting = ($parked_waiting | append $run_id)
