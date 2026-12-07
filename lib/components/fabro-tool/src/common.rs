@@ -540,10 +540,31 @@ pub trait FabroToolBackend: Send + Sync {
     ) -> anyhow::Result<crate::AskTurnOutcome> {
         Err(ask_tool_unavailable_error())
     }
+
+    /// `fabro_ask_operator` (denkhaus/work#1974): surface one formulated
+    /// question to the OPERATOR of the calling run through its question
+    /// surface and wait for the board answer. The door enforces the
+    /// interactive gating and the per-run budget; the tool applies the
+    /// timeout fallback itself. Only a run-anchored stage-session
+    /// backend serves it.
+    async fn ask_operator(
+        &self,
+        _question: &crate::ValidatedAskOperator,
+    ) -> anyhow::Result<crate::OperatorAnswer> {
+        Err(ask_operator_tool_unavailable_error())
+    }
 }
 
 fn ask_tool_unavailable_error() -> anyhow::Error {
     ToolError::message(format!("{FABRO_ASK_TOOL_NAME} is not available")).into()
+}
+
+fn ask_operator_tool_unavailable_error() -> anyhow::Error {
+    ToolError::message(format!(
+        "{FABRO_ASK_OPERATOR_TOOL_NAME} is not available on this surface; the operator question \
+         door serves run-anchored stage sessions of interactive items"
+    ))
+    .into()
 }
 
 fn pair_tool_unavailable_error() -> anyhow::Error {
@@ -666,6 +687,7 @@ pub const FABRO_RUN_MARK_TOOL_NAME: &str = "fabro_run_mark";
 pub const FABRO_OBSERVATION_RECORD_TOOL_NAME: &str = "fabro_observation_record";
 pub const FABRO_RUN_PAIR_TOOL_NAME: &str = "fabro_run_pair";
 pub const FABRO_ASK_TOOL_NAME: &str = "fabro_ask";
+pub const FABRO_ASK_OPERATOR_TOOL_NAME: &str = "fabro_ask_operator";
 pub const FABRO_BLOB_TOOL_NAME: &str = "fabro_blob";
 pub const FABRO_WORK_NEXT_TOOL_NAME: &str = "fabro_work_next";
 pub const FABRO_WORK_SHOW_TOOL_NAME: &str = "fabro_work_show";
@@ -710,6 +732,12 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
     use crate::ask::MAX_QUESTION_CHARS;
+    use crate::ask_operator::{
+        DEFAULT_OPERATOR_ASK_TIMEOUT_SECONDS, MAX_OPERATOR_ASK_TIMEOUT_SECONDS,
+        MAX_OPERATOR_CONTEXT_CHARS, MAX_OPERATOR_OPTION_DESCRIPTION_CHARS,
+        MAX_OPERATOR_OPTION_KEY_CHARS, MAX_OPERATOR_OPTION_LABEL_CHARS, MAX_OPERATOR_OPTIONS,
+        OPERATOR_ASK_BUDGET_PER_RUN,
+    };
     use crate::blob::{DEFAULT_PAGE_LINES, MAX_PAGE_LINES, PAGE_MAX_BYTES};
     use crate::create::MAX_CREATE_RUNS;
     use crate::events::{DEFAULT_EVENTS_FIRST, MAX_EVENTS_FIRST};
@@ -1153,6 +1181,29 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                 RUN_FILE_READ_MAX_BYTES / 1024,
             ),
         ),
+        tool_definition::<crate::FabroAskOperatorParams>(
+            FABRO_ASK_OPERATOR_TOOL_NAME,
+            description!(
+                "Ask this run's OPERATOR one fine-detail question and wait for the answer \
+                 through the board's interview dock — the run's question surface, the same one \
+                 human gates use. Ask when two plausible choices diverge in feel and the item \
+                 body or copy does not decide; when it does, proceed instead. `question` is \
+                 required, at most {MAX_QUESTION_CHARS} characters. Optional `options` (2 to \
+                 {MAX_OPERATOR_OPTIONS}, each a key, a label and an optional description — key \
+                 at most {MAX_OPERATOR_OPTION_KEY_CHARS}, label at most \
+                 {MAX_OPERATOR_OPTION_LABEL_CHARS}, description at most \
+                 {MAX_OPERATOR_OPTION_DESCRIPTION_CHARS} characters) turn it into a choice \
+                 question; without them it is freeform. Optional `context` carries at most \
+                 {MAX_OPERATOR_CONTEXT_CHARS} characters of the fork's background. The door \
+                 serves run-anchored stage sessions of interactive items only, and allows at \
+                 most {OPERATOR_ASK_BUDGET_PER_RUN} questions per run — a further ask is \
+                 refused. `timeout_seconds` bounds the wait (default \
+                 {DEFAULT_OPERATOR_ASK_TIMEOUT_SECONDS}, at most \
+                 {MAX_OPERATOR_ASK_TIMEOUT_SECONDS}); on timeout the tool RETURNS, never fails: \
+                 proceed with your best judgment and record the assumption (\"assumed X because \
+                 Y — overridable\") in the run journal and the PR description.",
+            ),
+        ),
     ]
 });
 
@@ -1360,6 +1411,7 @@ mod tests {
             FABRO_SESSION_READ_TOOL_NAME,
             FABRO_RUN_FILES_TOOL_NAME,
             FABRO_RUN_FILE_TOOL_NAME,
+            FABRO_ASK_OPERATOR_TOOL_NAME,
         ]);
     }
 
