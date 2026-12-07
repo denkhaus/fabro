@@ -6,7 +6,9 @@
 #
 # Stages:
 #   implementer — crate-scoped fmt + clippy (default features, -D warnings)
-#                 on every code-touched crate; for test-file-touched crates
+#                 on every code-touched crate, plus one clippy run with
+#                 --features test-support for a crate that declares the
+#                 feature (work#2014); for test-file-touched crates
 #                 the new tests BY NAME FILTER when the diff only ADDS test
 #                 files, the FULL crate suite when existing tests are edited
 #                 (or name extraction comes up empty — fail-safe); a compile
@@ -488,6 +490,29 @@ def stage-implementer [] {
             red-verdict-exit $t.base 'clippy' $c ["cargo" $"+($PINNED_TOOLCHAIN)" "clippy" "-p" $c "--all-targets" "--" "-D" "warnings"] ($res.stdout + $res.stderr)
         }
         print $"verify: PASS clippy ($c) \(($secs)s\)"
+    }
+    # work#2014: a crate that declares a test-support feature is linted
+    # under that feature too, once. The feature builds the crate's
+    # cfg(any(test, feature = "test-support")) code WITHOUT cfg(test), a
+    # compile shape the default arm never sees: fixtures lifted out of a
+    # test module passed the default arm and were red only here (PR #836,
+    # 14 findings in fabro-server's test_support.rs). Manifest-driven, so
+    # there is no crate list to keep in step.
+    for c in $t.code {
+        let manifests = (glob $"lib/*/($c)/Cargo.toml")
+        if ($manifests | is-empty) { continue }
+        if ((open ($manifests | first) | get -o features.test-support) == null) { continue }
+        print $"== clippy -p ($c) --features test-support (deny warnings) =="
+        let t0 = (date now)
+        let argv = ["cargo" $"+($PINNED_TOOLCHAIN)" "clippy" "-p" $c "--all-targets" "--features" "test-support" "--" "-D" "warnings"]
+        let res = (do { ^cargo $'+($PINNED_TOOLCHAIN)' clippy -p $c --all-targets --features test-support -- -D warnings } | complete)
+        let secs = (((date now) - $t0) / 1sec | math round)
+        if $res.exit_code != 0 {
+            print (output-tail $res.stderr 2000)
+            print $"verify: FAIL clippy ($c) \(test-support feature\)"
+            red-verdict-exit $t.base 'clippy(test-support)' $c $argv ($res.stdout + $res.stderr)
+        }
+        print $"verify: PASS clippy ($c) \(test-support feature\) \(($secs)s)"
     }
     let code_only = ($t.code | where {|c| $c not-in $t.tests })
     for c in $code_only {
