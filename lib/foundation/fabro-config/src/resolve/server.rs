@@ -61,6 +61,12 @@ pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> Se
                 .as_ref()
                 .and_then(|retention| retention.disk_brake_percent)
                 .expect("defaults.toml should provide server.retention.disk_brake_percent"),
+            disk_brake_path:            layer
+                .retention
+                .as_ref()
+                .and_then(|retention| retention.disk_brake_path.clone())
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| "/".to_string()),
         },
         run_channel: ServerRunChannelSettings {
             enabled: layer

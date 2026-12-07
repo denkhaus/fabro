@@ -213,6 +213,10 @@ pub struct ServerRetentionLayer {
     pub terminal_sandbox_age_hours: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_brake_percent:         Option<u64>,
+    /// The filesystem path the disk brake reads (work#2044): must host
+    /// the docker data-root. Empty/unset resolves to the default `/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_brake_path:            Option<String>,
 }
 
 /// `[server.run_channel]` — the per-run capability channel (ADR-0035,

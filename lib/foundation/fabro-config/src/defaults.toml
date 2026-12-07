@@ -52,6 +52,13 @@ terminal_sandbox_age_hours = 48
 # reaps oldest-terminal-first below the age floor (protections hold).
 # 0 disables the brake; the reap arm itself stays active.
 disk_brake_percent = 85
+# disk brake path: the filesystem path whose usage the brake reads. It
+# must name the filesystem the docker data-root fills — inside the
+# server container `/` is the container overlay whose statvfs reports
+# the backing disk's real numbers (work#2044: the storage volume sat on
+# a different disk than the container layers, and the brake watched the
+# wrong one through four disk-full outages).
+disk_brake_path = "/"
 
 # Per-run capability channel (ADR-0035): spawn one channel per run at
 # launch; `dir` is the daemon-visible root whose per-run subdirs run
