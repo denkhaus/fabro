@@ -16974,7 +16974,7 @@ components:
 
     RunObservation:
       type: object
-      required: [seq, category, text, stage, linked_work_items]
+      required: [seq, category, text, stage, linked_work_items, state, triage]
       properties:
         seq:
           type: integer
@@ -17010,6 +17010,47 @@ components:
           type: ["string", "null"]
           format: date-time
           description: When the record was appended.
+        state:
+          $ref: "#/components/schemas/GlobalObservationState"
+          description: |-
+            The record's derived triage state — the same read-time
+            derivation the global feed serves (links and decision row
+            beside the archive overlay). The run detail view renders
+            THIS server-derived state, never a client-side links-only
+            guess (work#2031 decision 4): a reviewed record reads
+            `reviewed` here.
+        triage:
+          $ref: "#/components/schemas/ObservationTriageDecision"
+
+    ObservationTriageDecision:
+      type: object
+      required: [decision, reason, decided_at, by_run]
+      properties:
+        decision:
+          type: ["string", "null"]
+          description: What the triager judged (e.g. `no_filing`, `filing_blocked`).
+        reason:
+          type: ["string", "null"]
+          description: |-
+            The durable rationale recorded WITH the decision — the read
+            side of ADR-0044's mandatory reason (work#2031). Every
+            decision carries one at every write door; this is where the
+            operator and the next pass finally read it.
+        decided_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When the decision was recorded (the park TTL's clock).
+        by_run:
+          type: ["string", "null"]
+          description: The run that wrote the decision (the triager gear), when a run did.
+      description: |-
+        One record's triage decision row (ADR-0044) as its read surface:
+        the decision, the mandatory reason, the clock and the writer.
+        Every field is null when no decision exists — the record's BIRTH
+        stays fieldless, records without a decision carry all nulls. A
+        work-item link outranks the decision in the derived `state` (a
+        later filing overrides); this block surfaces the decision ROW as
+        stored regardless.
 
     ObservationWorkItemLink:
       type: object
@@ -17066,7 +17107,7 @@ components:
 
     GlobalObservation:
       type: object
-      required: [run_id, seq, category, text, state, linked_work_items]
+      required: [run_id, seq, category, text, state, linked_work_items, triage]
       properties:
         run_id:
           type: string
@@ -17097,38 +17138,45 @@ components:
             runs whose projection could not be read; the row renders
             un-attributed.
         state:
-          type: string
-          enum: [none, untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
-          description: >-
-            The observation's state (work#2000 renamed the field from
-            `triage_state`: it is the state of the ENTIRE observation,
-            not of its triage alone): none (the birth state of a
-            category=note record — a note cannot be triaged, the triager
-            sweep reads painpoints only, so nothing is owed and nothing
-            was decided), untriaged (no linked item, no triage decision
-            — the triager's worklist), filed (linked, open), in_progress
-            (linked, open with a live claim), closed (every linked item
-            closed), reviewed (a triage decision exists and no link —
-            the triager judged no item needed; a later filing overrides
-            it), filing_blocked (a failed filing write parked the
-            record — work#1585; the record re-derives untriaged once
-            the park's TTL passes), archived (the recording run is
-            archived — the operator archive IS the review decision,
-            work#1372; every record of an archived run derives this
-            terminal state at READ time, with the filings and links
-            written before the archive still visible beside it).
-            Filter matching rides the state materialized at write time
-            for the link- and decision-derived states; the archived
-            state rides the run's archive overlay instead. An
-            `item_state` change in the tracker outside the write doors
-            keeps the record's materialized state until a write touches
-            the record again, while each returned row's links still
-            resolve live.
+          $ref: "#/components/schemas/GlobalObservationState"
         linked_work_items:
           type: array
           items:
             $ref: "#/components/schemas/ObservationWorkItemLink"
           description: The work items linked to this record and their live states.
+        triage:
+          $ref: "#/components/schemas/ObservationTriageDecision"
+
+    GlobalObservationState:
+      type: string
+      enum: [none, untriaged, filed, in_progress, closed, reviewed, filing_blocked, archived]
+      description: >-
+        The observation's state (work#2000 renamed the field from
+        `triage_state`: it is the state of the ENTIRE observation,
+        not of its triage alone): none (the birth state of a
+        category=note record — a note cannot be triaged, the triager
+        sweep reads painpoints only, so nothing is owed and nothing
+        was decided), untriaged (no linked item, no triage decision
+        — the triager's worklist), filed (linked, open), in_progress
+        (linked, open with a live claim), closed (every linked item
+        closed), reviewed (a triage decision exists and no link —
+        the triager judged no item needed; a later filing overrides
+        it), filing_blocked (a failed filing write parked the
+        record — work#1585; the record re-derives untriaged once
+        the park's TTL passes), archived (the recording run is
+        archived — the operator archive IS the review decision,
+        work#1372; every record of an archived run derives this
+        terminal state at READ time, with the filings and links
+        written before the archive still visible beside it).
+        Filter matching rides the state materialized at write time
+        for the link- and decision-derived states; the archived
+        state rides the run's archive overlay instead. An
+        `item_state` change in the tracker outside the write doors
+        keeps the record's materialized state until a write touches
+        the record again, while each returned row's links still
+        resolve live. The global feed and the run's observations
+        list (work#2031) derive and serve this vocabulary — one
+        derivation, two surfaces.
 
     GlobalObservationList:
       type: object

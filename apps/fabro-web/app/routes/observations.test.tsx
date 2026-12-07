@@ -398,3 +398,91 @@ describe("ObservationsFeedView work-item link state colors", () => {
     expect(anchor.title).toBeUndefined();
   });
 });
+
+// denkhaus/work#2031: the triage decision rides a ROW DRAWER on the
+// feed — clicking a row expands the full block (decision, reason,
+// decided clock, writing run) where one exists, the dash line where
+// none does. The drawer starts closed (the remark is never in the
+// table view) and no column is added.
+describe("ObservationsFeedView triage decision drawer (work#2031)", () => {
+  afterEach(() => {
+    currentFeed = undefined;
+    activeRenderer?.unmount();
+    activeRenderer = null;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const DECIDED = {
+    run_id: "01M6SGVZ4V1D",
+    seq: 9,
+    category: "painpoint",
+    state: "reviewed",
+    text: "the triager judged no item needed",
+    recorded_at: "2026-12-07T09:00:00Z",
+    linked_work_items: [],
+    triage: {
+      decision: "no_filing",
+      reason: "the friction is the run-end hook's own noise",
+      decided_at: "2026-12-07T09:05:00Z",
+      by_run: "01JTRIAGER000000000000000",
+    },
+  };
+
+  function dataRows(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll(
+      (node) =>
+        node.type === "tr" &&
+        typeof (node.props as { onClick?: unknown }).onClick === "function",
+    );
+  }
+
+  test("the drawer starts closed — the reason is not in the table view — and no column was added", async () => {
+    const renderer = await flushRows(renderFeed([DECIDED], "/observations?page=31"));
+    const text = textFromNode(renderer.toJSON());
+    expect(text).not.toContain("the friction is the run-end hook's own noise");
+    // No new column: the headers stay the seven the feed named before
+    // the drawer (When, Run, Stage, Type, State, Observation, Work items).
+    const headers = renderer.root.findAll((node) => node.type === "th");
+    expect(headers).toHaveLength(7);
+    expect(text).not.toContain("Reason");
+  });
+
+  test("expanding the row shows decision, reason, decided clock and writing run", async () => {
+    const renderer = await flushRows(renderFeed([DECIDED], "/observations?page=32"));
+    const row = dataRows(renderer)[0]!;
+    await TestRenderer.act(async () => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("no_filing");
+    expect(text).toContain("the friction is the run-end hook's own noise");
+    expect(text).toContain("01JTRIAGER000000000000000");
+    // The decided clock renders absolute with seconds (the #1235 rule).
+    expect(text).toMatch(/\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}/);
+  });
+
+  test("a record without a decision reads the dash line in the drawer", async () => {
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1E",
+            seq: 10,
+            category: "painpoint",
+            state: "untriaged",
+            text: "fresh painpoint",
+            recorded_at: "2026-12-07T09:00:00Z",
+            linked_work_items: [],
+            triage: { decision: null, reason: null, decided_at: null, by_run: null },
+          },
+        ],
+        "/observations?page=33",
+      ),
+    );
+    const row = dataRows(renderer)[0]!;
+    await TestRenderer.act(async () => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    expect(textFromNode(renderer.toJSON())).toContain("No triage decision recorded.");
+  });
+});

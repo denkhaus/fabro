@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import useSWR from "swr";
 
@@ -42,6 +42,16 @@ export type DataTableFetcher<Row> = (args: {
   sort: string | null;
   filters: Record<string, string>;
 }) => Promise<{ rows: Row[]; total: number; note?: React.ReactNode }>;
+
+/**
+ * A click (or Enter) on a row lands on a link, button or form control —
+ * the interaction inside the cell wins, the expand never fires. The
+ * drawer itself is reached by clicking the row anywhere else.
+ */
+function clickedInteractiveControl(event: React.MouseEvent<HTMLTableRowElement>): boolean {
+  const target = event.target as HTMLElement | null;
+  return Boolean(target?.closest?.("a, button, select, input, textarea, label"));
+}
 
 /**
  * The page-window total estimate a fetcher falls back to when the
@@ -96,14 +106,24 @@ export function DataTable<Row extends { id: string }>({
   fetcher,
   emptyLabel,
   swrKey,
+  renderDetail,
 }: {
   columns: Array<DataTableColumn<Row>>;
   filters: DataTableFilter[];
   fetcher: DataTableFetcher<Row>;
   emptyLabel: string;
   swrKey: string;
+  /**
+   * Optional row drawer (work#2031): when given, a row expands in
+   * place — a full-width row under it renders `renderDetail(row)`.
+   * A drawer, never a column: the remark appears only in the detail.
+   * One row is open at a time; clicking another row moves it. Clicks
+   * on links and controls inside a row never toggle.
+   */
+  renderDetail?: (row: Row) => React.ReactNode;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const page = Math.max(1, Number(searchParams.get("page") ?? "1") || 1);
   const limit = Number(searchParams.get("limit") ?? "10") || 10;
   const sort = searchParams.get("sort");
@@ -246,18 +266,52 @@ export function DataTable<Row extends { id: string }>({
               {isLoading ? (
                 <TableSkeletonRows columnCount={columns.length} />
               ) : (
-                rows.map((row) => (
-                    <tr key={row.id} className="border-b border-line align-top last:border-b-0 hover:bg-overlay/40">
-                      {columns.map((column) => (
-                        <td
-                          key={column.id}
-                          className={`px-4 py-3 ${column.align === "right" ? "text-right" : ""} ${column.className ?? ""}`}
+                rows.map((row) => {
+                    const expanded = renderDetail != null && expandedId === row.id;
+                    return (
+                      <Fragment key={row.id}>
+                        <tr
+                          className="border-b border-line align-top hover:bg-overlay/40 last:border-b-0"
+                          onClick={
+                            renderDetail
+                              ? (event) => {
+                                  if (clickedInteractiveControl(event)) return;
+                                  setExpandedId((current) => (current === row.id ? null : row.id));
+                                }
+                              : undefined
+                          }
+                          onKeyDown={
+                            renderDetail
+                              ? (event) => {
+                                  if (event.key !== "Enter") return;
+                                  setExpandedId((current) => (current === row.id ? null : row.id));
+                                }
+                              : undefined
+                          }
+                          tabIndex={renderDetail ? 0 : undefined}
+                          aria-expanded={renderDetail ? expanded : undefined}
+                          aria-controls={renderDetail ? `${row.id}-detail` : undefined}
+                          style={renderDetail ? { cursor: "pointer" } : undefined}
                         >
-                          {column.cell(row)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))
+                          {columns.map((column) => (
+                            <td
+                              key={column.id}
+                              className={`px-4 py-3 ${column.align === "right" ? "text-right" : ""} ${column.className ?? ""}`}
+                            >
+                              {column.cell(row)}
+                            </td>
+                          ))}
+                        </tr>
+                        {expanded && renderDetail && (
+                          <tr id={`${row.id}-detail`} className="border-b border-line bg-panel-alt last:border-b-0">
+                            <td colSpan={columns.length} className="px-4 py-3">
+                              {renderDetail(row)}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
               )}
             </tbody>
           </table>
