@@ -142,6 +142,9 @@ export function parsePageSize(raw: string | null): number {
 
 const RUNS_PREFERENCES_VERSION = 1;
 export const RUNS_PREFERENCES_STORAGE_KEY = "fabro:runs-preferences:v1";
+// `deletable` (singular) is the deletable column's sort state (work#1950);
+// the Show-deletables filter (work#1969) rides `deletables` (plural) so the
+// two never collide.
 const RUNS_WORKSPACE_PARAM_KEYS = [
   "view",
   "search",
@@ -150,6 +153,7 @@ const RUNS_WORKSPACE_PARAM_KEYS = [
   "created",
   "status",
   "archived",
+  "deletables",
   "sort",
   "direction",
   "deletable",
@@ -168,6 +172,11 @@ export interface RunsWorkspacePreferences {
   created: CreatedFilter;
   status: Set<BoardColumn>;
   archived: boolean;
+  /** The Show-deletables cleanup filter (work#1969): while on, the board
+   * scopes to `deletable: true` rows — archived included (decision 2).
+   * The archived toggle keeps governing the normal view and its state
+   * survives the flip. */
+  deletables: boolean;
   sort: ListRunsSortEnum;
   direction: ListRunsDirectionEnum;
   /** The deletable column's three-state client-side sort (work#1950);
@@ -189,6 +198,7 @@ export function defaultRunsWorkspacePreferences(): RunsWorkspacePreferences {
     created:       "all",
     status:        new Set<BoardColumn>(),
     archived:      false,
+    deletables:    false,
     sort:          "created_at",
     direction:     "desc",
     deletableSort: null,
@@ -242,6 +252,7 @@ function normalizeStoredRunsWorkspacePreferences(value: unknown): RunsWorkspaceP
     created:       parseCreatedFilter(stringValue(record.created)),
     status,
     archived,
+    deletables:    record.deletables === true || record.deletables === "1",
     sort:          parseSort(stringValue(record.sort)),
     direction:     parseDirection(stringValue(record.direction)),
     deletableSort: parseDeletableSort(stringValue(record.deletableSort)),
@@ -291,6 +302,7 @@ export function runsWorkspacePreferencesFromSearchParams(
     created:       parseCreatedFilter(searchParams.get("created")),
     status:        rawStatus == null ? new Set<BoardColumn>() : parseStatusFilter(rawStatus),
     archived:      searchParams.get("archived") === "1",
+    deletables:    searchParams.get("deletables") === "1",
     sort:          parseSort(searchParams.get("sort")),
     direction:     parseDirection(searchParams.get("direction")),
     deletableSort: parseDeletableSort(searchParams.get("deletable")),
@@ -313,6 +325,7 @@ export function runsWorkspacePreferencesToSearchParams(
     params.set("status", serializeStatusFilter(preferences.status));
   }
   if (preferences.archived) params.set("archived", "1");
+  if (preferences.deletables) params.set("deletables", "1");
   if (preferences.sort !== "created_at") params.set("sort", preferences.sort);
   if (preferences.direction === "asc") params.set("direction", "asc");
   if (preferences.deletableSort != null) params.set("deletable", preferences.deletableSort);
