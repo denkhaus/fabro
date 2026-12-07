@@ -7,6 +7,7 @@
     reason = "sync CLI work commands read the item body from a plain file or std::io::stdin"
 )]
 
+mod block;
 mod claims;
 mod close;
 mod comments;
@@ -67,6 +68,16 @@ pub(crate) async fn dispatch(ns: WorkNamespace, base_ctx: &CommandContext) -> Re
         ),
         WorkCommand::Lock(args) => lock::lock_command(&args, &ctx).await,
         WorkCommand::Unlock(args) => lock::unlock_command(&args, &ctx).await,
+        WorkCommand::Block(args) => write_failure::guard(
+            "block",
+            args.selector.trim(),
+            block::block_command(&args, &ctx).await,
+        ),
+        WorkCommand::Unblock(args) => write_failure::guard(
+            "unblock",
+            args.selector.trim(),
+            block::unblock_command(&args, &ctx).await,
+        ),
         WorkCommand::Release(args) => release::release_command(&args, &ctx).await,
         WorkCommand::Link(args) => write_failure::guard(
             "link",

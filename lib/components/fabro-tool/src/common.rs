@@ -1031,11 +1031,13 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
             FABRO_WORK_NEXT_TOOL_NAME,
             "Atomically claim a work item for this run: pass itemKey to claim exactly that item \
              (the goal-named fast path; a taken or missing item answers empty), or omit it and \
-             the server picks the highest-priority unclaimed item of the lane. `lane` is required \
+             the server picks the highest-priority unclaimed item of the lane, skipping items \
+             blocked by an open Blocked-By edge (work#1682). `lane` is required \
              (a blank lane is refused). One live claim per item and per run — two runs never get \
-             the same item. Returns outcome granted (claim + item), already_held (this run's live \
-             claim), or empty. Release a misrouted or stale-basis claim with fabro_work_release \
-             and call again. Omit project to use this run's project.",
+             the same item. A named item whose open Blocked-By edge stands is refused \
+             (claim_blocked_by_open names the blockers). Returns outcome granted (claim + item), \
+             already_held (this run's live claim), or empty. Release a misrouted or stale-basis \
+             claim with fabro_work_release and call again. Omit project to use this run's project.",
         ),
         tool_definition::<crate::FabroWorkShowParams>(
             FABRO_WORK_SHOW_TOOL_NAME,

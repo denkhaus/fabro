@@ -78,9 +78,22 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
   a refused verdict) or the close lands-or-releases — this verb is the
   operator's manual way out of a stale hold, and the door `lock` names
   when it refuses ("release it before locking").
-- **Dependencies**: no native edges — record `Blocked-By: <key, …>` /
-  `Blocks: …` lines in the body (the canonical trailer form the import
-  established).
+- **Dependencies (native edges, work#1682)**: `fabro work --server …
+  block --project fabro <selector> --on <blocker>` adds a Blocked-By
+  edge; `unblock --project fabro <selector> --on <blocker>` lifts it.
+  Enforcement is hard on CLAIM only (operator decision 2026-12-07):
+  while a blocker is OPEN, the claim pool skips the item and the grant
+  door refuses it (409 `claim_blocked_by_open`); the close door stays
+  free — ADR-0038's closure radius already governs closure. A closed
+  blocker makes the edge inert. Cycle-closing and self edges are
+  refused at creation; edge keys name the project's own tracker repo
+  (cross-repo edges land with the stage-2 foreign-key resolver,
+  ADR-0058). `show` renders both directions (`blocked-by`, `blocks`);
+  `list --blocked` / `list --ready` filter the views (ready = open and
+  unblocked). The historical `Blocked-By: <key, …>` body-trailer lines
+  are LEGACY PROSE — the server's refresh door backfills them into
+  native edges idempotently (one migration moment); `block` remains
+  the manual door.
 - **Upstream PRs** to `fabro-sh/fabro` are referenced from the item
   body; the item closes when the PR merges AND the fix landed on our
   branch. PRs themselves are not issues.
@@ -127,10 +140,12 @@ find candidates with `list --project fabro --query <terms>`.
 
 ## Wayfinding operations
 
-No `dep` edges exist; dependencies are body trailers. Map = a
-`type:epic` item holding Notes / Decisions-so-far / Fog in its body.
-Child ticket = an item whose `Blocked-By:` names the map; unblocked =
-every blocker closed (readable via `show`). Frontier = the map's open,
-unblocked children, first by number. Resolve = append the answer to the
-item body (`update` endpoint), `close`, then append the pointer to the
-map's Decisions-so-far.
+Native `dep` edges exist (work#1682): `block`/`unblock` own them, and
+`list --ready` / `list --blocked` read them. Map = a `type:epic` item
+holding Notes / Decisions-so-far / Fog in its body. Child ticket = an
+item whose Blocked-By edge (or legacy `Blocked-By:` body line) names
+the map; unblocked = every blocker closed (readable via `show` or
+`list --ready`). Frontier = the map's open, unblocked children, first
+by number. Resolve = append the answer to the item body (`update`
+endpoint), `close`, then append the pointer to the map's
+Decisions-so-far.

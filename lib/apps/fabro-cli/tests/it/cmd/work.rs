@@ -75,6 +75,8 @@ fn help() {
       lane      Assign a work item to a lane, or clear its lane (`--lane none`)
       lock      Place the operator lock on a work item (blocks claiming; the lane stays untouched)
       unlock    Lift the operator lock from a work item
+      block     Add a Blocked-By dependency edge: the item is not claimable while the blocker is open (work#1682)
+      unblock   Remove a Blocked-By dependency edge (work#1682)
       release   Release a work item's live claim back to the queue (the operator's door for a claim a finished run still holds; the run end itself is claim-blind — HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774)
       link      Link a work item to an observation record (ADR-0038 backfill)
       unlink    Remove a work-item observation link
@@ -270,8 +272,8 @@ fn list_renders_open_items_and_forwards_the_filters() {
     success: true
     exit_code: 0
     ----- stdout -----
-    KEY               PRIO  STATE  LOCK  LABELS                   TITLE       
-     denkhaus/work#12  2     open   -     project:fabro,lane:loop  a lane item
+    KEY               PRIO  STATE  LOCK  BLOCKED  LABELS                   TITLE       
+     denkhaus/work#12  2     open   -     -        project:fabro,lane:loop  a lane item
     ----- stderr -----
     ");
 
@@ -414,15 +416,17 @@ fn show_resolves_a_bare_number_against_the_project_tracker() {
     success: true
     exit_code: 0
     ----- stdout -----
-    FIELD     VALUE                               
-     key       denkhaus/work#12                    
-     state     open                                
-     priority  2                                   
-     labels    project:fabro,lane:loop             
-     lock      -                                   
-     title     a lane item                         
-     url       https://github.com/denkhaus/work#12 
-     updated   2026-10-25T18:04:05+00:00
+    FIELD       VALUE                               
+     key         denkhaus/work#12                    
+     state       open                                
+     priority    2                                   
+     labels      project:fabro,lane:loop             
+     lock        -                                   
+     blocked-by  -                                   
+     blocks      -                                   
+     title       a lane item                         
+     url         https://github.com/denkhaus/work#12 
+     updated     2026-10-25T18:04:05+00:00
 
     body of denkhaus/work#12
     second line
@@ -462,15 +466,17 @@ fn show_passes_a_legacy_id_through_without_a_project_lookup() {
     success: true
     exit_code: 0
     ----- stdout -----
-    FIELD     VALUE                              
-     key       denkhaus/work#6                    
-     state     closed                             
-     priority  2                                  
-     labels    project:fabro,lane:loop            
-     lock      -                                  
-     title     a migrated item                    
-     url       https://github.com/denkhaus/work#6 
-     updated   2026-10-25T18:04:05+00:00
+    FIELD       VALUE                              
+     key         denkhaus/work#6                    
+     state       closed                             
+     priority    2                                  
+     labels      project:fabro,lane:loop            
+     lock        -                                  
+     blocked-by  -                                  
+     blocks      -                                  
+     title       a migrated item                    
+     url         https://github.com/denkhaus/work#6 
+     updated     2026-10-25T18:04:05+00:00
 
     body of denkhaus/work#6
     second line

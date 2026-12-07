@@ -30,6 +30,8 @@ pub(super) async fn list_command(args: &WorkListArgs, ctx: &CommandContext) -> R
             args.state.as_deref(),
             args.page,
             args.cursor.as_deref(),
+            args.blocked.then_some(true),
+            args.ready.then_some(true),
         )
         .await?;
     let items = &response.data;
@@ -52,6 +54,7 @@ pub(super) async fn list_command(args: &WorkListArgs, ctx: &CommandContext) -> R
         "PRIO".cell().bold(use_color),
         "STATE".cell().bold(use_color),
         "LOCK".cell().bold(use_color),
+        "BLOCKED".cell().bold(use_color),
         "LABELS".cell().bold(use_color),
         "TITLE".cell().bold(use_color),
     ];
@@ -67,6 +70,12 @@ pub(super) async fn list_command(args: &WorkListArgs, ctx: &CommandContext) -> R
                     "locked"
                 } else {
                     "-"
+                }
+                .cell(),
+                if item.blocked_by.is_empty() {
+                    "-".to_string()
+                } else {
+                    item.blocked_by.join(",")
                 }
                 .cell(),
                 labels_cell(&item.labels).cell(),

@@ -668,12 +668,15 @@ models/work-claim-release-request.ts
 models/work-claim-state.ts
 models/work-claim-transition-request.ts
 models/work-claim.ts
+models/work-item-block-request.ts
 models/work-item-close-request.ts
 models/work-item-close-response.ts
 models/work-item-comment-create-request.ts
 models/work-item-comment-list.ts
 models/work-item-comment.ts
 models/work-item-create-request.ts
+models/work-item-edge-list-response.ts
+models/work-item-edge.ts
 models/work-item-lane-request.ts
 models/work-item-list-response.ts
 models/work-item-lock-request.ts

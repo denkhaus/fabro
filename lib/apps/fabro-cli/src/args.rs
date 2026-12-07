@@ -1985,6 +1985,8 @@ impl Commands {
                 WorkCommand::Lane(_) => "work lane",
                 WorkCommand::Lock(_) => "work lock",
                 WorkCommand::Unlock(_) => "work unlock",
+                WorkCommand::Block(_) => "work block",
+                WorkCommand::Unblock(_) => "work unblock",
                 WorkCommand::Release(_) => "work release",
                 WorkCommand::Link(_) => "work link",
                 WorkCommand::Unlink(_) => "work unlink",
@@ -2715,6 +2717,11 @@ pub(crate) enum WorkCommand {
     Lock(WorkLockArgs),
     /// Lift the operator lock from a work item
     Unlock(WorkLockArgs),
+    /// Add a Blocked-By dependency edge: the item is not claimable
+    /// while the blocker is open (work#1682)
+    Block(WorkBlockArgs),
+    /// Remove a Blocked-By dependency edge (work#1682)
+    Unblock(WorkBlockArgs),
     /// Release a work item's live claim back to the queue (the operator's
     /// door for a claim a finished run still holds; the run end itself is
     /// claim-blind — HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774)
@@ -2794,6 +2801,14 @@ pub(crate) struct WorkListArgs {
     /// the next `nextCursor`.
     #[arg(long)]
     pub(crate) cursor:  Option<String>,
+    /// Only items with at least one open blocker (work#1682); mutually
+    /// exclusive with --ready
+    #[arg(long, conflicts_with = "ready")]
+    pub(crate) blocked: bool,
+    /// Only open items with no open blocker (work#1682) — the claimable
+    /// view; mutually exclusive with --blocked
+    #[arg(long)]
+    pub(crate) ready:   bool,
 }
 
 #[derive(Args)]
@@ -2957,6 +2972,20 @@ pub(crate) struct WorkLockArgs {
     pub(crate) project:  String,
     /// Item key (`owner/repo#12`), bare number, or legacy id (`fabro-d5f0`)
     pub(crate) selector: String,
+}
+
+/// One Blocked-By dependency edge (work#1682): the selector's item is
+/// blocked by the `--on` item while that item is open.
+#[derive(Args)]
+pub(crate) struct WorkBlockArgs {
+    /// Work project id
+    #[arg(long)]
+    pub(crate) project:  String,
+    /// Item key (`owner/repo#12`), bare number, or legacy id (`fabro-d5f0`)
+    pub(crate) selector: String,
+    /// The blocking item's key or bare number — the dependency
+    #[arg(long)]
+    pub(crate) on:       String,
 }
 
 /// The release door's args (denkhaus/work#1774): the same selector pair

@@ -46,11 +46,15 @@ import type { WorkClaimTransitionRequest } from '../models';
 // @ts-ignore
 import type { WorkItem } from '../models';
 // @ts-ignore
+import type { WorkItemBlockRequest } from '../models';
+// @ts-ignore
 import type { WorkItemCloseRequest } from '../models';
 // @ts-ignore
 import type { WorkItemCloseResponse } from '../models';
 // @ts-ignore
 import type { WorkItemCreateRequest } from '../models';
+// @ts-ignore
+import type { WorkItemEdgeListResponse } from '../models';
 // @ts-ignore
 import type { WorkItemLaneRequest } from '../models';
 // @ts-ignore
@@ -82,6 +86,51 @@ import type { WorkProjectUpsertRequest } from '../models';
  */
 export const WorkItemsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * @summary Add a Blocked-By dependency edge to a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        blockWorkItem: async (projectId: string, workItemBlockRequest: WorkItemBlockRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('blockWorkItem', 'projectId', projectId)
+            // verify required parameter 'workItemBlockRequest' is not null or undefined
+            assertParamExists('blockWorkItem', 'workItemBlockRequest', workItemBlockRequest)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/block`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(workItemBlockRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
@@ -607,6 +656,46 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
+         * @summary List a project\'s Blocked-By dependency edges
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listWorkItemEdges: async (projectId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('listWorkItemEdges', 'projectId', projectId)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/edges`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          *
          * @summary List work items of a project (open, or text-searched)
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -620,10 +709,12 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
+         * @param {boolean} [blocked] Only items with at least one OPEN blocker (work#1682): the compound filter has no counting read, so &#x60;total&#x60; answers null while it is active; the cursor keeps walking pages (a full raw page yields a next cursor even when the served page is short). Mutually exclusive with &#x60;ready&#x60;.
+         * @param {boolean} [ready] Only open items with NO open blocker (work#1682) — the claimable view. The same counting-read and cursor posture as &#x60;blocked&#x60;; mutually exclusive with it.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'projectId' is not null or undefined
             assertParamExists('listWorkItems', 'projectId', projectId)
             const localVarPath = `/api/v1/projects/{projectId}/work-items`
@@ -683,6 +774,14 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
 
             if (page !== undefined) {
                 localVarQueryParameter['page'] = page;
+            }
+
+            if (blocked !== undefined) {
+                localVarQueryParameter['blocked'] = blocked;
+            }
+
+            if (ready !== undefined) {
+                localVarQueryParameter['ready'] = ready;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -778,7 +877,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -1040,6 +1139,51 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * @summary Remove a Blocked-By dependency edge from a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        unblockWorkItem: async (projectId: string, workItemBlockRequest: WorkItemBlockRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('unblockWorkItem', 'projectId', projectId)
+            // verify required parameter 'workItemBlockRequest' is not null or undefined
+            assertParamExists('unblockWorkItem', 'workItemBlockRequest', workItemBlockRequest)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/unblock`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(workItemBlockRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1229,6 +1373,20 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = WorkItemsApiAxiosParamCreator(configuration)
     return {
         /**
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * @summary Add a Blocked-By dependency edge to a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async blockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.blockWorkItem(projectId, workItemBlockRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.blockWorkItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1393,6 +1551,19 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
+         * @summary List a project\'s Blocked-By dependency edges
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listWorkItemEdges(projectId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemEdgeListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItemEdges(projectId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.listWorkItemEdges']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          *
          * @summary List work items of a project (open, or text-searched)
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1406,11 +1577,13 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
+         * @param {boolean} [blocked] Only items with at least one OPEN blocker (work#1682): the compound filter has no counting read, so &#x60;total&#x60; answers null while it is active; the cursor keeps walking pages (a full raw page yields a next cursor even when the served page is short). Mutually exclusive with &#x60;ready&#x60;.
+         * @param {boolean} [ready] Only open items with NO open blocker (work#1682) — the claimable view. The same counting-read and cursor posture as &#x60;blocked&#x60;; mutually exclusive with it.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options);
+        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.listWorkItems']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1442,7 +1615,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -1524,6 +1697,20 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * @summary Remove a Blocked-By dependency edge from a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async unblockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.unblockWorkItem(projectId, workItemBlockRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.unblockWorkItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1588,6 +1775,17 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
 export const WorkItemsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = WorkItemsApiFp(configuration)
     return {
+        /**
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * @summary Add a Blocked-By dependency edge to a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        blockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkItem> {
+            return localVarFp.blockWorkItem(projectId, workItemBlockRequest, options).then((request) => request(axios, basePath));
+        },
         /**
          * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
@@ -1717,6 +1915,16 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.listWorkClaims(projectId, options).then((request) => request(axios, basePath));
         },
         /**
+         * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
+         * @summary List a project\'s Blocked-By dependency edges
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listWorkItemEdges(projectId: string, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemEdgeListResponse> {
+            return localVarFp.listWorkItemEdges(projectId, options).then((request) => request(axios, basePath));
+        },
+        /**
          *
          * @summary List work items of a project (open, or text-searched)
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1730,11 +1938,13 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
          * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
          * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
+         * @param {boolean} [blocked] Only items with at least one OPEN blocker (work#1682): the compound filter has no counting read, so &#x60;total&#x60; answers null while it is active; the cursor keeps walking pages (a full raw page yields a next cursor even when the served page is short). Mutually exclusive with &#x60;ready&#x60;.
+         * @param {boolean} [ready] Only open items with NO open blocker (work#1682) — the claimable view. The same counting-read and cursor posture as &#x60;blocked&#x60;; mutually exclusive with it.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
-            return localVarFp.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options).then((request) => request(axios, basePath));
+        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
+            return localVarFp.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns every configured work-item project, sorted by project id.
@@ -1757,7 +1967,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.lockWorkItem(projectId, workItemLockRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -1821,6 +2031,17 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.transitionWorkClaim(claimId, workClaimTransitionRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+         * @summary Remove a Blocked-By dependency edge from a work item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemBlockRequest} workItemBlockRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        unblockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkItem> {
+            return localVarFp.unblockWorkItem(projectId, workItemBlockRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1871,6 +2092,18 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
  * WorkItemsApi - object-oriented interface
  */
 export class WorkItemsApi extends BaseAPI {
+    /**
+     * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+     * @summary Add a Blocked-By dependency edge to a work item
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {WorkItemBlockRequest} workItemBlockRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public blockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).blockWorkItem(projectId, workItemBlockRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
      * @summary Grant the next eligible work item to a run
@@ -2012,6 +2245,17 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
+     * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
+     * @summary List a project\'s Blocked-By dependency edges
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listWorkItemEdges(projectId: string, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).listWorkItemEdges(projectId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      *
      * @summary List work items of a project (open, or text-searched)
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -2025,11 +2269,13 @@ export class WorkItemsApi extends BaseAPI {
      * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
      * @param {string} [cursor] The previous response\&#39;s opaque &#x60;nextCursor&#x60; token, verbatim (work#1476); absent or empty serves the first page. When present it overrides &#x60;page&#x60; — a cursor walker never double-reads a page boundary. Walk until the response\&#39;s &#x60;nextCursor&#x60; is null (a page shorter than &#x60;limit&#x60;).
      * @param {number} [page] 1-based results page of the listing or search (default 1); &#x60;limit&#x60; is the page size — a full census walks &#x60;cursor&#x60; instead.
+     * @param {boolean} [blocked] Only items with at least one OPEN blocker (work#1682): the compound filter has no counting read, so &#x60;total&#x60; answers null while it is active; the cursor keeps walking pages (a full raw page yields a next cursor even when the served page is short). Mutually exclusive with &#x60;ready&#x60;.
+     * @param {boolean} [ready] Only open items with NO open blocker (work#1682) — the claimable view. The same counting-read and cursor posture as &#x60;blocked&#x60;; mutually exclusive with it.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, options?: RawAxiosRequestConfig) {
-        return WorkItemsApiFp(this.configuration).listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, options).then((request) => request(this.axios, this.basePath));
+    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2055,7 +2301,7 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. User-only: a run worker principal is refused (the door spends forge quota).
+     * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
      * @summary Refresh the materialized work-item view from the forge
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemRefreshRequest} workItemRefreshRequest
@@ -2122,6 +2368,18 @@ export class WorkItemsApi extends BaseAPI {
      */
     public transitionWorkClaim(claimId: string, workClaimTransitionRequest: WorkClaimTransitionRequest, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).transitionWorkClaim(claimId, workClaimTransitionRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
+     * @summary Remove a Blocked-By dependency edge from a work item
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {WorkItemBlockRequest} workItemBlockRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public unblockWorkItem(projectId: string, workItemBlockRequest: WorkItemBlockRequest, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).unblockWorkItem(projectId, workItemBlockRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

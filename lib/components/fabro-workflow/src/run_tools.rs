@@ -1744,9 +1744,13 @@ mod tests {
                         // Adjacent repair (pre-existing drift, verified on
                         // the untouched tree): the spec requires the
                         // stage/linked_work_items fields
-                        // (denkhaus/work#1098) the generated type carries.
+                        // (denkhaus/work#1098) and the triage read
+                        // surface's state/triage fields (denkhaus/work#2031)
+                        // the generated type carries.
                         "stage": null,
-                        "linked_work_items": []
+                        "linked_work_items": [],
+                        "state": "untriaged",
+                        "triage": {"decision": null, "reason": null, "decided_at": null, "by_run": null}
                     }]
                 }));
             })
