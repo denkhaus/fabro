@@ -105,6 +105,14 @@ const SMOKES = [
     # the window or on a silent gear — through the channel shim's
     # automations/ps doors.
     '.fabro/workflows/watchdog/scripts/stall-check-smoke.nu'
+    # watchdog status-split check (denkhaus/work#1752): the second
+    # LLM-free rule's arms — clean terminals (agreeing or
+    # non-comparable halves) stay silent, both split directions alarm
+    # (engine green/fold red, engine red/fold green), the declared scan
+    # window bounds the sweep, and the declaration + graph pins hold
+    # (on_failure=exit, no absorber edge) — through the channel shim's
+    # ps/inspect doors.
+    '.fabro/workflows/watchdog/scripts/status-split-check-smoke.nu'
     # work shim per-facade flag guard (#1130, born from the sprint-78
     # --all incident): foreign flags refuse naming the pair, owned flags
     # parse, the log entry carries exactly the spec's LOGGED flags —

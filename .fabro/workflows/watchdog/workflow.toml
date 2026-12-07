@@ -37,3 +37,18 @@ dockerfile = { path = "../../Dockerfile.toolchain" }
 # watchdog` carry meta-stall visibility (grilled: list visibility).
 # Read doors only: `fabro automations list` + `fabro ps` over the run
 # channel; no agent stage, no model, no writes.
+
+# The status-split scan window (denkhaus/work#1752): the watchdog's
+# second LLM-free rule. Every run whose engine conclusion
+# (`conclusion.status`) landed inside this window is inspected through
+# the run channel and compared against the fold verdict (the run's
+# status kind): a disagreement in EITHER direction — engine green /
+# fold red, or engine red / fold green — is a STATUS SPLIT, the
+# watchdog run fails red, and the Slack lifecycle notification carries
+# the alarm. The window spans two hourly ticks so one skipped pass
+# never loses a split. The declaration lives HERE, in this workflow's
+# own definition: the split-check script reads it from this file and
+# the engine stays workflow-agnostic (ADR-0052 — no workflow-name
+# keying, no engine table for it).
+[watchdog.split_scan]
+window_minutes = 120

@@ -54,6 +54,7 @@ const CONSUMER_LANES = [
     [workflow name];
     [develop lane-check.nu]
     [watchdog stall-check.nu]
+    [watchdog status-split-check.nu]
 ]
 
 def consumer-src [workflow: string, name: string]: nothing -> string {
@@ -195,6 +196,12 @@ def test-door-read-argv []: nothing -> nothing {
     assert-eq (work_channel ps-argv $srv) [
         'ps' '--server' $srv '--json'
     ] 'ps-argv defaults to the caller-scoped json read'
+    # work#1752: the split check's inspect read — a top-level verb like
+    # ps, the run id the positional, --json the GLOBAL output flag
+    # (inspect carries no verb-level one).
+    assert-eq (work_channel inspect-argv $srv '01SPLITR00000000000000000A') [
+        'inspect' '01SPLITR00000000000000000A' '--server' $srv '--json'
+    ] 'inspect-argv is the split door (positional run id, verb-level --server, global --json)'
 }
 
 # --- 2b. probe-literal equality: the lib argv IS the bench literal --------
