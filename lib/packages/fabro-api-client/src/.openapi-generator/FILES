@@ -191,6 +191,7 @@ models/git-run-target.ts
 models/github-integration-settings.ts
 models/github-integration-strategy.ts
 models/global-observation-list.ts
+models/global-observation-state.ts
 models/global-observation.ts
 models/health-response.ts
 models/history-entry.ts
@@ -285,6 +286,7 @@ models/object-store-settings.ts
 models/observation-manage-request.ts
 models/observation-manage-response.ts
 models/observation-ref.ts
+models/observation-triage-decision.ts
 models/observation-work-item-link.ts
 models/orchestration-field.ts
 models/orchestration-verdict.ts

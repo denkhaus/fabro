@@ -15,6 +15,12 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { GlobalObservationState } from './global-observation-state';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { ObservationTriageDecision } from './observation-triage-decision';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ObservationWorkItemLink } from './observation-work-item-link';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -46,25 +52,10 @@ export interface GlobalObservation {
      * The StageId (`node@visit`, e.g. `reviewer@3`) of the stage the record folded onto — the same positioned attribution the run detail view\'s observations table renders (StageProjection.observations, denkhaus/work#1328). Null for positionless server-origin records (unknown firing) and for runs whose projection could not be read; the row renders un-attributed.
      */
     'stage'?: string | null;
-    /**
-     * The observation\'s state (work#2000 renamed the field from `triage_state`: it is the state of the ENTIRE observation, not of its triage alone): none (the birth state of a category=note record — a note cannot be triaged, the triager sweep reads painpoints only, so nothing is owed and nothing was decided), untriaged (no linked item, no triage decision — the triager\'s worklist), filed (linked, open), in_progress (linked, open with a live claim), closed (every linked item closed), reviewed (a triage decision exists and no link — the triager judged no item needed; a later filing overrides it), filing_blocked (a failed filing write parked the record — work#1585; the record re-derives untriaged once the park\'s TTL passes), archived (the recording run is archived — the operator archive IS the review decision, work#1372; every record of an archived run derives this terminal state at READ time, with the filings and links written before the archive still visible beside it). Filter matching rides the state materialized at write time for the link- and decision-derived states; the archived state rides the run\'s archive overlay instead. An `item_state` change in the tracker outside the write doors keeps the record\'s materialized state until a write touches the record again, while each returned row\'s links still resolve live.
-     */
-    'state': GlobalObservationStateEnum;
+    'state': GlobalObservationState;
     /**
      * The work items linked to this record and their live states.
      */
     'linked_work_items': Array<ObservationWorkItemLink>;
+    'triage': ObservationTriageDecision;
 }
-
-export const GlobalObservationStateEnum = {
-    NONE: 'none',
-    UNTRIAGED: 'untriaged',
-    FILED: 'filed',
-    IN_PROGRESS: 'in_progress',
-    CLOSED: 'closed',
-    REVIEWED: 'reviewed',
-    FILING_BLOCKED: 'filing_blocked',
-    ARCHIVED: 'archived'
-} as const;
-
-export type GlobalObservationStateEnum = typeof GlobalObservationStateEnum[keyof typeof GlobalObservationStateEnum];

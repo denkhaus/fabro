@@ -377,3 +377,175 @@ describe("RunObservations busy and error states (denkhaus/work#1344)", () => {
     expect(jsonText).not.toContain("animate-pulse");
   });
 });
+
+// denkhaus/work#2031: the run tab renders the SERVER's derived state —
+// a decided-and-linkless record reads `reviewed` (the retired
+// client-side links-only guess rendered it untriaged, the drift this
+// slice fixes), `filing_blocked` is supported — and the row drawer
+// carries the triage block (decision, reason, decided clock, writing
+// run) where one exists, the dash line where none does. The remark
+// never rides a table column.
+describe("RunObservations server-derived state and triage drawer (work#2031)", () => {
+  afterEach(() => {
+    currentObservations = undefined;
+    currentLoading = false;
+    currentError = undefined;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  function instanceText(node: TestRenderer.ReactTestInstance | string): string {
+    if (typeof node === "string") return node;
+    return node.children
+      .map((child) => (typeof child === "string" ? child : instanceText(child)))
+      .join("");
+  }
+
+  /// The state badges (rounded-full spans): the triage state and the
+  /// category wear one each; the filter options are not spans.
+  function badgeTexts(renderer: TestRenderer.ReactTestRenderer): string[] {
+    return renderer.root
+      .findAll(
+        (node) =>
+          node.type === "span" &&
+          String((node.props as { className?: string }).className ?? "").includes("rounded-full"),
+      )
+      .map(instanceText);
+  }
+
+  function dataRows(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll(
+      (node) =>
+        node.type === "tr" &&
+        typeof (node.props as { onClick?: unknown }).onClick === "function",
+    );
+  }
+
+  function reviewedObservation() {
+    return {
+      seq: 1,
+      category: "painpoint",
+      text: "the triager judged no item needed",
+      execution: 1,
+      firing: 1,
+      recorded_at: "2026-12-07T09:00:00Z",
+      stage: null,
+      linked_work_items: [],
+      state: "reviewed",
+      triage: {
+        decision: "no_filing",
+        reason: "the friction is the run-end hook's own noise",
+        decided_at: "2026-12-07T09:05:00Z",
+        by_run: "01JTRIAGER000000000000000",
+      },
+    };
+  }
+
+  test("a reviewed record renders the server-derived reviewed badge, never untriaged", () => {
+    const renderer = renderObservations([reviewedObservation()]);
+    const badges = badgeTexts(renderer);
+    expect(badges).toContain("reviewed");
+    expect(badges).not.toContain("untriaged");
+    // The drawer starts closed: the reason is NOT on the table — it
+    // never rides a column.
+    expect(textFromNode(renderer.toJSON())).not.toContain(
+      "the friction is the run-end hook's own noise",
+    );
+  });
+
+  test("expanding the row shows the full triage block; collapsing hides it", () => {
+    const renderer = renderObservations([reviewedObservation()]);
+    const row = dataRows(renderer)[0]!;
+    TestRenderer.act(() => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("no_filing");
+    expect(text).toContain("the friction is the run-end hook's own noise");
+    expect(text).toContain("01JTRIAGER000000000000000");
+    // The decided clock renders absolute with seconds (the #1235 rule).
+    expect(text).toMatch(/\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}/);
+    // A second click collapses the drawer.
+    TestRenderer.act(() => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    expect(textFromNode(renderer.toJSON())).not.toContain(
+      "the friction is the run-end hook's own noise",
+    );
+  });
+
+  test("a record without a decision reads the dash line in the drawer", () => {
+    const renderer = renderObservations([
+      {
+        seq: 2,
+        category: "painpoint",
+        text: "fresh painpoint",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:00:00Z",
+        stage: null,
+        linked_work_items: [],
+        state: "untriaged",
+        triage: { decision: null, reason: null, decided_at: null, by_run: null },
+      },
+    ]);
+    const row = dataRows(renderer)[0]!;
+    TestRenderer.act(() => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    expect(textFromNode(renderer.toJSON())).toContain("No triage decision recorded.");
+  });
+
+  test("a click on a link inside the row never toggles the drawer", () => {
+    const renderer = renderObservations([
+      {
+        seq: 3,
+        category: "painpoint",
+        text: "filed painpoint",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:00:00Z",
+        stage: null,
+        linked_work_items: [
+          {
+            item_key: "denkhaus/work#9",
+            item_state: "open",
+            item_url: "https://tracker.example/issues/9",
+          },
+        ],
+        state: "filed",
+        triage: { decision: null, reason: null, decided_at: null, by_run: null },
+      },
+    ]);
+    const row = dataRows(renderer)[0]!;
+    // The guard walks event.target.closest — a target inside an anchor
+    // bails before the expansion state moves.
+    const target = { closest: () => true };
+    TestRenderer.act(() => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target });
+    });
+    expect(textFromNode(renderer.toJSON())).not.toContain("No triage decision recorded.");
+  });
+
+  test("the filing_blocked park badge is supported", () => {
+    const renderer = renderObservations([
+      {
+        seq: 4,
+        category: "painpoint",
+        text: "the filing write failed; the record parks",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:00:00Z",
+        stage: null,
+        linked_work_items: [],
+        state: "filing_blocked",
+        triage: {
+          decision: "filing_blocked",
+          reason: "GitHub filing rate-limited (403); the record parks for the TTL",
+          decided_at: "2026-12-07T09:05:00Z",
+          by_run: "01JTRIAGER000000000000000",
+        },
+      },
+    ]);
+    expect(badgeTexts(renderer)).toContain("filing blocked");
+  });
+});

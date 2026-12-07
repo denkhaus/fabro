@@ -389,6 +389,8 @@ pub fn observation_feed_text(result: &GlobalObservationList) -> String {
 
 #[cfg(test)]
 mod tests {
+    use fabro_api::types::{GlobalObservationState, ObservationTriageDecision};
+
     use super::*;
 
     fn params(category: FabroObservationCategory, text: &str) -> FabroObservationRecordParams {
@@ -505,6 +507,13 @@ mod tests {
                 stage:             None,
                 linked_work_items: Vec::new(),
                 recorded_at:       None,
+                state:             GlobalObservationState::Untriaged,
+                triage:            ObservationTriageDecision {
+                    decision:   None,
+                    reason:     None,
+                    decided_at: None,
+                    by_run:     None,
+                },
             }],
         });
         assert_eq!(

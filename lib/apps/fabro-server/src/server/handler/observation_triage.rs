@@ -17,9 +17,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
-use fabro_api::types::{GlobalObservationState, ObservationWorkItemLinkItemState};
+use fabro_api::types::{
+    GlobalObservationState, ObservationTriageDecision, ObservationWorkItemLinkItemState,
+};
 use fabro_store::platform_records::ObservationState;
 use fabro_types::RunId;
+use fabro_work::ObservationDecision;
 use futures_util::future::join_all;
 
 use super::super::AppState;
@@ -125,6 +128,32 @@ pub(super) fn wire_state(state: ObservationState) -> GlobalObservationState {
         ObservationState::Reviewed => GlobalObservationState::Reviewed,
         ObservationState::FilingBlocked => GlobalObservationState::FilingBlocked,
         ObservationState::Archived => GlobalObservationState::Archived,
+    }
+}
+
+/// The wire triage block (ADR-0044's read side, work#2031): the
+/// decision row as stored — what was judged, the mandatory reason, the
+/// clock and the writing run. Every field null when no decision exists
+/// (records without one carry the all-null block; the record's BIRTH
+/// stays fieldless). A work-item link outranks the row in the DERIVED
+/// state (a later filing overrides); this block surfaces the decision
+/// row itself, so the rationale is readable wherever it was written.
+pub(super) fn wire_triage_decision(
+    decision: Option<&ObservationDecision>,
+) -> ObservationTriageDecision {
+    match decision {
+        Some(decision) => ObservationTriageDecision {
+            decision:   Some(decision.decision.clone()),
+            reason:     Some(decision.reason.clone()),
+            decided_at: Some(decision.decided_at),
+            by_run:     decision.by_run.map(|run| run.to_string()),
+        },
+        None => ObservationTriageDecision {
+            decision:   None,
+            reason:     None,
+            decided_at: None,
+            by_run:     None,
+        },
     }
 }
 
