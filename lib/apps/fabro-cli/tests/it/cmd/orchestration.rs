@@ -354,9 +354,11 @@ fn work_comments_reaches_transport() {
 /// bare array — the shape bug this test was born red against: the fast
 /// path's `read-observations` reads `.observations`, and a bare array
 /// silently yields zero facts (every run would look painpoint-free).
-/// The row carries the fork.32 observation batch's required keys
-/// (`stage`, `linked_work_items`) — the mock predating the batch failed
-/// deserialization and turned every tester-gate run red.
+/// The row carries the observation record's REQUIRED keys: the
+/// fork.32 observation batch's (`stage`, `linked_work_items`) and the
+/// work#2000/work#2031 additions (`state`, `triage`) — a mock missing
+/// any of them fails deserialization and turns every tester-gate run
+/// red (the mock-sync sweep missed this fixture once already).
 #[test]
 fn observation_list_json_is_the_record_the_fast_path_parses() {
     let server = httpmock::MockServer::start();
@@ -366,7 +368,7 @@ fn observation_list_json_is_the_record_the_fast_path_parses() {
         then.status(200)
             .header("content-type", "application/json")
             .body(
-                r#"{"observations":[{"seq":1,"category":"note","text":"a fact","stage":null,"linked_work_items":[]}]}"#,
+                r#"{"observations":[{"seq":1,"category":"note","text":"a fact","stage":null,"linked_work_items":[],"state":"none","triage":{"decision":null,"reason":null,"decided_at":null,"by_run":null}}]}"#,
             );
     });
     let url = server.base_url();
