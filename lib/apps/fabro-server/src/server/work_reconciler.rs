@@ -3,6 +3,12 @@
 //!
 //! One periodic pass per project, all directions:
 //!
+//! The first pass waits out a boot delay (denkhaus/work#1607): the
+//! boot burst — outbox drain, marker healing, every project's first
+//! label collection — must not land in the boot minute that the rest
+//! of the stack and a bench's first creates spend the shared GitHub
+//! App rate budget on.
+//!
 //! - **Outbox drain** (the projection's ONE owner, denkhaus/work#1857): due
 //!   `claim.projected` / `claim.cleared` jobs are applied against the tracker
 //!   and completed, or failed with backoff. The completion writes the claim's
@@ -31,11 +37,25 @@ use chrono::{DateTime, Duration, Utc};
 use fabro_types::PUBLISH_SWEEP_SOURCE;
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use crate::server::AppState;
 
 const PASS_INTERVAL: Duration = Duration::seconds(30);
+/// How long the first pass waits after boot (denkhaus/work#1607):
+/// tokio's `interval` fires its first tick immediately, so without the
+/// delay the boot pass — the outbox drain, marker healing, and every
+/// project's FIRST label collection — lands inside the same boot minute
+/// the rest of the stack (installation-token mint, startup reads, a
+/// bench's first specimen creates) spends the shared GitHub App rate
+/// budget on, and the burst trips the secondary limit for everyone
+/// (2026-11-22: a 641s window announced within 5s of container start
+/// reddened the deploy-window bench's first create while every platform
+/// check stayed green). The delay mirrors the sibling supervisors'
+/// startup wait (the run-stall watchdog's five minutes): healing is
+/// idempotent and holds by default, so a later first pass only shifts
+/// WHEN the boot burst runs, never what it does.
+const RECONCILER_BOOT_DELAY: Duration = Duration::minutes(5);
 const ORPHAN_GRACE: Duration = Duration::minutes(30);
 const OUTBOX_BATCH: u32 = 20;
 /// How many stranded runs the publish arm offers to a re-drive at most
@@ -156,7 +176,24 @@ pub(crate) struct ReconcileReport {
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
+    spawn_with_boot_delay(state, RECONCILER_BOOT_DELAY)
+}
+
+/// The test seam over [`spawn`]: the boot delay is the behavior under
+/// test, so it is the one knob. The wait races shutdown the way the
+/// sibling supervisors' startup delays do — a shutdown during the
+/// delay never runs a pass.
+pub(crate) fn spawn_with_boot_delay(state: Arc<AppState>, boot_delay: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let shutdown = state.shutdown_token();
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = sleep(boot_delay.to_std().expect("boot delay is valid")) => {}
+        }
+        tracing::info!(
+            boot_delay_secs = boot_delay.num_seconds(),
+            "work reconciler: boot delay elapsed, first pass starts"
+        );
         let mut ticker = interval(PASS_INTERVAL.to_std().expect("pass interval is valid"));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -1041,6 +1078,35 @@ mod tests {
             .await
             .expect("project upserts");
         (state, store)
+    }
+
+    /// The boot-burst remedy (denkhaus/work#1607): the first pass waits
+    /// out the boot delay — no forge call before it — and then runs. A
+    /// one-second delay keeps the test fast while leaving margins the
+    /// assertion windows can trust (checks at 100ms and at 3s).
+    #[tokio::test]
+    async fn the_first_pass_waits_out_the_boot_delay() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let _claim = granted_claim(&store, "denkhaus/work#1607").await;
+
+        let reconciler = spawn_with_boot_delay(Arc::clone(&state), Duration::seconds(1));
+        // Inside the delay: the granted claim's outbox projection has
+        // NOT reached the tracker — the boot burst is still parked.
+        sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            tracker.claims.lock().await.is_empty(),
+            "no forge call before the boot delay elapsed"
+        );
+        // Past the delay: the first pass drained the outbox and
+        // projected the claim.
+        sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(
+            tracker.claims.lock().await.len(),
+            1,
+            "the first pass ran once the boot delay elapsed"
+        );
+        reconciler.abort();
     }
 
     /// A deleted project gets no pass (denkhaus/work#1832): the pass
