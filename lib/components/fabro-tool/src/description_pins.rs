@@ -33,7 +33,7 @@ use crate::search::{MAX_SEARCH_FIRST, MAX_SEARCH_RUN_IDS};
 use crate::session_read::MIN_MAX_TOKENS;
 use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
 use crate::wait::MAX_WAIT_TIMEOUT_MS;
-use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT};
+use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT, WORK_ITEM_PRIORITY_MAX};
 use crate::{
     FABRO_ASK_TOOL_NAME, FABRO_BLOB_TOOL_NAME, FABRO_OBSERVATION_FEED_TOOL_NAME,
     FABRO_OBSERVATION_LIST_TOOL_NAME, FABRO_OBSERVATION_MANAGE_TOOL_NAME,
@@ -253,6 +253,28 @@ fn pins() -> Pins {
             (
                 "observation refs",
                 "a malformed runId is refused".to_string(),
+            ),
+            (
+                "mandatory priority",
+                format!("priority (integer {WORK_ITEM_PRIORITY_MAX}, files the prio:pN label)"),
+            ),
+            (
+                "mandatory type",
+                "type (task|bug|feature|epic, files the type:<t> label) are required on \
+                 EVERY filing"
+                    .to_string(),
+            ),
+            (
+                "server beyond it",
+                "the server refuses a create without both".to_string(),
+            ),
+            (
+                "refusal names families",
+                "the refusal names the missing families".to_string(),
+            ),
+            (
+                "family conflict",
+                "contradicting the parameters is refused".to_string(),
             ),
         ]),
         (FABRO_WORK_CLOSE_TOOL_NAME, vec![(

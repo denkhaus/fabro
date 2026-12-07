@@ -454,6 +454,62 @@ fn work_radius_json_is_the_record_the_fast_path_parses() {
     );
 }
 
+/// The radius TEXT read prints the residual pointers in the MIXED case
+/// (work#1667): blockers and residuals coexist, and the human/agent
+/// text reader must see both — the residual line shape is the close's
+/// did-not-block pointer, printed after the table.
+#[test]
+fn work_radius_text_prints_residual_pointers_behind_blockers() {
+    let server = httpmock::MockServer::start();
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path("/api/v1/projects/fabro/work-items/denkhaus%2Fwork%237/radius");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/7"},"radius":[{"itemKey":"denkhaus/work#9","title":"Watchdog tuning","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/9"}],"residual":[{"itemKey":"denkhaus/work#11","title":"Loop docs","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/11"}]}"#,
+            );
+    });
+    let url = server.base_url();
+    let output = Command::new(env!("CARGO_BIN_EXE_fabro"))
+        .args([
+            "work",
+            "--server",
+            &url,
+            "radius",
+            "--project",
+            "fabro",
+            "denkhaus/work#7",
+        ])
+        .env("FABRO_NO_UPGRADE_CHECK", "true")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the CLI child should start")
+        .wait_with_output()
+        .expect("the CLI should finish");
+    assert!(
+        output.status.success(),
+        "the radius read must succeed: {}",
+        stderr_of(&output)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("The open closure radius of denkhaus/work#7 (1 item(s)):"),
+        "the blocking table still leads: {stdout}"
+    );
+    assert!(
+        stdout.contains("denkhaus/work#9"),
+        "the blocker is named in the table: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "residual pointer (painpoint/deferred-born, did not block): denkhaus/work#11 (Loop docs)"
+        ),
+        "the residual pointer prints behind the blockers: {stdout}"
+    );
+}
+
 /// The comment read prints the `WorkItemCommentList` record (`comments`)
 /// — the answer channel's wire shape, what the parked-fork reader
 /// consumes.

@@ -980,6 +980,32 @@ impl PlatformRecordStore {
             .execute(&mut *connection)
             .await?;
         }
+        // The record append is also the write door of the latest-verdict
+        // read model (work#1621): the (run_id, field) row rides the same
+        // transaction, so `latest_verdicts_by_run` answers from an
+        // indexed SELECT instead of folding and JSON-decoding every
+        // verdict record ever written. The append assigns the run's next
+        // seq, so each door write is the latest by construction — a
+        // parked → enabled transition simply overwrites. The journal
+        // fold survives only as the migration's one-time backfill.
+        if let PlatformRecord::RunOrchestration(record) = record {
+            sqlx::query(
+                "INSERT INTO run_orchestration_verdicts \
+                 (run_id, field, verdict, seq, written_at_ms) \
+                 VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT (run_id, field) DO UPDATE SET \
+                 verdict = excluded.verdict, \
+                 seq = excluded.seq, \
+                 written_at_ms = excluded.written_at_ms",
+            )
+            .bind(run_id.to_string())
+            .bind(record.field.to_string())
+            .bind(record.verdict.to_string())
+            .bind(column(seq))
+            .bind(column(recorded_at))
+            .execute(&mut *connection)
+            .await?;
+        }
         Ok(StoredPlatformRecord {
             seq,
             recorded_at,
@@ -1567,54 +1593,70 @@ impl PlatformRecordStore {
     /// derive their queues from: a run carrying `Enabled` on `merge` is
     /// the merger's queue, a run ABSENT from the `merge` map is
     /// `pending` (the adjudicator's first-pass queue), and `Parked`
-    /// marks an open operator escalation. Reads all
-    /// `run.orchestration` records and groups per run in Rust — the
-    /// field and verdict live in the record payload, and duplicating
-    /// their JSON shape into SQL would drift from the serde form.
+    /// marks an open operator escalation. Reads the materialized
+    /// `run_orchestration_verdicts` side table the record append keeps
+    /// current (work#1621): one indexed SELECT per field — never a fold
+    /// over the verdict journal. The journal fold survives only as the
+    /// migration's one-time backfill.
     pub async fn latest_verdicts_by_run(
         &self,
         field: OrchestrationField,
     ) -> Result<Vec<(RunId, OrchestrationVerdict)>> {
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT run_id, record_json FROM platform_records \
-             WHERE kind = ? ORDER BY run_id, seq",
+            "SELECT run_id, verdict FROM run_orchestration_verdicts \
+             WHERE field = ? ORDER BY run_id",
         )
-        .bind(PlatformRecordKind::RunOrchestration.to_string())
+        .bind(field.to_string())
         .fetch_all(&self.pool)
         .await?;
-        let mut latest: BTreeMap<RunId, OrchestrationVerdict> = BTreeMap::new();
-        for (run_id, record_json) in rows {
-            let record: PlatformRecord = serde_json::from_str(&record_json)?;
-            let PlatformRecord::RunOrchestration(record) = record else {
-                continue;
-            };
-            if record.field == field {
-                latest.insert(
+        rows.into_iter()
+            .map(|(run_id, verdict)| {
+                let verdict = verdict.parse::<OrchestrationVerdict>().map_err(|_| {
+                    Error::InvalidStoredRecord {
+                        record: "run orchestration verdict",
+                        field:  "verdict",
+                        value:  verdict,
+                    }
+                })?;
+                Ok((
                     RunId::from_str(&run_id)
                         .map_err(|_| Error::InvalidStoredRunId { value: run_id })?,
-                    record.verdict,
-                );
-            }
-        }
-        Ok(latest.into_iter().collect())
+                    verdict,
+                ))
+            })
+            .collect()
     }
 
     /// The LATEST verdict ONE run carries on one orchestration field
     /// (work#1126): the single-run form of [`Self::latest_verdicts_by_run`]
-    /// — the doors and the reconciler read one run's verdict without
-    /// folding every run's records into a map first. `None` means the
-    /// field is pending on that run (no verdict record exists).
+    /// — the doors and the reconciler read one run's verdict as one
+    /// indexed primary-key lookup (work#1621), not a scan over the
+    /// verdict journal. `None` means the field is pending on that run
+    /// (no verdict record exists).
     pub async fn latest_verdict_of_run(
         &self,
         field: OrchestrationField,
         run_id: &RunId,
     ) -> Result<Option<OrchestrationVerdict>> {
-        Ok(self
-            .latest_verdicts_by_run(field)
-            .await?
-            .into_iter()
-            .find(|(candidate, _verdict)| candidate == run_id)
-            .map(|(_run_id, verdict)| verdict))
+        let verdict: Option<String> = sqlx::query_scalar(
+            "SELECT verdict FROM run_orchestration_verdicts \
+             WHERE run_id = ? AND field = ?",
+        )
+        .bind(run_id.to_string())
+        .bind(field.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        verdict
+            .map(|verdict| {
+                verdict
+                    .parse::<OrchestrationVerdict>()
+                    .map_err(|_| Error::InvalidStoredRecord {
+                        record: "run orchestration verdict",
+                        field:  "verdict",
+                        value:  verdict,
+                    })
+            })
+            .transpose()
     }
 }
 
@@ -1686,6 +1728,10 @@ mod tests {
             fabro_db::OBSERVATION_TRIAGE_STATE_MIGRATION_SQL,
             fabro_db::OBSERVATION_TRIAGE_FILING_BLOCKED_MIGRATION_SQL,
             fabro_db::OBSERVATION_TRIAGE_NONE_MIGRATION_SQL,
+            // The latest-verdict read model's write door runs against the
+            // record append (work#1621); the side table installs beside
+            // the records.
+            fabro_db::RUN_ORCHESTRATION_VERDICTS_MIGRATION_SQL,
         ]))
     }
 
@@ -2917,5 +2963,158 @@ mod tests {
             .await
             .expect("the closable verdicts read");
         assert_eq!(closable_verdicts, vec![(run_b, Verdict::Enabled)]);
+    }
+
+    /// The single-run form (work#1126) answers ONE run's verdict as an
+    /// indexed lookup (work#1621): `None` while the field is pending,
+    /// the latest verdict after the append door materializes it.
+    #[tokio::test]
+    async fn latest_verdict_of_run_answers_the_latest_or_none() {
+        use OrchestrationVerdict as Verdict;
+
+        let store = store();
+        let run = RunId::new();
+        let field = OrchestrationField::Merge;
+        let mark = |verdict, by_run| {
+            PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                field,
+                verdict,
+                by_run,
+            })
+        };
+
+        assert_eq!(
+            store
+                .latest_verdict_of_run(field, &run)
+                .await
+                .expect("the pending field reads"),
+            None,
+            "a field with no verdict record is pending"
+        );
+        store
+            .append(&run, &mark(Verdict::Parked, None), None)
+            .await
+            .expect("the parked verdict stores");
+        assert_eq!(
+            store
+                .latest_verdict_of_run(field, &run)
+                .await
+                .expect("the parked field reads"),
+            Some(Verdict::Parked)
+        );
+        store
+            .append(&run, &mark(Verdict::Enabled, Some(run)), None)
+            .await
+            .expect("the enabled verdict stores");
+        assert_eq!(
+            store
+                .latest_verdict_of_run(field, &run)
+                .await
+                .expect("the enabled field reads"),
+            Some(Verdict::Enabled),
+            "the LATEST verdict wins after the transition"
+        );
+        // The fields stay independent: a merge verdict never answers a
+        // closable read.
+        assert_eq!(
+            store
+                .latest_verdict_of_run(OrchestrationField::Closable, &run)
+                .await
+                .expect("the other field reads"),
+            None
+        );
+    }
+
+    /// The latest-verdict migration backfills the materialized rows from
+    /// the verdict journal ONE time (work#1621): an upgrading database
+    /// whose verdicts were written by the old append — plain
+    /// `platform_records` rows, no side table — folds once inside the
+    /// migration, keeping the LATEST verdict per (run, field) and
+    /// skipping other kinds' records.
+    #[tokio::test]
+    async fn the_verdict_migration_backfills_the_latest_per_field() {
+        use OrchestrationVerdict as Verdict;
+
+        // The upgrade order: the records schema installs first, the
+        // old-shape verdicts seed, then the migration file's SQL runs.
+        let pool = test_support::in_memory_pool_with(&[fabro_db::PETRI_PROJECTION_MIGRATION_SQL]);
+        let run = fixtures::RUN_1;
+        let record_json = |field: &str, verdict: &str, by_run: Option<String>| {
+            let mut json = serde_json::json!({ "field": field, "verdict": verdict });
+            if let Some(by_run) = by_run {
+                json["by_run"] = serde_json::json!(by_run);
+            }
+            json.to_string()
+        };
+        // The old binary's append shape — plain rows, no side table.
+        let seed = |seq: i64, kind: &str, record_json: &str| {
+            let pool = pool.clone();
+            let run = run.to_string();
+            let record_json = record_json.to_string();
+            let kind = kind.to_string();
+            async move {
+                sqlx::query(
+                    "INSERT INTO platform_records (run_id, seq, recorded_at, kind, record_json) \
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(run)
+                .bind(seq)
+                .bind(1000 + seq)
+                .bind(kind)
+                .bind(record_json)
+                .execute(&pool)
+                .await
+                .expect("the pre-migration record stores");
+            }
+        };
+        seed(1, "run.created", &record_json("merge", "parked", None)).await;
+        seed(
+            2,
+            "run.orchestration",
+            &record_json("merge", "parked", None),
+        )
+        .await;
+        seed(
+            3,
+            "run.orchestration",
+            &record_json("merge", "enabled", None),
+        )
+        .await;
+        seed(
+            4,
+            "run.orchestration",
+            &record_json("closable", "refused", None),
+        )
+        .await;
+        seed(
+            5,
+            "run.orchestration",
+            &record_json("merge", "refused", None),
+        )
+        .await;
+
+        sqlx::raw_sql(fabro_db::RUN_ORCHESTRATION_VERDICTS_MIGRATION_SQL)
+            .execute(&pool)
+            .await
+            .expect("the migration runs");
+
+        let store = PlatformRecordStore::new(pool);
+        let merge = store
+            .latest_verdicts_by_run(OrchestrationField::Merge)
+            .await
+            .expect("the merge verdicts read");
+        assert_eq!(
+            merge,
+            vec![(run, Verdict::Refused)],
+            "the backfill keeps the LATEST merge verdict per run"
+        );
+        assert_eq!(
+            store
+                .latest_verdict_of_run(OrchestrationField::Closable, &run)
+                .await
+                .expect("the closable verdict reads"),
+            Some(Verdict::Refused),
+            "each field backfills independently"
+        );
     }
 }

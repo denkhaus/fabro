@@ -45,6 +45,22 @@ async fn fake_definition_reader_injection_captures_input_and_returns_text() {
     assert_eq!(captured[0], ("demo".to_string(), target, None));
 }
 
+/// The materializer's staging root is the storage root's automation state
+/// home, never a child of the run scratch root the reap sweeps (work#1659).
+#[test]
+fn automation_temp_root_lives_outside_the_run_scratch_root() {
+    let state = TestAppStateBuilder::new().build();
+    let storage = fabro_config::Storage::new(state.server_storage_dir());
+
+    let temp_root = state.automation_temp_root();
+
+    assert_eq!(temp_root, storage.automation_state_dir());
+    assert!(
+        !temp_root.starts_with(storage.scratch_dir()),
+        "the automation staging root must never sit under the run scratch root"
+    );
+}
+
 #[tokio::test]
 async fn fake_automation_materializer_injection_captures_input_and_returns_version() {
     let fake = TestAutomationRunMaterializer::succeed(GitRunTarget {

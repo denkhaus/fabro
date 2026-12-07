@@ -439,7 +439,14 @@ async fn create_reaches_the_tracker_with_the_channel_body() {
     let socket = channel.socket_path().to_path_buf();
     let token = channel.handshake_token().to_string();
 
-    let payload = json!({"title": "filed by a deterministic script", "body": "through the channel", "labels": []});
+    // The mandatory filing labels (work#2026) ride the channel door too:
+    // a deterministic script's filing carries the same prio/type labels
+    // the CLI and the engine tool derive.
+    let payload = json!({
+        "title": "filed by a deterministic script",
+        "body": "through the channel",
+        "labels": ["prio:p2", "type:task"]
+    });
     let (status, body) = uds_json(
         &socket,
         &token,

@@ -46,8 +46,9 @@ export def server [caller: string = 'lane-commons']: nothing -> string {
 # deferred-action filing to exactly that. Labels ride ONE comma-joined
 # --label (the CLI accepts it in exactly this form; keeps the argv
 # flat). The body travels on STDIN (--body-file -): tracker text never
-# rides a command line.
-export def create-argv [srv: string, title: string, item_type: string, labels: list<string>]: nothing -> list<string> {
+# rides a command line. --priority and --type are REQUIRED on the CLI
+# (work#2026): the server refuses a filing without both families.
+export def create-argv [srv: string, title: string, item_type: string, priority: int, labels: list<string>]: nothing -> list<string> {
     let flat = [
         'work'
         '--server'
@@ -61,6 +62,8 @@ export def create-argv [srv: string, title: string, item_type: string, labels: l
         '-'
         '--type'
         $item_type
+        '--priority'
+        ($priority | into string)
         '--label'
         ($labels | str join ',')
     ]
@@ -320,8 +323,8 @@ export def call [caller: string, args: list<string>]: nothing -> any {
 
 # One work-create call with the body on STDIN. Returns the
 # complete-wrapped result record; callers own the failure handling.
-export def create [caller: string, title: string, body: string, item_type: string, labels: list<string>]: nothing -> any {
-    let argv = (create-argv (server $caller) $title $item_type $labels)
+export def create [caller: string, title: string, body: string, item_type: string, priority: int, labels: list<string>]: nothing -> any {
+    let argv = (create-argv (server $caller) $title $item_type $priority $labels)
     let exe = (bin)
     do { $body | ^$exe ...$argv } | complete
 }
