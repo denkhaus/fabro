@@ -69,5 +69,18 @@ pub(super) async fn radius_command(args: &WorkRadiusArgs, ctx: &CommandContext) 
         radius.item.item_key,
         radius.radius.len()
     );
-    print_table(printer, use_color, title, rows)
+    print_table(printer, use_color, title, rows)?;
+    // Mixed case (work#1667): blockers and residuals coexist — the
+    // residual pointers print here too, in the close's
+    // did-not-block line shape, so an operator mid-unlink
+    // archaeology never loses them behind the table.
+    for residual in &radius.residual {
+        fabro_util::printout!(
+            printer,
+            "  residual pointer (painpoint/deferred-born, did not block): {} ({})",
+            residual.item_key,
+            residual.title
+        );
+    }
+    Ok(())
 }
