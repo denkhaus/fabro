@@ -44,6 +44,10 @@ export function useRunsWorkspacePreferences() {
   const createdFilter = preferences.created;
   const statusFilter = preferences.status;
   const includeArchived = preferences.archived;
+  // The Show-deletables cleanup filter (work#1969): while on, the board
+  // scopes to deletable rows — archived included — so the fetch widens
+  // with it (decision 2); the archived toggle keeps its own state.
+  const deletablesOnly = preferences.deletables;
   const view = parseView(searchParams.get("view"));
   const sort = parseSort(searchParams.get("sort"));
   const direction = parseDirection(searchParams.get("direction"));
@@ -81,6 +85,8 @@ export function useRunsWorkspacePreferences() {
     updatePreferences((prev) => ({ ...prev, status: value }));
   const setIncludeArchived = (value: boolean) =>
     updatePreferences((prev) => ({ ...prev, archived: value }));
+  const setDeletablesOnly = (value: boolean) =>
+    updatePreferences((prev) => ({ ...prev, deletables: value }));
   const setView = (value: ViewMode) =>
     updatePreferences((prev) => ({ ...prev, view: value }));
   const setPage = useCallback(
@@ -132,6 +138,7 @@ export function useRunsWorkspacePreferences() {
     createdFilter,
     statusFilter,
     includeArchived,
+    deletablesOnly,
     view,
     sort,
     direction,
@@ -145,6 +152,7 @@ export function useRunsWorkspacePreferences() {
     setCreatedFilter,
     setStatusFilter,
     setIncludeArchived,
+    setDeletablesOnly,
     setView,
     setPage,
     setPageSize,
