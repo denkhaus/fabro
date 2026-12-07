@@ -1813,7 +1813,9 @@ async fn claim_next(
             // nothing but its operator's disposition, never to a fresh
             // lap's grant (the production burn on denkhaus/work#1312).
             // A live claim whose hold has lapsed (`hold_reason` answers
-            // None — a refused verdict pending the reconciler's heal)
+            // None — a refused verdict or the failed family's
+            // pre-verdict release, denkhaus/work#1620, pending the
+            // reconciler's heal)
             // falls through to the grant attempt: the ledger stays the
             // arbiter (ADR-0032 decision 2) and the unique index refuses
             // a true collision. Released-by-run entries in `claimed` are
