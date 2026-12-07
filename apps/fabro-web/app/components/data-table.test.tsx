@@ -256,6 +256,85 @@ describe("DataTable server sort and note (denkhaus/work#1853)", () => {
   });
 });
 
+// denkhaus/work#2057: the decision bar is a per-row marker a surface
+// opts into via rowDecisionBar — rows whose predicate holds carry the
+// orange left-edge border, the others the same-width border
+// transparent. Every row gets the border (the equal geometry keeps the
+// first column aligned across both row kinds), and a surface without
+// the prop renders no border at all — the other tables stay unchanged.
+describe("DataTable decision bar (denkhaus/work#2057)", () => {
+  afterEach(() => {
+    fetchCalls.length = 0;
+    currentData = undefined;
+    currentLoading = false;
+  });
+
+  type BarRow = { id: string; key: string; title: string; decided: boolean };
+
+  function renderBarTable() {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let renderer: TestRenderer.ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter initialEntries={["/"]}>
+          <DataTable<BarRow>
+            swrKey="bar-test"
+            columns={[
+              { id: "key", header: "Key", cell: (row) => row.key },
+              { id: "title", header: "Title", cell: (row) => row.title },
+            ]}
+            filters={[]}
+            fetcher={async () => currentData as { rows: BarRow[]; total: number }}
+            emptyLabel="Nothing here."
+            rowDecisionBar={(row) => row.decided}
+          />
+        </MemoryRouter>,
+      );
+    });
+    return renderer!;
+  }
+
+  function dataRowsOf(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll((node) => node.type === "tr").filter(
+      (node) => String((node.props as { className?: string }).className ?? "").includes("align-top"),
+    );
+  }
+
+  test("decided rows carry the orange bar, undecided rows the equal transparent border", () => {
+    currentData = {
+      rows: [
+        { id: "1", key: "k1", title: "decided", decided: true },
+        { id: "2", key: "k2", title: "undecided", decided: false },
+      ],
+      total: 2,
+    };
+    const renderer = renderBarTable();
+    const rows = dataRowsOf(renderer);
+    expect(rows).toHaveLength(2);
+    const classOf = (node: TestRenderer.ReactTestInstance) =>
+      String((node.props as { className?: string }).className);
+    // Both rows share the 3px left border — the columns never shift
+    // between marked and unmarked rows.
+    expect(classOf(rows[0]!)).toContain("border-l-[3px]");
+    expect(classOf(rows[1]!)).toContain("border-l-[3px]");
+    // Exactly one border-left-color class per row: orange where the
+    // predicate held, transparent where not.
+    expect(classOf(rows[0]!)).toContain("border-l-orange-500");
+    expect(classOf(rows[0]!)).not.toContain("border-l-transparent");
+    expect(classOf(rows[1]!)).toContain("border-l-transparent");
+    expect(classOf(rows[1]!)).not.toContain("border-l-orange-500");
+  });
+
+  test("without the prop no row carries the bar border at all", () => {
+    currentData = { rows: [{ id: "1", key: "k1", title: "plain", decided: true }], total: 1 };
+    const renderer = renderTable();
+    const rowClasses = renderer.root
+      .findAll((node) => node.type === "tr")
+      .map((node) => String((node.props as { className?: string }).className ?? ""));
+    expect(rowClasses.every((className) => !className.includes("border-l-"))).toBe(true);
+  });
+});
+
 // denkhaus/work#1344: the control OWNS the one shared table busy
 // state — skeleton rows ride every in-flight rows fetch (over stale
 // rows, never freezing them) behind an aria-busy table region, and
