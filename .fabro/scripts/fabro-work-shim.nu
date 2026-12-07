@@ -24,7 +24,9 @@
 #    claims: [{claimId,itemKey,runId,lane,state}],
 #    nextKey: <int>,
 #    log: [{argv,flags,stdin}],
-#    runs?: [{runId,workflowSlug,status,title?,pullRequest?,claimedItem?}],
+#    runs?: [{runId,workflowSlug,status,title?,pullRequest?,claimedItem?,
+#             startedMinutesAgo?,wallMs?,statusReason?,conclusionStatus?,
+#             concludedMinutesAgo?}],
 #    marks?: [{runId,field,verdict,byRun}],
 #    observations?: [{runId,seq,category,text,triage?,recorded_at?}],
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
@@ -122,6 +124,7 @@ const ARMS = [
     ["observation" "feed" [server category triage run_id sort limit page json] [server category triage run_id sort limit page]]
     ["automations" "list" [server json] [server json]]
     ["ps" "" [server workflow json all] [server workflow json all]]
+    ["inspect" "" [server json] [server json]]
 ]
 
 # The spec row for one facade/subcommand pair; refuses loudly on an
@@ -204,9 +207,13 @@ def main [
     }
     let facade = ($argv | get 0)
     # Single-facade verbs (ps, stage F) carry no subcommand: their flags
-    # parse at the top level, so the second slot is ''.
-    let sub = ($argv | get -o 1 | default '')
-    let positional = ($argv | skip 2)
+    # parse at the top level, so the second slot is ''. inspect
+    # (work#1752) is single-facade WITH a positional — the run id rides
+    # the second slot, so its subcommand stays '' and the positional
+    # chain starts one slot earlier than the two-slot verbs.
+    let single_positional = ($facade == 'inspect')
+    let sub = (if $single_positional { '' } else { $argv | get -o 1 | default '' })
+    let positional = (if $single_positional { $argv | skip 1 } else { $argv | skip 2 })
     let provided = {server: $server, project: $project, query: $query, label: $label, limit: $limit, reason: $reason, title: $title, type: $type, body_file: $body_file, priority: $priority, lane: $lane, state: $state, cursor: $cursor, field: $field, workflow: $workflow, verdict: $verdict, requires: $requires, run: $run, run_id: $run_id, repo: $repo, method: $method, category: $category, text: $text, execution: $execution, firing: $firing, triage: $triage, sort: $sort, page: $page, seq: $seq, action: $action, json: $json, all: $all}
 
     match [$facade $sub] {
@@ -557,15 +564,49 @@ def main [
             # The dead-man watch's pass read (stage F): the fixture's runs
             # render in the real `ps -a --json` row shape; start_time
             # derives from startedMinutesAgo so the smoke can pin fresh
-            # and stale passes without wall-clock gymnastics.
+            # and stale passes without wall-clock gymnastics. wallMs
+            # (work#1752) renders the run's wall time so the split
+            # check's candidate bound — terminal at start+wall — is
+            # pinnable the same way.
             let logged = (enter (arm-spec "ps" "") $p $s $argv $stdin_text $provided)
             let rows = ($logged | get -o runs | default []
                 | where {|r| ($workflow | is-empty) or ($r.workflowSlug == $workflow)}
                 | each {|r|
                     let started = ((date now) - (($r | get -o startedMinutesAgo | default 60) * 1min))
-                    {run_id: $r.runId, workflow_name: $r.workflowSlug, workflow_slug: $r.workflowSlug, status: {kind: $r.status}, start_time: ($started | format date "%+"), labels: []}
+                    {run_id: $r.runId, workflow_name: $r.workflowSlug, workflow_slug: $r.workflowSlug, status: {kind: $r.status}, start_time: ($started | format date "%+"), wall_time_ms: ($r | get -o wallMs | default 0), labels: []}
                 })
             $rows | to json --raw | print
+        }
+        ["inspect" ""] => {
+            # The status-split door (work#1752): one run's inspect record.
+            # The real CLI prints a ONE-ELEMENT ARRAY; the record here is
+            # the split check's projection of the door — the fold status
+            # (kind, plus reason when the fixture spells one) beside the
+            # engine conclusion (status + timestamp, derived from
+            # concludedMinutesAgo). A run without conclusionStatus
+            # answers conclusion: null, exactly the real Option's wire
+            # shape. Timing/stages/diff stay out: no split-check consumer
+            # reads them, and the smokes pin only what consumers read.
+            let logged = (enter (arm-spec "inspect" "") $p $s $argv $stdin_text $provided)
+            let run_id = ($positional | get -o 0 | default '')
+            let r = ($logged | get -o runs | default [] | where {|x| $x.runId == $run_id} | get -o 0 | default null)
+            if $r == null {
+                print -e $"no run '($run_id)' in the shim state"
+                exit 1
+            }
+            let kind = ($r | get -o status | default 'succeeded')
+            let status = (if (($r | get -o statusReason | default '') | is-empty) {
+                {kind: $kind}
+            } else {
+                {kind: $kind, reason: $r.statusReason}
+            })
+            let conclusion = (if (($r | get -o conclusionStatus | default '') | is-empty) {
+                null
+            } else {
+                let at = ((date now) - (($r | get -o concludedMinutesAgo | default 0) * 1min))
+                {status: ($r | get -o conclusionStatus), timestamp: ($at | format date "%+")}
+            })
+            [{run_id: $r.runId, status: $status, archived: false, conclusion: $conclusion}] | to json --raw | print
         }
         _ => {
             print -e $"fabro-work-shim: unsupported facade/subcommand '($facade) ($sub)'"

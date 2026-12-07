@@ -563,6 +563,61 @@ fn not_found(resource: &str, id: &str) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, format!("{resource} not found: {id}"))
 }
 
+/// The stable code of the mandatory-filing-label refusal (work#2026,
+/// operator decision 2026-12-07): a create through ANY door that lacks
+/// one `prio:p0`-`prio:p4` label and one `type:<t>` label answers 422
+/// with this code, and the detail names the missing families.
+const FILING_MISSING_MANDATORY_LABELS_CODE: &str = "filing_missing_mandatory_labels";
+
+/// The type-label vocabulary the mandate accepts (work#2026).
+const MANDATORY_TYPE_VALUES: [&str; 4] = ["task", "bug", "feature", "epic"];
+
+/// True when the label is one of `prio:p0`-`prio:p4` — exactly one
+/// digit 0-4 after the family prefix, so `prio:p12` or `prio:px` does
+/// not satisfy the mandate.
+fn is_priority_label(label: &str) -> bool {
+    match label.strip_prefix("prio:p") {
+        Some(rest) => matches!(rest, "0" | "1" | "2" | "3" | "4"),
+        None => false,
+    }
+}
+
+/// True when the label is one of `type:task|bug|feature|epic`.
+fn is_type_label(label: &str) -> bool {
+    match label.strip_prefix("type:") {
+        Some(rest) => MANDATORY_TYPE_VALUES.contains(&rest),
+        None => false,
+    }
+}
+
+/// The mandatory filing labels (work#2026): EVERY work-item create —
+/// CLI, engine tool, any future door — carries one priority and one
+/// type label among its labels. The check runs on the ASSEMBLED set
+/// (project label + caller labels) before any tracker write, and the
+/// 422 refusal names the missing families so a client fixes the labels
+/// in one round.
+fn validate_mandatory_filing_labels(labels: &[String]) -> Result<(), ApiError> {
+    let mut missing: Vec<&'static str> = Vec::new();
+    if !labels.iter().any(|label| is_priority_label(label)) {
+        missing.push("prio");
+    }
+    if !labels.iter().any(|label| is_type_label(label)) {
+        missing.push("type");
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::with_code(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+            "filing refused: a work-item create must carry one `prio:p0`-`prio:p4` priority \
+             label and one `type:task|bug|feature|epic` type label (work#2026) — missing: {}",
+            missing.join(", ")
+        ),
+        FILING_MISSING_MANDATORY_LABELS_CODE,
+    ))
+}
+
 fn store_error(error: fabro_work::Error) -> ApiError {
     match error {
         fabro_work::Error::WorkProjectNotFound(id) => not_found("work project", &id),
@@ -885,6 +940,9 @@ async fn create_work_item(
     labels.extend(request.labels);
     labels.sort();
     labels.dedup();
+    // The mandatory filing labels (work#2026): the assembled set must
+    // carry both families — refused before any tracker write.
+    validate_mandatory_filing_labels(&labels)?;
     let item = tracker
         .create(project, WorkItemDraft {
             title: request.title,

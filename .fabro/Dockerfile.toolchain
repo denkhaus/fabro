@@ -123,6 +123,19 @@ COPY --from=chef-plan /recipe.json ./
 COPY --from=chef-plan /src/vendor /src/vendor
 COPY --from=chef-plan /src/docs/public/api-reference/fabro-api.yaml docs/public/api-reference/
 RUN cargo chef cook --all-targets --recipe-path ./recipe.json
+# Warm the registry/git caches for the FULL lockfile graph (work#1751):
+# cook only compiles what the recipe resolves for the host, so
+# registry-only lookups can still miss — the run 01M8J7ARNM933J bounce
+# was `cargo metadata --offline` failing on android_system_properties
+# (cfg(target_os = "android") dep of iana-time-zone, lockfile-visible but
+# never compiled). Plain `cargo fetch` with no --target downloads every
+# package in Cargo.lock across all platforms — the demanded
+# `--all-targets` is a build/test flag cargo fetch rejects, and an
+# explicit --target would narrow the fetch to that triple. Layered AFTER
+# the cook so its cache key stays the recipe inputs (dependency-graph
+# changes), not the full source tree: a fetch before the cook would
+# re-download every crate on each source-only cook.
+RUN cargo fetch --locked
 
 FROM base AS final
 # Warm dependency layers: cooked target dir plus the registry/git caches

@@ -50,6 +50,11 @@ For ONE packet per response, in order:
      ...]` when it lands in repo product code (`lib/`, `apps/`,
      `docs/`). A fix spanning both surfaces files TWO items, one per
      lane. An item without a lane label is claimed by NO gear.
+     **Every filing names a priority and a type (work#2026)** —
+     priority 0-4 (0 most urgent) and type task|bug|feature|epic are
+     REQUIRED fabro_work_create parameters, and the server refuses a
+     filing without both. Rank honestly: a defect blocking the line
+     files a low number, a nice-to-have cleanup a high one.
      **A DEFERRED packet additionally carries the free-form topic
      label `deferred`** (work#1775 — the label list becomes
      `["lane:loop", "deferred", ...]` or `["lane:develop",

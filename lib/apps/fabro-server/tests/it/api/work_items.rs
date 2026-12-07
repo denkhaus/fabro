@@ -1147,6 +1147,23 @@ mod next_item {
         assert_eq!(cleared[0].0, "denkhaus/work#1");
     }
 
+    /// The create door POSTs once and hands back the raw response, so a
+    /// test can assert the STATUS (the refusal) and then the body.
+    async fn post_create(app: &axum::Router, body: &Value) -> axum::response::Response {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(api("/projects/fabro/work-items"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(body).expect("work-item fixture should serialize"),
+            ))
+            .expect("work-item test step should succeed");
+        app.clone()
+            .oneshot(request)
+            .await
+            .expect("work-item test step should succeed")
+    }
+
     #[tokio::test]
     async fn creating_an_item_carries_the_project_label() {
         let tracker = FakeTracker::with_items(vec![]);
@@ -1156,7 +1173,11 @@ mod next_item {
             app,
             Method::POST,
             "/projects/fabro/work-items",
-            &json!({"title": "Revisor finding", "body": "the spec", "labels": ["revision"]}),
+            &json!({
+                "title": "Revisor finding",
+                "body": "the spec",
+                "labels": ["revision", "prio:p1", "type:bug"]
+            }),
         )
         .await;
         assert_eq!(created["itemKey"], "denkhaus/work#1");
@@ -1174,6 +1195,164 @@ mod next_item {
                 .iter()
                 .any(|label| label == "revision")
         );
+    }
+
+    /// The mandatory filing labels (work#2026): a create carrying one
+    /// `prio:pN` and one `type:<t>` label passes — the shape the CLI
+    /// (`--priority`/`--type` derive the labels) and the engine tool
+    /// (its required parameters derive the labels into the array) both
+    /// post once their mapping ran. One validation serves every door.
+    #[tokio::test]
+    async fn a_create_carrying_priority_and_type_labels_passes() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        // The CLI path: --priority 1 --type bug derive exactly these labels.
+        let created = json_request(
+            app.clone(),
+            Method::POST,
+            "/projects/fabro/work-items",
+            &json!({
+                "title": "A CLI filing",
+                "body": "the spec",
+                "labels": ["prio:p1", "type:bug"]
+            }),
+        )
+        .await;
+        assert_eq!(created["itemKey"], "denkhaus/work#1");
+
+        // The engine-tool path: priority 0 + type epic map into the same
+        // labels array (plus its extra labels) before the door.
+        let created = json_request(
+            app,
+            Method::POST,
+            "/projects/fabro/work-items",
+            &json!({
+                "title": "An engine-tool filing",
+                "body": "the spec",
+                "labels": ["lane:loop", "prio:p0", "type:epic"]
+            }),
+        )
+        .await;
+        assert_eq!(created["itemKey"], "denkhaus/work#2");
+        let labels = created["labels"].as_array().expect("the label list");
+        assert!(labels.contains(&json!("prio:p0")));
+        assert!(labels.contains(&json!("type:epic")));
+    }
+
+    /// Missing priority is refused with the named 422 code, and the
+    /// detail names the `prio` family (work#2026).
+    #[tokio::test]
+    async fn a_create_without_a_priority_label_is_refused_naming_prio() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let response = post_create(
+            &app,
+            &json!({
+                "title": "No priority",
+                "body": "the spec",
+                "labels": ["type:bug"]
+            }),
+        )
+        .await;
+        let value = response_json(response, StatusCode::UNPROCESSABLE_ENTITY, "no prio").await;
+        assert_eq!(
+            value["errors"][0]["code"], "filing_missing_mandatory_labels",
+            "the refusal carries the stable code: {value}"
+        );
+        let detail = value["errors"][0]["detail"].as_str().expect("the detail");
+        assert!(detail.contains("prio"), "the refusal names prio: {detail}");
+        assert!(
+            !detail.contains("missing: type"),
+            "type is not missing: {detail}"
+        );
+    }
+
+    /// Missing type is refused with the named 422 code, and the detail
+    /// names the `type` family (work#2026).
+    #[tokio::test]
+    async fn a_create_without_a_type_label_is_refused_naming_type() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let response = post_create(
+            &app,
+            &json!({
+                "title": "No type",
+                "body": "the spec",
+                "labels": ["prio:p2"]
+            }),
+        )
+        .await;
+        let value = response_json(response, StatusCode::UNPROCESSABLE_ENTITY, "no type").await;
+        assert_eq!(
+            value["errors"][0]["code"], "filing_missing_mandatory_labels",
+            "the refusal carries the stable code: {value}"
+        );
+        let detail = value["errors"][0]["detail"].as_str().expect("the detail");
+        assert!(detail.contains("type"), "the refusal names type: {detail}");
+        assert!(
+            !detail.contains("missing: prio"),
+            "prio is not missing: {detail}"
+        );
+    }
+
+    /// A label-shaped family member that is NOT in the vocabulary does
+    /// not satisfy the mandate (`prio:p12`, `type:story`), and a create
+    /// missing BOTH families names both in the refusal.
+    #[tokio::test]
+    async fn out_of_vocabulary_family_labels_do_not_satisfy_the_mandate() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        for labels in [
+            json!(["prio:p12", "type:story"]),
+            json!(["prio:px", "type:"]),
+            json!([]),
+        ] {
+            let response = post_create(
+                &app,
+                &json!({"title": "Neither family", "body": "the spec", "labels": labels}),
+            )
+            .await;
+            let value = response_json(
+                response,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "out-of-vocabulary families are refused",
+            )
+            .await;
+            assert_eq!(
+                value["errors"][0]["code"], "filing_missing_mandatory_labels",
+                "the refusal carries the stable code: {value}"
+            );
+            let detail = value["errors"][0]["detail"].as_str().expect("the detail");
+            assert!(
+                detail.contains("missing: prio, type"),
+                "both missing families are named: {detail}"
+            );
+        }
+    }
+
+    /// The refusal fires BEFORE the tracker: no item row exists after a
+    /// refused create (the labels gate precedes the tracker create).
+    #[tokio::test]
+    async fn a_refused_create_never_reaches_the_tracker() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let response = post_create(
+            &app,
+            &json!({"title": "Refused", "body": "the spec", "labels": []}),
+        )
+        .await;
+        response_json(response, StatusCode::UNPROCESSABLE_ENTITY, "refused create").await;
+
+        let items = tracker
+            .items
+            .lock()
+            .expect("work-item test step should succeed");
+        assert!(items.is_empty(), "the tracker stayed untouched: {items:?}");
     }
 
     #[tokio::test]

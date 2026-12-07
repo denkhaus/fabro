@@ -36,7 +36,11 @@ stages record the heads. One class exists today:
   item (unassigned; the tranche selection stays a human decision):
   query the work list first and file ONLY when no open
   tranche-demand item exists — every drained tick re-escalates, the
-  dedupe is yours. This is the ONE filing that stays yours (ADR-0044's
+  dedupe is yours. The filing names a priority and a type
+  (work#2026): priority 0-4 and type task|bug|feature|epic are
+  REQUIRED parameters, and the server refuses a filing without both
+  — a tranche demand files type task, ranked by how hard the idle
+  lane hurts. This is the ONE filing that stays yours (ADR-0044's
   triage boundary): a routed lane signal is a worklist concern, not a
   painpoint — it rides no observation ref.
 

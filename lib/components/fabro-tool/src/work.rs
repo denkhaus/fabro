@@ -128,6 +128,12 @@ pub struct FabroWorkListParams {
 pub(crate) const DEFAULT_WORK_LIST_LIMIT: usize = 50;
 pub(crate) const MAX_WORK_LIST_LIMIT: usize = 100;
 
+/// The top of the priority window the mandatory filing labels accept
+/// (work#2026): `prio:p0` (highest) through `prio:p{WORK_ITEM_PRIORITY_MAX}`
+/// (lowest). The tool refuses a priority outside the window; the server
+/// refuses a filing whose labels lack a prio label entirely.
+pub(crate) const WORK_ITEM_PRIORITY_MAX: u8 = 4;
+
 /// A validated list request: non-blank project, a trimmed lane or none,
 /// a trimmed search query or none, and the limit clamped to the API's
 /// 1..=100 window.
@@ -199,6 +205,20 @@ pub struct FabroObservationRef {
     pub seq:    u64,
 }
 
+/// The work-item type vocabulary (work#2026): one of these four values
+/// is mandatory on every filing and files the `type:<t>` label. The
+/// serde names ARE the label values — kebab-case, which for these
+/// single words is the lowercase form.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, strum::Display)]
+#[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
+pub enum FabroWorkItemType {
+    Task,
+    Bug,
+    Feature,
+    Epic,
+}
+
 /// `fabro_work_create`: file a work item in the project's tracker.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroWorkCreateParams {
@@ -208,7 +228,18 @@ pub struct FabroWorkCreateParams {
     pub title:        String,
     /// The spec body.
     pub body:         String,
-    /// Additional labels beyond the project label.
+    /// The item's priority, 0 (highest) to 4 (lowest) — files the
+    /// `prio:pN` label. Required on every filing (work#2026): the
+    /// server refuses a create without both this and `type`.
+    #[schemars(range(min = 0, max = WORK_ITEM_PRIORITY_MAX))]
+    pub priority:     u8,
+    /// The item type: task, bug, feature or epic — files the
+    /// `type:<t>` label. Required on every filing (work#2026): the
+    /// server refuses a create without both this and `priority`.
+    #[serde(rename = "type")]
+    pub item_type:    FabroWorkItemType,
+    /// Additional labels beyond the project label and the derived
+    /// prio:/type: labels.
     #[serde(default)]
     pub labels:       Vec<String>,
     /// Observation records this item files from (ADR-0044: filing IS
@@ -402,6 +433,28 @@ pub async fn work_list(
         .map_err(|err| ToolError::from_anyhow(&err))
 }
 
+/// One label family (prio:/type:) may carry exactly one value: a raw
+/// `labels` entry naming a DIFFERENT value of a family the required
+/// parameters already set is refused, the identical value passes (it
+/// dedups server-side). The same rule the CLI's create door enforces —
+/// silent disagreement would file two labels of one family.
+fn reject_conflicting_family(
+    raw_labels: &[String],
+    family: &str,
+    derived: &str,
+) -> Result<(), ToolError> {
+    let prefix = format!("{family}:");
+    for label in raw_labels {
+        if label.starts_with(&prefix) && label != derived {
+            return Err(ToolError::message(format!(
+                "conflicting {family} labels: labels entry '{label}' contradicts '{derived}' \
+                 (drop the raw label or align it)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub async fn work_create(
     backend: Arc<dyn FabroToolBackend>,
     params: FabroWorkCreateParams,
@@ -409,6 +462,23 @@ pub async fn work_create(
     let project = resolve_project(params.project.as_deref())?;
     let title = non_blank(&params.title, "title")?;
     let body = non_blank(&params.body, "body")?;
+    // The mandatory filing labels (work#2026): the required priority and
+    // type parameters DERIVE the prio:/type: labels — the caller never
+    // hand-spells them. A priority outside the window cannot produce a
+    // label the server accepts, so it is refused here, teaching the bound.
+    if params.priority > WORK_ITEM_PRIORITY_MAX {
+        return Err(ToolError::message(format!(
+            "priority must be 0-{WORK_ITEM_PRIORITY_MAX} (files the prio:pN label), got {}",
+            params.priority
+        )));
+    }
+    let priority_label = format!("prio:p{}", params.priority);
+    let type_label = format!("type:{}", params.item_type);
+    reject_conflicting_family(&params.labels, "prio", &priority_label)?;
+    reject_conflicting_family(&params.labels, "type", &type_label)?;
+    let mut labels = params.labels;
+    labels.push(priority_label);
+    labels.push(type_label);
     // The observation refs validate before the tracker call: a malformed
     // run id must fail the TOOL call, not the create's link half.
     let mut observations = Vec::with_capacity(params.observations.len());
@@ -428,7 +498,7 @@ pub async fn work_create(
         });
     }
     backend
-        .work_create(&project, &title, &body, params.labels, observations)
+        .work_create(&project, &title, &body, labels, observations)
         .await
         .map_err(|err| ToolError::from_anyhow(&err))
 }
@@ -523,7 +593,8 @@ pub fn work_show_text(result: &WorkItem) -> String {
 
 /// The radius rendering: the work item, the size of its open radius,
 /// then one line per blocking work item — the listing a verdict leans
-/// on.
+/// on. Residual pointers print in BOTH arms (work#1667): a text reader
+/// must never lose them behind the blockers.
 pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
     if result.radius.is_empty() {
         // Soft residuals still show (work#1434): an empty BLOCKING
@@ -553,6 +624,17 @@ pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
             listed,
             "\n{} — {} [{}] prio {}",
             work_item.item_key, work_item.title, work_item.state, work_item.priority
+        );
+    }
+    // Mixed case (work#1667): blockers and residuals coexist — the
+    // residual pointers print here too, in the close's
+    // did-not-block line shape, so a text reader never loses them
+    // behind the blockers.
+    for residual in &result.residual {
+        let _ = write!(
+            listed,
+            "\nresidual pointer (painpoint/deferred-born, did not block): {} ({})",
+            residual.item_key, residual.title
         );
     }
     listed
@@ -635,9 +717,406 @@ pub fn work_release_text(result: &WorkClaim) -> String {
 
 #[cfg(test)]
 mod tests {
-    use fabro_api::types::WorkClaimState;
+    use std::sync::{Arc, Mutex};
+
+    use fabro_api::types::{ApiQuestion, SubmitAnswerRequest, WorkClaimState};
 
     use super::*;
+
+    /// The create-capturing backend: `work_create` records the labels
+    /// the tool derived; every other door bails — the tests below drive
+    /// only the create mapping.
+    struct CreateCaptureBackend {
+        calls: Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl CreateCaptureBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    fn bails<T>(what: &str) -> anyhow::Result<T> {
+        Err(anyhow::anyhow!(
+            "bailing backend: {what} must not be called"
+        ))
+    }
+
+    #[async_trait::async_trait]
+    impl FabroToolBackend for CreateCaptureBackend {
+        async fn work_create(
+            &self,
+            project: &str,
+            _title: &str,
+            _body: &str,
+            labels: Vec<String>,
+            _observations: Vec<fabro_types::ObservationRef>,
+        ) -> anyhow::Result<WorkItem> {
+            self.calls
+                .lock()
+                .expect("create calls lock")
+                .push((project.to_string(), labels));
+            Ok(WorkItem {
+                item_key:   "denkhaus/work#9".to_string(),
+                title:      "Captured".to_string(),
+                body:       String::new(),
+                state:      "open".to_string(),
+                labels:     Vec::new(),
+                priority:   2,
+                url:        "https://example.invalid/denkhaus/work/issues/9".to_string(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  None,
+                locked:     None,
+            })
+        }
+
+        async fn create_run_from_intent(
+            &self,
+            _intent: fabro_types::RunIntent,
+        ) -> anyhow::Result<fabro_types::RunId> {
+            bails("create_run_from_intent")
+        }
+
+        async fn resolve_run(&self, selector: &str) -> anyhow::Result<fabro_types::Run> {
+            bails(selector)
+        }
+
+        async fn retrieve_run(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn start_run(
+            &self,
+            run_id: &fabro_types::RunId,
+            _resume: bool,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn approve_run(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn deny_run(
+            &self,
+            run_id: &fabro_types::RunId,
+            _reason: Option<String>,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn cancel_run(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn interrupt_run(&self, run_id: &fabro_types::RunId) -> anyhow::Result<()> {
+            bails(&run_id.to_string())
+        }
+
+        async fn steer_run(
+            &self,
+            run_id: &fabro_types::RunId,
+            _text: String,
+            _interrupt: bool,
+        ) -> anyhow::Result<()> {
+            bails(&run_id.to_string())
+        }
+
+        async fn archive_run(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn unarchive_run(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&run_id.to_string())
+        }
+
+        async fn list_store_runs(
+            &self,
+            _filter: fabro_client::StoreRunFilter,
+        ) -> anyhow::Result<Vec<fabro_types::Run>> {
+            bails("list_store_runs")
+        }
+
+        async fn link_run_parent(
+            &self,
+            child: &fabro_types::RunId,
+            parent: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&format!("{child}-{parent}"))
+        }
+
+        async fn unlink_run_parent(
+            &self,
+            child: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::Run> {
+            bails(&child.to_string())
+        }
+
+        async fn get_run_state(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<fabro_types::RunProjection> {
+            bails(&run_id.to_string())
+        }
+
+        async fn list_run_stream(
+            &self,
+            run_id: &fabro_types::RunId,
+            _after: u64,
+            _limit: Option<usize>,
+        ) -> anyhow::Result<Vec<fabro_types::RunStreamItem>> {
+            bails(&run_id.to_string())
+        }
+
+        async fn list_run_questions(
+            &self,
+            run_id: &fabro_types::RunId,
+        ) -> anyhow::Result<Vec<ApiQuestion>> {
+            bails(&run_id.to_string())
+        }
+
+        async fn submit_run_answer(
+            &self,
+            run_id: &fabro_types::RunId,
+            _question_id: &str,
+            _body: SubmitAnswerRequest,
+        ) -> anyhow::Result<()> {
+            bails(&run_id.to_string())
+        }
+    }
+
+    fn create_params(
+        priority: u8,
+        item_type: FabroWorkItemType,
+        labels: Vec<String>,
+    ) -> FabroWorkCreateParams {
+        FabroWorkCreateParams {
+            project: Some("fabro".to_string()),
+            title: "a title".to_string(),
+            body: "the spec".to_string(),
+            priority,
+            item_type,
+            labels,
+            observations: Vec::new(),
+        }
+    }
+
+    /// The mandatory filing labels (work#2026): the required priority
+    /// and type parameters DERIVE the prio:/type: labels into the array
+    /// the backend sends — the caller's extra labels ride beside them.
+    #[tokio::test]
+    async fn the_create_derives_the_mandatory_labels_into_the_labels_array() {
+        let backend = CreateCaptureBackend::new();
+        work_create(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            create_params(2, FabroWorkItemType::Bug, vec!["lane:loop".to_string()]),
+        )
+        .await
+        .expect("a normal create maps");
+        let calls = backend.calls.lock().expect("create calls lock");
+        let (project, labels) = calls.last().expect("one create call");
+        assert_eq!(project, "fabro");
+        for expected in ["lane:loop", "prio:p2", "type:bug"] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "the derived label {expected} rides the array: {labels:?}"
+            );
+        }
+    }
+
+    /// Every type variant maps onto its label value (the vocabulary is
+    /// the serde kebab-case name).
+    #[tokio::test]
+    async fn every_type_variant_maps_to_its_label_value() {
+        let vocabulary = [
+            (FabroWorkItemType::Task, "type:task"),
+            (FabroWorkItemType::Bug, "type:bug"),
+            (FabroWorkItemType::Feature, "type:feature"),
+            (FabroWorkItemType::Epic, "type:epic"),
+        ];
+        for (item_type, expected) in vocabulary {
+            let backend = CreateCaptureBackend::new();
+            work_create(
+                Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+                create_params(0, item_type, Vec::new()),
+            )
+            .await
+            .expect("each variant maps");
+            let calls = backend.calls.lock().expect("create calls lock");
+            let (_, labels) = calls.last().expect("one create call");
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "{item_type} files {expected}: {labels:?}"
+            );
+        }
+    }
+
+    /// A priority outside 0-4 is refused locally with the bound named —
+    /// never a server round-trip over a label the server must refuse.
+    #[tokio::test]
+    async fn an_out_of_window_priority_is_refused_teaching_the_bound() {
+        let backend = CreateCaptureBackend::new();
+        let error = work_create(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            create_params(5, FabroWorkItemType::Task, Vec::new()),
+        )
+        .await
+        .expect_err("priority 5 is refused");
+        let message = error.to_string();
+        assert!(message.contains("0-4"), "{message}");
+        assert!(message.contains("prio"), "{message}");
+        assert!(
+            backend.calls.lock().expect("create calls lock").is_empty(),
+            "the refused create never reached the backend"
+        );
+    }
+
+    /// A raw `labels` entry contradicting the required parameters is
+    /// refused, naming both values — silent disagreement would file two
+    /// labels of one family (the CLI's identical rule).
+    #[tokio::test]
+    async fn a_contradicting_family_label_is_refused_naming_both_values() {
+        let backend = CreateCaptureBackend::new();
+        let error = work_create(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            create_params(2, FabroWorkItemType::Bug, vec![
+                "prio:p1".to_string(),
+                "type:bug".to_string(),
+            ]),
+        )
+        .await
+        .expect_err("a contradicting prio label is refused");
+        let message = error.to_string();
+        assert!(message.contains("prio:p1"), "{message}");
+        assert!(message.contains("prio:p2"), "{message}");
+
+        let error = work_create(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            create_params(2, FabroWorkItemType::Bug, vec!["type:task".to_string()]),
+        )
+        .await
+        .expect_err("a contradicting type label is refused");
+        let message = error.to_string();
+        assert!(message.contains("type:task"), "{message}");
+        assert!(message.contains("type:bug"), "{message}");
+    }
+
+    /// The wire shape of the tool's parameters: `type` is the arg name
+    /// (the CLI flag's name), `priority` and `type` are REQUIRED, and
+    /// the type vocabulary is enforced at deserialization.
+    #[test]
+    fn the_params_deserialize_type_and_require_both_families() {
+        let parsed: FabroWorkCreateParams = serde_json::from_value(serde_json::json!({
+            "title": "a title",
+            "body": "the spec",
+            "priority": 1,
+            "type": "feature"
+        }))
+        .expect("the minimal params parse");
+        assert_eq!(parsed.priority, 1);
+        assert_eq!(parsed.item_type, FabroWorkItemType::Feature);
+
+        let error = serde_json::from_value::<FabroWorkCreateParams>(serde_json::json!({
+            "title": "a title",
+            "body": "the spec",
+            "type": "bug"
+        }))
+        .expect_err("a create without priority does not parse");
+        assert!(
+            error.to_string().contains("priority"),
+            "the refusal names the missing parameter: {error}"
+        );
+
+        let error = serde_json::from_value::<FabroWorkCreateParams>(serde_json::json!({
+            "title": "a title",
+            "body": "the spec",
+            "priority": 1
+        }))
+        .expect_err("a create without type does not parse");
+        assert!(
+            error.to_string().contains("type"),
+            "the refusal names the missing parameter: {error}"
+        );
+
+        let error = serde_json::from_value::<FabroWorkCreateParams>(serde_json::json!({
+            "title": "a title",
+            "body": "the spec",
+            "priority": 1,
+            "type": "story"
+        }))
+        .expect_err("an out-of-vocabulary type does not parse");
+        assert!(
+            error.to_string().contains("task, bug, feature or epic")
+                || error.to_string().to_lowercase().contains("unknown variant"),
+            "the refusal names the vocabulary: {error}"
+        );
+    }
+
+    /// The generated tool schema carries the mandate: `priority` and
+    /// `type` are required members, the priority window is annotated,
+    /// and the type enum is the four-value vocabulary.
+    #[test]
+    fn the_tool_schema_states_the_mandate() {
+        let definition = crate::tool_definitions()
+            .iter()
+            .find(|definition| definition.name == super::super::FABRO_WORK_CREATE_TOOL_NAME)
+            .expect("the create tool is in the shared catalog");
+        let schema = &definition.parameters;
+        let required = schema["required"].as_array().expect("the required list");
+        for member in ["title", "body", "priority", "type"] {
+            assert!(
+                required.iter().any(|value| value == member),
+                "{member} is required: {required:?}"
+            );
+        }
+        assert_eq!(
+            schema["properties"]["priority"]["maximum"],
+            serde_json::json!(WORK_ITEM_PRIORITY_MAX),
+            "the priority window rides the schema"
+        );
+        // The type vocabulary rides the schema — the property is a $ref
+        // to the named definition, the enum lives there.
+        let type_ref = schema["properties"]["type"]["$ref"]
+            .as_str()
+            .and_then(|ref_uri| ref_uri.strip_prefix("#/$defs/"))
+            .expect("the type property references its definition");
+        assert_eq!(
+            schema["$defs"][type_ref]["enum"],
+            serde_json::json!(["task", "bug", "feature", "epic"]),
+            "the type vocabulary rides the schema"
+        );
+        let prose = definition.description.replace('`', "");
+        assert!(
+            prose.contains("are required on EVERY filing"),
+            "the description states the mandate: {prose}"
+        );
+        assert!(
+            prose.contains("the server refuses a create without both"),
+            "the description states what the server does beyond it: {prose}"
+        );
+        assert!(
+            prose.contains("the refusal names the missing families"),
+            "the description states the refusal's shape: {prose}"
+        );
+    }
 
     fn next_params(project: &str, lane: &str, run: Option<&str>) -> FabroWorkNextParams {
         FabroWorkNextParams {
@@ -917,6 +1396,43 @@ mod tests {
                            residual, does not block)"
             ),
             "the residual pointer stays visible: {soft}"
+        );
+
+        // Mixed case (work#1667): a blocking radius WITH residuals
+        // prints both — the residual pointer rides behind the
+        // blockers in the close's did-not-block line shape.
+        let mixed = work_radius_text(&WorkItemRadiusResponse {
+            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:   vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
+            residual: vec![work_item("denkhaus/work#11", "Loop docs", "open")],
+        });
+        assert!(
+            mixed.contains("denkhaus/work#7 radius: 1 open work item(s):"),
+            "the head still names the work item and the radius size: {mixed}"
+        );
+        assert!(
+            mixed.contains("denkhaus/work#9 — Watchdog tuning [open] prio 2"),
+            "the blocking work item still leads: {mixed}"
+        );
+        assert!(
+            mixed.contains(
+                "residual pointer (painpoint/deferred-born, did not block): \
+                           denkhaus/work#11 (Loop docs)"
+            ),
+            "the residual pointer prints alongside the blockers: {mixed}"
+        );
+        let lines: Vec<&str> = mixed.lines().collect();
+        let blocker_line = lines
+            .iter()
+            .position(|line| line.contains("denkhaus/work#9"))
+            .expect("the blocker line exists");
+        let residual_line = lines
+            .iter()
+            .position(|line| line.contains("denkhaus/work#11"))
+            .expect("the residual line exists");
+        assert!(
+            residual_line > blocker_line,
+            "the residual pointer reads after the blockers: {mixed}"
         );
     }
 

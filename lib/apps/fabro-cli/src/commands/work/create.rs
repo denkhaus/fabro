@@ -23,21 +23,20 @@ pub(super) async fn create_command(args: &WorkCreateArgs, ctx: &CommandContext) 
         let project = project_row(&client, &args.project).await?;
         labels.push(lane_label(&project, lane)?);
     }
-    // Structured vocabulary: --type/--priority DERIVE the standard labels,
-    // so a caller never hand-spells them (the review-item filing incident:
-    // unprefixed `bug`/`task` labels needed a gh cleanup pass). An explicit
-    // --label carrying a DIFFERENT value of the same family is a hard
-    // error — silent disagreement would file two labels of one family.
-    if let Some(item_type) = args.item_type {
-        let label = format!("type:{item_type}");
-        reject_conflicting_family(&args.labels, "type", &label)?;
-        labels.push(label);
-    }
-    if let Some(priority) = args.priority {
-        let label = format!("prio:p{priority}");
-        reject_conflicting_family(&args.labels, "prio", &label)?;
-        labels.push(label);
-    }
+    // Structured vocabulary: --type/--priority are REQUIRED and DERIVE
+    // the standard labels, so a caller never hand-spells them (the
+    // review-item filing incident: unprefixed `bug`/`task` labels needed
+    // a gh cleanup pass). Mandatory on every filing (work#2026): the
+    // server refuses a create without both families, and the refusal
+    // names the missing ones. An explicit --label carrying a DIFFERENT
+    // value of the same family is a hard error — silent disagreement
+    // would file two labels of one family.
+    let type_label = format!("type:{}", args.item_type);
+    reject_conflicting_family(&args.labels, "type", &type_label)?;
+    labels.push(type_label);
+    let priority_label = format!("prio:p{}", args.priority);
+    reject_conflicting_family(&args.labels, "prio", &priority_label)?;
+    labels.push(priority_label);
     labels.extend(args.labels.iter().cloned());
 
     // The observation refs (ADR-0044: filing IS linking): `<runId>:<seq>`
@@ -102,7 +101,7 @@ mod tests {
     use std::io::Write as _;
 
     use super::{read_body, reject_conflicting_family};
-    use crate::args::WorkCreateArgs;
+    use crate::args::{Cli, Commands, WorkCommand, WorkCreateArgs, WorkItemTypeArg};
 
     fn create_args(body: Option<&str>, body_file: Option<&str>) -> WorkCreateArgs {
         WorkCreateArgs {
@@ -111,11 +110,89 @@ mod tests {
             body:         body.map(str::to_string),
             body_file:    body_file.map(Into::into),
             lane:         None,
-            item_type:    None,
-            priority:     None,
+            item_type:    WorkItemTypeArg::Bug,
+            priority:     1,
             labels:       Vec::new(),
             observations: Vec::new(),
         }
+    }
+
+    /// The mandatory filing flags (work#2026): a `work create` without
+    /// --priority AND --type is refused at the boundary, and the clap
+    /// refusal names BOTH flags. The flags derive the prio:/type: labels
+    /// — no silent default remains.
+    #[test]
+    fn a_create_without_priority_and_type_is_refused_naming_both_flags() {
+        let base = [
+            "fabro",
+            "work",
+            "create",
+            "--project",
+            "fabro",
+            "--title",
+            "a title",
+            "--body",
+            "the spec",
+        ];
+        let Err(error) = Cli::try_parse_from(base) else {
+            panic!("no flags is refused");
+        };
+        let message = error.to_string();
+        assert!(message.contains("--priority"), "{message}");
+        assert!(message.contains("--type"), "{message}");
+
+        let Err(error) = Cli::try_parse_from(
+            base.iter()
+                .copied()
+                .chain(["--priority", "2"])
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("priority alone is refused");
+        };
+        let message = error.to_string();
+        assert!(message.contains("--type"), "{message}");
+
+        let parsed = Cli::try_parse_from(
+            base.iter()
+                .copied()
+                .chain(["--priority", "2", "--type", "bug"])
+                .collect::<Vec<_>>(),
+        )
+        .expect("both flags parse");
+        let Commands::Work(ns) = *parsed.command.expect("the command parses") else {
+            panic!("the work facade parses");
+        };
+        let WorkCommand::Create(args) = ns.command else {
+            panic!("create parses");
+        };
+        assert_eq!(args.priority, 2);
+        assert!(matches!(args.item_type, WorkItemTypeArg::Bug));
+    }
+
+    /// The 0-4 window is enforced at the boundary: a priority outside it
+    /// never parses (and can therefore never file a `prio:pN` label
+    /// outside the vocabulary).
+    #[test]
+    fn a_priority_outside_the_0_4_window_is_refused() {
+        assert!(
+            Cli::try_parse_from([
+                "fabro",
+                "work",
+                "create",
+                "--project",
+                "fabro",
+                "--title",
+                "a title",
+                "--body",
+                "the spec",
+                "--priority",
+                "5",
+                "--type",
+                "bug",
+            ])
+            .is_err(),
+            "priority 5 is refused"
+        );
     }
 
     #[test]

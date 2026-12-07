@@ -1,6 +1,6 @@
 digraph Watchdog {
     graph [
-        goal="Watch the scheduler gears: alarm loudly when an enabled gear completes no pass within its stall window — a dead gear must never die silently",
+        goal="Watch the line's clocks: alarm loudly when an enabled gear completes no pass within its stall window, and when a terminal run's engine conclusion and fold verdict disagree — a dead gear or a status split must never sit silent",
         rankdir=LR,
         // One sweep: three automations reads plus three ps reads over the
         // run channel, seconds each. The 5m ceiling is generous.
@@ -61,16 +61,41 @@ digraph Watchdog {
     start -> env_guard
     env_guard -> stall_check
 
+    // The status-split check (denkhaus/work#1752, the family-level
+    // detector for the #822/#845 and #1586 classes): every terminal run
+    // whose conclusion landed inside the window the workflow.toml
+    // declares ([watchdog.split_scan]) is inspected through the run
+    // channel; conclusion.status and the fold status kind disagreeing
+    // in EITHER direction is a split — the stage fails the run red and
+    // the Slack lifecycle notification carries it. Read doors only
+    // (ps + inspect), no model, no writes, no workflow-name keying
+    // (ADR-0052).
+    split_check [
+        label="Status-split check: conclusion vs fold, both directions",
+        shape=parallelogram,
+        script="nu .fabro/workflows/watchdog/scripts/status-split-check.nu",
+        timeout="5m",
+        max_retries=0,
+        // The alarm is the run's OWN failure — the split check exits
+        // non-zero and on_failure="exit" ends the run failed HERE
+        // (stall_check's work#1168 class: no routed-red edge can
+        // absorb it into a green conclusion).
+        on_failure="exit"
+    ]
+
+    stall_check -> split_check [label="All gears healthy", condition="preferred_label=\"All gears healthy\""]
+    // The soft fallback (the engine requires one) keeps the sweep whole:
+    // an unrouted stall outcome still reaches the split scan this pass.
+    stall_check -> split_check [x.kind="soft", label="Unrouted stall outcome — the split scan still runs"]
+
     // Health is natural completion: the stage exits 0 and prints the
     // preferred label; the run reaches exit green, exactly as before.
-    stall_check -> exit [label="All gears healthy", condition="preferred_label=\"All gears healthy\""]
-    // NO `outcome=failed` edge (work#1168): a failure routed over an
-    // explicit conditional edge is control flow and concludes the run
-    // green at exit — that edge WAS the absorber. The stall (and any
-    // door failure) now ends the run AT the stage red through
-    // on_failure="exit"; the script never prints the healthy preferred
-    // label on a failure, so no conditional edge can route a red.
+    split_check -> exit [label="No status splits", condition="preferred_label=\"No status splits\""]
+    // NO `outcome=failed` edge (work#1168, stall_check's class): a
+    // failure routed over an explicit conditional edge is control flow
+    // and concludes the run green at exit — the split (and any door
+    // failure) ends the run AT the stage red through on_failure="exit".
     // Unconditional fallback (the engine requires one): an unrouted
     // outcome still ends the pass; the next hourly tick re-checks.
-    stall_check -> exit [x.kind="soft", label="Unrouted check outcome"]
+    split_check -> exit [x.kind="soft", label="Unrouted split outcome"]
 }
