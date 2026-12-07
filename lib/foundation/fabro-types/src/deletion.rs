@@ -1,5 +1,6 @@
-//! The deletion blocker vocabulary (ADR-0057, denkhaus/work#1842): the
-//! nine fixed codes a run's public contract names on the wire, in the
+//! The deletion blocker vocabulary (ADR-0057, denkhaus/work#1842,
+//! denkhaus/work#2055): the ten fixed codes a run's public contract
+//! names on the wire, in the
 //! order the evaluator returns them (declaration order is the wire
 //! order). The EVALUATION lives in the server's delete door
 //! (`fabro-server::server::handler::deletion::evaluate_deletion_blockers`)
@@ -44,6 +45,10 @@ pub enum DeletionBlocker {
     OpenLinkedItems,
     /// A directly linked item is being worked.
     InProgressLinkedItems,
+    /// The run's current work item (`current_work_item`) resolves to an
+    /// open item (denkhaus/work#2055): the association the claim named
+    /// survives the run's terminal state, and its work is un-landed.
+    OpenCurrentWorkItem,
     /// The run's pull request is open, or its state is unknown.
     PrOpen,
     /// The run published a branch, or its pull request creation failed,
@@ -69,6 +74,7 @@ impl DeletionBlocker {
             Self::FilingBlocked => "A record's derived triage state is `filing_blocked`.",
             Self::OpenLinkedItems => "A directly linked item is open.",
             Self::InProgressLinkedItems => "A directly linked item is being worked.",
+            Self::OpenCurrentWorkItem => "The run's current work item resolves to an open item.",
             Self::PrOpen => "The run's pull request is open, or its state is unknown.",
             Self::PublishWithoutPr => {
                 "The run published a branch, or its pull request creation failed, and has no \
@@ -102,6 +108,10 @@ mod tests {
                 "in_progress_linked_items",
                 DeletionBlocker::InProgressLinkedItems,
             ),
+            (
+                "open_current_work_item",
+                DeletionBlocker::OpenCurrentWorkItem,
+            ),
             ("pr_open", DeletionBlocker::PrOpen),
             ("publish_without_pr", DeletionBlocker::PublishWithoutPr),
         ];
@@ -123,7 +133,7 @@ mod tests {
         }
     }
 
-    /// Declaration order is the wire order (ADR-0057): the nine codes
+    /// Declaration order is the wire order (ADR-0057): the ten codes
     /// stand in the design record's order, and the evaluator's fixed
     /// output order rides the same slice.
     #[test]
@@ -136,6 +146,7 @@ mod tests {
             DeletionBlocker::FilingBlocked,
             DeletionBlocker::OpenLinkedItems,
             DeletionBlocker::InProgressLinkedItems,
+            DeletionBlocker::OpenCurrentWorkItem,
             DeletionBlocker::PrOpen,
             DeletionBlocker::PublishWithoutPr,
         ]);
@@ -172,6 +183,10 @@ mod tests {
             (
                 DeletionBlocker::InProgressLinkedItems,
                 "A directly linked item is being worked.",
+            ),
+            (
+                DeletionBlocker::OpenCurrentWorkItem,
+                "The run's current work item resolves to an open item.",
             ),
             (
                 DeletionBlocker::PrOpen,
