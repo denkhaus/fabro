@@ -23,7 +23,7 @@ fn a_soft_stop_failure_result_carries_the_recovery_hint() {
         ),
         ..RunLifecycleRecord::new(RunLifecycleKind::Failed)
     };
-    let result = super::slack_lifecycle_failed_result(run_id, &parked);
+    let result = super::slack_notify::slack_lifecycle_failed_result(run_id, &parked);
     assert!(
         result.starts_with("soft_stop — provider usage window closed"),
         "{result}"
@@ -42,7 +42,7 @@ fn a_soft_stop_failure_result_carries_the_recovery_hint() {
         reason: Some("boom".to_string()),
         ..RunLifecycleRecord::new(RunLifecycleKind::Failed)
     };
-    let hard_result = super::slack_lifecycle_failed_result(run_id, &hard);
+    let hard_result = super::slack_notify::slack_lifecycle_failed_result(run_id, &hard);
     assert_eq!(hard_result, "workflow_error — boom");
     assert!(!hard_result.contains("recovery"), "{hard_result}");
 }
