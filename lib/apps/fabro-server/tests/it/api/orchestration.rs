@@ -3195,6 +3195,7 @@ async fn create_work_item_links_its_observation_refs() {
             serde_json::to_vec(&json!({
                 "title": "create-linked fixture item",
                 "body": "the finding, the run it came from, what closes it",
+                "labels": ["prio:p1", "type:bug"],
                 "observations": [{"runId": recording.to_string(), "seq": 1}],
             }))
             .expect("create body serializes"),

@@ -108,24 +108,69 @@ fn create_help() {
     ----- stdout -----
     File a new work item
 
-    Usage: fabro work create [OPTIONS] --project <PROJECT> --title <TITLE>
+    Usage: fabro work create [OPTIONS] --project <PROJECT> --title <TITLE> --type <ITEM_TYPE> --priority <PRIORITY>
 
     Options:
-          --json                        Output as JSON [env: FABRO_JSON=]
-          --project <PROJECT>           Work project id
-          --debug                       Enable DEBUG-level logging (default is INFO) [env: FABRO_DEBUG=]
-          --title <TITLE>               Item title
-          --body <BODY>                 Item body
-          --no-upgrade-check            Disable automatic upgrade check [env: FABRO_NO_UPGRADE_CHECK=true]
-          --body-file <PATH>            Read the item body from a file (`-` reads stdin)
-          --quiet                       Suppress non-essential output [env: FABRO_QUIET=]
-          --lane <LANE>                 Lane to file the item in (translated through the project's lane labels)
-          --verbose                     Enable verbose output [env: FABRO_VERBOSE=]
-          --type <ITEM_TYPE>            Item type (files the `type:<t>` label) [possible values: task, bug, feature, epic]
-          --priority <PRIORITY>         Item priority 0-4 (files the `prio:pN` label; default stays the tracker's p2)
-          --label <LABELS>              Raw tracker label; repeatable or comma-separated
-          --link-observation <RUN:SEQ>  Observation record this item files from, as `<runId>:<seq>`; repeatable (ADR-0044: filing IS linking — the server writes the work-item links in the same request)
-      -h, --help                        Print help
+          --json
+              Output as JSON
+              
+              [env: FABRO_JSON=]
+
+          --project <PROJECT>
+              Work project id
+
+          --debug
+              Enable DEBUG-level logging (default is INFO)
+              
+              [env: FABRO_DEBUG=]
+
+          --title <TITLE>
+              Item title
+
+          --body <BODY>
+              Item body
+
+          --no-upgrade-check
+              Disable automatic upgrade check
+              
+              [env: FABRO_NO_UPGRADE_CHECK=true]
+
+          --body-file <PATH>
+              Read the item body from a file (`-` reads stdin)
+
+          --quiet
+              Suppress non-essential output
+              
+              [env: FABRO_QUIET=]
+
+          --lane <LANE>
+              Lane to file the item in (translated through the project's lane labels)
+
+          --verbose
+              Enable verbose output
+              
+              [env: FABRO_VERBOSE=]
+
+          --type <ITEM_TYPE>
+              Item type: task, bug, feature or epic — files the `type:<t>` label
+              
+              Mandatory on every filing (work#2026, operator decision 2026-12-07): the server refuses a create without both this and --priority.
+              
+              [possible values: task, bug, feature, epic]
+
+          --priority <PRIORITY>
+              Item priority 0-4 — files the `prio:pN` label
+              
+              Mandatory on every filing (work#2026): the server refuses a create without both this and --type. No silent default — name the priority.
+
+          --label <LABELS>
+              Raw tracker label; repeatable or comma-separated
+
+          --link-observation <RUN:SEQ>
+              Observation record this item files from, as `<runId>:<seq>`; repeatable (ADR-0044: filing IS linking — the server writes the work-item links in the same request)
+
+      -h, --help
+              Print help (see a summary with '-h')
     ----- stderr -----
     ");
 }
@@ -523,6 +568,8 @@ fn create_refuses_a_contradicting_family_label() {
         "the body",
         "--type",
         "bug",
+        "--priority",
+        "2",
         "--label",
         "type:task",
     ]);
@@ -579,6 +626,10 @@ fn create_reads_the_body_from_a_file_and_translates_the_lane() {
         body_path.to_str().expect("utf-8 path"),
         "--lane",
         "loop",
+        "--type",
+        "task",
+        "--priority",
+        "3",
         "--label",
         "residual",
     ]);
@@ -619,6 +670,10 @@ fn create_reads_the_body_from_stdin() {
         "piped",
         "--body-file",
         "-",
+        "--type",
+        "task",
+        "--priority",
+        "2",
     ])
     .write_stdin("piped body\n");
     fabro_snapshot!(context.filters(), cmd, @"
@@ -661,6 +716,10 @@ fn create_refuses_an_unknown_lane_before_writing() {
         "body",
         "--lane",
         "revisor",
+        "--type",
+        "task",
+        "--priority",
+        "2",
     ]);
     fabro_snapshot!(context.filters(), cmd, @r#"
     success: false

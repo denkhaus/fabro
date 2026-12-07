@@ -355,7 +355,8 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
         stdout_of(&show)
     );
 
-    // create: the draft travels over the socket and the new key returns
+    // create: the draft travels over the socket and the new key returns.
+    // The mandatory filing flags (work#2026) ride every CLI filing.
     let create = cli_over_channel(
         &socket,
         &token,
@@ -366,6 +367,10 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
             "fabro",
             "--title",
             "filed via channel",
+            "--type",
+            "task",
+            "--priority",
+            "2",
             "--body-file",
             "-",
         ],

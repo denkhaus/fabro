@@ -674,7 +674,7 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use crate::session_read::MIN_MAX_TOKENS;
     use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
     use crate::wait::MAX_WAIT_TIMEOUT_MS;
-    use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT};
+    use crate::work::{DEFAULT_WORK_LIST_LIMIT, MAX_WORK_LIST_LIMIT, WORK_ITEM_PRIORITY_MAX};
 
     let in_flight_statuses = RunStatusKind::IN_FLIGHT_KINDS
         .iter()
@@ -968,11 +968,18 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         ),
         tool_definition::<crate::FabroWorkCreateParams>(
             FABRO_WORK_CREATE_TOOL_NAME,
-            "File a new work item in the project's tracker: `title` and `body` (both required; \
-             title and body must not be blank), optional labels, and the observation records it \
-             files from (`observations`: each a full run id in `runId` plus its `seq`; a malformed \
-             runId is refused). Files immediately; claims nothing. Omit `project` to use this \
-             run's project.",
+            description!(
+                "File a new work item in the project's tracker: `title` and `body` (both \
+                 required; title and body must not be blank); `priority` (integer {}, files \
+                 the prio:pN label) and `type` (task|bug|feature|epic, files the type:<t> \
+                 label) are required on EVERY filing — the server refuses a create without \
+                 both, and the refusal names the missing families (work#2026); a raw labels \
+                 entry of the prio:/type: family contradicting the parameters is refused. \
+                 Optional `observations` carries the observation records it files from (each \
+                 a full run id in `runId` plus its `seq`; a malformed runId is refused). \
+                 Files immediately; claims nothing. Omit `project` to use this run's project.",
+                WORK_ITEM_PRIORITY_MAX,
+            ),
         ),
         tool_definition::<crate::FabroWorkCloseParams>(
             FABRO_WORK_CLOSE_TOOL_NAME,

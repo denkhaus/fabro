@@ -138,13 +138,13 @@ pub use wait::{
     run_wait_text,
 };
 pub use work::{
-    FabroWorkCloseParams, FabroWorkCommentsParams, FabroWorkCreateParams, FabroWorkListParams,
-    FabroWorkNextParams, FabroWorkRadiusParams, FabroWorkReleaseParams, FabroWorkShowParams,
-    FabroWorkUpdateParams, ValidatedWorkItemRead, ValidatedWorkList, ValidatedWorkNext,
-    WorkNextResult, work_close, work_close_text, work_comments, work_comments_text, work_create,
-    work_create_text, work_list, work_list_text, work_next, work_next_text, work_radius,
-    work_radius_text, work_release, work_release_text, work_show, work_show_text, work_update,
-    work_update_text,
+    FabroWorkCloseParams, FabroWorkCommentsParams, FabroWorkCreateParams, FabroWorkItemType,
+    FabroWorkListParams, FabroWorkNextParams, FabroWorkRadiusParams, FabroWorkReleaseParams,
+    FabroWorkShowParams, FabroWorkUpdateParams, ValidatedWorkItemRead, ValidatedWorkList,
+    ValidatedWorkNext, WorkNextResult, work_close, work_close_text, work_comments,
+    work_comments_text, work_create, work_create_text, work_list, work_list_text, work_next,
+    work_next_text, work_radius, work_radius_text, work_release, work_release_text, work_show,
+    work_show_text, work_update, work_update_text,
 };
 pub use workflow_version::{
     FabroWorkflowVersionCreateParams, ValidatedWorkflowVersionCreate, WorkflowVersionPackager,

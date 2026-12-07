@@ -120,7 +120,7 @@ def test-subject-mark []: nothing -> nothing {
 # --- 2. pure pins: the work-channel argv builders --------------------------
 
 def test-work-create-argv []: nothing -> nothing {
-    let argv = (work_channel create-argv 'https://mirtuell.net' 'A title' 'task' ['residual' 'lane:loop'])
+    let argv = (work_channel create-argv 'https://mirtuell.net' 'A title' 'task' 2 ['residual' 'lane:loop'])
     # Facade first, server flag at the facade level, SUBCOMMAND before
     # --project: a pre-subcommand --project makes clap eat the verb as
     # --server's value (run 01M60NX9W7N65DEPXYN09CE9BR, the
@@ -136,6 +136,10 @@ def test-work-create-argv []: nothing -> nothing {
         exit 1
     }
     assert-eq ($argv | any {|a| $a == '--body-file'}) true 'create argv carries --body-file (tracker text never on a command line)'
+    # The mandatory filing flags (work#2026): the CLI refuses a create
+    # without --priority and --type, so the argv carries both.
+    assert-eq ($argv | any {|a| $a == '--priority'}) true 'create argv carries the mandatory --priority (work#2026)'
+    assert-eq ($argv | any {|a| $a == '--type'}) true 'create argv carries the mandatory --type (work#2026)'
     # Labels ride ONE comma-joined --label value (flat argv, the CLI
     # accepts exactly this form).
     assert-eq ($argv | any {|a| $a == 'residual,lane:loop'}) true 'labels join into one comma-joined --label value'
@@ -203,12 +207,14 @@ def test-door-read-argv []: nothing -> nothing {
 
 def test-probe-literal-equality []: nothing -> nothing {
     # probe-28's literal (workbench.nu probe-28-work-create-argv), argv
-    # after the binary, verbatim.
+    # after the binary, verbatim. The mandatory --priority rides here
+    # since work#2026 — the companion bench PR (fix/workbench-mandatory-labels)
+    # carries the matching probe-28 update.
     let probe28 = [
         'work' '--server' 'http://127.0.0.1:1' 'create' '--project' 'fabro'
-        '--title' 'pin' '--body-file' '-' '--type' 'task' '--label' 'pin'
+        '--title' 'pin' '--body-file' '-' '--type' 'task' '--priority' '2' '--label' 'pin'
     ]
-    assert-eq (work_channel create-argv 'http://127.0.0.1:1' 'pin' 'task' ['pin']) $probe28 'create-argv equals the probe-28 bench literal'
+    assert-eq (work_channel create-argv 'http://127.0.0.1:1' 'pin' 'task' 2 ['pin']) $probe28 'create-argv equals the probe-28 bench literal'
 
     # probe-37's literal (its probe.nu observation call), argv after the
     # binary, verbatim.
