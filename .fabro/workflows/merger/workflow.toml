@@ -59,6 +59,12 @@ fabro_tools = true
 verdict_fields = ["closable"]
 merge = true
 resolve_push = true
+# denkhaus/work#1957: the session arm's goal-named close at the merge —
+# the label merge door closes the work items a session pull request's
+# goal-convention body (`Work <owner>/work#<n>`) names when it merges.
+# The run-arm's mark+close chain never reaches session landings; without
+# this grant the items rot open in the develop lane.
+work_item_close = true
 
 [run.model]
 provider = "zai"

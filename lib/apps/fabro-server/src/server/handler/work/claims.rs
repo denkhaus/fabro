@@ -707,7 +707,7 @@ async fn load_bound_claim(
 
 /// Clear the run-id claim label after a release, best effort: the claim
 /// record is already terminal; a failed projection enqueues the outbox job.
-pub(super) async fn best_effort_clear_claim(
+pub(in crate::server::handler) async fn best_effort_clear_claim(
     state: &Arc<AppState>,
     project: &WorkProject,
     claim: &WorkClaim,

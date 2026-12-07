@@ -57,6 +57,12 @@ pub struct ForgePullRequestDetail {
     /// The forge's own state word (`open`, `closed`).
     pub state:  String,
     pub merged: bool,
+    /// The pull request's body text, when the forge names one
+    /// (denkhaus/work#1957: the session merge door reads it for the
+    /// goal-named item close). `None` is a skip-loudly signal, never a
+    /// guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body:   Option<String>,
 }
 
 /// What a merge through the port can refuse with — adapter-mapped, so

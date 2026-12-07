@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::extract::{Path, Query};
@@ -12,12 +13,16 @@ use fabro_store::platform_records::{
     PlatformRecord, PullRequestLinkedRecord, PullRequestRequestedRecord,
 };
 use fabro_types::settings::run::MergeStrategy;
-use fabro_work::{ForgeMergeMethod, ForgePullRequestError};
+use fabro_work::{
+    ForgeMergeMethod, ForgePullRequestError, PullRequestForge, TrackerProvider, WorkItem,
+    WorkProject,
+};
+use regex::Regex;
 
 use super::super::{
     ApiError, AppState, CloseRunPullRequestResponse, CreateRunPullRequestRequest, IntoResponse,
     Json, LinkRunPullRequestRequest, MergeRunPullRequestRequest, MergeRunPullRequestResponse,
-    PullRequestLink, RequireRunScoped, Response, Router, RunId, State, StatusCode, get, post,
+    PullRequestLink, RequireRunScoped, Response, Router, RunId, State, StatusCode, get, info, post,
     run_records, warn,
 };
 use crate::principal_middleware::RequiredRunManagementActor;
@@ -483,12 +488,279 @@ async fn list_repository_pull_requests(
     }
 }
 
+/// The goal convention's key shape (denkhaus/work#1957): the same parse
+/// the targeted-build goal uses — `Work <owner>/work#<n>`, full
+/// provider-stable keys only. Convention-scoped on purpose: only this
+/// spelling closes, never a guessed link, and a bare `work#<n>` (no
+/// owner) is not the goal convention and closes nothing.
+static GOAL_NAMED_ITEM_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bWork (?<key>[A-Za-z0-9_.\-]+/work#[0-9]+)")
+        .expect("the goal-convention key regex compiles")
+});
+
+/// The goal-convention item keys a session pull-request body names, in
+/// first-mention order without duplicates.
+fn goal_named_item_keys(body: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for key in GOAL_NAMED_ITEM_KEY
+        .captures_iter(body)
+        .map(|captures| captures["key"].to_string())
+    {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Close the goal-named items of one merged session pull request
+/// (denkhaus/work#1957). Returns the keys that landed. Every skip is
+/// loud (a `warn!` naming the pull request and the reason) and never a
+/// failed merge: the close already has its landing, and the next lap's
+/// idempotent re-merge retries anything this pass could not close.
+async fn close_goal_named_session_items(
+    state: &Arc<AppState>,
+    auth: &RequiredRunManagementActor,
+    forge: &dyn PullRequestForge,
+    repo: &str,
+    id: &str,
+) -> Vec<String> {
+    // The declared door (ADR-0052): a worker's workflow must declare
+    // `work_item_close` — the merger workflow does, a plain worker does
+    // not. The user principal is the human surface and always passes.
+    if let fabro_types::Principal::Worker { run_id } = &auth.0 {
+        match super::orchestration::grants_for_writer(state, run_id).await {
+            Ok(grants) if !grants.work_item_close => {
+                warn!(
+                    pull_request = %id,
+                    repo = %repo,
+                    writer_run_id = %run_id,
+                    "session close skipped: the writer's workflow declares no work_item_close \
+                     grant (denkhaus/work#1957)"
+                );
+                return Vec::new();
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(
+                    pull_request = %id,
+                    error = ?error,
+                    "session close skipped: the writer run's grants could not be read"
+                );
+                return Vec::new();
+            }
+        }
+    }
+    let body = match forge.pull_request_detail(repo, id).await {
+        Ok(detail) => detail.body,
+        Err(error) => {
+            warn!(
+                pull_request = %id,
+                error = %error,
+                "session close skipped: the merged pull request's body could not be read"
+            );
+            return Vec::new();
+        }
+    };
+    let Some(body) = body else {
+        warn!(
+            pull_request = %id,
+            "session close skipped: the merged pull request carries no body (unparseable)"
+        );
+        return Vec::new();
+    };
+    let keys = goal_named_item_keys(&body);
+    if keys.is_empty() {
+        warn!(
+            pull_request = %id,
+            "session close skipped: the body names no goal-convention item (Work <owner>/work#n)"
+        );
+        return Vec::new();
+    }
+    // The project whose target repository the session work integrated
+    // into (the run-target resolution precedent): its tracker owns the
+    // goal-named keys.
+    let project = match state.work_store().project_for_target(repo).await {
+        Ok(Some(project)) => project,
+        Ok(None) => {
+            warn!(
+                pull_request = %id,
+                repo = %repo,
+                "session close skipped: no work project targets this repository"
+            );
+            return Vec::new();
+        }
+        Err(error) => {
+            warn!(
+                pull_request = %id,
+                error = ?error,
+                "session close skipped: the work project read failed"
+            );
+            return Vec::new();
+        }
+    };
+    let tracker = match super::work::tracker_for(state, &project).await {
+        Ok(tracker) => tracker,
+        Err(error) => {
+            warn!(
+                pull_request = %id,
+                error = ?error,
+                "session close skipped: the tracker provider is unavailable"
+            );
+            return Vec::new();
+        }
+    };
+    let reason = format!(
+        "session pull request #{id} merged into {repo} — goal-named close at the merge \
+         (denkhaus/work#1957)"
+    );
+    let mut closed = Vec::new();
+    for key in keys {
+        // Convention-scoped, never guessed: the key's repository must be
+        // the project's own tracker repository.
+        let key_repo = key.split('#').next().unwrap_or_default();
+        if key_repo != project.tracker_repo {
+            warn!(
+                pull_request = %id,
+                item_key = %key,
+                tracker_repo = %project.tracker_repo,
+                "session close skipped: the goal-named key lives outside this project's tracker"
+            );
+            continue;
+        }
+        let Some(item) = load_tracker_item(tracker.as_ref(), &project, &key).await else {
+            continue;
+        };
+        if item.state != "open" {
+            info!(
+                pull_request = %id,
+                item_key = %key,
+                state = %item.state,
+                "session close skipped: the goal-named item is already closed"
+            );
+            continue;
+        }
+        if let Err(skip) = session_close_radius_open(state, &project, &key, id).await {
+            warn!(pull_request = %id, item_key = %key, reason = %skip, "session close skipped");
+            continue;
+        }
+        if let Err(error) = tracker.close(&project, &key, &reason).await {
+            warn!(
+                pull_request = %id,
+                item_key = %key,
+                error = %error,
+                "session close skipped: the tracker close failed"
+            );
+            continue;
+        }
+        release_session_claim(state, &project, &key, id).await;
+        info!(
+            pull_request = %id,
+            item_key = %key,
+            "session close landed: the goal-named item closed at the merge"
+        );
+        closed.push(key);
+    }
+    closed
+}
+
+/// Load one tracker item for the session close arm: `None` is a loud
+/// skip (not found or the tracker read failed), never a guess.
+async fn load_tracker_item(
+    tracker: &dyn TrackerProvider,
+    project: &WorkProject,
+    key: &str,
+) -> Option<WorkItem> {
+    match tracker.get(project, key).await {
+        Ok(item) => item,
+        Err(error) => {
+            warn!(
+                item_key = %key,
+                error = %error,
+                "session close skipped: the tracker read failed"
+            );
+            None
+        }
+    }
+}
+
+/// The radius gate (ADR-0038) for the session close: `Err(reason)`
+/// names why the close must wait (an open blocking radius — the
+/// tracker's own deferral state, the next lap retries after it clears).
+async fn session_close_radius_open(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    key: &str,
+    id: &str,
+) -> Result<(), String> {
+    match super::work::closure_radius(state, project, key).await {
+        Ok(radius) if radius.blocking.is_empty() => Ok(()),
+        Ok(radius) => Err(format!(
+            "the closure radius holds {} open item(s) the close must wait for (pull request \
+             #{id})",
+            radius.blocking.len()
+        )),
+        Err(error) => Err(format!("the closure radius read failed: {error}")),
+    }
+}
+
+/// Release a live claim the close leaves behind (the close verb's own
+/// user-path semantics): the tracker item is closed, so a live claim on
+/// it is healed by release, best effort — a failed projection enqueues
+/// the outbox job.
+async fn release_session_claim(
+    state: &Arc<AppState>,
+    project: &WorkProject,
+    key: &str,
+    id: &str,
+) {
+    let claim = match state
+        .work_store()
+        .active_claim_for_item(&project.project_id, key)
+        .await
+    {
+        Ok(claim) => claim,
+        Err(error) => {
+            warn!(
+                pull_request = %id,
+                item_key = %key,
+                error = ?error,
+                "session close: reading the live claim failed (the close stands)"
+            );
+            return;
+        }
+    };
+    let Some(claim) = claim else { return };
+    if let Err(error) = state.work_store().release(&claim.claim_id, "item closed").await {
+        warn!(
+            pull_request = %id,
+            item_key = %key,
+            error = ?error,
+            "session close: releasing the live claim failed (the close stands, the reconciler \
+             heals it)"
+        );
+    }
+    super::work::best_effort_clear_claim(state, project, &claim).await;
+}
+
 /// The label door's write side (work#1205): merge one repository pull
-/// request by its opaque id — the session half of ADR-0040. The
+/// request by its id — the session half of ADR-0040. The
 /// run-scoped merge door above stays the authority for run-linked pull
 /// requests.
+///
+/// The goal-named session close (denkhaus/work#1957): a session pull
+/// request whose body names work items through the goal convention
+/// (`Work <owner>/work#<n>`, the same parse the targeted-build goal
+/// uses) closes those items at the merge — the run-arm's mark+close
+/// chain never reaches session landings, so the items would rot open in
+/// the develop lane. The parse is convention-scoped: only goal-
+/// convention spellings close, never guessed links, and a body without
+/// one (or a worker whose workflow declares no `work_item_close` grant,
+/// ADR-0052) skips LOUDLY. Close-arm failures never fail the landed
+/// merge: the next lap's idempotent re-merge retries the close
+/// (gap-safe, the merger sweep's own posture).
 async fn merge_repository_pull_request(
-    _auth: RequiredRunManagementActor,
+    auth: RequiredRunManagementActor,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(body): Json<MergeRepositoryPullRequestRequest>,
@@ -507,6 +779,14 @@ async fn merge_repository_pull_request(
     };
     match forge.merge_pull_request(&body.repo, &id, method).await {
         Ok(()) => {
+            let closed_items = close_goal_named_session_items(
+                &state,
+                &auth,
+                forge.as_ref(),
+                &body.repo,
+                &id,
+            )
+            .await;
             let url = forge
                 .list_pull_requests(&body.repo, "all", None)
                 .await
@@ -522,6 +802,7 @@ async fn merge_repository_pull_request(
                 id,
                 url,
                 method: body.method,
+                closed_items,
             })
             .into_response()
         }

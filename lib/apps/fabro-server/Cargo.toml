@@ -34,6 +34,7 @@ fabro-interview = { path = "../../components/fabro-interview" }
 fabro-slack = { path = "../../components/fabro-slack" }
 fabro-workflow = { path = "../../components/fabro-workflow" }
 include_dir = "0.7"
+regex = "1"
 schemars = "1.2.1"
 fabro-workflow-version = { path = "../../components/fabro-workflow-version" }
 sandbox-driver.workspace = true

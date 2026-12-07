@@ -34,7 +34,11 @@ const ALLOWED = [
         workflow: 'merger'
         verdict_fields: ['closable']
         observation_triage: false
-        work_item_close: false
+        # denkhaus/work#1957: the session arm's goal-named close at the
+        # merge — the label door closes the work items a session pull
+        # request's goal-convention body names when it merges, the
+        # run-arm's mark+close precedent extended to session landings.
+        work_item_close: true
         merge: true
         resolve_push: true
     }

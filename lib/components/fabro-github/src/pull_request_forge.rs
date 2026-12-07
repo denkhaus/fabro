@@ -213,6 +213,7 @@ impl PullRequestForge for GitHubPullRequestForge {
             base:   detail.base.ref_name,
             state:  detail.state,
             merged: detail.merged,
+            body:   detail.body,
         })
     }
 }
@@ -372,3 +373,4 @@ mod listing_tests {
         assert_eq!(listed[0].head_branch, None);
     }
 }
+

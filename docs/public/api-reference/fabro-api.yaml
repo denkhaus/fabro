@@ -18435,6 +18435,18 @@ components:
           example: https://github.com/denkhaus/fabro/pull/526
         method:
           $ref: "#/components/schemas/MergeMethod"
+        closed_items:
+          type: array
+          description: >-
+            The goal-convention work items the merge closed at the landing
+            (denkhaus/work#1957): full item keys named by the pull request's
+            body through the `Work <owner>/work#<n>` convention. Empty when
+            the body names no such item, the caller's workflow declares no
+            work_item_close grant, or the close skipped loudly (the next
+            merge lap retries).
+          items:
+            type: string
+          example: ["denkhaus/work#1476"]
 
     PullRequestListResponse:
       description: Repo-level pull request listing (the label door).

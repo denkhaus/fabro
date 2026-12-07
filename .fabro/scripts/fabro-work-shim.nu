@@ -32,7 +32,7 @@
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
 #    commentsFail?: ["<itemKey>"...] (the comments door fails for these keys — work#1854),
 #    radius?: {"<itemKey>": [{itemKey,title,state}...]}}
-#    pullRequests?: [{id,title,state,url,labels,headBranch?,conflicted?,failed?}],
+#    pullRequests?: [{id,title,state,url,labels,headBranch?,conflicted?,failed?,body?}],
 #    sessionMerges?: [{id,at}]}
 #
 # The label door (ADR-0040's session half, work#1205; the conflict
@@ -417,8 +417,21 @@ def main [
             let landed = ($logged
                 | update sessionMerges (($logged | get -o sessionMerges | default []) | append {id: $id, at: (date now)})
                 | update pullRequests ($logged.pullRequests | each {|x| if $x.id == $id { $x | update state "closed" } else { $x }}))
-            save-state $p $landed
-            print ({id: $id, url: $pr.url, method: $method} | to json --raw)
+            # The goal-named close (denkhaus/work#1957), the door's own
+            # semantics mirrored: the pull request's body names work
+            # items through the goal convention — those open items (the
+            # closure radius permitting) close at the landing, and the
+            # closed keys ride the merge response.
+            let keys = ($pr | get -o body | default '' | parse -r 'Work (?P<key>[A-Za-z0-9_.\-]+/work#[0-9]+)' | get -o key | default [] | uniq)
+            let closable = ($keys | where {|k|
+                let item = ($landed.items | where {|it| $it.itemKey == $k} | get -o 0 | default null)
+                $item != null and $item.state == "open" and ($landed | get -o radius | default {} | get -o $k | default [] | is-empty)
+            })
+            let after = (if ($closable | is-empty) { $landed } else {
+                $landed | update items ($landed.items | each {|it| if ($it.itemKey in $closable) { $it | update state "closed" } else { $it } })
+            })
+            save-state $p $after
+            print ({id: $id, url: $pr.url, method: $method, closed_items: $closable} | to json --raw)
         }
         ["run" "mark"] => {
             let logged = (enter (arm-spec "run" "mark") $p $s $argv $stdin_text $provided)

@@ -170,15 +170,15 @@ fn provenance_marked_body(body: &str, principal: &fabro_types::Principal) -> Str
 /// use. The links themselves live in the work store beside the claims;
 /// a failure there propagates (it is the same database the claim check
 /// just read).
-pub(super) struct ClosureRadius {
+pub(in crate::server::handler) struct ClosureRadius {
     /// Open linked items that refuse the close (ADR-0038's gate).
-    pub(super) blocking: Vec<ApiWorkItem>,
+    pub(in crate::server::handler) blocking: Vec<ApiWorkItem>,
     /// Open linked items linked only through painpoint observations —
     /// soft pointers the close rides over with a note (work#1434).
     pub(super) residual: Vec<ApiWorkItem>,
 }
 
-pub(super) async fn closure_radius(
+pub(in crate::server::handler) async fn closure_radius(
     state: &Arc<AppState>,
     project: &WorkProject,
     item_key: &str,

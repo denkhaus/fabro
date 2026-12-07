@@ -36,6 +36,12 @@ pub(super) use radius::{
     create_work_item_comment, get_work_item_radius, link_observation, list_work_item_comments,
     unlink_observation,
 };
+// The session-merge close arm (denkhaus/work#1957) in
+// `handler::pull_requests` shares these work doors: the radius gate and
+// the claim-label clear the close verb itself uses, plus `tracker_for`
+// below.
+pub(in crate::server::handler) use claims::best_effort_clear_claim;
+pub(in crate::server::handler) use radius::closure_radius;
 
 use crate::error::ApiError;
 use crate::principal_middleware::{
@@ -354,7 +360,7 @@ async fn require_claim_held_by_run(
     }
 }
 
-async fn tracker_for(
+pub(super) async fn tracker_for(
     state: &Arc<AppState>,
     project: &WorkProject,
 ) -> Result<Arc<dyn TrackerProvider>, ApiError> {

@@ -37,6 +37,7 @@ write-shim-state $state {
     items: [
         {itemKey: "denkhaus/work#1", title: "The clean landing", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#2", title: "The conflicted landing", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#3", title: "The session goal-named landing", body: "the item body", state: "open", labels: []}
     ],
     claims: [],
     nextKey: 9001,
@@ -67,9 +68,11 @@ write-shim-state $state {
     merges: [],
     # The label arm's worklist (denkhaus/work#1869): one clean session
     # pull request, one the door declines with the typed conflict
-    # signal, one the door fails outright.
+    # signal, one the door fails outright. The clean one's body names a
+    # goal-convention item (denkhaus/work#1957): its landing must close
+    # that item at the merge.
     pullRequests: [
-        {id: "801", title: "the clean session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/801", labels: ["merge:enabled"], headBranch: "fix/801-clean"}
+        {id: "801", title: "the clean session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/801", labels: ["merge:enabled"], headBranch: "fix/801-clean", body: "Work denkhaus/work#3: the session work that item asked for"}
         {id: "802", title: "the conflicting session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/802", labels: ["merge:enabled"], headBranch: "fix/802-session-branch", conflicted: true}
         {id: "803", title: "the failed session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/803", labels: ["merge:enabled"], headBranch: "fix/803-failed", failed: true}
     ],
@@ -167,6 +170,26 @@ if ("801" not-in $session_merges) {
 for refused in ["802" "803"] {
     if ($refused in $session_merges) {
         fail $"session PR #($refused) must never merge through the fast path"
+    }
+}
+
+# The goal-named session close (denkhaus/work#1957): the clean session
+# PR's goal-convention body names denkhaus/work#3 — its landing closes
+# that item, and the closed key rides the integration record.
+let session_item = ($after.items | where {|it| $it.itemKey == "denkhaus/work#3"} | get -o 0 | default null)
+if $session_item == null or $session_item.state != "closed" {
+    fail $"the goal-named item must close at the session merge: ($session_item | to json -r)"
+}
+let label_arm = ($integration | get -o label_arm | default {})
+if ("denkhaus/work#3" not-in ($label_arm | get -o closed_items | default [])) {
+    fail $"the label arm must surface the goal-named close: ($label_arm | to json -r)"
+}
+# No convention, no close: the items the run arm owns stay open (the
+# closing pass closes them, never the session arm's guess).
+for untouched in ["denkhaus/work#1" "denkhaus/work#2"] {
+    let item = ($after.items | where {|it| $it.itemKey == $untouched} | get -o 0 | default null)
+    if $item == null or $item.state != "open" {
+        fail $"($untouched) must stay open — no goal convention named it: ($item | to json -r)"
     }
 }
 let summary = ($sweep.stdout | lines | compact | where {|l| $l | str contains "session arm merged"} | get -o 0 | default "")
