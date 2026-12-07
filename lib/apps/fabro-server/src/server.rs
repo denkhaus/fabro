@@ -242,6 +242,8 @@ mod merge_door_tests;
 mod model_catalog_tests;
 pub(crate) mod petri_runs;
 #[cfg(test)]
+mod pr_recovery_twin_tests;
+#[cfg(test)]
 mod pr_state_door_tests;
 mod pull_request_supervisor;
 mod resolution_push;
