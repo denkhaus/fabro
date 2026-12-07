@@ -4251,11 +4251,28 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             for rows in [data, next_data] {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = vec![0_u8; 4096];
-                let read = stream.read(&mut request).await.unwrap();
-                let request = String::from_utf8_lossy(&request[..read]).to_string();
-                let line = request.lines().next().unwrap_or_default().to_string();
+                // In a run channel (`FABRO_RUN_CHANNEL_TOKEN` present in
+                // the agent env) the one-shot ADR-0042 floor probe rides
+                // `get_system_info` through `send_api` BEFORE the first
+                // listing page; the probe fails open on any error, so
+                // answer non-listing requests with a bare 404 (off the
+                // record) and keep accepting until the listing arrives —
+                // the same shape as the attach stream test below.
+                let (mut stream, line) = loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = vec![0_u8; 4096];
+                    let read = stream.read(&mut request).await.unwrap();
+                    let request = String::from_utf8_lossy(&request[..read]).to_string();
+                    let line = request.lines().next().unwrap_or_default().to_string();
+                    let path = line.split_whitespace().nth(1).unwrap_or_default();
+                    let is_listing = path == "/api/v1/runs" || path.starts_with("/api/v1/runs?");
+                    if is_listing {
+                        break (stream, line);
+                    }
+                    let not_found =
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    stream.write_all(not_found.as_bytes()).await.unwrap();
+                };
                 let has_more = line.contains("page%5Boffset%5D=0&");
                 requests.lock().unwrap().push(line);
                 let body = serde_json::json!({
