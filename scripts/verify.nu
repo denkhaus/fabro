@@ -226,7 +226,11 @@ def touched [] {
     # scripts/** battery arm (retro sprint 107, K1) rides beside it.
     let loop_asset = ($paths | any {|p| loop-asset-path? $p})
     let root_scripts = ($paths | any {|p| root-scripts-path? $p})
-    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, root_scripts: $root_scripts, vendor: $vendor}
+    # The API spec surface (denkhaus/work#1773): a diff touching the
+    # OpenAPI spec selects the api-mock-sync lane — required-field
+    # changes must sync every sibling crate's mock JSON builders.
+    let api_spec = ($paths | any {|p| $p == 'docs/public/api-reference/fabro-api.yaml'})
+    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, root_scripts: $root_scripts, vendor: $vendor, api_spec: $api_spec}
 }
 
 # Test function names declared under a test attribute in a file's Rust
@@ -438,6 +442,25 @@ def stage-implementer [] {
         print 'content changes must ride `just vendor export`; revert the churn (git checkout -- <path>) or redo the change through the fork'
         $env.LAST_VERIFY_FAIL = "vendor-whitespace"
         exit 1
+    }
+    # The API-spec lane (denkhaus/work#1773): a required-field change in
+    # the OpenAPI spec must reach every sibling crate's mock JSON
+    # builders — the server conformance suite sees fabro-server only,
+    # and a missed fabro-cli mock failed the whole crate suite at the
+    # gate (run 01M8KS3S6FZHBY8E49ME7AXED0). The lint diffs the spec's
+    # required arrays, anchors on the changed schema's most distinctive
+    # sibling property, and reds on every mock builder out of sync.
+    # BEFORE the nothing-to-verify return: a spec-only diff still runs
+    # this lane.
+    if $t.api_spec {
+        print "== api-mock-sync lane \(spec required-field diff, work#1773\) =="
+        let res = (do { ^nu scripts/lint-api-mock-sync.nu --base $t.base } | complete)
+        if ($res.exit_code != 0) {
+            print (output-tail ($res.stdout + $res.stderr) 3000)
+            print "verify: FAIL api-mock-sync"
+            red-verdict-exit $t.base 'api-mock-sync' 'spec' ["nu" "scripts/lint-api-mock-sync.nu" "--base" $t.base] ($res.stdout + $res.stderr)
+        }
+        print "verify: PASS api-mock-sync"
     }
     if (($t.code | is-empty) and (not $t.web) and (not $t.loop_asset) and (not $t.root_scripts)) {
         print "verify: no lib/ crates, no web surface, and no loop-asset diff — nothing to verify (parse-level checks belong to the brief)"
