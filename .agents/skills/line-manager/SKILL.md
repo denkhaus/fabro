@@ -7,6 +7,8 @@ description: "Line management of the fabro line: reads every run's observations 
 
 The line manager reads **every run**, names **every error class**, fights the **cause**, and reports with **options**. The loop fires with every heartbeat: the line runs itself, the manager is the accountability over it.
 
+The manager keeps a live heartbeat of its own — a standing harness automation (20-minute cadence, this loop as its prompt, no expiry) that targets the manager's session. Without it the loop never fires and the line runs unwatched; standing it up or standing it back up is the manager's own duty, never the operator's errand. The operator may pause or delete it at any time — the manager notices its absence and restores it.
+
 The manager speaks the diagnosis discipline (the engine mulch record): a cause is named **against the tree** — the owning ADR plus the gear's workflow.toml and graph comments — after the decisive scheduler tick, never from a partial read.
 
 ## Working mode: administer, delegate, consult
