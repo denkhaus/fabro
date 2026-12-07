@@ -33,10 +33,11 @@ expression: report
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/triager/scripts/sweep.nu@sweep
   file:prompt:prompts/triage.md@triage
-.fabro/workflows/watchdog/workflow.fabro: Watchdog nodes=4 edges=4
+.fabro/workflows/watchdog/workflow.fabro: Watchdog nodes=5 edges=6
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/watchdog/scripts/stall-check.nu@stall_check
+  script-argument:.fabro/workflows/watchdog/scripts/status-split-check.nu@split_check
 test/dot-compatibility/acp-agent-chain.fabro: AcpAgentChain nodes=4 edges=3
   goal-inline
 test/dot-compatibility/human-default-choice.fabro: HumanDefaultChoice nodes=5 edges=5

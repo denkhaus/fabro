@@ -270,6 +270,17 @@ export def ps-argv [srv: string, --all, --workflow: string = '']: nothing -> lis
     $argv
 }
 
+# Pure: the argv for one run-inspect read (the watchdog's split door,
+# work#1752): inspect is a TOP-LEVEL verb like ps — the run id is the
+# positional, --server rides the verb level, and --json is the GLOBAL
+# output flag (inspect carries no verb-level --json; the global one
+# flips the whole CLI's format). The CLI prints a ONE-ELEMENT ARRAY
+# carrying the run's fold status (`status.kind`) beside its engine
+# conclusion (`conclusion.status`) — the two halves of a status split.
+export def inspect-argv [srv: string, run_id: string]: nothing -> list<string> {
+    ['inspect' $run_id '--server' $srv '--json']
+}
+
 # Pure: the argv for one run-events read (the stream door, work#1759):
 # events is a TOP-LEVEL verb like ps — the run id is the positional and
 # --server rides the verb level. --json prints the stream records one
