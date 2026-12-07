@@ -91,6 +91,13 @@ const SMOKES = [
     # ends PR-less without a model call, an open lane hands to the
     # planner, foreign lanes do not hold the line open.
     '.fabro/workflows/develop/scripts/lane-check-smoke.nu'
+    # post-review TS-client regen (denkhaus/work#1758, demand 2): the
+    # diff-scoped regen stage between the reviewer's Approved verdict
+    # and the reporter — the pure verdict arms (no-spec zero-cost skip,
+    # fresh, spec-only regen) plus the full-script run through the
+    # channel shim (package-absent and generate-failure deferred-action
+    # records, the green regen leaving its output for the checkpoint).
+    '.fabro/workflows/develop/scripts/ts-client-regen-smoke.nu'
     # watchdog stall check (ADR-0039 stage F, denkhaus/work#1107): the
     # dead-man watch's arms — silent when disabled (the pause is
     # authoritative), healthy when fresh completed passes sit inside the
