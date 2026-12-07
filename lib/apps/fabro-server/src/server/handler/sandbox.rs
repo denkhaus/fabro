@@ -11,7 +11,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use pebble_coding_agent::sandbox_driver::{display_for_log, resolve_path};
 use sandbox_driver::{
-    ExecSpec, FileKind, ListeningPort, PtyOptions, PtySize, Sandbox, Services as _,
+    ExecSpec, FileKind, Filesystem, ListeningPort, PtyOptions, PtySize, Sandbox, Services as _,
 };
 use tokio::sync::OwnedMutexGuard;
 
@@ -918,7 +918,10 @@ async fn list_sandbox_tool_files(
 /// run-self read scope (work#1760): the run's own worker, a user, or a
 /// worker token carrying the supervisor capability. The read REFUSES
 /// instead of truncating: a sensitive path, a file over the size cap,
-/// and non-UTF-8 content each answer the teaching 400.
+/// and non-UTF-8 content each answer the teaching 400. A file over the
+/// cap is refused BEFORE the sandbox transfer (work#1697): the size
+/// probe runs on the driver's stat facet, so a multi-GB file never
+/// crosses the wire for a refusal.
 async fn get_sandbox_tool_file(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
@@ -937,55 +940,92 @@ async fn get_sandbox_tool_file(
         )
         .into_response();
     }
-    let temp = match NamedTempFile::new() {
-        Ok(temp) => temp,
-        Err(err) => {
-            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                .into_response();
+    match read_tool_file_text(sandbox.fs(), &path).await {
+        ToolReadOutcome::Content(content) => Json(SandboxToolFileResponse {
+            path,
+            bytes: i64::try_from(content.len()).unwrap_or(i64::MAX),
+            content,
+        })
+        .into_response(),
+        ToolReadOutcome::OverCap { size } => ApiError::bad_request(format!(
+            "Refused: the file is {size} bytes, over the {SUPERVISOR_READ_MAX_BYTES}-byte read \
+             cap — read it in pieces with fabro_run_files, or page it through a run's own agent."
+        ))
+        .into_response(),
+        ToolReadOutcome::NotFound(detail) => {
+            ApiError::new(StatusCode::NOT_FOUND, detail).into_response()
         }
-    };
-    if let Err(err) = sandbox.fs().download(&path, temp.path()).await {
-        return ApiError::new(
-            StatusCode::NOT_FOUND,
-            display_for_log(&err, &SecretRedactor),
-        )
-        .into_response();
-    }
-    let bytes = match fs::metadata(temp.path()).await {
-        Ok(metadata) if metadata.len() > SUPERVISOR_READ_MAX_BYTES as u64 => {
-            return ApiError::bad_request(format!(
-                "Refused: the file is {} bytes, over the {}-byte read cap — read it in \
-                 pieces with fabro_run_files, or page it through a run's own agent.",
-                metadata.len(),
-                SUPERVISOR_READ_MAX_BYTES
-            ))
-            .into_response();
-        }
-        Ok(_) => match fs::read(temp.path()).await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                    .into_response();
-            }
-        },
-        Err(err) => {
-            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                .into_response();
-        }
-    };
-    let Ok(content) = String::from_utf8(bytes) else {
-        return ApiError::bad_request(
+        ToolReadOutcome::NotUtf8 => ApiError::bad_request(
             "Refused: the file is not UTF-8 text — the supervisor tool read is a \
              text-only door.",
         )
-        .into_response();
+        .into_response(),
+        ToolReadOutcome::Io(detail) => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, detail).into_response()
+        }
+    }
+}
+
+/// What the tool-read door's bounded read answers: the file's text, or
+/// the refusal that teaches why. The over-cap size is the sandbox-side
+/// probe's or the transferred file's, whichever caught it.
+#[derive(Debug, PartialEq)]
+enum ToolReadOutcome {
+    /// The file's UTF-8 text, whole and under the cap.
+    Content(String),
+    /// The file is over the read cap; `size` is the byte count to teach
+    /// back.
+    OverCap { size: u64 },
+    /// The sandbox has no file at the path, or the transfer failed as a
+    /// driver error.
+    NotFound(String),
+    /// The file's bytes are not UTF-8 text.
+    NotUtf8,
+    /// A server-side I/O failure on the temp file.
+    Io(String),
+}
+
+/// Reads one bounded text file through the sandbox's filesystem facet,
+/// refusing over-cap reads BEFORE the transfer (work#1697): the stat
+/// facet answers the cap question without moving the file, so a
+/// multi-GB file is never transferred for a refusal. A probe that
+/// cannot answer (a provider error, a vanished path) falls through to
+/// the transfer, where the post-transfer check stays as the backstop
+/// for a file that grew between the probe and the read — the cap is
+/// honored in cost when the probe can answer, and in result always.
+async fn read_tool_file_text(files: &dyn Filesystem, path: &str) -> ToolReadOutcome {
+    if let Ok(metadata) = files.metadata(path).await {
+        if metadata.size > SUPERVISOR_READ_MAX_BYTES as u64 {
+            return ToolReadOutcome::OverCap {
+                size: metadata.size,
+            };
+        }
+    }
+    let temp = match NamedTempFile::new() {
+        Ok(temp) => temp,
+        Err(err) => return ToolReadOutcome::Io(err.to_string()),
     };
-    Json(SandboxToolFileResponse {
-        path,
-        bytes: i64::try_from(content.len()).unwrap_or(i64::MAX),
-        content,
-    })
-    .into_response()
+    if let Err(err) = files.download(path, temp.path()).await {
+        return ToolReadOutcome::NotFound(display_for_log(&err, &SecretRedactor));
+    }
+    let bytes = match fs::metadata(temp.path()).await {
+        // The backstop: a file that grew past the probe between the
+        // probe and the read is still refused here.
+        Ok(metadata) if metadata.len() > SUPERVISOR_READ_MAX_BYTES as u64 => {
+            return ToolReadOutcome::OverCap {
+                size: metadata.len(),
+            };
+        }
+        Ok(_) => match fs::read(temp.path()).await {
+            Ok(bytes) => bytes,
+            Err(err) => return ToolReadOutcome::Io(err.to_string()),
+        },
+        Err(err) => return ToolReadOutcome::Io(err.to_string()),
+    };
+    match String::from_utf8(bytes) {
+        Ok(content) => ToolReadOutcome::Content(content),
+        Err(_) => ToolReadOutcome::NotUtf8,
+    }
 }
 
 async fn put_sandbox_file(
@@ -1230,6 +1270,7 @@ mod tests {
     use pebble_coding_agent::sandbox_driver::test_support::{
         MockSandbox, ScriptedExec, ScriptedSandbox,
     };
+    use sandbox_driver::FileMetadata;
 
     use super::*;
 
@@ -1568,6 +1609,202 @@ mod tests {
         let recorded = driver.scripted_exec().recorded();
         assert_eq!(recorded.len(), 2, "the cleanup rm still runs");
         assert_eq!(recorded[1].program, "rm");
+    }
+
+    /// A filesystem double for the tool-read door (work#1697): it counts
+    /// every transfer so a test can pin that a refusal happened BEFORE
+    /// the file moved, and its stat answer is scriptable so the probe
+    /// can tell the truth or understate it.
+    struct ProbingFs {
+        /// What `metadata` answers for the file's size.
+        size:        u64,
+        /// Whether `metadata` fails, as a provider whose stat facet
+        /// cannot answer.
+        probe_fails: bool,
+        /// The file's content, transferred on `download`; `None` means
+        /// no file exists.
+        content:     Option<Vec<u8>>,
+        downloads:   std::sync::atomic::AtomicUsize,
+    }
+
+    impl ProbingFs {
+        fn with_file(size: u64, content: &[u8]) -> Self {
+            Self {
+                size,
+                probe_fails: false,
+                content: Some(content.to_vec()),
+                downloads: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        /// No file behind the path: the stat probe fails and the
+        /// transfer answers not-found.
+        fn absent() -> Self {
+            Self {
+                size:        0,
+                probe_fails: true,
+                content:     None,
+                downloads:   std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn downloads(&self) -> usize {
+            self.downloads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn probe_not_found(path: &str) -> sandbox_driver::Error {
+        sandbox_driver::Error::NotFound {
+            resource: sandbox_driver::ResourceKind::File,
+            id:       path.to_owned(),
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Filesystem for ProbingFs {
+        async fn read(&self, path: &str) -> sandbox_driver::Result<Vec<u8>> {
+            self.content.clone().ok_or_else(|| probe_not_found(path))
+        }
+
+        async fn write(&self, _path: &str, _content: &[u8]) -> sandbox_driver::Result<()> {
+            Ok(())
+        }
+
+        async fn delete(&self, _path: &str, _recursive: bool) -> sandbox_driver::Result<()> {
+            Ok(())
+        }
+
+        async fn exists(&self, _path: &str) -> sandbox_driver::Result<bool> {
+            Ok(self.content.is_some())
+        }
+
+        async fn metadata(&self, path: &str) -> sandbox_driver::Result<FileMetadata> {
+            if self.probe_fails {
+                return Err(probe_not_found(path));
+            }
+            Ok(FileMetadata::new(FileKind::File, self.size))
+        }
+
+        async fn list_dir(
+            &self,
+            _path: &str,
+            _depth: usize,
+        ) -> sandbox_driver::Result<Vec<sandbox_driver::DirEntry>> {
+            Ok(Vec::new())
+        }
+
+        async fn create_dir(&self, _path: &str) -> sandbox_driver::Result<()> {
+            Ok(())
+        }
+
+        async fn rename(&self, _from: &str, _to: &str) -> sandbox_driver::Result<()> {
+            Ok(())
+        }
+
+        async fn download(
+            &self,
+            remote: &str,
+            local: &std::path::Path,
+        ) -> sandbox_driver::Result<()> {
+            self.downloads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let content = self
+                .content
+                .as_ref()
+                .ok_or_else(|| probe_not_found(remote))?;
+            tokio::fs::write(local, content).await.map_err(|error| {
+                sandbox_driver::Error::io(format!("writing {}", local.display()), error)
+            })?;
+            Ok(())
+        }
+    }
+
+    /// An over-cap file answers the refusal BEFORE the transfer
+    /// (work#1697): the probe's size is the teacher and the file never
+    /// moves — the transfer count stays at zero.
+    #[tokio::test]
+    async fn over_cap_file_is_refused_before_the_transfer() {
+        let over = (SUPERVISOR_READ_MAX_BYTES + 1) as u64;
+        let oversized = vec![b'a'; SUPERVISOR_READ_MAX_BYTES + 1];
+        let files = ProbingFs::with_file(over, &oversized);
+
+        let outcome = read_tool_file_text(&files, "/workspace/big.txt").await;
+
+        assert!(
+            matches!(outcome, ToolReadOutcome::OverCap { size } if size == over),
+            "the probed size teaches the refusal: {outcome:?}"
+        );
+        assert_eq!(
+            files.downloads(),
+            0,
+            "the over-cap file is never transferred to the server"
+        );
+    }
+
+    /// An under-cap file is transferred once and read whole.
+    #[tokio::test]
+    async fn under_cap_file_transfers_and_reads_whole() {
+        let files = ProbingFs::with_file(5, b"hello");
+
+        let outcome = read_tool_file_text(&files, "/workspace/note.txt").await;
+
+        assert_eq!(
+            outcome,
+            ToolReadOutcome::Content("hello".to_owned()),
+            "the small file reads whole: {outcome:?}"
+        );
+        assert_eq!(files.downloads(), 1);
+    }
+
+    /// A file that grew past the probe between the probe and the read is
+    /// still refused: the post-transfer check stays as the backstop, so
+    /// the cap holds in result even when the probe understated.
+    #[tokio::test]
+    async fn a_file_that_grew_past_the_probe_is_still_refused() {
+        let oversized = vec![b'a'; SUPERVISOR_READ_MAX_BYTES + 1];
+        let files = ProbingFs::with_file(5, &oversized);
+
+        let outcome = read_tool_file_text(&files, "/workspace/growing.txt").await;
+
+        assert!(
+            matches!(outcome, ToolReadOutcome::OverCap { size } if size == (SUPERVISOR_READ_MAX_BYTES + 1) as u64),
+            "the backstop refuses the transferred oversize: {outcome:?}"
+        );
+        assert_eq!(files.downloads(), 1);
+    }
+
+    /// A probe that cannot answer does not dead-end the door: the read
+    /// falls through to the transfer, which answers the missing file.
+    #[tokio::test]
+    async fn a_probe_that_fails_falls_through_to_the_transfer() {
+        let files = ProbingFs::absent();
+
+        let outcome = read_tool_file_text(&files, "/workspace/vanished.txt").await;
+
+        assert!(
+            matches!(outcome, ToolReadOutcome::NotFound(_)),
+            "the missing file answers not-found: {outcome:?}"
+        );
+        assert_eq!(
+            files.downloads(),
+            1,
+            "the probe failure falls through instead of refusing blind"
+        );
+    }
+
+    /// Non-UTF-8 content is refused after the transfer, as before.
+    #[tokio::test]
+    async fn non_utf8_content_is_refused() {
+        let content = [0xff, 0xfe, 0x00, 0x01];
+        let files = ProbingFs::with_file(content.len() as u64, &content);
+
+        let outcome = read_tool_file_text(&files, "/workspace/blob.bin").await;
+
+        assert!(
+            matches!(outcome, ToolReadOutcome::NotUtf8),
+            "the text-only door refuses binary content: {outcome:?}"
+        );
+        assert_eq!(files.downloads(), 1);
     }
 }
 
