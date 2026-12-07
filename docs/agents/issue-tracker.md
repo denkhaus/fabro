@@ -84,6 +84,14 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
 - **Upstream PRs** to `fabro-sh/fabro` are referenced from the item
   body; the item closes when the PR merges AND the fix landed on our
   branch. PRs themselves are not issues.
+- **CLOSES WHEN stays authoritative** (work#1967): when an operator
+  clarification supersedes a CLOSES WHEN line, EDIT that line itself in
+  the item body (the `update` door) — never only append the
+  clarification in a comment or another body section. A later reader
+  must never have to reconcile two contradictory acceptance wordings
+  by inference (the work#1344 "spinner" specimen: the narrowing lived
+  only in a comment while the original CLOSES WHEN paragraph stayed
+  untouched).
 
 ## The closure radius and the unlink escape hatch (ADR-0038, work#1434)
 
