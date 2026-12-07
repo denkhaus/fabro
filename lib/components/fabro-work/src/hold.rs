@@ -52,6 +52,10 @@ pub enum HoldReason {
     /// The owning run ended without a pull request and has no releasing
     /// verdict yet: the claim holds until the adjudicator verdicts
     /// (ADR-0039 stage E — the lock span is claim to merge-complete).
+    /// The failed family is the exception (denkhaus/work#1620): a
+    /// terminal-failed run with no verdict never reaches the
+    /// adjudicator, so [`failed_pre_verdict`] releases it instead —
+    /// this arm is the succeeded (or verdicted) run's wait.
     AdjudicationPending,
     /// The claim sits at `awaiting_merge`: an open pull request is not
     /// an available item. The merger and the closing pass land it.
@@ -93,6 +97,16 @@ pub fn hold_reason(
                 // claim yields to nothing but the operator's disposition,
                 // never to a fresh lap's grant.
                 Some(HoldReason::ParkPinned)
+            } else if failed_pre_verdict(run_status, merge_verdict) {
+                // denkhaus/work#1620: a terminal-failed run with no
+                // verdict never enters the adjudicator's queue, so
+                // AdjudicationPending would hold this claim forever (the
+                // work#1510/#1545 stranding class the planner prompt's
+                // RELEASE-BEFORE-FAILED-EXIT rule papered over). The
+                // reconciler's terminal-run arm releases it on its next
+                // pass; a run that carries a verdict — or succeeded —
+                // keeps its own arms above and below.
+                None
             } else {
                 // ADR-0039 stage E: any other terminal state holds until
                 // the adjudicator verdicts (the lock span is claim to
@@ -101,6 +115,24 @@ pub fn hold_reason(
             }
         }
     }
+}
+
+/// Whether a terminal run's ending releases its claim before any
+/// adjudication verdict (denkhaus/work#1620): the failed family of
+/// terminal statuses (`failed`, `dead`) with no merge verdict yet. Such
+/// a run never enters the adjudicator's queue, so the pending hold
+/// would last forever — the reconciler's terminal-run arm releases the
+/// claim with the named reason on its next pass instead. The park pin
+/// (`human_needed`) and every verdicted run keep their own arms: a
+/// refused verdict already releases through
+/// [`hold_reason`]'s verdict arm, and an `enabled`/`parked` verdict (or
+/// a succeeded run) still waits for the adjudicator.
+#[must_use]
+pub fn failed_pre_verdict(
+    run_status: RunStatus,
+    merge_verdict: Option<OrchestrationVerdict>,
+) -> bool {
+    merge_verdict.is_none() && matches!(run_status, RunStatus::Failed { .. } | RunStatus::Dead)
 }
 
 /// The push gate's blocking classification (denkhaus/work#1474, the
@@ -291,7 +323,8 @@ mod tests {
 
     /// ADR-0039 stage E, verbatim: a terminal run WITHOUT a pull request
     /// whose merge verdict is refused RELEASES its claim; any other
-    /// verdict holds.
+    /// verdict holds (the no-verdict case has its own work#1620 arm —
+    /// see `a_terminal_failed_run_without_a_verdict_releases`).
     #[test]
     fn a_refused_verdict_releases_and_every_other_verdict_holds() {
         let held = claim(ClaimState::Active);
@@ -299,11 +332,6 @@ mod tests {
             hold_reason(&held, failed(), Some(OrchestrationVerdict::Refused)),
             None,
             "stage E: the refused verdict releases"
-        );
-        assert_eq!(
-            hold_reason(&held, failed(), None),
-            Some(HoldReason::AdjudicationPending),
-            "stage E: no verdict yet holds until the adjudicator verdicts"
         );
         assert_eq!(
             hold_reason(&held, failed(), Some(OrchestrationVerdict::Parked)),
@@ -323,34 +351,86 @@ mod tests {
             None,
             "the release rule is verdict-driven, not failure-driven"
         );
+        assert_eq!(
+            hold_reason(&held, succeeded, None),
+            Some(HoldReason::AdjudicationPending),
+            "a succeeded run without a verdict still waits for the adjudicator"
+        );
     }
 
-    /// THE SOFT-STOP PIN (denkhaus/work#1774): the incident's exact
-    /// ending — a run that ends `failed / soft_stop` with no reporter
-    /// stage and no pull request — HOLDS its claim. The run end is
-    /// claim-blind (HOLD-UNTIL-ADJUDICATION): the adjudicator's refused
-    /// verdict releases, never the terminal record itself; until then the
-    /// operator door (`fabro work release`) is the manual way out.
+    /// denkhaus/work#1620 (the loop→core promotion of the planner
+    /// prompt's RELEASE-BEFORE-FAILED-EXIT rule): a terminal-FAILED run
+    /// with NO verdict yet releases — the failed family never enters
+    /// the adjudicator's queue, so the stage-E pending hold was a
+    /// forever-hold (the work#1510/#1545 stranding class). `dead` is
+    /// the family's escape-hatch member; a verdicted run and a
+    /// succeeded run keep the stage-E arms.
     #[test]
-    fn a_terminal_soft_stop_run_does_not_release_its_claim() {
+    fn a_terminal_failed_run_without_a_verdict_releases() {
+        assert_eq!(
+            hold_reason(&claim(ClaimState::Granted), failed(), None),
+            None,
+            "the granted claim releases at the failed ending pre-verdict"
+        );
+        assert_eq!(
+            hold_reason(&claim(ClaimState::Active), failed(), None),
+            None,
+            "the activated claim releases the same way"
+        );
+        assert_eq!(
+            hold_reason(&claim(ClaimState::Granted), RunStatus::Dead, None),
+            None,
+            "the dead ending (the escape hatch) is the failed family too"
+        );
+        // Verdicts keep their stage-E arms: the family's release is the
+        // NO-verdict case alone.
+        assert_eq!(
+            hold_reason(
+                &claim(ClaimState::Granted),
+                failed(),
+                Some(OrchestrationVerdict::Enabled)
+            ),
+            Some(HoldReason::AdjudicationPending),
+            "an approved-but-unlanded verdict still holds the failed run's claim"
+        );
+        assert_eq!(
+            hold_reason(
+                &claim(ClaimState::Granted),
+                failed(),
+                Some(OrchestrationVerdict::Parked)
+            ),
+            Some(HoldReason::AdjudicationPending),
+            "an open operator escalation still holds the failed run's claim"
+        );
+    }
+
+    /// The soft-stop ending (denkhaus/work#1774's incident, superseded
+    /// for the no-verdict case by denkhaus/work#1620): a run that ends
+    /// `failed / soft_stop` with no pull request is the failed family —
+    /// its claim RELEASES pre-verdict (the reconciler's terminal-run
+    /// arm carries the same rule with the named release reason). A
+    /// `parked` escalation keeps holding (the refused verdict's release
+    /// is the verdict arm's own, pinned above).
+    #[test]
+    fn a_terminal_soft_stop_run_releases_its_claim_pre_verdict() {
         let soft_stop = RunStatus::Failed {
             reason: fabro_types::FailureReason::SoftStop,
         };
         let granted = claim(ClaimState::Granted);
         assert_eq!(
             hold_reason(&granted, soft_stop, None),
-            Some(HoldReason::AdjudicationPending),
-            "the soft-stop ending holds the granted claim until the adjudicator verdicts"
+            None,
+            "the soft-stop ending releases the granted claim pre-verdict"
         );
         assert_eq!(
             hold_reason(&claim(ClaimState::Active), soft_stop, None),
-            Some(HoldReason::AdjudicationPending),
-            "the soft-stop ending holds the activated claim the same way"
+            None,
+            "the soft-stop ending releases the activated claim the same way"
         );
         assert_eq!(
-            hold_reason(&granted, soft_stop, Some(OrchestrationVerdict::Refused)),
-            None,
-            "the refused verdict stays the only run-end release"
+            hold_reason(&granted, soft_stop, Some(OrchestrationVerdict::Parked)),
+            Some(HoldReason::AdjudicationPending),
+            "an open operator escalation still holds the soft-stopped run's claim"
         );
     }
 

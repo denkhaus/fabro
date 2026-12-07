@@ -40,6 +40,9 @@ const RUN_SUMMARY_MIGRATIONS: &[&str] = &[
     fabro_db::OBSERVATION_TRIAGE_STATE_MIGRATION_SQL,
     fabro_db::OBSERVATION_TRIAGE_FILING_BLOCKED_MIGRATION_SQL,
     fabro_db::OBSERVATION_TRIAGE_NONE_MIGRATION_SQL,
+    // The latest-verdict side table (work#1621): the summary store's
+    // queue and verdict reads answer from it.
+    fabro_db::RUN_ORCHESTRATION_VERDICTS_MIGRATION_SQL,
 ];
 
 /// Returns an isolated SQLite run-summary store backed by its own in-memory

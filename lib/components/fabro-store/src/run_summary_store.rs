@@ -535,9 +535,10 @@ impl RunSummaryStore {
     /// narrows the worklist to one workflow's runs. Newest first. No
     /// cursor, no queue table: repetition is gap-safe.
     /// the runs this field has SETTLED — latest verdict `enabled` or
-    /// `refused` — read once in Rust. Verdict records are rare, so
-    /// the fold stays cheap (the same trade `latest_verdicts_by_run`
-    /// names). A `parked` latest verdict does NOT settle: parked is
+    /// `refused` — read once in Rust off the materialized
+    /// latest-verdict table (work#1621 — the same indexed SELECT
+    /// `latest_verdicts_by_run` names). A `parked` latest verdict does
+    /// NOT settle: parked is
     /// an open operator escalation that re-enters every pass until
     /// resolved (stage D part 2).
     ///
@@ -2159,8 +2160,16 @@ mod tests {
         // Drop every verdict on the enabled run, then re-write ONLY the
         // merge verdict: merge:enabled with an unsettled closable field
         // re-enters (a crash between merge and mark re-drives the run).
+        // The materialized read model (work#1621) rides the journal, so
+        // the simulation clears BOTH tables — a production writer never
+        // deletes records, this seed only reconstructs the unset state.
         sqlx::query("DELETE FROM platform_records WHERE kind = ? AND run_id = ?")
             .bind(PlatformRecordKind::RunOrchestration.to_string())
+            .bind(enabled_run.spec.run_id.to_string())
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM run_orchestration_verdicts WHERE run_id = ?")
             .bind(enabled_run.spec.run_id.to_string())
             .execute(&store.pool())
             .await

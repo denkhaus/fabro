@@ -117,8 +117,6 @@ Both routes are successes — planning succeeded either way. The label decides w
 
 `failed` is reserved for genuine planner errors (tool failures after retries, invalid routing) and for the cycle-guard Blocked route. Never use `failed` to mean "no more work".
 
-RELEASE-BEFORE-FAILED-EXIT (denkhaus/work#1545, binding): whenever you emit `outcome: "failed"` for a GENUINE PLANNER ERROR (tool failure after retries, invalid routing) while THIS run holds a claim, FIRST release the claim — `fabro_work_release {"claim": "<claim id from the grant>", "reason": "planner failed post-claim: <the one-line why>"}` — then emit the failed JSON. A failed planner that exits holding a claim strands the item: the picker skips claimed items and no operator release verb exists, so the item sits invisible until the adjudicator chain happens to verdict the run (the incident: work#1510 stranded behind run 01M7XRPS0H). The cycle-guard Blocked route is the exception: it KEEPS the claim pinned (the deadlock is exactly what the human must see; a release would let the next lap re-claim into the same cycle). The park routes ("Already landed", "Stale basis") are succeeded exits — their claim handling is pinned above and unchanged.
-
 End your response with exactly one JSON object:
 
 Claimed an item:
