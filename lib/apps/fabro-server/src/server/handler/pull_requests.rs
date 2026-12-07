@@ -597,7 +597,7 @@ async fn create_run_pull_request(
             }
         }
     };
-    let _create_guard = state.pull_request_create_locks.lock(id).await;
+    let _create_guard = state.pull_request_creation_work.locks().lock(id).await;
     let creation_id = fabro_types::PullRequestCreationId::new();
     // Under the create lock, the projection is the latest word on whether a
     // pull request exists or a creation is already pending.
@@ -697,7 +697,7 @@ async fn link_run_pull_request(
     State(state): State<Arc<AppState>>,
     Json(body): Json<LinkRunPullRequestRequest>,
 ) -> Response {
-    let _create_guard = state.pull_request_create_locks.lock(id).await;
+    let _create_guard = state.pull_request_creation_work.locks().lock(id).await;
     let pull_request = match pull_request_record_from_link_request(&body) {
         Ok(record) => record,
         Err(err) => return err.into_response(),
@@ -718,7 +718,7 @@ async fn unlink_run_pull_request(
     RequireRunScoped(id): RequireRunScoped,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let _create_guard = state.pull_request_create_locks.lock(id).await;
+    let _create_guard = state.pull_request_creation_work.locks().lock(id).await;
     let run_state = match state.load_run_projection(&id).await {
         Ok(run_state) => run_state,
         Err(err) => return err.into_response(),

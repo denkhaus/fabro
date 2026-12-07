@@ -22,10 +22,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
-use tokio::time;
 use tracing::{Instrument as _, info, info_span, warn};
 
 use super::AppState;
+use super::fork_bounded_work_supervisor::{SidecarPass, run_periodic_sidecar};
 
 /// First pass waits out startup reconciliation, mirroring the sibling
 /// supervisors: boot-time projections must not read as stalls.
@@ -46,37 +46,23 @@ pub(crate) fn spawn_run_stall_watchdog(state: Arc<AppState>) -> JoinHandle<()> {
 }
 
 async fn run_stall_watchdog(state: Arc<AppState>) {
-    let shutdown = state.shutdown_token();
     info!(
         warn_after_mins = STALL_AFTER.as_secs() / 60,
         "run stall watchdog started"
     );
-
-    tokio::select! {
-        () = shutdown.cancelled() => return,
-        () = time::sleep(STALL_WATCHDOG_STARTUP_DELAY) => {
-            stall_watchdog_pass_logged(&state).await;
-        }
-    }
-
-    let mut ticker = time::interval(STALL_WATCHDOG_INTERVAL);
-    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            _ = ticker.tick() => {
-                stall_watchdog_pass_logged(&state).await;
-            }
-        }
-    }
-}
-
-/// Fail-open wrapper: a failing pass logs and waits for the next tick —
-/// a watchdog must never disturb the server.
-async fn stall_watchdog_pass_logged(state: &AppState) {
-    if let Err(error) = stall_watchdog_pass(state, Utc::now()).await {
-        warn!(%error, "run stall watchdog pass failed");
-    }
+    let pass_state = Arc::clone(&state);
+    let pass: SidecarPass = Arc::new(move |now| {
+        let state = Arc::clone(&pass_state);
+        Box::pin(async move { stall_watchdog_pass(&state, now).await })
+    });
+    run_periodic_sidecar(
+        state.shutdown_token(),
+        "run stall watchdog",
+        STALL_WATCHDOG_STARTUP_DELAY,
+        STALL_WATCHDOG_INTERVAL,
+        pass,
+    )
+    .await;
 }
 
 /// The owner-park arm (work#1345, deploy-drift arm style): an owner park
@@ -87,35 +73,23 @@ async fn stall_watchdog_pass_logged(state: &AppState) {
 const OWNER_PARK_WARN_AFTER: Duration = Duration::from_hours(24);
 
 async fn run_owner_park_watchdog(state: Arc<AppState>) {
-    let shutdown = state.shutdown_token();
     info!(
         warn_after_hours = OWNER_PARK_WARN_AFTER.as_secs() / 3600,
         "owner park watchdog started"
     );
-
-    tokio::select! {
-        () = shutdown.cancelled() => return,
-        () = time::sleep(STALL_WATCHDOG_STARTUP_DELAY) => {
-            owner_park_watchdog_pass_logged(&state).await;
-        }
-    }
-
-    let mut ticker = time::interval(STALL_WATCHDOG_INTERVAL);
-    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            _ = ticker.tick() => {
-                owner_park_watchdog_pass_logged(&state).await;
-            }
-        }
-    }
-}
-
-async fn owner_park_watchdog_pass_logged(state: &AppState) {
-    if let Err(error) = owner_park_watchdog_pass(state, Utc::now()).await {
-        warn!(%error, "owner park watchdog pass failed");
-    }
+    let pass_state = Arc::clone(&state);
+    let pass: SidecarPass = Arc::new(move |now| {
+        let state = Arc::clone(&pass_state);
+        Box::pin(async move { owner_park_watchdog_pass(&state, now).await })
+    });
+    run_periodic_sidecar(
+        state.shutdown_token(),
+        "owner park watchdog",
+        STALL_WATCHDOG_STARTUP_DELAY,
+        STALL_WATCHDOG_INTERVAL,
+        pass,
+    )
+    .await;
 }
 
 /// One watchdog pass over the crossing window: every owner-parked run
@@ -179,35 +153,23 @@ pub(super) async fn stall_watchdog_pass(
 const STATUS_DIVERGENCE_WARN_AFTER: Duration = Duration::from_mins(30);
 
 async fn run_status_divergence_watchdog(state: Arc<AppState>) {
-    let shutdown = state.shutdown_token();
     info!(
         warn_after_mins = STATUS_DIVERGENCE_WARN_AFTER.as_secs() / 60,
         "status divergence watchdog started"
     );
-
-    tokio::select! {
-        () = shutdown.cancelled() => return,
-        () = time::sleep(STALL_WATCHDOG_STARTUP_DELAY) => {
-            status_divergence_watchdog_pass_logged(&state).await;
-        }
-    }
-
-    let mut ticker = time::interval(STALL_WATCHDOG_INTERVAL);
-    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            _ = ticker.tick() => {
-                status_divergence_watchdog_pass_logged(&state).await;
-            }
-        }
-    }
-}
-
-async fn status_divergence_watchdog_pass_logged(state: &AppState) {
-    if let Err(error) = status_divergence_watchdog_pass(state, Utc::now()).await {
-        warn!(%error, "status divergence watchdog pass failed");
-    }
+    let pass_state = Arc::clone(&state);
+    let pass: SidecarPass = Arc::new(move |now| {
+        let state = Arc::clone(&pass_state);
+        Box::pin(async move { status_divergence_watchdog_pass(&state, now).await })
+    });
+    run_periodic_sidecar(
+        state.shutdown_token(),
+        "status divergence watchdog",
+        STALL_WATCHDOG_STARTUP_DELAY,
+        STALL_WATCHDOG_INTERVAL,
+        pass,
+    )
+    .await;
 }
 
 /// One watchdog pass over the crossing window: every run whose folded
