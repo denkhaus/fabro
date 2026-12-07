@@ -27,6 +27,13 @@
 #                 compile.
 #                 — a clap edit that moves help output can no longer pass
 #                 verify without executing the snapshots.
+#                 Plus the consumer tier (work#1849): a diff on the
+#                 script-reference semantics surface (fabro-dot's
+#                 reference walk, the manifest bundler/collector, the
+#                 workflow-version store walk) runs fabro-cli::it's
+#                 artifact family — the downstream consumer crate no
+#                 touched-crate lane reaches, the exact hole the
+#                 work#1356 break slipped through one run late.
 #                 Plus the fabro-web lane (work#1304): when the diff touches
 #                 apps/fabro-web/** or lib/packages/** (the bun workspace
 #                 members), the web surface runs typecheck + tests. Its
@@ -226,11 +233,15 @@ def touched [] {
     # scripts/** battery arm (retro sprint 107, K1) rides beside it.
     let loop_asset = ($paths | any {|p| loop-asset-path? $p})
     let root_scripts = ($paths | any {|p| root-scripts-path? $p})
+    # The script-reference semantics surface (work#1849): the consumer
+    # tier below keys on it — the full path list, not crate_paths, since
+    # the surface is a subset of lib/ the crate lanes cannot single out.
+    let script_reference = ($paths | any {|p| script-reference-path? $p})
     # The API spec surface (denkhaus/work#1773): a diff touching the
     # OpenAPI spec selects the api-mock-sync lane — required-field
     # changes must sync every sibling crate's mock JSON builders.
     let api_spec = ($paths | any {|p| $p == 'docs/public/api-reference/fabro-api.yaml'})
-    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, root_scripts: $root_scripts, vendor: $vendor, api_spec: $api_spec}
+    {base: $base, how: $run.how, paths: $crate_paths, code: $crates, tests: $test_crates, test_files: $test_files, help_scope: $help_scope, web: $web, loop_asset: $loop_asset, root_scripts: $root_scripts, script_reference: $script_reference, vendor: $vendor, api_spec: $api_spec}
 }
 
 # Test function names declared under a test attribute in a file's Rust
@@ -428,6 +439,44 @@ def it-tier [
     print $"verify: PASS it fabro-server \(($secs)s\)"
 }
 
+# The fabro-cli consumer tier (denkhaus/work#1849): the artifact family
+# of the `it` target, selected by the `artifact` name filter — exactly
+# the family the work#1356 script-reference semantics break reddened
+# ONE RUN LATER, in the next full qualitygate, because no touched-crate
+# lane ever reached the downstream consumer crate. A diff on the
+# script-reference semantics surface runs it HERE, in the scoped verify
+# slice of the change itself. Verdict-classified like the name-filter
+# tiers (work#1424/#1432): a filter that matches nothing is a REAL FAIL
+# (the family must exist — the zero-selection guard with expected 1),
+# unparseable output is a tool error (exit 3), and reds classify through
+# the inherited-red probe + the stale guard like every nextest tier.
+def consumer-artifact-tier [
+    base: string
+    --rebuild-paths: list<string> = []
+] {
+    print '== nextest -p fabro-cli --test it (artifact family) — the consumer tier (work#1849) =='
+    let t0 = (date now)
+    let res = (do { ^cargo nextest run -p fabro-cli --test it --no-fail-fast --retries 2 artifact } | complete)
+    let secs = (((date now) - $t0) / 1sec | math round)
+    let argv = ["cargo" "nextest" "run" "-p" "fabro-cli" "--test" "it" "--no-fail-fast" "--retries" "2" "artifact"]
+    let verdict = (nextest-filter-verdict $res.exit_code ($res.stdout + $res.stderr) 1)
+    if $verdict.verdict == 'tool-error' {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print "verify: TOOL-ERROR nextest — output unparseable (no Summary line in stdout+stderr): tooling failure, not a gate verdict (work#1424/#1432)"
+        $env.LAST_VERIFY_FAIL = "nextest-tool-error"
+        exit 3
+    }
+    if $verdict.verdict == 'fail' {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print $"verify: FAIL nextest fabro-cli \(artifact family: ($verdict.reason)\)"
+        let cleared = (red-verdict-exit $base 'nextest' 'fabro-cli::it artifacts' $argv ($res.stdout + $res.stderr) --rebuild-paths $rebuild_paths)
+        if $cleared != 'stale-cleared' { exit 1 }
+        print 'verify: PASS nextest fabro-cli (artifact family, after the forced rebuild)'
+        return
+    }
+    print $"verify: PASS nextest fabro-cli \(artifact family, ($verdict.ran) tests, ($secs)s\)"
+}
+
 def stage-implementer [] {
     let t = (touched)
     # Vendor whitespace fail-fast (work#1610): a whitespace-only vendor
@@ -580,6 +629,18 @@ def stage-implementer [] {
     # cancel-pair red-on-base window (work#1934) is the measured cost.
     if ('fabro-server' in $t.code) or ('fabro-server' in $t.tests) {
         it-tier $t.base --rebuild-paths (paths-of-crate $t 'fabro-server')
+    }
+    # The consumer-crate regression net (denkhaus/work#1849): a
+    # script-reference semantics diff must redden fabro-cli's artifact
+    # family HERE, in its own scoped verify slice — the work#1356 break
+    # landed green because no touched-crate lane ever reached the
+    # downstream consumer, and surfaced one run later as an unrelated
+    # gate-red. The tier's rebuild surface is the semantics files
+    # themselves: touching them forces the consumer's test binary
+    # rebuild.
+    if $t.script_reference {
+        print "verify: script-reference semantics surface touched (work#1849) — the fabro-cli::it artifact family joins the scope"
+        consumer-artifact-tier $t.base --rebuild-paths ($t.paths | where {|p| script-reference-path? $p})
     }
     # The loop-asset lane (work#1701): a diff touching checked-in
     # workflow assets (.fabro/workflows/**, .fabro/skills/**) selects the

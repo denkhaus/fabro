@@ -178,6 +178,25 @@ def test-clap-surface-predicate []: nothing -> nothing {
     assert-eq (verification_commons clap-surface-touched? ['vendor/petri/src/args.rs'] 'petri') false 'outside the workspace segments never attributes'
 }
 
+# The script-reference semantics surface (denkhaus/work#1849): the files
+# whose edits change which `script` tokens are package files — fabro-
+# dot's reference walk, the manifest bundler + version collector, the
+# workflow-version store walk. A diff here must route the fabro-cli::it
+# artifact family into verify's scope: the work#1356 semantics change
+# reddened that tier one run LATER because the scoped verify never
+# reached the consumer crate.
+def test-script-reference-predicate []: nothing -> nothing {
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-dot/src/lib.rs') true 'fabro-dot walker source is the semantics surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-dot/src/tests.rs') true 'the walker pin tests ride the surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-manifest/src/workflow_bundler.rs') true 'the manifest bundler is the semantics surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-manifest/src/workflow_version_collector.rs') true 'the version collector is the semantics surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-workflow-version/src/lib.rs') true 'the workflow-version store walk is the semantics surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-manifest/src/lib.rs') false 'a sibling manifest source is not the surface'
+    assert-eq (verification_commons script-reference-path? 'lib/apps/fabro-cli/src/main.rs') false 'the consumer crate itself is not the surface'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-dot/snapshots/fabro_dot__tests__checked_in_workflows_keep_their_shape_and_references.snap') false 'a snapshot is not the walk'
+    assert-eq (verification_commons script-reference-path? 'lib/components/fabro-dot/Cargo.toml') false 'a crate manifest is not the surface'
+}
+
 def test-help-snapshot-names []: nothing -> nothing {
     let files = [
         {file: 'lib/apps/fabro-cli/tests/it/cmd/fabro.rs', src: "#[test]\nfn help() { fabro_snapshot!(...) }"}
@@ -831,6 +850,7 @@ def test-no-mirror-regrows []: nothing -> nothing {
         'def first-cfg-line'
         'def clap-surface-path?'
         'def clap-surface-touched?'
+        'def script-reference-path?'
         'def help-snapshot-names'
         'def crate-help-snapshot-scope'
         'def vendor-snapshot-path?'
@@ -858,6 +878,7 @@ def test-no-mirror-regrows []: nothing -> nothing {
         "str starts-with 'apps/fabro-web/'"
         "str starts-with 'lib/packages/'"
         "str starts-with 'vendor/'"
+        "str starts-with 'lib/components/fabro-dot/src/'"
         "str ends-with '/args.rs'"
         "str ends-with '/main.rs'"
     ]
@@ -908,6 +929,19 @@ def test-verify-attaches-help-snapshot-scope []: nothing -> nothing {
     assert-contains $VERIFY_SRC 'help-names-for' 'verify.nu attaches the scope in both selection arms'
 }
 
+def test-verify-runs-the-consumer-artifact-tier []: nothing -> nothing {
+    # The work#1849 rule must be CONSUMED, not just defined: verify.nu
+    # derives the script-reference surface through the module, carries
+    # it on the touched record, and attaches the fabro-cli::it artifact
+    # family as its own tier with the verdict classification. The
+    # artifact family itself runs on a semantics diff's lanes; this pins
+    # the wiring.
+    assert-contains $VERIFY_SRC 'script-reference-path?' 'verify.nu derives the script-reference surface through the module'
+    assert-contains $VERIFY_SRC 'script_reference' 'verify.nu carries the surface on the touched record'
+    assert-contains $VERIFY_SRC 'consumer-artifact-tier' 'verify.nu attaches the consumer artifact tier'
+    assert-contains $VERIFY_SRC 'fabro-cli::it artifacts' 'the tier names its subject for red verdicts'
+}
+
 def test-verify-classifies-inherited-reds []: nothing -> nothing {
     # work#1771: the lane must CLASSIFY tier reds through the commons
     # probe — the probe call site, the verdict line with the named
@@ -940,6 +974,7 @@ def main []: nothing -> nothing {
     test-vendor-snapshot-path
     test-vendor-churn-split
     test-clap-surface-predicate
+    test-script-reference-predicate
     test-help-snapshot-names
     test-help-snapshot-scope-mapping
     test-first-cfg-line
@@ -960,6 +995,7 @@ def main []: nothing -> nothing {
     test-run-anchor-delegates
     test-verify-feeds-combined-streams
     test-verify-attaches-help-snapshot-scope
+    test-verify-runs-the-consumer-artifact-tier
     test-verify-classifies-inherited-reds
     test-failure-signature
     test-stale-trigger

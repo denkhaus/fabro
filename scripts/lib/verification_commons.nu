@@ -335,6 +335,20 @@ export def root-scripts-path? [p: string]: nothing -> bool {
     $p | str starts-with 'scripts/'
 }
 
+# The script-reference semantics surface (denkhaus/work#1849): the
+# reference walk that decides which `script` tokens are package files —
+# fabro-dot's walker (script_words / collect_script_references), the
+# manifest bundler that turns those references into the bundle's file
+# set, the version collector's refusal door, and the version-store walk
+# over the same references. The work#1356 incident: a semantics change
+# here reddened fabro-cli's artifact tier ONE RUN LATER because the
+# scoped verify slice ran only the touched crates, never the downstream
+# consumer. A diff here routes fabro-cli::it's artifact family into
+# verify's nextest scope — the consumer-crate regression net.
+export def script-reference-path? [p: string]: nothing -> bool {
+    ($p | str starts-with 'lib/components/fabro-dot/src/') or ($p | str starts-with 'lib/components/fabro-workflow-version/src/') or ($p == 'lib/components/fabro-manifest/src/workflow_bundler.rs') or ($p == 'lib/components/fabro-manifest/src/workflow_version_collector.rs')
+}
+
 # The vendored snapshot files (work#1610): vendor/ paths MINUS the PINS
 # provenance record itself — exactly the files whose blob hashes feed
 # content_sha256. Formatting churn here is BY DESIGN never an editable
