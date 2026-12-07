@@ -31,8 +31,7 @@ use std::sync::Arc;
 use fabro_types::{
     AskFabroCapability, BENCH_ORIGIN_LABEL_KEY, BlobHash, DiffSummary, GitIdentity,
     OrchestrationField, OrchestrationVerdict, PairId, PairTarget, Principal, PullRequestCreationId,
-    PullRequestLink, RunId, RunNoticeLevel, RunSpec, SandboxProviderKind,
-    SessionId,
+    PullRequestLink, RunId, RunNoticeLevel, RunSpec, SandboxProviderKind, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
