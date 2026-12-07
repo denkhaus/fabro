@@ -260,10 +260,29 @@ audit [
 
 | Attribute | Type | Description |
 |---|---|---|
-| `script` | String | Shell command to execute (required). Its presence infers a command node when `shape` and `type` are omitted. |
+| `script` | String | Shell command to execute (required). Its presence infers a command node when `shape` and `type` are omitted. See [Script file references](#script-file-references). |
 | `language` | String | `"shell"` (default) or `"python"` |
 | `stdin_source` | String | Flat runtime context key to pass to standard input. `context.NAME` first checks that exact key, then falls back to `NAME`. Strings are passed unchanged; other values use compact JSON. No newline is added. |
 | `output_schema` | String | Optional structured output validation. Accepts `routing`, `@path/to/schema.json`, or an inline JSON Schema object string. See [Structured output validation](#structured-output-validation). |
+
+#### Script file references
+
+A command node's `script` is scanned for file tokens. The word the shell runs — the first word of the script, or the first word after a separator such as `&&`, `||`, `|`, or `;` — is in **command position**; every other path-shaped word is in **argument position**.
+
+Command-position tokens must name files that exist in the workflow source package, relative to the package root. Their bytes ride the workflow version, so a run (including a retry or fork, which rebuilds the checkout from the version) always finds the command it needs to execute. A command-position token that is missing from the source fails validation with the graph, line, and token — a file the workflow itself creates at run time cannot stand in command position.
+
+Argument-position tokens are different: a path the script creates, tests, or otherwise touches only at run time is legal there. An argument token is bundled into the version only when the package happens to carry the file; when it does not, it is treated as a runtime path and validation passes. To invoke a generated file, keep the committed wrapper or interpreter in command position and pass the generated path as an argument:
+
+```dot
+digraph W {
+  start [shape=Mdiamond]
+  build [script="nu scripts/check.nu out/generated.json"]
+  exit [shape=Msquare]
+  start -> build -> exit
+}
+```
+
+Here `scripts/check.nu` must be committed to the source package, while `out/generated.json` may be produced by an earlier stage at run time.
 
 ### Parallel (fan-out) nodes
 

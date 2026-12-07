@@ -465,7 +465,7 @@ const MISSING_COMMAND_GRAPH: &str = r#"digraph Scripts {
 }
 "#;
 
-const MISSING_COMMAND_REFUSAL: &str = "script reference `scripts/gate.nu` at line 5 of `workflow.fabro` is missing from the workflow source";
+const MISSING_COMMAND_REFUSAL: &str = "script reference `scripts/gate.nu` at line 5 of `workflow.fabro` is missing from the workflow source; commit command-position tokens so they ride the workflow version, and keep run-time-created paths in argument position";
 
 #[test]
 fn validate_reports_a_missing_command_script_with_line_and_token() {

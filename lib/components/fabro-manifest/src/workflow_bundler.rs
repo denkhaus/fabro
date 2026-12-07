@@ -926,6 +926,45 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_command_position_script_refuses_at_the_version_seam() {
+        let temp = tempfile::tempdir().expect("temp directory should be created");
+        let graph = temp.path().join("workflow.fabro");
+        write_file(
+            &graph,
+            r#"digraph Root {
+                start [shape=Mdiamond]
+                gate [script="true && scripts/gate.nu --work-item"]
+                exit [shape=Msquare]
+                start -> gate -> exit
+            }"#,
+        );
+
+        let inputs = HashMap::new();
+        let location = WorkflowLocation::from_exact_path(Path::new("workflow.fabro"), temp.path())
+            .expect("graph location should resolve");
+        let Err(error) = WorkflowBundler::new(temp.path(), &inputs).collect_versions(&location)
+        else {
+            panic!("missing command-position script should refuse");
+        };
+
+        // ADR-0059: the bundler's version projection refuses a command token
+        // the package does not carry — a runtime-created file cannot ride the
+        // version — with the token and the remedy, not a bare IO error.
+        let missing = error
+            .downcast::<WorkflowVersionCollectError>()
+            .expect("the refusal should be a collect error");
+        assert!(
+            matches!(&missing, WorkflowVersionCollectError::MissingScriptFile { token, .. } if token == "scripts/gate.nu"),
+            "unexpected refusal: {missing:#}"
+        );
+        assert!(
+            missing
+                .to_string()
+                .contains("keep run-time-created paths in argument position")
+        );
+    }
+
+    #[test]
     fn graph_goal_bundles_filename_with_at_prefix() {
         let temp = tempfile::tempdir().expect("temp directory should be created");
         let graph = temp.path().join("workflow.fabro");

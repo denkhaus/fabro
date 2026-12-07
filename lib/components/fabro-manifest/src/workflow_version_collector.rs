@@ -75,11 +75,15 @@ pub enum WorkflowVersionCollectError {
     #[error("referenced file `{path}` is missing from the workflow source")]
     MissingPackageFile { path: String },
     /// A command-position token in a `script` names a file the package does
-    /// not carry. The command must exist when the run starts, so unlike an
-    /// argument naming an absent path (a runtime path) this is refused, with
-    /// the line and the token the collector read.
+    /// not carry. The command must exist when the run starts — its bytes ride
+    /// the workflow version (ADR-0008), and a file created at run time
+    /// cannot — so this is refused (ADR-0059), unlike an argument naming an
+    /// absent path (a runtime path, which stays legal). The message carries
+    /// the line, the token, and the remedy.
     #[error(
-        "script reference `{token}` at line {line} of `{graph}` is missing from the workflow source"
+        "script reference `{token}` at line {line} of `{graph}` is missing from the workflow \
+         source; commit command-position tokens so they ride the workflow version, and keep \
+         run-time-created paths in argument position"
     )]
     MissingScriptFile {
         graph: String,
@@ -816,10 +820,15 @@ dockerfile = { path = "Dockerfile" }
         let error = collect_workflow_versions(Path::new("root"), temp.path()).unwrap_err();
         let chain = collect_chain(&error).join(": ");
 
+        // The refusal names the line and the token, and states the policy
+        // remedy (ADR-0059): runtime-created paths belong in argument
+        // position, command-position tokens must be committed.
         assert_eq!(
             chain,
             "script reference `scripts/gate.nu` at line 5 of \
-             `.fabro/workflows/root/workflow.fabro` is missing from the workflow source"
+             `.fabro/workflows/root/workflow.fabro` is missing from the workflow source; \
+             commit command-position tokens so they ride the workflow version, and keep \
+             run-time-created paths in argument position"
         );
     }
 
