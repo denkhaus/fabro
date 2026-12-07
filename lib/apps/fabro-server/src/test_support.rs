@@ -1632,6 +1632,16 @@ pub fn issue_test_run_tools_worker_token(run_id: &RunId) -> String {
     .expect("worker token should issue")
 }
 
+/// A full-access Ask Fabro supervisor's token (denkhaus/work#1753): the
+/// run's worker token plus the supervisor capability, the shape the
+/// comment write door's actor check accepts.
+pub fn issue_test_supervisor_worker_token(run_id: &RunId) -> String {
+    let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
+        .expect("worker keys should derive");
+    issue_worker_token_with_scopes(&keys, run_id, WorkerScopeSet::run_worker_supervisor())
+        .expect("worker token should issue")
+}
+
 pub fn bearer_request(method: Method, path: &str, bearer: &str, body: Body) -> Request<Body> {
     Request::builder()
         .method(method)

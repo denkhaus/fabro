@@ -24,6 +24,8 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
+import type { WorkItemCommentCreateRequest } from '../models';
+// @ts-ignore
 import type { WorkItemCommentList } from '../models';
 // @ts-ignore
 import type { WorkItemRadiusResponse } from '../models';
@@ -32,6 +34,55 @@ import type { WorkItemRadiusResponse } from '../models';
  */
 export const WorkApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one comment on the work item through the server-side tracker-provider write. Authorized for users and worker tokens carrying the supervisor capability (the full-access Ask Fabro supervisor\'s registry grants its tool twin `fabro_work_comment_create`); a plain run worker is refused — reading stays open to every worker, writing is the supervisor\'s and the human\'s. The server appends the MANDATORY machine-readable provenance block (a trailing `via fabro …` block naming the acting principal) to the body before the comment reaches the tracker, so humans and gears read the author behind the forge account: the body the caller sends is prose, the marking is the door\'s.
+         * @summary Comment on a Work Item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
+         * @param {WorkItemCommentCreateRequest} workItemCommentCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createWorkItemComment: async (projectId: string, itemKey: string, workItemCommentCreateRequest: WorkItemCommentCreateRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('createWorkItemComment', 'projectId', projectId)
+            // verify required parameter 'itemKey' is not null or undefined
+            assertParamExists('createWorkItemComment', 'itemKey', itemKey)
+            // verify required parameter 'workItemCommentCreateRequest' is not null or undefined
+            assertParamExists('createWorkItemComment', 'workItemCommentCreateRequest', workItemCommentCreateRequest)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/{itemKey}/comments`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)))
+                .replace(`{${"itemKey"}}`, encodeURIComponent(String(itemKey)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(workItemCommentCreateRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * The item\'s closure radius (ADR-0038): the OPEN work items linked to the observation records discovered in the item\'s runs — item to runs (the whole claim history), runs to their `observation.recorded` records, records to their linked items, minus the item itself. One level; no recursion. Soft residuals (work#1434): links riding PAINPOINT-category observations are painpoint dispositions — independent follow-up asks — and ride `residual` instead of `radius`; they never block the close. This is the SAME computation the close handler enforces (the close refuses with `409` while the blocking radius is open) — one implementation, two readers: the close gate and the adjudicator\'s fast path (the trivial case demands an empty radius; ADR-0039 stage D). Workers of the project may read the radius; writing links stays user-only.
          * @summary Get a Work Item\'s Closure Radius
@@ -77,7 +128,7 @@ export const WorkApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
-         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: writing stays the human\'s surface (tracker/UI), reading is open to every worker of the project. Same authorization as the radius read.
+         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: reading is open to every worker of the project, and writing is the human\'s surface (tracker/UI) or the supervisor write door (`createWorkItemComment`, denkhaus/work#1753 — every comment it lands carries the mandatory provenance block). Same authorization as the radius read.
          * @summary List a Work Item\'s Comments
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
@@ -130,6 +181,21 @@ export const WorkApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = WorkApiAxiosParamCreator(configuration)
     return {
         /**
+         * The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one comment on the work item through the server-side tracker-provider write. Authorized for users and worker tokens carrying the supervisor capability (the full-access Ask Fabro supervisor\'s registry grants its tool twin `fabro_work_comment_create`); a plain run worker is refused — reading stays open to every worker, writing is the supervisor\'s and the human\'s. The server appends the MANDATORY machine-readable provenance block (a trailing `via fabro …` block naming the acting principal) to the body before the comment reaches the tracker, so humans and gears read the author behind the forge account: the body the caller sends is prose, the marking is the door\'s.
+         * @summary Comment on a Work Item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
+         * @param {WorkItemCommentCreateRequest} workItemCommentCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createWorkItemComment(projectId: string, itemKey: string, workItemCommentCreateRequest: WorkItemCommentCreateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createWorkItemComment(projectId, itemKey, workItemCommentCreateRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkApi.createWorkItemComment']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The item\'s closure radius (ADR-0038): the OPEN work items linked to the observation records discovered in the item\'s runs — item to runs (the whole claim history), runs to their `observation.recorded` records, records to their linked items, minus the item itself. One level; no recursion. Soft residuals (work#1434): links riding PAINPOINT-category observations are painpoint dispositions — independent follow-up asks — and ride `residual` instead of `radius`; they never block the close. This is the SAME computation the close handler enforces (the close refuses with `409` while the blocking radius is open) — one implementation, two readers: the close gate and the adjudicator\'s fast path (the trivial case demands an empty radius; ADR-0039 stage D). Workers of the project may read the radius; writing links stays user-only.
          * @summary Get a Work Item\'s Closure Radius
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -144,7 +210,7 @@ export const WorkApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: writing stays the human\'s surface (tracker/UI), reading is open to every worker of the project. Same authorization as the radius read.
+         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: reading is open to every worker of the project, and writing is the human\'s surface (tracker/UI) or the supervisor write door (`createWorkItemComment`, denkhaus/work#1753 — every comment it lands carries the mandatory provenance block). Same authorization as the radius read.
          * @summary List a Work Item\'s Comments
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
@@ -167,6 +233,18 @@ export const WorkApiFactory = function (configuration?: Configuration, basePath?
     const localVarFp = WorkApiFp(configuration)
     return {
         /**
+         * The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one comment on the work item through the server-side tracker-provider write. Authorized for users and worker tokens carrying the supervisor capability (the full-access Ask Fabro supervisor\'s registry grants its tool twin `fabro_work_comment_create`); a plain run worker is refused — reading stays open to every worker, writing is the supervisor\'s and the human\'s. The server appends the MANDATORY machine-readable provenance block (a trailing `via fabro …` block naming the acting principal) to the body before the comment reaches the tracker, so humans and gears read the author behind the forge account: the body the caller sends is prose, the marking is the door\'s.
+         * @summary Comment on a Work Item
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
+         * @param {WorkItemCommentCreateRequest} workItemCommentCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createWorkItemComment(projectId: string, itemKey: string, workItemCommentCreateRequest: WorkItemCommentCreateRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.createWorkItemComment(projectId, itemKey, workItemCommentCreateRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The item\'s closure radius (ADR-0038): the OPEN work items linked to the observation records discovered in the item\'s runs — item to runs (the whole claim history), runs to their `observation.recorded` records, records to their linked items, minus the item itself. One level; no recursion. Soft residuals (work#1434): links riding PAINPOINT-category observations are painpoint dispositions — independent follow-up asks — and ride `residual` instead of `radius`; they never block the close. This is the SAME computation the close handler enforces (the close refuses with `409` while the blocking radius is open) — one implementation, two readers: the close gate and the adjudicator\'s fast path (the trivial case demands an empty radius; ADR-0039 stage D). Workers of the project may read the radius; writing links stays user-only.
          * @summary Get a Work Item\'s Closure Radius
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -178,7 +256,7 @@ export const WorkApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.getWorkItemRadius(projectId, itemKey, options).then((request) => request(axios, basePath));
         },
         /**
-         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: writing stays the human\'s surface (tracker/UI), reading is open to every worker of the project. Same authorization as the radius read.
+         * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: reading is open to every worker of the project, and writing is the human\'s surface (tracker/UI) or the supervisor write door (`createWorkItemComment`, denkhaus/work#1753 — every comment it lands carries the mandatory provenance block). Same authorization as the radius read.
          * @summary List a Work Item\'s Comments
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
@@ -196,6 +274,19 @@ export const WorkApiFactory = function (configuration?: Configuration, basePath?
  */
 export class WorkApi extends BaseAPI {
     /**
+     * The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one comment on the work item through the server-side tracker-provider write. Authorized for users and worker tokens carrying the supervisor capability (the full-access Ask Fabro supervisor\'s registry grants its tool twin `fabro_work_comment_create`); a plain run worker is refused — reading stays open to every worker, writing is the supervisor\'s and the human\'s. The server appends the MANDATORY machine-readable provenance block (a trailing `via fabro …` block naming the acting principal) to the body before the comment reaches the tracker, so humans and gears read the author behind the forge account: the body the caller sends is prose, the marking is the door\'s.
+     * @summary Comment on a Work Item
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.
+     * @param {WorkItemCommentCreateRequest} workItemCommentCreateRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createWorkItemComment(projectId: string, itemKey: string, workItemCommentCreateRequest: WorkItemCommentCreateRequest, options?: RawAxiosRequestConfig) {
+        return WorkApiFp(this.configuration).createWorkItemComment(projectId, itemKey, workItemCommentCreateRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * The item\'s closure radius (ADR-0038): the OPEN work items linked to the observation records discovered in the item\'s runs — item to runs (the whole claim history), runs to their `observation.recorded` records, records to their linked items, minus the item itself. One level; no recursion. Soft residuals (work#1434): links riding PAINPOINT-category observations are painpoint dispositions — independent follow-up asks — and ride `residual` instead of `radius`; they never block the close. This is the SAME computation the close handler enforces (the close refuses with `409` while the blocking radius is open) — one implementation, two readers: the close gate and the adjudicator\'s fast path (the trivial case demands an empty radius; ADR-0039 stage D). Workers of the project may read the radius; writing links stays user-only.
      * @summary Get a Work Item\'s Closure Radius
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -208,7 +299,7 @@ export class WorkApi extends BaseAPI {
     }
 
     /**
-     * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: writing stays the human\'s surface (tracker/UI), reading is open to every worker of the project. Same authorization as the radius read.
+     * The comment READ verb (ADR-0039 stage D part 2, denkhaus/work#1107): the work item\'s comments in chronological order (oldest first) — the ANSWER CHANNEL for parked runs. The adjudicator parks a policy fork with a `parked-fork:` question note on the run and the work item carries the demand; the operator answers on the work item; the next pass reads the answer here, and a fresh operator comment resolves the fork. This is the read twin of the comment door: reading is open to every worker of the project, and writing is the human\'s surface (tracker/UI) or the supervisor write door (`createWorkItemComment`, denkhaus/work#1753 — every comment it lands carries the mandatory provenance block). Same authorization as the radius read.
      * @summary List a Work Item\'s Comments
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {string} itemKey The work item key (&#x60;owner/repo#12&#x60;) or bare number.

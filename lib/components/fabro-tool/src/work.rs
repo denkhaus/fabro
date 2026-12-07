@@ -59,7 +59,8 @@ pub struct FabroWorkRadiusParams {
 /// `fabro_work_comments` (ADR-0039 stage D part 2): a work item's
 /// comments, oldest first — the ANSWER CHANNEL a parked run's fork
 /// travels back on. Reading is open to every worker of the project;
-/// writing stays the human's surface.
+/// writing is the human's surface (tracker/UI) or the supervisor write
+/// door's `fabro_work_comment_create` twin (denkhaus/work#1753).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroWorkCommentsParams {
     /// The project id; omit it to use THIS run's project.
@@ -67,6 +68,25 @@ pub struct FabroWorkCommentsParams {
     /// The provider-stable item key, e.g. `denkhaus/work#123`.
     #[serde(rename = "itemKey")]
     pub item_key: String,
+}
+
+/// `fabro_work_comment_create` (denkhaus/work#1753, ADR-0056): write one
+/// comment on a work item through the server-side tracker-provider write
+/// door — the supervisor's answer-channel voice. The server appends the
+/// mandatory machine-readable provenance block (a trailing `via fabro`
+/// line naming the acting principal) to the body before the comment
+/// reaches the tracker, so humans and gears read the author behind the
+/// forge account: the body you pass is prose, the marking is the door's.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FabroWorkCommentCreateParams {
+    /// The project id; omit it to use THIS run's project.
+    pub project:  Option<String>,
+    /// The provider-stable item key, e.g. `denkhaus/work#123`.
+    #[serde(rename = "itemKey")]
+    pub item_key: String,
+    /// The comment body (the prose) — non-blank; a blank value is
+    /// refused. The provenance block is appended server-side.
+    pub body:     String,
 }
 
 /// A validated work-item read: a resolved project and a non-blank
@@ -91,6 +111,27 @@ impl TryFrom<FabroWorkCommentsParams> for ValidatedWorkItemRead {
 
     fn try_from(params: FabroWorkCommentsParams) -> Result<Self, Self::Error> {
         validate_work_item_read(params.project.as_deref(), &params.item_key)
+    }
+}
+
+/// A validated comment write: a resolved project, a non-blank item key,
+/// and a non-blank body — the read validation plus the prose.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ValidatedWorkCommentCreate {
+    pub project:  String,
+    pub item_key: String,
+    pub body:     String,
+}
+
+impl TryFrom<FabroWorkCommentCreateParams> for ValidatedWorkCommentCreate {
+    type Error = ToolError;
+
+    fn try_from(params: FabroWorkCommentCreateParams) -> Result<Self, Self::Error> {
+        Ok(Self {
+            project:  resolve_project(params.project.as_deref())?,
+            item_key: non_blank(&params.item_key, "itemKey")?,
+            body:     non_blank(&params.body, "body")?,
+        })
     }
 }
 
@@ -415,6 +456,21 @@ pub async fn work_comments(
     Ok(WorkItemCommentList { comments })
 }
 
+/// Write one comment on a work item through the supervisor write door
+/// (denkhaus/work#1753): the server appends the mandatory provenance
+/// block naming the acting principal, so the answer-channel voice is
+/// attributable even though the forge account is the server's.
+pub async fn work_comment_create(
+    backend: Arc<dyn FabroToolBackend>,
+    params: ValidatedWorkCommentCreate,
+) -> ToolResult<ValidatedWorkCommentCreate> {
+    backend
+        .work_item_comment_create(&params.project, &params.item_key, &params.body)
+        .await
+        .map_err(|err| ToolError::from_anyhow(&err))?;
+    Ok(params)
+}
+
 /// The open items of a project: the server-side lane filter and limit,
 /// then the provider's list. An omitted lane lists every lane.
 pub async fn work_list(
@@ -695,6 +751,17 @@ pub fn work_list_text(items: &[WorkItem], query: Option<&str>) -> String {
 
 pub fn work_create_text(result: &WorkItem) -> String {
     format!("filed {} — {}", result.item_key, result.title)
+}
+
+/// The write's one-line rendering: the item, the fact head of the body,
+/// and the provenance note — the tool's contract is that the landed
+/// comment carries the server-stamped block.
+pub fn work_comment_create_text(result: &ValidatedWorkCommentCreate) -> String {
+    let head = super::common::first_line_capped(&result.body, 120);
+    format!(
+        "commented on {} (provenance-marked by the door): {head}",
+        result.item_key
+    )
 }
 
 pub fn work_close_text(result: &WorkItem) -> String {
@@ -1471,6 +1538,60 @@ mod tests {
         assert_eq!(
             work_comments_text("denkhaus/work#7", &[]),
             "no comments on denkhaus/work#7 yet — the answer channel is empty"
+        );
+    }
+
+    /// The comment write validates the read shape plus the prose
+    /// (denkhaus/work#1753): a resolved project, a non-blank item key,
+    /// and a non-blank body — each refusal names its parameter.
+    #[test]
+    fn a_comment_write_validates_project_item_key_and_body() {
+        let validated = ValidatedWorkCommentCreate::try_from(FabroWorkCommentCreateParams {
+            project:  Some(" fabro ".to_string()),
+            item_key: " denkhaus/work#7 ".to_string(),
+            body:     "exempt — the residual ships as-is".to_string(),
+        })
+        .expect("a normal comment write validates");
+        assert_eq!(validated.project, "fabro");
+        assert_eq!(validated.item_key, "denkhaus/work#7");
+        assert_eq!(validated.body, "exempt — the residual ships as-is");
+
+        let error = ValidatedWorkCommentCreate::try_from(FabroWorkCommentCreateParams {
+            project:  Some("fabro".to_string()),
+            item_key: "   ".to_string(),
+            body:     "an answer".to_string(),
+        })
+        .expect_err("a blank item key must fail");
+        assert!(
+            error.to_string().contains("itemKey must not be blank"),
+            "the refusal names the parameter: {error}"
+        );
+
+        let error = ValidatedWorkCommentCreate::try_from(FabroWorkCommentCreateParams {
+            project:  Some("fabro".to_string()),
+            item_key: "denkhaus/work#7".to_string(),
+            body:     "   ".to_string(),
+        })
+        .expect_err("a blank body must fail");
+        assert!(
+            error.to_string().contains("body must not be blank"),
+            "the refusal names the parameter: {error}"
+        );
+    }
+
+    /// The write's rendering names the item and the provenance contract
+    /// — the tool's summary must never claim an unmarked body.
+    #[test]
+    fn the_comment_write_renderer_names_the_provenance_marking() {
+        let text = work_comment_create_text(&ValidatedWorkCommentCreate {
+            project:  "fabro".to_string(),
+            item_key: "denkhaus/work#7".to_string(),
+            body:     "exempt — the residual ships as-is".to_string(),
+        });
+        assert_eq!(
+            text,
+            "commented on denkhaus/work#7 (provenance-marked by the door): \
+             exempt — the residual ships as-is"
         );
     }
 }

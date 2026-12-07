@@ -2507,6 +2507,41 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// The comment WRITE verb (denkhaus/work#1753, ADR-0056): post one
+    /// comment on a work item through the server-side tracker-provider
+    /// write. The server appends the mandatory machine-readable
+    /// provenance block naming the acting principal before the comment
+    /// reaches the tracker — the body the caller sends is prose, the
+    /// marking is the door's.
+    pub async fn work_item_comment_create(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        body: &str,
+    ) -> Result<()> {
+        // The wire newtype enforces the spec's minLength 1 (a blank body
+        // is refused at the edge, before the request is even built).
+        let wire_body = body.to_string().parse().map_err(|err| {
+            ::anyhow::anyhow!("the comment body does not satisfy the wire constraint: {err}")
+        })?;
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .create_work_item_comment()
+                    .project_id(project_id.to_string())
+                    .item_key(item_key.to_string())
+                    .body(types::WorkItemCommentCreateRequest { body: wire_body })
+                    .send()
+                    .await
+            })
+            .await?;
+        // The door answers 204 No Content; consume the response so the
+        // transport's success is the function's success, then return the
+        // unit the write promises.
+        drop(response);
+        Ok(())
+    }
+
     /// The adjudication queue (ADR-0039 stage D read door): terminal runs
     /// whose latest verdict on the field is not settled, optionally
     /// narrowed to one workflow, each entry decorated with the work item

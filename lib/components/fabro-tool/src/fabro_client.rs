@@ -396,6 +396,45 @@ impl FabroToolBackend for ClientBackend {
             .comments)
     }
 
+    /// `fabro_work_comment_create` (denkhaus/work#1753): the answer
+    /// channel's supervisor voice — the server appends the mandatory
+    /// provenance block before the comment reaches the tracker.
+    async fn work_item_comment_create(
+        &self,
+        project: &str,
+        item_key: &str,
+        body: &str,
+    ) -> anyhow::Result<()> {
+        self.client
+            .work_item_comment_create(project, item_key, body)
+            .await
+    }
+
+    /// `fabro_run_pull_request_create` (denkhaus/work#1753): the fire
+    /// half — the same async door the CLI facade drives. The target is
+    /// foreign by design (the supervisor opens pull requests for OTHER
+    /// runs), so no run-scope guard applies — the door's actor check is
+    /// the gate, and it accepts the supervisor worker token.
+    async fn run_pull_request_request(
+        &self,
+        run_id: &RunId,
+        force: bool,
+        model: Option<&str>,
+    ) -> anyhow::Result<fabro_types::PullRequestCreation> {
+        self.client
+            .request_run_pull_request_creation(run_id, force, model.map(str::to_string))
+            .await
+    }
+
+    /// `fabro_run_pull_request_create` (denkhaus/work#1753): the poll
+    /// half — the creation record the 202 door's Location header names.
+    async fn run_pull_request_creation(
+        &self,
+        run_id: &RunId,
+    ) -> anyhow::Result<fabro_types::PullRequestCreation> {
+        self.client.get_run_pull_request_creation(run_id).await
+    }
+
     /// `fabro_observation_record` (ADR-0038): the append endpoint stores
     /// the record at the run's next `seq`; the position rides both the
     /// request (the store's stage column) and the record payload (the

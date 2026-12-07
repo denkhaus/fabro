@@ -156,6 +156,35 @@ pub trait FabroToolBackend: Send + Sync {
             FABRO_PR_PUSH_RESOLUTION_TOOL_NAME,
         ))
     }
+    /// `fabro_run_pull_request_create` (denkhaus/work#1753, ADR-0056):
+    /// durably request a pull request for a COMPLETED run — the fire
+    /// half of the tool twin of `fabro pr create`. The target is foreign
+    /// by design (the supervisor opens pull requests for OTHER runs),
+    /// so no run-scope guard applies: the door's own actor check
+    /// (`RequireRunScoped`, which accepts the supervisor worker token
+    /// for any run) is the gate. Re-calling while a creation is pending
+    /// returns the pending creation unchanged.
+    async fn run_pull_request_request(
+        &self,
+        _run_id: &RunId,
+        _force: bool,
+        _model: Option<&str>,
+    ) -> anyhow::Result<fabro_types::PullRequestCreation> {
+        Err(write_tool_unavailable_error(
+            FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
+        ))
+    }
+    /// `fabro_run_pull_request_create` (denkhaus/work#1753): the poll
+    /// half — read the run's latest pull request creation record (the
+    /// Location-header poll target the 202 door names).
+    async fn run_pull_request_creation(
+        &self,
+        _run_id: &RunId,
+    ) -> anyhow::Result<fabro_types::PullRequestCreation> {
+        Err(write_tool_unavailable_error(
+            FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
+        ))
+    }
     /// `fabro_observation_list` (ADR-0039 stage D part 2): a run's
     /// observation records in `seq` order — the facts behind a packet's
     /// summary. A FOREIGN run by design (the adjudicator verifies other
@@ -219,6 +248,24 @@ pub trait FabroToolBackend: Send + Sync {
         _item_key: &str,
     ) -> anyhow::Result<Vec<WorkItemComment>> {
         Err(read_tool_unavailable_error(FABRO_WORK_COMMENTS_TOOL_NAME))
+    }
+
+    /// `fabro_work_comment_create` (denkhaus/work#1753, ADR-0056): write
+    /// one comment on a work item through the server-side
+    /// tracker-provider write door — the supervisor's answer-channel
+    /// voice. The server appends the mandatory machine-readable
+    /// provenance block naming the acting principal before the comment
+    /// reaches the tracker; the body this call passes is prose, the
+    /// marking is the door's.
+    async fn work_item_comment_create(
+        &self,
+        _project: &str,
+        _item_key: &str,
+        _body: &str,
+    ) -> anyhow::Result<()> {
+        Err(work_tool_unavailable_error(
+            FABRO_WORK_COMMENT_CREATE_TOOL_NAME,
+        ))
     }
 
     /// The run a work tool acts for: the resolved selector, or the
@@ -641,6 +688,8 @@ pub const FABRO_SESSION_SEARCH_TOOL_NAME: &str = "fabro_session_search";
 pub const FABRO_SESSION_READ_TOOL_NAME: &str = "fabro_session_read";
 pub const FABRO_RUN_FILES_TOOL_NAME: &str = "fabro_run_files";
 pub const FABRO_RUN_FILE_TOOL_NAME: &str = "fabro_run_file";
+pub const FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME: &str = "fabro_run_pull_request_create";
+pub const FABRO_WORK_COMMENT_CREATE_TOOL_NAME: &str = "fabro_work_comment_create";
 
 /// Build a catalog description that names a numeric bound: the bound is
 /// formatted from the constant the validation compares against, so the
@@ -670,6 +719,9 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     };
     use crate::observation::{DEFAULT_FEED_LIMIT, MAX_FEED_LIMIT};
     use crate::run_files::RUN_FILES_MAX_DEPTH;
+    use crate::run_pull_request::{
+        DEFAULT_PULL_REQUEST_CREATE_TIMEOUT_MS, MAX_PULL_REQUEST_CREATE_TIMEOUT_MS,
+    };
     use crate::search::{MAX_SEARCH_FIRST, MAX_SEARCH_RUN_IDS};
     use crate::session_read::MIN_MAX_TOKENS;
     use crate::session_search::{DEFAULT_SESSION_SEARCH_LIMIT, MAX_SESSION_SEARCH_LIMIT};
@@ -861,8 +913,38 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
             "Read a work item's comments, oldest first (ADR-0039 stage D part 2): the ANSWER \
              CHANNEL for parked runs. A parked run whose work item carries a fresh operator \
              comment is your signal to re-adjudicate it. Pass its provider-stable `itemKey` (a \
-             blank value is refused); omit `project` to use this run's project. Writing comments \
-             stays the human's surface.",
+             blank value is refused); omit `project` to use this run's project. Writing is the \
+             human's surface (tracker/UI) or the supervisor write door's \
+             fabro_work_comment_create twin, whose comments carry the door-stamped provenance \
+             block.",
+        ),
+        tool_definition::<crate::FabroWorkCommentCreateParams>(
+            FABRO_WORK_COMMENT_CREATE_TOOL_NAME,
+            "Write one comment on a work item (denkhaus/work#1753): the answer channel's \
+             supervisor voice — the door serves the full-access Ask Fabro supervisor's registry. \
+             Pass the provider-stable `itemKey` and a non-blank `body` (a blank value of either \
+             is refused); omit `project` to use this run's project. The server appends the \
+             MANDATORY machine-readable provenance block (a trailing `via fabro` line naming the \
+             acting principal) before the comment reaches the tracker, so the author is readable \
+             behind the forge account — the body you pass is prose, the marking is the door's. \
+             Never write a provenance block yourself: the door owns the marking.",
+        ),
+        tool_definition::<crate::FabroRunPullRequestCreateParams>(
+            FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
+            description!(
+                "Durably request a pull request for a COMPLETED run (denkhaus/work#1753): the \
+                 tool twin of `fabro pr create` over the same async door. `run` is the target \
+                 run's full id; blank is refused. Optional `model` overrides the pull request \
+                 body generation model (a blank value is refused); optional `force` regenerates \
+                 even when the run's diff is empty. The creation runs server-side after the \
+                 request lands: the tool polls its status at the server's own retry cadence and \
+                 answers `created` with the pull request URL, `pending` on timeout (call again \
+                 to continue waiting — the door returns a pending creation unchanged), or the \
+                 server's failure reason. `timeoutMs` is at least 1 and at most \
+                 {MAX_PULL_REQUEST_CREATE_TIMEOUT_MS} (beyond the bounds is refused; default \
+                 {DEFAULT_PULL_REQUEST_CREATE_TIMEOUT_MS}). Merging is NOT part of this tool: \
+                 the merger gear and the human own it (ADR-0054).",
+            ),
         ),
         tool_definition::<crate::FabroObservationRecordParams>(
             FABRO_OBSERVATION_RECORD_TOOL_NAME,
@@ -1241,6 +1323,8 @@ mod tests {
             FABRO_OBSERVATION_LIST_TOOL_NAME,
             FABRO_WORK_RADIUS_TOOL_NAME,
             FABRO_WORK_COMMENTS_TOOL_NAME,
+            FABRO_WORK_COMMENT_CREATE_TOOL_NAME,
+            FABRO_RUN_PULL_REQUEST_CREATE_TOOL_NAME,
             FABRO_OBSERVATION_RECORD_TOOL_NAME,
             FABRO_OBSERVATION_MANAGE_TOOL_NAME,
             FABRO_OBSERVATION_FEED_TOOL_NAME,
