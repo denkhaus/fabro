@@ -3512,6 +3512,12 @@ mod tests {
             store.grant(&request("item-1", run_id)).await,
             Ok(GrantOutcome::Granted(_))
         ));
+        // Close the store's connections and WAIT for them: a bare `drop`
+        // closes the pool on a background task, and the last close
+        // checkpoints and tears down the WAL — a foreign reader taking its
+        // first read in that window gets an immediate `database is locked`
+        // that no busy timeout covers (7 of 20 alone runs on a loaded host).
+        store.pool.close().await;
         drop(store);
         let path = directory.path().join("fabro.sqlite3");
 
