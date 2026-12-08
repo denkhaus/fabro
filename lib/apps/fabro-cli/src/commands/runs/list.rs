@@ -31,8 +31,9 @@ pub(crate) async fn list_command(
     };
     let filtered_by_parent = parent_id.is_some();
     let label_filters = parse_label_filters(&args.filter.label);
-    // Tri-state scope: default shows active runs, -a shows everything
-    // (archived included), --archived narrows to archived runs only.
+    // Tri-state scope: default shows active runs plus the human_needed
+    // interview runs (work#1989), -a shows everything (archived
+    // included), --archived narrows to archived runs only.
     let scope = if args.archived {
         RunListScope::Archived
     } else if args.all {
