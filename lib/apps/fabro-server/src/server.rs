@@ -187,6 +187,8 @@ mod completions_tests;
 #[cfg(test)]
 mod deletion_blockers_tests;
 #[cfg(test)]
+mod deletion_origin_branch_tests;
+#[cfg(test)]
 mod demo_mode_tests;
 pub(crate) mod fork_bounded_work_supervisor;
 #[cfg(test)]
@@ -225,6 +227,7 @@ pub(crate) mod fork_work_registry;
 mod fork_work_registry_tests;
 #[cfg(test)]
 mod fork_worker_exit_park_tests;
+pub(crate) mod git_work_dir;
 #[cfg(test)]
 mod github_token_tests;
 #[cfg(test)]

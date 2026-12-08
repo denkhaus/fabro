@@ -505,6 +505,7 @@ pub enum HttpMethod {
     Post,
     Put,
     Patch,
+    Delete,
 }
 
 /// A minimal HTTP response for testability.
@@ -579,6 +580,7 @@ impl HttpClient for fabro_http::HttpClient {
             HttpMethod::Post => self.post(url),
             HttpMethod::Put => self.put(url),
             HttpMethod::Patch => self.patch(url),
+            HttpMethod::Delete => self.delete(url),
         };
         for &(key, value) in headers {
             builder = builder.header(key, value);
@@ -1696,6 +1698,71 @@ async fn branch_head_sha_with_client(
         404 => Ok(None),
         status => bail!("Unexpected status {status} reading branch '{branch}'"),
     }
+}
+
+/// What a ref-deletion call did: the ref existed and is gone, or the
+/// forge reports it already absent (the same success the git push's
+/// "remote ref does not exist" stderr grants the delete cascade).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteRefOutcome {
+    /// The forge deleted the ref (HTTP 204).
+    Deleted,
+    /// The forge reports the ref already absent: nothing to delete, the
+    /// cascade is idempotent under retries and hand-deleted branches.
+    AlreadyAbsent,
+}
+
+/// Delete `refs/heads/{branch}` on `owner/{repo}` through the forge API
+/// (`DELETE /repos/{owner}/{repo}/git/refs/heads/{branch}`) with an
+/// already-resolved bearer token — the delete cascade's git-free path
+/// (denkhaus/work#2068). The token rides the Authorization header only;
+/// it never appears in the URL, the body or a rendered error.
+pub async fn delete_ref_with_client(
+    client: &impl HttpClient,
+    base_url: &str,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> anyhow::Result<DeleteRefOutcome> {
+    tracing::debug!(
+        owner,
+        repo,
+        branch,
+        "Deleting git ref through the forge API"
+    );
+
+    let url = format!("{base_url}/repos/{owner}/{repo}/git/refs/heads/{branch}");
+    let auth = format!("Bearer {token}");
+    let resp = client
+        .request(HttpMethod::Delete, &url, &github_headers(&auth), None)
+        .await
+        .context("Failed to delete git ref")?;
+
+    match resp.status {
+        204 => Ok(DeleteRefOutcome::Deleted),
+        // A ref that is already gone answers 422 with the documented
+        // "Reference does not exist" message; some proxies answer a bare
+        // 404. Both are the same success: the branch is gone.
+        422 if ref_does_not_exist(resp.text()) => Ok(DeleteRefOutcome::AlreadyAbsent),
+        404 => Ok(DeleteRefOutcome::AlreadyAbsent),
+        401 | 403 => Err(anyhow!(
+            "Authentication failed deleting git ref ({})",
+            resp.status
+        )),
+        status => Err(anyhow!(
+            "Unexpected status {status} deleting git ref: {}",
+            resp.text()
+        )),
+    }
+}
+
+/// Whether a 422 body names the missing-ref condition (case-insensitive:
+/// the documented message is "Reference does not exist"; the git push's
+/// stderr form is "remote ref does not exist").
+fn ref_does_not_exist(body: &str) -> bool {
+    let body = body.to_lowercase();
+    body.contains("reference does not exist") || body.contains("ref does not exist")
 }
 
 /// Check whether a GitHub App is installed for a specific repository.
@@ -4298,5 +4365,148 @@ mod tests {
 
         let detail = InstallationLookup::failure_detail("/x", 401, "  ");
         assert_eq!(detail, "/x answered 401: <empty response body>");
+    }
+
+    /// The forge deleted the ref: 204 is the Deleted outcome.
+    #[tokio::test]
+    async fn delete_ref_maps_204_to_deleted() {
+        use crate::tests_mock::MockHttpClient;
+
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Delete,
+                "/repos/acme/widgets/git/refs/heads/fabro/run/x",
+                204,
+                "",
+            )
+            .with_req_header("Authorization", "Bearer test-token");
+
+        let outcome = delete_ref_with_client(
+            &mock,
+            "https://api.github.com",
+            "test-token",
+            "acme",
+            "widgets",
+            "fabro/run/x",
+        )
+        .await
+        .expect("the deletion answers 204");
+
+        assert_eq!(outcome, DeleteRefOutcome::Deleted);
+        assert_eq!(mock.request_count(), 1, "exactly one DELETE call");
+    }
+
+    /// The documented missing-ref answer: a 422 whose body names
+    /// "Reference does not exist" is AlreadyAbsent — the same success
+    /// the git push's "remote ref does not exist" stderr grants.
+    #[tokio::test]
+    async fn delete_ref_maps_the_documented_422_to_already_absent() {
+        use crate::tests_mock::MockHttpClient;
+
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Delete,
+            "/repos/acme/widgets/git/refs/heads/fabro/run/x",
+            422,
+            r#"{"message":"Reference does not exist","documentation_url":"https://docs.github.com/rest/git/refs#delete-a-reference"}"#,
+        );
+
+        let outcome = delete_ref_with_client(
+            &mock,
+            "https://api.github.com",
+            "test-token",
+            "acme",
+            "widgets",
+            "fabro/run/x",
+        )
+        .await
+        .expect("a missing ref is a success for the idempotent cascade");
+
+        assert_eq!(outcome, DeleteRefOutcome::AlreadyAbsent);
+    }
+
+    /// Some proxies answer a bare 404 for the same condition.
+    #[tokio::test]
+    async fn delete_ref_maps_404_to_already_absent() {
+        use crate::tests_mock::MockHttpClient;
+
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Delete,
+            "/repos/acme/widgets/git/refs/heads/fabro/run/x",
+            404,
+            r#"{"message":"Not Found"}"#,
+        );
+
+        let outcome = delete_ref_with_client(
+            &mock,
+            "https://api.github.com",
+            "test-token",
+            "acme",
+            "widgets",
+            "fabro/run/x",
+        )
+        .await
+        .expect("a missing ref is a success for the idempotent cascade");
+
+        assert_eq!(outcome, DeleteRefOutcome::AlreadyAbsent);
+    }
+
+    /// A 422 that is NOT the missing-ref message (a protected ref, a
+    /// validation failure) is a real failure — the cascade fail-safes.
+    #[tokio::test]
+    async fn delete_ref_maps_a_foreign_422_to_an_error() {
+        use crate::tests_mock::MockHttpClient;
+
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Delete,
+            "/repos/acme/widgets/git/refs/heads/fabro/run/x",
+            422,
+            r#"{"message":"Validation Failed"}"#,
+        );
+
+        let error = delete_ref_with_client(
+            &mock,
+            "https://api.github.com",
+            "test-token",
+            "acme",
+            "widgets",
+            "fabro/run/x",
+        )
+        .await
+        .expect_err("a foreign 422 is a failure");
+
+        assert!(
+            error.to_string().contains("Unexpected status 422"),
+            "the error names the status: {error:#}"
+        );
+    }
+
+    /// A forge outage (5xx) is a failure — the delete cascade refuses
+    /// and the run stays until the forge answers.
+    #[tokio::test]
+    async fn delete_ref_maps_a_forge_outage_to_an_error() {
+        use crate::tests_mock::MockHttpClient;
+
+        let mock = MockHttpClient::new().on(
+            HttpMethod::Delete,
+            "/repos/acme/widgets/git/refs/heads/fabro/run/x",
+            502,
+            "bad gateway",
+        );
+
+        let error = delete_ref_with_client(
+            &mock,
+            "https://api.github.com",
+            "test-token",
+            "acme",
+            "widgets",
+            "fabro/run/x",
+        )
+        .await
+        .expect_err("a 502 is a failure");
+
+        assert!(
+            error.to_string().contains("Unexpected status 502"),
+            "the error names the status: {error:#}"
+        );
     }
 }
