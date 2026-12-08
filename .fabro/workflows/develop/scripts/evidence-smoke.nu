@@ -680,6 +680,57 @@ if (no-op-verdict [] [] [{category: deferred, text: "scope move"}]) != 'pass' {
 if (no-op-verdict [] [] []) != 'red' {
     fail 'an empty diff without a deferral must red the no-op guard'
 }
+# The legitimate-empty-diff arm (denkhaus/work#1994): an empty diff
+# beside a planner "Verification-only" or "Stale basis" label is the
+# lap's NATURE — the claim needs no code change — not a lost-work
+# signal, so the guard passes it instead of routing back through the
+# no-op recovery loop (the treadmill that fired no_op_empty_diff twice
+# per lap and took the soft exit). Any other label keeps the genuine
+# no-op contract unchanged: red without a deferral, pass beside one.
+const LEGITIMATE_LABELS = ['Verification-only' 'Stale basis']
+for label in $LEGITIMATE_LABELS {
+    if (no-op-verdict [] [] [] $label) != 'pass' {
+        fail $"work#1994: an empty diff beside the planner label \"($label)\" is legitimate — the guard must pass it"
+    }
+    if (no-op-verdict [{add: 1, del: 0, path: "x.rs"}] [] [] $label) != 'pass' {
+        fail $"work#1994: non-empty rows must keep passing beside the planner label \"($label)\""
+    }
+}
+for label in ['' 'Seed claimed' 'Tracker empty' 'Already landed' 'Blocked' 'No-op' 'verification-only' 'Stale'] {
+    if (no-op-verdict [] [] [] $label) != 'red' {
+        fail $"work#1994: the genuine no-op contract must hold beside the planner label \"($label)\" — only the exact no-code-change labels legitimize an empty diff"
+    }
+    if (no-op-verdict [] [] [{category: deferred, text: "scope move"}] $label) != 'pass' {
+        fail $"work#1994: a deferred observation must keep passing beside the planner label \"($label)\""
+    }
+}
+# The label's source (work#1994): the planner's own routing directive
+# on the run stream — the `output.preferred_label` of the LATEST
+# visit.completed record whose subject is the planner node (a re-plan's
+# label supersedes the earlier one, exactly like the brief). Every
+# other stage, every other record kind, and every malformed line reads
+# as no label — fail-closed: an unreadable stream keeps the genuine
+# no-op guard fully armed.
+def planner-visit [label: string, status: string = 'success']: nothing -> string {
+    {kind: 'petri', item: {subject: {node: {name: 'planner'}}, derived: {event: 'visit.completed', outcome: {status: $status, output: {preferred_label: $label}}}}} | to json --raw
+}
+def foreign-visit [node: string, label: string]: nothing -> string {
+    {kind: 'petri', item: {subject: {node: {name: $node}}, derived: {event: 'visit.completed', outcome: {output: {preferred_label: $label}}}}} | to json --raw
+}
+if (planner-label-from-stream (planner-visit 'Verification-only')) != 'Verification-only' {
+    fail 'work#1994: the planner label must read off the planner visit.completed record'
+}
+let replan = ([ (planner-visit 'Verification-only') (foreign-visit 'reviewer' 'Approved') (planner-visit 'Seed claimed') ] | str join "\n")
+if (planner-label-from-stream $replan) != 'Seed claimed' {
+    fail 'work#1994: the LATEST planner visit wins — a re-plan supersedes the park label'
+}
+let foreign_only = ([ (foreign-visit 'reviewer' 'Stale basis') (foreign-visit 'implementer' 'Implemented') 'not-json-at-all' '' ] | str join "\n")
+if (planner-label-from-stream $foreign_only) != '' {
+    fail 'work#1994: non-planner stages and malformed lines must read as NO label — the stream is fail-closed'
+}
+if (planner-label-from-stream '') != '' {
+    fail 'work#1994: an empty stream must read as NO label'
+}
 
 # ---------------------------------------------------------------------------
 # The no-op guard's IO wrapper (work#1978): the observation read rides
@@ -782,6 +833,39 @@ for want in ['list' '--run-id' '--json'] {
     }
 }
 
+# (a2) The legitimate-empty-diff arm (work#1994): beside a planner
+# no-code-change label the guard passes WITHOUT touching the CLI — no
+# probe, no read, no painpoint record — and the stage stays green.
+# The capture file must not even come into existence.
+let capture_a2 = ($guard_tmp | path join 'argv-a2.txt')
+with-env {
+    FABRO_BIN: $standin
+    FABRO_SERVER: 'http://127.0.0.1:1'
+    FABRO_GUARD_CAPTURE: $capture_a2
+    FABRO_GUARD_HELP_EXIT: '1'
+} {
+    no-op-guard [] [] --planner-label 'Verification-only'
+    no-op-guard [] [] --planner-label 'Stale basis'
+}
+if ($capture_a2 | path exists) {
+    fail "work#1994: a legitimate empty diff must pass the guard with NO CLI call — the stand-in was invoked"
+}
+# ... and the arm is inert beside every other label: the stand-in
+# stays a verb-less CLI here, so the genuine no-op path takes the loud
+# feature-detect skip (work#1978) — the label did not short-circuit it.
+let capture_a3 = ($guard_tmp | path join 'argv-a3.txt')
+with-env {
+    FABRO_BIN: $standin
+    FABRO_SERVER: 'http://127.0.0.1:1'
+    FABRO_GUARD_CAPTURE: $capture_a3
+    FABRO_GUARD_HELP_EXIT: '1'
+} {
+    no-op-guard [] [] --planner-label 'Seed claimed'
+}
+if not ($capture_a3 | path exists) {
+    fail 'work#1994: an empty diff beside a lap label must keep arming the genuine no-op guard (the CLI probe must run)'
+}
+
 # (b) The feature-detect: a verb-less CLI (the judgment-shadow legacy
 # shape) must be probed FIRST — the read never fires, and the loud skip
 # must ALSO land a queryable painpoint record on the observation
@@ -843,7 +927,7 @@ pin-argvs 'http://127.0.0.1:1' [
 ]
 rm -rf $guard_tmp
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978) verified"
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2 + the legitimate-empty-diff arm and its stream label source, work#1994)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978) verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
