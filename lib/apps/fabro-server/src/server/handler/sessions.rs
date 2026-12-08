@@ -8,7 +8,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use fabro_api::types::{
-    CreateRunSessionRequest, PaginatedSessionEventList, PaginationMeta, SubmitTurnRequest,
+    CreateRunSessionRequest, CreateSessionRequest, PaginatedSessionEventList, PaginationMeta,
+    SubmitTurnRequest,
 };
 use fabro_store::{
     DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS, PlatformRecord, ProjectedRunSession,
@@ -24,7 +25,6 @@ use fabro_types::{
     AskFabroCapability, RunId, SessionDetail, SessionEventBody, SessionId,
     SetSessionCapabilityRequest, TurnId,
 };
-use lithos_llm::catalog::ProviderId;
 use pebble_coding_agent::Error as AgentError;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
@@ -368,26 +368,14 @@ async fn create_run_session(
     }
 }
 
-/// The request body of the runless session door (work#1677): the global
-/// supervisor's conversation. A runless session starts full access —
-/// the operator grant its grill recorded (2026-11-25). The model pin
-/// precedence is `model` > the `ask.supervisor_model` setting (work#1690)
-/// > the catalog default.
-#[derive(Debug, serde::Deserialize)]
-struct CreateSessionRequest {
-    #[serde(default)]
-    title:    Option<String>,
-    #[serde(default)]
-    model:    Option<String>,
-    #[serde(default)]
-    provider: Option<ProviderId>,
-}
-
 /// `POST /api/v1/sessions` — create a RUNLESS session (ADR-0046 phase 2,
 /// work#1678): the global supervisor's conversation. No run anchor; the
 /// conversation determines the context; the session starts in full access.
 /// Only an authenticated user principal may create one: a worker token has
-/// no standing to open a supervisor surface.
+/// no standing to open a supervisor surface. The body is the generated
+/// wire type of the same name (work#1698); the model pin precedence is
+/// the request model, then the ask.supervisor_model setting (work#1690),
+/// then the catalog default.
 async fn create_session(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
