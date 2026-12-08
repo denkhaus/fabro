@@ -646,7 +646,8 @@ impl RunSummaryStore {
         // exclusion lives in the SQL — LIMIT pages the FILTERED worklist,
         // has_more stays honest — and queue-build filtering is the
         // defensive point: it also catches historical verdicts already
-        // written.
+        // written. The shared builder keeps both queue shapes from
+        // drifting (denkhaus/work#1972).
         let merge_enabled: Vec<String> = merge_fold
             .map(|fold| {
                 fold.into_iter()
@@ -655,13 +656,8 @@ impl RunSummaryStore {
                     .collect()
             })
             .unwrap_or_default();
-        if field == OrchestrationField::Closable && !merge_enabled.is_empty() {
-            query.push(" AND NOT (runs.id IN (");
-            let mut separated = query.separated(", ");
-            for run_id in merge_enabled {
-                separated.push_bind(run_id);
-            }
-            query.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+        if field == OrchestrationField::Closable {
+            push_pr_presence_exclusion(&mut query, merge_enabled);
         }
         push_order(
             &mut query,
@@ -726,7 +722,8 @@ impl RunSummaryStore {
         // the closing pass reads `closable = enabled`, and a
         // merge=enabled run without a pull request was never mergeable —
         // the same structural exclusion as the anti-join queue keeps it
-        // out of this worklist too (historical verdicts included).
+        // out of this worklist too (historical verdicts included), built
+        // by the shared exclusion helper (denkhaus/work#1972).
         if field == OrchestrationField::Closable {
             let merge_enabled: Vec<String> = self
                 .platform_records()
@@ -736,16 +733,7 @@ impl RunSummaryStore {
                 .filter(|(_run_id, latest)| *latest == OrchestrationVerdict::Enabled)
                 .map(|(run_id, _latest)| run_id.to_string())
                 .collect();
-            if !merge_enabled.is_empty() {
-                query.push(" AND NOT (runs.id IN (");
-                let mut separated = query.separated(", ");
-                for run_id in merge_enabled {
-                    separated.push_bind(run_id);
-                }
-                query.push(
-                    ") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)",
-                );
-            }
+            push_pr_presence_exclusion(&mut query, merge_enabled);
         }
         push_order(
             &mut query,
@@ -1224,6 +1212,29 @@ static SIZE_RANK_CASE_SQL: LazyLock<String> = LazyLock::new(|| {
     let _ = write!(case, " ELSE {} END", RunSize::BUCKET_MAX_USD_MICROS.len());
     case
 });
+
+/// The PR-presence exclusion shared by the queue builders
+/// (denkhaus/work#1972, deduped from denkhaus/work#1485): a
+/// `merge = enabled` run on the closable queue must carry a pull
+/// request. A PR-less merge-enabled run is excluded at queue build, so
+/// the merger's resolve pass is never handed an unmergeable packet (the
+/// merge door would answer merge_no_pull_request and leave the packet
+/// parkable only) and historical verdicts already written are covered
+/// too. The exclusion lives in the SQL — LIMIT pages the FILTERED
+/// worklist, has_more stays honest. An empty `merge_enabled` list
+/// pushes nothing: with no merge-enabled run the exclusion is
+/// vacuously true and the builder skips the dead SQL.
+fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>, merge_enabled: Vec<String>) {
+    if merge_enabled.is_empty() {
+        return;
+    }
+    builder.push(" AND NOT (runs.id IN (");
+    let mut separated = builder.separated(", ");
+    for run_id in merge_enabled {
+        separated.push_bind(run_id);
+    }
+    builder.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+}
 
 fn push_order(
     builder: &mut QueryBuilder<Sqlite>,
