@@ -23,5 +23,8 @@ pub use model::{
     ProviderWindowKind, ProviderWindowState, ScheduleSkipReason, ScheduleSkipState,
     ScheduleTrigger, parse_schedule_expression, validate_workflow_source,
 };
-pub use quiet_cause::{QuietCause, QuietCauseFacts, QuietCauseParams, TICK_WINDOW_INTERVALS};
+pub use quiet_cause::{
+    QuietCause, QuietCauseFacts, QuietCauseParams, TICK_WINDOW_INTERVALS,
+    interval_seconds as schedule_interval_seconds,
+};
 pub use store::AutomationStore;
