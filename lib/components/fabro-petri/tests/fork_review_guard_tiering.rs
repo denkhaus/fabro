@@ -88,7 +88,10 @@ fn reviewer_edges(source: &str) -> Vec<String> {
 
 /// The review-cycle twin: the develop reviewer edges verbatim, with the
 /// hop nodes they target and back edges that let the reviewer cycle the
-/// way the real graph's re-entry edges do.
+/// way the real graph's re-entry edges do. The Approved verdict hops
+/// `reviewer -> ts_client_regen -> reporter` in the real graph (the
+/// diff-scoped regen step, #865), so the twin carries that hop too —
+/// `reporter` is reachable only through it.
 fn review_cycle_twin(source: &str) -> String {
     let edges = reviewer_edges(source);
     format!(
@@ -101,10 +104,12 @@ fn review_cycle_twin(source: &str) -> String {
     implementer [shape=parallelogram, script="echo implement"]
     planner [shape=parallelogram, script="echo plan"]
     evidence [shape=parallelogram, script="echo evidence"]
+    ts_client_regen [shape=parallelogram, script="echo regen"]
     start -> reviewer
     implementer -> reviewer
     planner -> reviewer
     evidence -> reviewer
+    ts_client_regen -> reporter
     reporter -> exit
     {}
 }}"#,
