@@ -532,6 +532,13 @@ pub(crate) async fn execute_fabro_run_tool(
             let summary = fabro_tool::ask_run_text(&result);
             render_fabro_tool_result(&summary, &result)
         }
+        fabro_tool::FABRO_ASK_OPERATOR_TOOL_NAME => {
+            let params = parse_fabro_tool_args::<fabro_tool::FabroAskOperatorParams>(name, args)?;
+            let result =
+                fabro_tool::ask_operator(Arc::clone(&services.backend), params.try_into()?).await?;
+            let summary = fabro_tool::ask_operator_text(&result);
+            render_fabro_tool_result(&summary, &result)
+        }
         fabro_tool::FABRO_SESSION_SEARCH_TOOL_NAME => {
             let params = parse_fabro_tool_args::<fabro_tool::FabroSessionSearchParams>(name, args)?;
             let result =
@@ -1744,9 +1751,20 @@ mod tests {
                         // Adjacent repair (pre-existing drift, verified on
                         // the untouched tree): the spec requires the
                         // stage/linked_work_items fields
-                        // (denkhaus/work#1098) the generated type carries.
+                        // (denkhaus/work#1098) and, since work#2000/work#2031,
+                        // the triage read surface's state/triage required-key
+                        // family the generated type carries (a painpoint with
+                        // no link and no decision derives untriaged; the
+                        // triage row is the all-null birth shape).
                         "stage": null,
-                        "linked_work_items": []
+                        "linked_work_items": [],
+                        "state": "untriaged",
+                        "triage": {
+                            "decision": null,
+                            "reason": null,
+                            "decided_at": null,
+                            "by_run": null
+                        }
                     }]
                 }));
             })

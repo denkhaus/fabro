@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use super::common::{FabroToolBackend, ToolError, ToolResult};
 
 /// `fabro_work_next`: atomically grant the next free item of a lane to a
-/// run. The server picks the highest-priority unclaimed item and grants it
+/// run. The server picks the highest-priority unclaimed item (skipping
+/// items blocked by an open Blocked-By edge, work#1682) and grants it
 /// exclusively (one live claim per item and per run).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabroWorkNextParams {
@@ -28,7 +29,8 @@ pub struct FabroWorkNextParams {
     /// The lane to claim for, e.g. `loop`.
     pub lane:     String,
     /// Claim exactly this item (the goal-named fast path) instead of the
-    /// highest-priority free item. Refused when the item is not free.
+    /// highest-priority free item. Refused when the item is not free or
+    /// is blocked by an open Blocked-By edge (work#1682).
     #[serde(rename = "itemKey")]
     pub item_key: Option<String>,
     /// The run that claims: a run id. Optional; defaults to THIS run.
@@ -837,6 +839,8 @@ mod tests {
                 created_at: None,
                 closed_at:  None,
                 locked:     None,
+                blocked_by: Vec::new(),
+                blocks:     Vec::new(),
             })
         }
 
@@ -1364,6 +1368,8 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            blocked_by: Vec::new(),
+            blocks:     Vec::new(),
         };
         let listed = work_list_text(std::slice::from_ref(&item), None);
         assert!(listed.starts_with("1 open work item(s):"));
@@ -1392,6 +1398,8 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            blocked_by: Vec::new(),
+            blocks:     Vec::new(),
         }
     }
 

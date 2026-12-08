@@ -276,7 +276,7 @@ fn a_settled_terminal_run_without_a_pull_request_is_deletable() {
 }
 
 #[test]
-fn each_of_the_nine_blockers_is_named_alone() {
+fn each_of_the_ten_blockers_is_named_alone() {
     let run_active = DeletionFacts {
         run_active: true,
         ..DeletionFacts::settled()
@@ -331,6 +331,14 @@ fn each_of_the_nine_blockers_is_named_alone() {
     };
     assert_eq!(evaluate_deletion_blockers(&working), vec![
         DeletionBlocker::InProgressLinkedItems
+    ]);
+
+    let current = DeletionFacts {
+        open_current_work_item: true,
+        ..DeletionFacts::settled()
+    };
+    assert_eq!(evaluate_deletion_blockers(&current), vec![
+        DeletionBlocker::OpenCurrentWorkItem
     ]);
 
     let pr_open = DeletionFacts {
@@ -405,12 +413,16 @@ fn the_codes_have_their_wire_spelling() {
         DeletionBlocker::InProgressLinkedItems.to_string(),
         "in_progress_linked_items"
     );
+    assert_eq!(
+        DeletionBlocker::OpenCurrentWorkItem.to_string(),
+        "open_current_work_item"
+    );
     assert_eq!(DeletionBlocker::PrOpen.to_string(), "pr_open");
     assert_eq!(
         DeletionBlocker::PublishWithoutPr.to_string(),
         "publish_without_pr"
     );
-    assert_eq!(<DeletionBlocker as strum::VariantArray>::VARIANTS.len(), 9);
+    assert_eq!(<DeletionBlocker as strum::VariantArray>::VARIANTS.len(), 10);
 }
 
 #[test]
@@ -514,6 +526,7 @@ fn the_blockers_are_reported_in_a_fixed_order() {
         ],
         open_linked_items:            1,
         in_progress_linked_items:     1,
+        open_current_work_item:       true,
         pull_request:                 PullRequestFact::Observed(PullRequestState::Open),
         branch_published:             true,
         pull_request_creation_failed: false,
@@ -529,6 +542,7 @@ fn the_blockers_are_reported_in_a_fixed_order() {
         DeletionBlocker::FilingBlocked,
         DeletionBlocker::OpenLinkedItems,
         DeletionBlocker::InProgressLinkedItems,
+        DeletionBlocker::OpenCurrentWorkItem,
         DeletionBlocker::PrOpen,
     ]);
     let published = DeletionFacts {
@@ -543,6 +557,7 @@ fn the_blockers_are_reported_in_a_fixed_order() {
         DeletionBlocker::FilingBlocked,
         DeletionBlocker::OpenLinkedItems,
         DeletionBlocker::InProgressLinkedItems,
+        DeletionBlocker::OpenCurrentWorkItem,
         DeletionBlocker::PublishWithoutPr,
     ]);
 }
@@ -800,6 +815,63 @@ async fn a_live_claim_refuses_the_delete_on_every_door() {
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
     assert_every_door_refuses(&state, &run_id, DeletionBlocker::LiveClaim).await;
+}
+
+/// work#2055: the sweep's exact shape — a SUCCEEDED run whose summary
+/// carries a `current_work_item` that resolves to an OPEN item, with an
+/// empty link chain and a RELEASED claim, reads NOT deletable under the
+/// new named blocker (before it: deletable with empty blockers, one
+/// bulk-delete away from destroying the run's checkpoint chain).
+#[tokio::test]
+async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
+    let state = test_app_state_with_isolated_storage();
+    seed_project(&state).await;
+    seed_open_item(&state, ITEM).await;
+    let run_id = seed_run(&state, |projection| {
+        projection.current_work_item = Some(ITEM.to_string());
+    })
+    .await;
+    // The claim released at the run's terminal exit — the association
+    // the summary carries is all that names the unfinished work.
+    seed_released_claim(&state, &run_id, ITEM).await;
+    // Fixture self-check: the row carries the association the sweep
+    // found on prod (the evaluator's input, not the ledger's).
+    let row = state
+        .stores
+        .run_summaries
+        .get(&run_id, Utc::now())
+        .await
+        .expect("run row read")
+        .expect("run row exists");
+    assert_eq!(
+        row.current_work_item.as_deref(),
+        Some(ITEM),
+        "the seeded row carries the current_work_item association"
+    );
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::OpenCurrentWorkItem).await;
+}
+
+/// The control arm of work#2055: a current work item the materialized
+/// view knows CLOSED does not block — the run's work landed as far as
+/// the tracker says.
+#[tokio::test]
+async fn a_closed_current_work_item_stays_deletable() {
+    let state = test_app_state_with_isolated_storage();
+    seed_project(&state).await;
+    seed_closed_item(&state, ITEM).await;
+    let run_id = seed_run(&state, |projection| {
+        projection.current_work_item = Some(ITEM.to_string());
+    })
+    .await;
+    seed_released_claim(&state, &run_id, ITEM).await;
+
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        Vec::new(),
+        "a closed current work item leaves the run deletable"
+    );
 }
 
 #[tokio::test]
@@ -1091,7 +1163,15 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
             .await
             .expect("another run works the item");
     }
-    // 8. pr_open: the run has a pull request that is not merged or closed.
+    // 8. open_current_work_item (work#2055): the run's own association resolves to
+    //    an open item — the claim released, the summary still carries the item.
+    let current = seed_run(&state, |projection| {
+        projection.current_work_item = Some("denkhaus/work#75".to_string());
+    })
+    .await;
+    seed_open_item(&state, "denkhaus/work#75").await;
+    seed_released_claim(&state, &current, "denkhaus/work#75").await;
+    // 9. pr_open: the run has a pull request that is not merged or closed.
     let pr = seed_run(&state, |projection| {
         projection.pull_request = Some(fabro_types::PullRequestLink {
             owner:            "denkhaus".to_string(),
@@ -1102,7 +1182,7 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         });
     })
     .await;
-    // 9. publish_without_pr: the run published a branch and has no pull request.
+    // 10. publish_without_pr: the run published a branch and has no pull request.
     let published = seed_run(&state, |_| {}).await;
     state
         .stores
@@ -1128,8 +1208,8 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         let summaries = &state.stores.run_summaries;
         let mut runs = Vec::new();
         for run_id in [
-            &active, &human, &claim_run, &untriaged, &blocked, &open, &working, &pr, &published,
-            &settled,
+            &active, &human, &claim_run, &untriaged, &blocked, &open, &working, &current, &pr,
+            &published, &settled,
         ] {
             runs.push(
                 summaries
@@ -1153,6 +1233,7 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         (blocked, vec![DeletionBlocker::FilingBlocked]),
         (open, vec![DeletionBlocker::OpenLinkedItems]),
         (working, vec![DeletionBlocker::InProgressLinkedItems]),
+        (current, vec![DeletionBlocker::OpenCurrentWorkItem]),
         (pr, vec![DeletionBlocker::PrOpen]),
         (published, vec![DeletionBlocker::PublishWithoutPr]),
         (settled, Vec::new()),

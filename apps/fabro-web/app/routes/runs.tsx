@@ -28,7 +28,7 @@ import type { CiStatus, CheckRun, CheckStatus, RunItem } from "../data/runs";
 import { EmptyState } from "../components/state";
 import { PullRequestChip } from "../components/pull-request-chip";
 import { SizeChip } from "../components/size-chip";
-import { WorkItemLink } from "../components/work-item-link";
+import { WorkItemLink, isWorkItemKey } from "../components/work-item-link";
 import {
   summarizeBatchDeleteRuns,
   summarizeBatchLifecycleAction,
@@ -567,9 +567,20 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
             stale={pr.workItemStateStale}
             className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide hover:underline"
           />
+        ) : isWorkItemKey(pr.claimedSeedId) ? (
+          // A key-shaped seed id that is not the run's current work
+          // item: the claim released or landed and the fold cleared the
+          // summary's field, but the association survives in the seed
+          // id (denkhaus/work#2058) — the chip stays linked and keeps
+          // the neutral gray, the released claim's state is not this
+          // tile's to color.
+          <WorkItemLink
+            itemKey={pr.claimedSeedId}
+            className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide hover:underline"
+          />
         ) : (
-          // A seed id that is not the run's work item stays the plain
-          // identity chip: its state is not the run's to color.
+          // A seed id that is not a work-item key stays the plain
+          // identity chip: it names no tracker item to link.
           <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide text-fg-muted">
             {pr.claimedSeedId}
           </span>
@@ -1039,6 +1050,7 @@ export default function Runs() {
     createdFilter,
     statusFilter,
     includeArchived,
+    deletablesOnly,
     view,
     sort,
     direction,
@@ -1052,6 +1064,7 @@ export default function Runs() {
     setCreatedFilter,
     setStatusFilter,
     setIncludeArchived,
+    setDeletablesOnly,
     setView,
     setPage,
     setPageSize,
@@ -1065,7 +1078,14 @@ export default function Runs() {
   // view filters this set and paginates it client-side, so its page
   // window can no longer hide runs the board shows. Status filtering
   // stays client-side in BOTH views for the same reason.
-  const boardRuns = useAllRuns({ includeArchived, sort, direction });
+  //
+  // The Show-deletables filter (work#1969, decision 2): while it is on,
+  // the board shows ALL deletable rows regardless of archived state —
+  // deleting old archived runs is the main cleanup case — so the fetch
+  // widens to archived runs alongside the archived toggle. The toggle
+  // off restores the normal view, whose archived gating is untouched.
+  const archivedScope = includeArchived || deletablesOnly;
+  const boardRuns = useAllRuns({ includeArchived: archivedScope, sort, direction });
   const authConfig = useAuthConfig();
   const systemInfo = useSystemInfo();
   const isLandingReady =
@@ -1075,10 +1095,33 @@ export default function Runs() {
   const initialColumns = useMemo(
     () =>
       boardRuns.data
-        ? buildBoardColumns(boardRuns.data, includeArchived)
-        : buildSkeletonColumns(includeArchived),
-    [boardRuns.data, includeArchived],
+        ? buildBoardColumns(boardRuns.data, archivedScope)
+        : buildSkeletonColumns(archivedScope),
+    [boardRuns.data, archivedScope],
   );
+  // The count badge (work#1969, decision 3): the deletable rows among the
+  // runs the current fetch loaded — the set the flip reveals. While the
+  // archived toggle hides archived runs, those rows join the count only
+  // once the flip widens the fetch (the same loaded-set boundary the
+  // per-card deletion badges already live with).
+  const deletableCount = useMemo(() => {
+    if (boardRuns.data == null) return null;
+    return boardRuns.data.data.reduce(
+      (n, run) => (run.deletable === true ? n + 1 : n),
+      0,
+    );
+  }, [boardRuns.data]);
+  // The list view shares the cleanup scoping (work#1969): while the
+  // Show-deletables filter is on, it renders only the deletable rows of
+  // the widened fetch; off, it renders the fetched set unchanged and the
+  // archived toggle keeps governing it.
+  const listData = useMemo(() => {
+    if (!deletablesOnly || boardRuns.data == null) return boardRuns.data;
+    return {
+      ...boardRuns.data,
+      data: boardRuns.data.data.filter((run) => run.deletable === true),
+    };
+  }, [boardRuns.data, deletablesOnly]);
   const hasGitHubAuth = authConfig.data?.methods.includes("github") === true;
   const serverUrl = systemInfo.data?.server_url;
   // Filter options come from the full run set in both views (work#1764):
@@ -1156,6 +1199,12 @@ export default function Runs() {
     ...col,
     items: col.items.filter(
       (item) =>
+        // The Show-deletables filter (work#1969, decision 1): the board
+        // empties to the cleanup set — ONLY the rows the delete door
+        // stands open on. Unevaluated rows (no `deletable` verdict) are
+        // not deletable claims; the fail-open display contract keeps them
+        // out of the cleanup set too.
+        (!deletablesOnly || item.deletable === true) &&
         (repoFilter === "all" || item.repo === repoFilter) &&
         (workflowFilter === "all" || item.workflow === workflowFilter) &&
         (createdCutoffMs == null ||
@@ -1193,6 +1242,8 @@ export default function Runs() {
             createdFilter={createdFilter}
             statusFilter={statusFilter}
             includeArchived={includeArchived}
+            deletablesOnly={deletablesOnly}
+            deletableCount={deletableCount}
             view={view}
             hiddenColumns={hiddenColumns}
             allRepos={allRepos}
@@ -1203,6 +1254,7 @@ export default function Runs() {
             onCreatedFilterChange={setCreatedFilter}
             onStatusFilterChange={setStatusFilter}
             onIncludeArchivedChange={setIncludeArchived}
+            onDeletablesOnlyChange={setDeletablesOnly}
             onViewChange={setView}
             onHiddenColumnsChange={setHiddenColumns}
           />
@@ -1227,21 +1279,35 @@ export default function Runs() {
                 />
               ) : totalRuns > 0 && filteredRuns === 0 ? (
                 <div className="py-8">
-                  <EmptyState
-                    title="No matching runs"
-                    description="Try clearing the search or repo filter."
-                  />
+                  {deletablesOnly ? (
+                    <EmptyState
+                      title="No deletable runs"
+                      description="Every run on the board currently carries a deletion blocker — flip Show deletables off to return to the normal view."
+                    />
+                  ) : (
+                    <EmptyState
+                      title="No matching runs"
+                      description="Try clearing the search or repo filter."
+                    />
+                  )}
                 </div>
               ) : null}
             </>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <RunsListView
-                data={boardRuns.data}
+                data={listData}
                 isLoading={boardRuns.data === undefined && boardRuns.isLoading}
                 paginateClientSide
                 emptyState={
-                  <RunsLandingEmpty hasGitHubAuth={hasGitHubAuth} serverUrl={serverUrl} />
+                  deletablesOnly ? (
+                    <EmptyState
+                      title="No deletable runs"
+                      description="Every run currently carries a deletion blocker — flip Show deletables off to return to the normal view."
+                    />
+                  ) : (
+                    <RunsLandingEmpty hasGitHubAuth={hasGitHubAuth} serverUrl={serverUrl} />
+                  )
                 }
                 sort={sort}
                 direction={direction}

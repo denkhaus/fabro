@@ -2196,7 +2196,7 @@ paths:
             Run not deletable: at least one deletion blocker stands on the run
             (`run_active`, `human_needed`, `live_claim`, `untriaged_observations`,
             `filing_blocked`, `open_linked_items`, `in_progress_linked_items`,
-            `pr_open`, `publish_without_pr`). Code `run_not_deletable`;
+            `open_current_work_item`, `pr_open`, `publish_without_pr`). Code `run_not_deletable`;
             `meta.deletable` is `false` and `meta.deletion_blockers` lists the codes.
           headers:
             x-request-id:
@@ -8413,6 +8413,26 @@ paths:
             type: integer
             format: int32
             minimum: 1
+        - name: blocked
+          in: query
+          required: false
+          description: >-
+            Only items with at least one OPEN blocker (work#1682): the
+            compound filter has no counting read, so `total` answers
+            null while it is active; the cursor keeps walking pages
+            (a full raw page yields a next cursor even when the served
+            page is short). Mutually exclusive with `ready`.
+          schema:
+            type: boolean
+        - name: ready
+          in: query
+          required: false
+          description: >-
+            Only open items with NO open blocker (work#1682) — the
+            claimable view. The same counting-read and cursor posture
+            as `blocked`; mutually exclusive with it.
+          schema:
+            type: boolean
       responses:
         "200":
           description: Work items (open-only list, or search results incl. closed)
@@ -9095,6 +9115,160 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{projectId}/work-items/block:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    post:
+      operationId: blockWorkItem
+      tags: [Work Items]
+      summary: Add a Blocked-By dependency edge to a work item
+      description: >-
+        The dependency-edge door (denkhaus/work#1682): the item named by
+        `itemKey` is not grantable by the claim pool or the grant door
+        while the item named by `blockedBy` is open — enforcement is
+        hard on claim only (operator decision 2026-12-07), the close
+        door stays free; a closed blocker makes the edge inert.
+        Idempotent for an existing edge. User-only: a run worker
+        principal is refused (the lane-move posture). Both item keys
+        must name this project's tracker repo (400; cross-repo edges
+        land with the stage-2 foreign-key resolver, ADR-0058). Refused
+        with 409 when the edge would close a dependency cycle (the
+        refusal names the chain) or when the item would block itself;
+        both item keys must name real items (404).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemBlockRequest"
+      responses:
+        "200":
+          description: Work item with the edge added (edges overlaid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Caller is not a user (run workers may not block items)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The edge would close a cycle, or names the item itself
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{projectId}/work-items/unblock:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    post:
+      operationId: unblockWorkItem
+      tags: [Work Items]
+      summary: Remove a Blocked-By dependency edge from a work item
+      description: >-
+        The dependency-edge door's lift (denkhaus/work#1682): the
+        blocked item becomes grantable again (claim-only enforcement;
+        the close door was never gated) — its other edges, if any,
+        still apply. Removing an absent edge succeeds — the response
+        just reports the item without it. User-only: a run worker
+        principal is refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemBlockRequest"
+      responses:
+        "200":
+          description: Work item with the edge removed (edges overlaid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Caller is not a user (run workers may not unblock items)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{projectId}/work-items/edges:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    get:
+      operationId: listWorkItemEdges
+      tags: [Work Items]
+      summary: List a project's Blocked-By dependency edges
+      description: >-
+        Every dependency edge of the project (denkhaus/work#1682),
+        ordered by blocked key then blocking key. Workers read their
+        own project's edges only (the foreign-read refusal the item
+        doors carry).
+      responses:
+        "200":
+          description: The project's dependency edges
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemEdgeListResponse"
+        "404":
+          description: Work project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{projectId}/work-items/refresh:
     parameters:
       - $ref: "#/components/parameters/WorkProjectId"
@@ -9107,8 +9281,11 @@ paths:
         force-load from the forge and re-materialize — one item when the
         body names `itemKey`, the project's whole universe otherwise.
         The explicit door for foreign edits made directly at the forge;
-        ordinary reads stay write-invalidated only. User-only: a run
-        worker principal is refused (the door spends forge quota).
+        ordinary reads stay write-invalidated only. The refresh is also
+        the Blocked-By trailer backfill (work#1682): exact
+        `Blocked-By: <key>` body-trailer lines of the refreshed items
+        become native edges, idempotently. User-only: a run worker
+        principal is refused (the door spends forge quota).
       requestBody:
         required: true
         content:
@@ -17875,6 +18052,7 @@ components:
         - filing_blocked
         - open_linked_items
         - in_progress_linked_items
+        - open_current_work_item
         - pr_open
         - publish_without_pr
 
@@ -22818,6 +22996,26 @@ components:
             the field is optional — the doors that overlay it (list,
             single-item reads, the lock and unlock doors) answer
             truthfully; a door that omits it makes no claim either way.
+        blockedBy:
+          type: array
+          items:
+            type: string
+          description: >-
+            The keys of the items this item is blocked by (work#1682):
+            while any blocker is open, the item is not grantable —
+            enforcement is hard on claim only, the close door stays
+            free. The edges live in the store, not the tracker,
+            so the field is optional — the doors that overlay it (list,
+            single-item reads, the block and unblock doors) answer
+            truthfully; a door that omits it makes no claim either way.
+        blocks:
+          type: array
+          items:
+            type: string
+          description: >-
+            The keys of the items blocked by this item (work#1682), the
+            reverse direction of `blockedBy`; optional for the same
+            reason — only the overlaying doors answer it.
 
     WorkItemListResponse:
       description: One page of a project's work items.
@@ -23050,6 +23248,59 @@ components:
       properties:
         itemKey:
           type: string
+
+    WorkItemBlockRequest:
+      description: >-
+        Add or remove one Blocked-By dependency edge (denkhaus/work#1682):
+        the item named by `itemKey` is not claimable while the item
+        named by `blockedBy` is open (claim-only enforcement; the close
+        door stays free).
+      type: object
+      required:
+        - itemKey
+        - blockedBy
+      properties:
+        itemKey:
+          type: string
+          description: The blocked item's key.
+        blockedBy:
+          type: string
+          description: The blocking item's key — the dependency.
+
+    WorkItemEdge:
+      description: >-
+        One native Blocked-By dependency edge (denkhaus/work#1682), as
+        the store holds it: while the blocking item is open, the
+        blocked item is not claimable (claim-only enforcement; the
+        close door stays free).
+      type: object
+      required:
+        - itemKey
+        - blockedBy
+        - createdAt
+      properties:
+        itemKey:
+          type: string
+          description: The blocked item's key.
+        blockedBy:
+          type: string
+          description: The blocking item's key — the dependency.
+        createdAt:
+          type: string
+          format: date-time
+
+    WorkItemEdgeListResponse:
+      description: >-
+        Every dependency edge of a project (denkhaus/work#1682), ordered
+        by blocked key then blocking key.
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemEdge"
 
     WorkItemCloseResponse:
       description: >-

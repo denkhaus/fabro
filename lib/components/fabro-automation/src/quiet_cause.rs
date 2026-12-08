@@ -166,9 +166,12 @@ impl QuietCause {
 
 /// Nominal fire interval of a cron expression in seconds, derived from
 /// the gap between its next two occurrences (the same deterministic
-/// derivation `fabro automations status` used client-side). Shared with
-/// the health door (denkhaus/work#1931).
-pub(crate) fn interval_seconds(expression: &str, after: DateTime<Utc>) -> Option<i64> {
+/// derivation `fabro automations status` used client-side). Public for
+/// the consumers that must derive a trigger's quiet window in seconds
+/// from the same math the door uses (the scheduler's lag watchdog,
+/// denkhaus/work#1949); shared with the health door (denkhaus/work#1931).
+#[must_use]
+pub fn interval_seconds(expression: &str, after: DateTime<Utc>) -> Option<i64> {
     let cron = parse_schedule_expression(expression).ok()?;
     let first = cron.find_next_occurrence(&after, false).ok()?;
     let second = cron

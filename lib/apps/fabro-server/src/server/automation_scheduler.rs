@@ -370,7 +370,10 @@ struct AutomationLagAlert {
     automation_id: AutomationId,
     trigger_id:    AutomationTriggerId,
     expression:    String,
-    newest_run_at: DateTime<Utc>,
+    /// The lag anchor — the newest run or slot skip. `None` is the
+    /// no-signal-at-all arm (denkhaus/work#1949): the line never recorded
+    /// a run or a skip, so there is no anchor to measure from.
+    newest_run_at: Option<DateTime<Utc>>,
     expected_at:   DateTime<Utc>,
     lag:           chrono::Duration,
     missed_slots:  u32,
@@ -431,45 +434,88 @@ impl AutomationLagWatchdog {
                     self.alerted.remove(&automation.id);
                     continue;
                 }
-                // The lag payload needs an anchor to measure from: a line
-                // that never ran and never skipped has none (fresh
-                // automations and post-restart re-arm intentionally have no
-                // backfill), so a never-fired quiet stays unalerted until
-                // its first fire or skip records one.
-                let Some(&newest_run_at) = newest_run_at.get(automation.id.as_str()) else {
+                if !self.alerted.insert(automation.id.clone()) {
                     continue;
-                };
-                if self.alerted.insert(automation.id.clone()) {
-                    // The most recent boundary the schedule missed: walk
-                    // forward from the first slot after the anchor.
+                }
+                // The lag payload needs an anchor to measure from — the
+                // newest run or slot skip. A line that never ran and never
+                // skipped has none, and that line still alerts: the
+                // no-signal-at-all arm (denkhaus/work#1949). The merger
+                // incident's shape was exactly this — enabled, "ok" on
+                // every observable, and slots that produced neither a run
+                // nor a skip — and the pre-#1949 contract left a
+                // never-fired quiet unalerted until some signal landed.
+                // The measurable span for the anchorless arm is the door's
+                // own quiet window; a fresh automation may earn one alert
+                // before its first boundary (the episode latch bounds it,
+                // and any fire or skip re-arms).
+                let anchor = newest_run_at.get(automation.id.as_str()).copied();
+                let Some(newest_run_at) = anchor else {
+                    // No anchor at all: walk the boundaries inside the
+                    // door's quiet window — the span the verdict itself
+                    // already classified as silent.
+                    let window_seconds =
+                        match fabro_automation::schedule_interval_seconds(&trigger.expression, now)
+                        {
+                            Some(interval) => interval * params.quiet_intervals,
+                            // An unparseable expression is reconcile's loud
+                            // problem, not this watchdog's.
+                            None => continue,
+                        };
+                    let window_start = now - chrono::Duration::seconds(window_seconds);
                     let mut expected_at = now;
-                    let mut slot = newest_run_at;
+                    let mut slot = window_start;
+                    let mut missed = 0u32;
                     for _ in 0.. {
                         match next_occurrence(&trigger.expression, slot) {
                             Ok(next) if next <= now => {
                                 slot = next;
                                 expected_at = next;
+                                missed += 1;
                             }
                             _ => break,
                         }
+                    }
+                    if missed == 0 {
+                        continue;
                     }
                     alerts.push(AutomationLagAlert {
                         automation_id: automation.id.clone(),
                         trigger_id: trigger.id.clone(),
                         expression: trigger.expression.clone(),
-                        newest_run_at,
+                        newest_run_at: None,
                         expected_at,
-                        lag: now - newest_run_at,
-                        missed_slots: Self::missed_slot_count(
-                            &trigger.expression,
-                            newest_run_at,
-                            now,
-                        )
-                        .unwrap_or_default(),
+                        lag: now - window_start,
+                        missed_slots: missed,
                     });
+                    continue;
+                };
+                // The most recent boundary the schedule missed: walk
+                // forward from the first slot after the anchor.
+                let mut expected_at = now;
+                let mut slot = newest_run_at;
+                for _ in 0.. {
+                    match next_occurrence(&trigger.expression, slot) {
+                        Ok(next) if next <= now => {
+                            slot = next;
+                            expected_at = next;
+                        }
+                        _ => break,
+                    }
                 }
+                alerts.push(AutomationLagAlert {
+                    automation_id: automation.id.clone(),
+                    trigger_id: trigger.id.clone(),
+                    expression: trigger.expression.clone(),
+                    newest_run_at: Some(newest_run_at),
+                    expected_at,
+                    lag: now - newest_run_at,
+                    missed_slots: Self::missed_slot_count(&trigger.expression, newest_run_at, now)
+                        .unwrap_or_default(),
+                });
             }
         }
+
         // Drop latches for automations that no longer exist.
         let live: std::collections::HashSet<&AutomationId> = automations
             .iter()
@@ -564,16 +610,34 @@ async fn check_automation_lag(
         .collect();
     let alerts = watchdog.check(automations, &newest_activity_at, &facts);
     for alert in &alerts {
-        warn!(
-            automation_id = %alert.automation_id,
-            trigger_id = %alert.trigger_id,
-            expression = %alert.expression,
-            newest_run_at = %alert.newest_run_at,
-            expected_at = %alert.expected_at,
-            lag_seconds = alert.lag.num_seconds(),
-            missed_slots = alert.missed_slots,
-            "Automation schedule stall: quiet-cause verdict drift_lag beyond the tick window (fabro-79d8 watchdog, denkhaus/work#1459)"
-        );
+        // The anchored stall and the no-signal-at-all arm (denkhaus/work#1949)
+        // carry the same WARN weight: log monitors must see a line whose
+        // slots produce neither runs nor skip records, anchored or not.
+        match alert.newest_run_at {
+            Some(newest_run_at) => {
+                warn!(
+                    automation_id = %alert.automation_id,
+                    trigger_id = %alert.trigger_id,
+                    expression = %alert.expression,
+                    newest_run_at = %newest_run_at,
+                    expected_at = %alert.expected_at,
+                    lag_seconds = alert.lag.num_seconds(),
+                    missed_slots = alert.missed_slots,
+                    "Automation schedule stall: quiet-cause verdict drift_lag beyond the tick window (fabro-79d8 watchdog, denkhaus/work#1459)"
+                );
+            }
+            None => {
+                warn!(
+                    automation_id = %alert.automation_id,
+                    trigger_id = %alert.trigger_id,
+                    expression = %alert.expression,
+                    expected_at = %alert.expected_at,
+                    lag_seconds = alert.lag.num_seconds(),
+                    missed_slots = alert.missed_slots,
+                    "Automation schedule stall: no run or skip ever recorded within the tick window — the no-signal-at-all arm (fabro-79d8 watchdog, denkhaus/work#1949)"
+                );
+            }
+        }
     }
     alerts
 }
@@ -850,6 +914,19 @@ pub(crate) async fn fire_scheduled_automation_run(
     )
     .await
     {
+        // work#1949: a silent refusal is the no-signal shape. The
+        // incident's merger read "ok" on every observable while its slots
+        // died at this gate with a WARN nothing ingests. The gate joins
+        // the other refusal arms (environment, materialization, create):
+        // record `last_error` so the quiet-cause door's `last_error` arm
+        // and the drift display see the line is loud, and the next
+        // successful fire clears it.
+        record_scheduler_error(
+            state.as_ref(),
+            &automation_id,
+            &format!("Scheduled fire refused: work-project binding not ready ({refusal})"),
+        )
+        .await;
         warn!(
             automation_id = %automation_id,
             trigger_id = %trigger_id,
@@ -1437,6 +1514,313 @@ pub(crate) mod tests {
             1,
             "the empty queues hold nobody back — one run exists behind the fire"
         );
+    }
+
+    /// A full-replace request carrying the automation's current definition
+    /// — the shape the CLI's `automations pause`/`unpause` verbs build from
+    /// a fresh GET before their PUT.
+    fn replace_request_from(current: &Automation) -> AutomationReplace {
+        AutomationReplace {
+            name:            current.name.clone(),
+            description:     current.description.clone(),
+            environment_id:  current.environment_id.clone(),
+            target:          current.target.clone(),
+            workflow:        current.workflow.clone(),
+            workflow_source: current.workflow_source.clone(),
+            on_overlap:      current.on_overlap,
+            work_project:    current.work_project.clone(),
+            triggers:        current.triggers.clone(),
+        }
+    }
+
+    /// The pause/arm cycle as production performs it (denkhaus/work#1949):
+    /// one full replace per step — the CLI round-trips the whole definition
+    /// through PUT, so the pause flips every schedule trigger's `enabled`
+    /// and the arm flips it back. Returns the replaced automation: arming
+    /// restores the pre-pause content, so the content-hash revision returns
+    /// to its pre-pause value (the caller pins that).
+    async fn pause_or_arm_through_the_store(
+        state: &AppState,
+        id: &str,
+        enabled: bool,
+    ) -> Automation {
+        let store = state.automation_store();
+        let automation_id = AutomationId::new(id).expect("test automation id should be valid");
+        let current = store
+            .get(&automation_id)
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists");
+        let mut request = replace_request_from(&current);
+        for trigger in &mut request.triggers {
+            if let AutomationTrigger::Schedule(schedule) = trigger {
+                schedule.enabled = enabled;
+            }
+        }
+        store
+            .replace(&automation_id, &current.revision, request)
+            .await
+            .expect("the replace lands")
+    }
+
+    /// denkhaus/work#1949 demand 1: the pause/arm replace cycle must leave
+    /// every schedule trigger firing. Variant A — the scheduler observes
+    /// the pause: a tick while disabled drops the cursor, and the arm
+    /// re-arms fresh at the first boundary after enablement (work#1411's
+    /// contract). The lab reproduces the deploy-window timeline: pause,
+    /// one tick, arm, then the next slot must fire.
+    #[tokio::test]
+    async fn pause_and_arm_through_the_store_leave_the_schedule_firing_seen_paused() {
+        let materializer = succeeding_materializer();
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .automation_materializer(materializer.clone())
+            .build();
+        seed_work_project(state.as_ref()).await;
+        state
+            .automation_store()
+            .create(AutomationDraft {
+                work_project:    Some("fabro".to_owned()),
+                on_overlap:      None,
+                id:              AutomationId::new("merger")
+                    .expect("test automation id should be valid"),
+                name:            "merger".to_string(),
+                description:     None,
+                environment_id:  Some("default".to_string()),
+                target:          target(),
+                workflow_source: None,
+                workflow:        "workflow.fabro".to_string(),
+                triggers:        vec![schedule_trigger("schedule", "* * * * *", true)],
+            })
+            .await
+            .expect("test automation should be created");
+
+        let mut planner = AutomationSchedulePlanner::default();
+        // Arm the cursor at 00:01, then run the deploy-window cycle.
+        run_due_schedules_once(state.clone(), &mut planner, prime_time()).await;
+        let pre_pause_revision = state
+            .automation_store()
+            .get(&AutomationId::new("merger").expect("test automation id should be valid"))
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists")
+            .revision;
+        pause_or_arm_through_the_store(state.as_ref(), "merger", false).await;
+        run_due_schedules_once(state.clone(), &mut planner, dt("2026-05-29T00:00:40Z")).await;
+        let armed = pause_or_arm_through_the_store(state.as_ref(), "merger", true).await;
+        assert_eq!(
+            armed.revision, pre_pause_revision,
+            "arming restores the pre-pause content, so the content-hash revision returns to it"
+        );
+        run_due_schedules_once(state.clone(), &mut planner, dt("2026-05-29T00:00:50Z")).await;
+        run_due_schedules_once(state.clone(), &mut planner, first_due_time()).await;
+
+        // The harness awaits the fire inline; the run store settles it.
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while stored_runs(state.as_ref()).await.is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the post-arm boundary did not fire within the bound"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(
+            stored_runs(state.as_ref()).await.len(),
+            1,
+            "the first boundary after the arm fired — the cycle left the trigger firing"
+        );
+    }
+
+    /// Variant B — the scheduler never observes the pause: pause and arm
+    /// land between two ticks, and the arm's replace restores the SAME
+    /// content-hash revision the surviving cursor carries. Reconcile then
+    /// matches on revision AND expression and preserves the armed
+    /// boundary — the slot still fires.
+    #[tokio::test]
+    async fn pause_and_arm_between_ticks_leave_the_armed_boundary_firing() {
+        let materializer = succeeding_materializer();
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .automation_materializer(materializer.clone())
+            .build();
+        seed_work_project(state.as_ref()).await;
+        state
+            .automation_store()
+            .create(AutomationDraft {
+                work_project:    Some("fabro".to_owned()),
+                on_overlap:      None,
+                id:              AutomationId::new("merger")
+                    .expect("test automation id should be valid"),
+                name:            "merger".to_string(),
+                description:     None,
+                environment_id:  Some("default".to_string()),
+                target:          target(),
+                workflow_source: None,
+                workflow:        "workflow.fabro".to_string(),
+                triggers:        vec![schedule_trigger("schedule", "* * * * *", true)],
+            })
+            .await
+            .expect("test automation should be created");
+
+        let mut planner = AutomationSchedulePlanner::default();
+        run_due_schedules_once(state.clone(), &mut planner, prime_time()).await;
+        // Both replaces land inside one tick's shadow; no tick sees the
+        // disabled state, and the arm returns the pre-pause revision.
+        let pre_pause_revision = state
+            .automation_store()
+            .get(&AutomationId::new("merger").expect("test automation id should be valid"))
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists")
+            .revision;
+        pause_or_arm_through_the_store(state.as_ref(), "merger", false).await;
+        let armed = pause_or_arm_through_the_store(state.as_ref(), "merger", true).await;
+        assert_eq!(
+            armed.revision, pre_pause_revision,
+            "arming restores the pre-pause content, so the content-hash revision returns to it"
+        );
+        run_due_schedules_once(state.clone(), &mut planner, dt("2026-05-29T00:00:45Z")).await;
+        run_due_schedules_once(state.clone(), &mut planner, first_due_time()).await;
+
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while stored_runs(state.as_ref()).await.is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the armed boundary did not fire within the bound"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(
+            stored_runs(state.as_ref()).await.len(),
+            1,
+            "the boundary the pre-pause cursor armed still fired — the same-revision arm kept the registration"
+        );
+    }
+
+    /// work#1949: a binding refusal is loud. The gate used to WARN only —
+    /// the incident's merger read "ok" while every slot died at the
+    /// work-project gate with no run, no skip and no error. The refusal
+    /// now records `last_error` like the other refusal arms, so the
+    /// quiet-cause door classifies the line as `last_error` instead of
+    /// healthy.
+    #[tokio::test]
+    async fn a_binding_refusal_records_last_error_instead_of_staying_silent() {
+        let materializer = succeeding_materializer();
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .automation_materializer(materializer.clone())
+            .build();
+        seed_work_project(state.as_ref()).await;
+        let automation_id =
+            AutomationId::new("unbound-gear").expect("test automation id should be valid");
+        state
+            .automation_store()
+            .create(AutomationDraft {
+                work_project:    Some("fabro".to_owned()),
+                on_overlap:      None,
+                id:              automation_id.clone(),
+                name:            "unbound gear".to_string(),
+                description:     None,
+                environment_id:  Some("default".to_string()),
+                target:          target(),
+                workflow_source: None,
+                workflow:        "workflow.fabro".to_string(),
+                triggers:        vec![schedule_trigger("schedule", "* * * * *", true)],
+            })
+            .await
+            .expect("test automation should be created");
+        // Rebind to a project nobody registered: the store accepts the
+        // write (the handler's registry door is the caller's), so the
+        // next fire reaches the binding gate and is refused there.
+        let current = state
+            .automation_store()
+            .get(&automation_id)
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists");
+        let mut request = replace_request_from(&current);
+        request.work_project = Some("absent".to_owned());
+        state
+            .automation_store()
+            .replace(&automation_id, &current.revision, request)
+            .await
+            .expect("the rebind lands");
+
+        let reloaded = state
+            .automation_store()
+            .get(&automation_id)
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists");
+        let trigger_id = reloaded
+            .enabled_schedule_triggers()
+            .next()
+            .expect("the schedule trigger exists")
+            .id
+            .clone();
+        fire_scheduled_automation_run(state.clone(), reloaded, trigger_id, first_due_time()).await;
+
+        let after = state
+            .automation_store()
+            .get(&automation_id)
+            .await
+            .expect("the automation reads")
+            .expect("the automation exists");
+        assert!(
+            after
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("work-project binding not ready")),
+            "the refusal records last_error, got {:?}",
+            after.last_error
+        );
+        assert!(
+            materializer.captured_inputs().is_empty(),
+            "the refused fire never reaches the materializer"
+        );
+        assert!(
+            stored_runs(state.as_ref()).await.is_empty(),
+            "the refused fire creates no run"
+        );
+    }
+
+    /// The no-signal-at-all arm (denkhaus/work#1949): an enabled schedule
+    /// that never recorded a run or a skip still alerts — the merger's
+    /// shape, where every observable said healthy while no slot produced
+    /// anything. One alert per episode; a signal or a known cause re-arms.
+    #[test]
+    fn a_never_fired_line_alerts_the_no_signal_arm() {
+        let never = automation("never", "Never", vec![schedule_trigger(
+            "schedule",
+            "*/15 * * * *",
+            true,
+        )]);
+        let mut watchdog = AutomationLagWatchdog::default();
+        let now = dt("2026-05-29T00:30:00Z");
+        let facts = HashMap::from([("never".to_string(), QuietCauseFacts {
+            now,
+            last_success: None,
+            newest_attempt: None,
+        })]);
+
+        let alerts = watchdog.check(std::slice::from_ref(&never), &HashMap::new(), &facts);
+        assert_eq!(alerts.len(), 1, "the anchorless quiet alerts");
+        assert_eq!(alerts[0].newest_run_at, None, "no anchor exists to report");
+        assert!(
+            alerts[0].missed_slots >= 1,
+            "the quiet window holds at least one unserved boundary"
+        );
+
+        // One alert per episode: the same quiet does not re-alert.
+        let again = watchdog.check(std::slice::from_ref(&never), &HashMap::new(), &facts);
+        assert!(again.is_empty(), "the episode latch holds");
     }
 
     /// The declared fire condition (ADR-0052, denkhaus/work#1716): the
@@ -3366,7 +3750,7 @@ dockerfile = { path = "Dockerfile" }
         assert_eq!(alert.automation_id.as_str(), "lagging");
         assert_eq!(alert.trigger_id.as_str(), "schedule");
         assert_eq!(alert.expression, "* * * * *");
-        assert_eq!(alert.newest_run_at, newest_run_at);
+        assert_eq!(alert.newest_run_at, Some(newest_run_at));
         assert!(alert.expected_at <= stalled);
         assert!(alert.expected_at > newest_run_at);
         assert!(alert.lag >= chrono::Duration::minutes(3));

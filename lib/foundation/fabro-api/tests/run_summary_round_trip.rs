@@ -424,6 +424,10 @@ fn deletion_blocker_reuses_domain_type_and_matches_openapi_enum() {
             "in_progress_linked_items",
             DeletionBlocker::InProgressLinkedItems,
         ),
+        (
+            "open_current_work_item",
+            DeletionBlocker::OpenCurrentWorkItem,
+        ),
         ("pr_open", DeletionBlocker::PrOpen),
         ("publish_without_pr", DeletionBlocker::PublishWithoutPr),
     ];

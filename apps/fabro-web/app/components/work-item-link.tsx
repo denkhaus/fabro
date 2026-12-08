@@ -8,6 +8,16 @@ export function workItemPath(itemKey: string): string {
   return `/work/item?key=${encodeURIComponent(itemKey)}`;
 }
 
+/** The provider-stable work-item key form (`owner/repo#123`): the
+ * shape test every surface that holds a claimed seed id runs before it
+ * treats the id as an item association — a seed id that only looks
+ * like a project-local seed stays an identity chip, never a link into
+ * the tracker view. The same shape the work view's key search accepts
+ * (work.tsx `isItemKeyQuery`'s full-key arm). */
+export function isWorkItemKey(value: string): boolean {
+  return /^[\w.-]+\/[\w.-]+#\d+$/.test(value.trim());
+}
+
 export interface WorkItemLinkProps {
   itemKey:  string;
   /** The link's own layout classes (font, size, chip shape) — no color:

@@ -188,6 +188,9 @@ mod completions_tests;
 mod deletion_blockers_tests;
 #[cfg(test)]
 mod demo_mode_tests;
+pub(crate) mod fork_bounded_work_supervisor;
+#[cfg(test)]
+mod fork_bounded_work_supervisor_tests;
 pub(crate) mod fork_env_build_reaper;
 #[cfg(test)]
 mod fork_env_build_reaper_tests;
@@ -764,17 +767,17 @@ pub struct AppState {
     pub(crate) stream_follower: Arc<stream_follower::StreamFollower>,
     scheduler_notify: Notify,
     automation_scheduler_notify: Notify,
-    pull_request_scheduler_notify: Notify,
-    pull_request_creation_queue: Mutex<pull_request_supervisor::PendingPullRequestCreationQueue>,
-    run_publish_scheduler_notify: Notify,
-    run_publish_queue: Mutex<run_publish::RunPublishQueue>,
-    run_publish_locks: KeyedMutex<RunId>,
+    /// The pull request creation lane's bounded-work supervisor handle
+    /// (work#1458): queue, wake notify, and the per-run create lock.
+    pub(crate) pull_request_creation_work: fork_bounded_work_supervisor::BoundedWorkSupervisor,
+    /// The run branch publish lane's bounded-work supervisor handle
+    /// (work#1458): queue, wake notify, and the per-run publish lock.
+    pub(crate) run_publish_work: fork_bounded_work_supervisor::BoundedWorkSupervisor,
     global_event_tx: broadcast::Sender<RunStreamItem>,
     /// Per-run coalescing registry for `GET /runs/{id}/files`. Concurrent
     /// callers for the same run share one materialization; different runs
     /// proceed in parallel. See `crate::run_files` for semantics.
     pub(crate) files_in_flight: FilesInFlight,
-    pull_request_create_locks: KeyedMutex<RunId>,
     /// One lock per run around a control request's check-and-append.
     control_request_locks: KeyedMutex<RunId>,
     parent_link_lock: AsyncMutex<()>,
@@ -1006,19 +1009,7 @@ impl AppState {
     }
 
     pub(crate) fn notify_pull_request_scheduler(&self) {
-        self.pull_request_scheduler_notify.notify_one();
-    }
-
-    pub(crate) fn pull_request_scheduler_notified(
-        &self,
-    ) -> impl std::future::Future<Output = ()> + '_ {
-        self.pull_request_scheduler_notify.notified()
-    }
-
-    pub(crate) fn run_publish_scheduler_notified(
-        &self,
-    ) -> impl std::future::Future<Output = ()> + '_ {
-        self.run_publish_scheduler_notify.notified()
+        self.pull_request_creation_work.notify();
     }
 }
 
@@ -1781,8 +1772,8 @@ impl AppState {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.scheduler_notify.notify_waiters();
         self.automation_scheduler_notify.notify_waiters();
-        self.pull_request_scheduler_notify.notify_waiters();
-        self.run_publish_scheduler_notify.notify_waiters();
+        self.pull_request_creation_work.notify_waiters();
+        self.run_publish_work.notify_waiters();
     }
 
     pub(crate) fn shutdown_token(&self) -> CancellationToken {
@@ -2814,16 +2805,14 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         stream_follower: Arc::new(stream_follower::StreamFollower::default()),
         scheduler_notify: Notify::new(),
         automation_scheduler_notify: Notify::new(),
-        pull_request_scheduler_notify: Notify::new(),
-        pull_request_creation_queue: Mutex::new(
-            pull_request_supervisor::PendingPullRequestCreationQueue::default(),
+        pull_request_creation_work: fork_bounded_work_supervisor::BoundedWorkSupervisor::new(
+            pull_request_supervisor::PULL_REQUEST_CREATION_QUEUE_CAPACITY,
         ),
-        run_publish_scheduler_notify: Notify::new(),
-        run_publish_queue: Mutex::new(run_publish::RunPublishQueue::default()),
-        run_publish_locks: KeyedMutex::new(),
+        run_publish_work: fork_bounded_work_supervisor::BoundedWorkSupervisor::new(
+            run_publish::PUBLISH_QUEUE_CAPACITY,
+        ),
         global_event_tx,
         files_in_flight: new_files_in_flight(),
-        pull_request_create_locks: KeyedMutex::new(),
         control_request_locks: KeyedMutex::new(),
         parent_link_lock: AsyncMutex::new(()),
         server_secrets,

@@ -182,6 +182,58 @@ describe("RunTableRow work item column", () => {
     expect(text).not.toContain("/work/item");
   });
 
+  // The durable association (denkhaus/work#2058): the claim released
+  // and the summary's `current_work_item` cleared, but the key-shaped
+  // seed id still names the item — the cell renders it linked in the
+  // neutral color instead of the dash. A non-key seed id keeps the
+  // dash: it names no tracker item.
+  test("a released claim's key-shaped seed id renders as the linked item (work#2058)", () => {
+    const cells = renderCells(
+      row({ workItem: undefined, claimedSeedId: "denkhaus/work#1682" }),
+    );
+    const workItemCell = cells.find((cell) => cell.includes("denkhaus/work#1682"));
+    expect(workItemCell).toBeDefined();
+    // The cell carries the linked key, not the dash.
+    expect(workItemCell).not.toContain("—");
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(
+        <MemoryRouter>
+          <table>
+            <tbody>
+              <RunTableRow
+                run={row({ workItem: undefined, claimedSeedId: "denkhaus/work#1682" })}
+                hiddenColumns={new Set()}
+                selected={false}
+                onToggleSelected={() => {}}
+              />
+            </tbody>
+          </table>
+        </MemoryRouter>,
+      );
+    });
+    const hrefs: string[] = [];
+    const walk = (node: unknown): void => {
+      if (node == null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      const element = node as { type?: unknown; props?: { href?: string }; children?: unknown };
+      if (element.type === "a" && element.props?.href != null) hrefs.push(element.props.href);
+      walk(element.children);
+    };
+    walk(renderer.toJSON());
+    act(() => renderer.unmount());
+    expect(hrefs).toContain("/work/item?key=denkhaus%2Fwork%231682");
+    const plain = renderCells(
+      row({ workItem: undefined, claimedSeedId: "seed-fabro-9711" }),
+    );
+    const plainCell = plain.find((cell) => cell.includes("seed-fabro-9711"));
+    expect(plainCell).toBeUndefined();
+    expect(plain.some((cell) => cell.includes("—"))).toBe(true);
+  });
+
   // The work-item link color rides the ONE state vocabulary
   // (denkhaus/work#1511): the row never paints its own color — the
   // old hardcoded teal read as "green" beside the board's muted tiles.

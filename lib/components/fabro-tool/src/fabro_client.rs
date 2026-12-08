@@ -537,7 +537,18 @@ impl FabroToolBackend for ClientBackend {
         // page, open items, unfiltered — the envelope's `data`.
         let response = self
             .client
-            .list_work_items(project, lane, Some(limit), query, None, None, None, None)
+            .list_work_items(
+                project,
+                lane,
+                Some(limit),
+                query,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
             .await?;
         Ok(response.data)
     }

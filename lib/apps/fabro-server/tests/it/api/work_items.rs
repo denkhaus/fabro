@@ -229,6 +229,21 @@ async fn invalid_transition_returns_conflict() {
         .as_str()
         .expect("work-item test step should succeed");
 
+    // A released claim is terminal: the pool never yields it again
+    // (the granted→awaiting_merge arm is legal since denkhaus/work#2055
+    // — the reconciler settles a never-activated claim of a completed
+    // run — so the invalid pin moves to the terminal side).
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            &format!("/claims/{claim_id}/transition"),
+            &json!({"state": "released"}),
+        ))
+        .await
+        .expect("work-item test step should succeed");
+    let _ = response_json(response, StatusCode::OK, "release").await;
+
     let response = app
         .clone()
         .oneshot(json_request(
@@ -4044,6 +4059,710 @@ mod lock_overlay {
             json!(false),
             "the lifted lock must read false at the item door: {fetched}"
         );
+    }
+}
+
+/// The dependency-edge surface (denkhaus/work#1682): the block and
+/// unblock doors, the read overlays (`blockedBy` / `blocks`), the
+/// edges read door — and the hard enforcement: an item with an OPEN
+/// blocker is skipped by the claim pool, refused by the grant door and
+/// refused by the close door (force overrides, the closure-radius
+/// posture). A closed blocker makes the edge inert.
+mod dep_edges {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use fabro_server::test_support::{
+        TestAppStateBuilder, build_test_router, create_test_run_with_target,
+    };
+    use fabro_work::{
+        TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter, WorkProject,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::helpers::api;
+
+    const RUN_A: &str = "01JNQVR7M0EJ5GKAT2SC4ERS1Z";
+
+    /// Three open items behind a lock the tests can flip — item 2's
+    /// state is the seam the "closed blocker is inert" arm reads.
+    struct EdgeItemsTracker {
+        items: std::sync::Mutex<Vec<WorkItem>>,
+    }
+
+    impl EdgeItemsTracker {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                items: std::sync::Mutex::new(vec![item(1), item(2), item(3)]),
+            })
+        }
+
+        fn set_body(&self, number: u64, body: &str) {
+            let mut items = self.items.lock().expect("dep-edge tracker lock");
+            let item = items
+                .iter_mut()
+                .find(|item| item.item_key == format!("denkhaus/work#{number}"))
+                .expect("the dep-edge fixture item");
+            item.body = body.to_string();
+        }
+
+        fn close_item(&self, number: u64) {
+            let mut items = self.items.lock().expect("dep-edge tracker lock");
+            let item = items
+                .iter_mut()
+                .find(|item| item.item_key == format!("denkhaus/work#{number}"))
+                .expect("the dep-edge fixture item");
+            item.state = "closed".to_string();
+            item.closed_at = Some(chrono::Utc::now());
+        }
+    }
+
+    fn item(number: u64) -> WorkItem {
+        WorkItem {
+            item_key:   format!("denkhaus/work#{number}"),
+            title:      format!("Item {number}"),
+            body:       "the spec".to_string(),
+            state:      "open".to_string(),
+            labels:     vec!["project:fabro".to_string(), "lane:loop".to_string()],
+            priority:   1,
+            url:        format!("https://github.com/denkhaus/work/issues/{number}"),
+            updated_at: Some(chrono::Utc::now()),
+            created_at: None,
+            closed_at:  None,
+        }
+    }
+
+    #[async_trait]
+    impl TrackerProvider for EdgeItemsTracker {
+        async fn list(
+            &self,
+            _project: &WorkProject,
+            filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            let items = self.items.lock().expect("dep-edge tracker lock");
+            Ok(items
+                .iter()
+                .filter(|item| match filter.state {
+                    fabro_work::WorkItemStateFilter::Open => item.state == "open",
+                    fabro_work::WorkItemStateFilter::Closed => item.state == "closed",
+                    fabro_work::WorkItemStateFilter::All => true,
+                })
+                .take(filter.limit.max(1))
+                .cloned()
+                .collect())
+        }
+
+        async fn get(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok(self
+                .items
+                .lock()
+                .expect("dep-edge tracker lock")
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
+        }
+
+        async fn create(
+            &self,
+            _project: &WorkProject,
+            _draft: WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the dep-edge test creates no items")
+        }
+
+        async fn update(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("the dep-edge test updates no items")
+        }
+
+        async fn close(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn comment(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn list_comments(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Vec<WorkItemComment>> {
+            Ok(Vec::new())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn app(tracker: Arc<EdgeItemsTracker>) -> axum::Router {
+        let state = TestAppStateBuilder::new()
+            .work_tracker(tracker as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state);
+        put_project(&app).await;
+        app
+    }
+
+    async fn put_project(app: &axum::Router) {
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(api("/projects/fabro"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_string(&json!({
+                    "displayName": "Fabro",
+                    "trackerProvider": "github",
+                    "trackerRepo": "denkhaus/work",
+                    "targetRepo": "denkhaus/fabro",
+                    "projectLabel": "project:fabro",
+                    "laneLabels": {"loop": "lane:loop"}
+                }))
+                .expect("dep-edge project fixture should serialize"),
+            ))
+            .expect("dep-edge request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("dep-edge test step should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// One door call with a status expectation: OK doors answer their
+    /// JSON, refused doors answer (status, body) so the tests can pin
+    /// the error code and message.
+    async fn door(
+        app: &axum::Router,
+        method: Method,
+        path: &str,
+        body: &Value,
+        expected: StatusCode,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(api(path))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(body).expect("dep-edge body should serialize"),
+            ))
+            .expect("dep-edge request should build");
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("dep-edge test step should succeed");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("dep-edge body should read");
+        let json: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("dep-edge body should be JSON")
+        };
+        assert_eq!(status, expected, "dep-edge door status: {json}");
+        (status, json)
+    }
+
+    async fn block(app: &axum::Router, item_key: &str, blocked_by: &str) -> Value {
+        let (_, body) = door(
+            app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": item_key, "blockedBy": blocked_by}),
+            StatusCode::OK,
+        )
+        .await;
+        body
+    }
+
+    /// The block/unblock doors round-trip and every read door overlays
+    /// the edges — both directions — from the store, the same one
+    /// overlay the lock badge rides.
+    #[tokio::test]
+    async fn block_and_unblock_round_trip_through_the_read_overlays() {
+        let tracker = EdgeItemsTracker::new();
+        let app = app(Arc::clone(&tracker)).await;
+
+        let blocked = block(&app, "denkhaus/work#1", "denkhaus/work#2").await;
+        assert_eq!(
+            blocked["blockedBy"],
+            json!(["denkhaus/work#2"]),
+            "the block door's own answer reports the edge: {blocked}"
+        );
+        // Idempotent re-add: the same edge answers OK again.
+        let again = block(&app, "denkhaus/work#1", "denkhaus/work#2").await;
+        assert_eq!(again["blockedBy"], json!(["denkhaus/work#2"]));
+
+        // The single-item read doors stamp both directions.
+        let fetched = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/item?itemKey=denkhaus%2Fwork%231",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(fetched["blockedBy"], json!(["denkhaus/work#2"]));
+        let blocker = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/item?itemKey=denkhaus%2Fwork%232",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(blocker["blocks"], json!(["denkhaus/work#1"]));
+
+        // The edges read door lists the project's edge set.
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        let listed_edges = edges["data"].as_array().expect("the edges list").clone();
+        assert_eq!(listed_edges.len(), 1, "one edge is listed: {edges}");
+        assert_eq!(listed_edges[0]["itemKey"], json!("denkhaus/work#1"));
+        assert_eq!(listed_edges[0]["blockedBy"], json!("denkhaus/work#2"));
+        assert!(
+            listed_edges[0]["createdAt"].is_string(),
+            "the edge carries its creation time: {edges}"
+        );
+
+        // The lift: the door answers the item without the edge, and the
+        // read overlays agree.
+        let (_, unblocked) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/unblock",
+            &json!({"itemKey": "denkhaus/work#1", "blockedBy": "denkhaus/work#2"}),
+            StatusCode::OK,
+        )
+        .await;
+        // The empty overlay serializes as an absent field (the served
+        // item's skip-when-empty), which reads as null here.
+        assert!(
+            unblocked["blockedBy"].is_null() || unblocked["blockedBy"] == json!([]),
+            "the unblock door's own answer reports the lifted edge: {unblocked}"
+        );
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(edges["data"], json!([]));
+    }
+
+    /// The edge set stays a DAG: a self edge and a cycle-closing edge
+    /// are refused with 409 `work_edge_cycle`, the message naming the
+    /// chain; an unknown endpoint is a 404, never a void edge.
+    #[tokio::test]
+    async fn cycle_self_and_unknown_edges_are_refused() {
+        let tracker = EdgeItemsTracker::new();
+        let app = app(Arc::clone(&tracker)).await;
+
+        let (status, body) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": "denkhaus/work#1", "blockedBy": "denkhaus/work#1"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            body["errors"][0]["code"] == json!("work_edge_cycle"),
+            "the self-loop refusal carries the code: {body}"
+        );
+
+        block(&app, "denkhaus/work#1", "denkhaus/work#2").await;
+        let (_, body) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": "denkhaus/work#2", "blockedBy": "denkhaus/work#1"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .expect("the refusal message")
+                .contains("cycle"),
+            "the cycle refusal names the cycle: {body}"
+        );
+
+        let (_, body) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": "denkhaus/work#1", "blockedBy": "denkhaus/work#77"}),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .expect("the 404 message")
+                .contains("denkhaus/work#77"),
+            "the unknown blocker is a 404: {body}"
+        );
+    }
+
+    /// The hard enforcement, end to end (claim only — the operator
+    /// decision of 2026-12-07): while the blocker is open, the pool
+    /// skips the item and the grant door refuses it (409 naming the
+    /// blocker); the close door stays FREE — ADR-0038's closure radius
+    /// already governs closure, and a second gate would double-gate
+    /// every landing; a closed blocker makes the edge inert and the
+    /// grant wins.
+    #[tokio::test]
+    async fn open_blockers_refuse_claim_until_the_blocker_closes() {
+        let tracker = EdgeItemsTracker::new();
+        let first_app = app(Arc::clone(&tracker)).await;
+        block(&first_app, "denkhaus/work#1", "denkhaus/work#2").await;
+
+        // The grant door refuses the blocked item, naming the blocker.
+        let (_, refused) = door(
+            &first_app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"runId": RUN_A, "itemKey": "denkhaus/work#1", "lane": "loop"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert!(
+            refused["errors"][0]["code"] == json!("claim_blocked_by_open")
+                && refused["errors"][0]["detail"]
+                    .as_str()
+                    .expect("the refusal message")
+                    .contains("denkhaus/work#2"),
+            "the grant refusal names the open blocker: {refused}"
+        );
+
+        // The close door stays free while the edge stands (decision 1:
+        // no double gate) — the item closes normally.
+        let (_, closed) = door(
+            &first_app,
+            Method::POST,
+            "/projects/fabro/work-items/close",
+            &json!({"itemKey": "denkhaus/work#1", "reason": "landed"}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            closed["item"]["itemKey"],
+            json!("denkhaus/work#1"),
+            "the close lands while the blocked-by edge stands: {closed}"
+        );
+
+        // The blocker closes: the edge is inert, the grant wins. A fresh
+        // app state would strand the earlier forced close, so this arm
+        // runs on its own tracker/project pair.
+        let tracker = EdgeItemsTracker::new();
+        let second_app = app(Arc::clone(&tracker)).await;
+        block(&second_app, "denkhaus/work#1", "denkhaus/work#2").await;
+        tracker.close_item(2);
+        let (_, granted) = door(
+            &second_app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"runId": RUN_A, "itemKey": "denkhaus/work#1", "lane": "loop"}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            granted["outcome"],
+            json!("granted"),
+            "a closed blocker no longer refuses the grant: {granted}"
+        );
+    }
+
+    /// The trailer backfill (work#1682, decision 3): the refresh door
+    /// parses exact Blocked-By: trailer lines from the refreshed items'
+    /// bodies into native edges, idempotently. The backfilled edge
+    /// enforces at the grant door; an unknown trailer key is skipped
+    /// (logged, never a refresh failure); a second refresh is a no-op.
+    #[tokio::test]
+    async fn the_refresh_backfills_blocked_by_trailers_into_edges() {
+        let tracker = EdgeItemsTracker::new();
+        tracker.set_body(
+            1,
+            "the spec\n\nBlocked-By: denkhaus/work#2, denkhaus/work#77\n",
+        );
+        let app = app(Arc::clone(&tracker)).await;
+
+        let report = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/refresh",
+            &json!({"itemKey": "denkhaus/work#1"}),
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(
+            report["refreshed"],
+            json!(1),
+            "the single-item refresh ran: {report}"
+        );
+
+        // The known trailer key became a native edge and enforces; the
+        // unknown key (#77) was skipped without failing the refresh.
+        let (_, refused) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/claims",
+            &json!({"runId": RUN_A, "itemKey": "denkhaus/work#1", "lane": "loop"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert!(
+            refused["errors"][0]["code"] == json!("claim_blocked_by_open")
+                && refused["errors"][0]["detail"]
+                    .as_str()
+                    .expect("the refusal message")
+                    .contains("denkhaus/work#2"),
+            "the backfilled edge refuses the grant naming the blocker: {refused}"
+        );
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        let listed = edges["data"].as_array().expect("the edges list").clone();
+        assert_eq!(listed.len(), 1, "only the real edge is stored: {edges}");
+        assert_eq!(listed[0]["itemKey"], json!("denkhaus/work#1"));
+        assert_eq!(listed[0]["blockedBy"], json!("denkhaus/work#2"));
+
+        // The backfill is idempotent: a second refresh stores no
+        // duplicate (the store's unique row is the mutex).
+        door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/refresh",
+            &json!({"itemKey": "denkhaus/work#1"}),
+            StatusCode::OK,
+        )
+        .await;
+        let edges = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items/edges",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await
+        .1;
+        assert_eq!(
+            edges["data"].as_array().expect("the edges list").len(),
+            1,
+            "the second refresh backfills nothing new: {edges}"
+        );
+    }
+
+    /// The v1 repo boundary: an edge key naming another tracker repo
+    /// would resolve against this repo by bare number — the block door
+    /// refuses it loudly (ADR-0058's stage-2 foreign-key resolver is
+    /// the escape).
+    #[tokio::test]
+    async fn a_cross_repo_edge_key_is_refused_at_the_block_door() {
+        let app = app(EdgeItemsTracker::new()).await;
+        let (_, body) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/work-items/block",
+            &json!({"itemKey": "denkhaus/work#1", "blockedBy": "denkhaus/fabro-proof#2"}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .expect("the refusal message")
+                .contains("tracker repo"),
+            "the refusal names the repo boundary: {body}"
+        );
+    }
+
+    /// The pool skips a blocked candidate: with item 1 blocked by the
+    /// open item 2, `/next` grants the next landable candidate instead.
+    #[tokio::test]
+    async fn the_claim_pool_skips_a_blocked_candidate() {
+        let tracker = EdgeItemsTracker::new();
+        let app = app(Arc::clone(&tracker)).await;
+        block(&app, "denkhaus/work#1", "denkhaus/work#2").await;
+
+        let (_, granted) = door(
+            &app,
+            Method::POST,
+            "/projects/fabro/next",
+            &json!({"runId": RUN_A, "lane": "loop"}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            granted["item"]["itemKey"],
+            json!("denkhaus/work#2"),
+            "the pool must skip the blocked head and grant the next landable item: {granted}"
+        );
+    }
+
+    /// The list door's `blocked`/`ready` views: `ready` keeps only open
+    /// unblocked items, `blocked` keeps the blocked ones, and both are
+    /// mutually exclusive.
+    #[tokio::test]
+    async fn the_list_doors_blocked_and_ready_views_filter_honestly() {
+        let tracker = EdgeItemsTracker::new();
+        let app = app(Arc::clone(&tracker)).await;
+        block(&app, "denkhaus/work#1", "denkhaus/work#2").await;
+        tracker.close_item(3);
+
+        let (_, ready) = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items?ready=true",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let ready_keys: Vec<Value> = ready["data"]
+            .as_array()
+            .expect("the ready page")
+            .iter()
+            .map(|item| item["itemKey"].clone())
+            .collect();
+        assert_eq!(
+            ready_keys,
+            vec![json!("denkhaus/work#2")],
+            "ready = open and unblocked (the closed item 3 and blocked item 1 drop): {ready}"
+        );
+        assert!(
+            ready["total"].is_null(),
+            "the compound filter answers no counting read: {ready}"
+        );
+
+        let (_, blocked) = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items?blocked=true",
+            &Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let blocked_keys: Vec<Value> = blocked["data"]
+            .as_array()
+            .expect("the blocked page")
+            .iter()
+            .map(|item| item["itemKey"].clone())
+            .collect();
+        assert_eq!(
+            blocked_keys,
+            vec![json!("denkhaus/work#1")],
+            "blocked names the item with an open blocker: {blocked}"
+        );
+
+        let (status, _) = door(
+            &app,
+            Method::GET,
+            "/projects/fabro/work-items?blocked=true&ready=true",
+            &Value::Null,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The block surface is the user's, like the lane move: even the
+    /// run-tools capability must not write dependency edges.
+    #[tokio::test]
+    async fn block_and_unblock_refuse_run_workers() {
+        let tracker = EdgeItemsTracker::new();
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        for path in ["/work-items/block", "/work-items/unblock"] {
+            let refused = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(api(&format!("/projects/fabro{path}")))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("authorization", format!("Bearer {tools}"))
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "itemKey": "denkhaus/work#1",
+                                "blockedBy": "denkhaus/work#2"
+                            }))
+                            .expect("fixture serializes"),
+                        ))
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(
+                refused.status(),
+                StatusCode::FORBIDDEN,
+                "{path} must refuse a worker principal before any store call"
+            );
+        }
     }
 }
 

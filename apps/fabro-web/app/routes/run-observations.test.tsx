@@ -549,3 +549,95 @@ describe("RunObservations server-derived state and triage drawer (work#2031)", (
     expect(badgeTexts(renderer)).toContain("filing blocked");
   });
 });
+
+// denkhaus/work#2057: the decision bar on the run tab — a record whose
+// triage decision exists carries the visible orange vertical bar at
+// the left row edge; a record without one carries the same-width
+// border transparent. Binary existence, never the kind (per-kind
+// coloring is deliberately deferred), and the bar is purely visual —
+// the drawer's click contract stays intact.
+describe("RunObservations decision bar (work#2057)", () => {
+  afterEach(() => {
+    currentObservations = undefined;
+    currentLoading = false;
+    currentError = undefined;
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  function barRows(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.findAll((node) => node.type === "tr").filter(
+      (node) => String((node.props as { className?: string }).className ?? "").includes("border-l-[3px]"),
+    );
+  }
+
+  test("a decided record's row carries the orange bar, an undecided one the equal transparent border", () => {
+    const renderer = renderObservations([
+      {
+        seq: 1,
+        category: "painpoint",
+        text: "decided here",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:00:00Z",
+        stage: null,
+        linked_work_items: [],
+        state: "reviewed",
+        triage: {
+          decision: "no_filing",
+          reason: "own noise",
+          decided_at: "2026-12-07T09:05:00Z",
+          by_run: "01JTRIAGER000000000000000",
+        },
+      },
+      {
+        seq: 2,
+        category: "painpoint",
+        text: "undecided here",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:01:00Z",
+        stage: null,
+        linked_work_items: [],
+        state: "untriaged",
+        triage: { decision: null, reason: null, decided_at: null, by_run: null },
+      },
+    ]);
+    const rows = barRows(renderer);
+    expect(rows).toHaveLength(2);
+    const classOf = (node: TestRenderer.ReactTestInstance) =>
+      String((node.props as { className?: string }).className);
+    expect(classOf(rows[0]!)).toContain("border-l-orange-500");
+    expect(classOf(rows[0]!)).not.toContain("border-l-transparent");
+    expect(classOf(rows[1]!)).toContain("border-l-transparent");
+    expect(classOf(rows[1]!)).not.toContain("border-l-orange-500");
+  });
+
+  test("the bar never breaks the drawer — clicking the decided row still expands the triage block", () => {
+    const renderer = renderObservations([
+      {
+        seq: 1,
+        category: "painpoint",
+        text: "the bar rides the expandable row",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-07T09:00:00Z",
+        stage: null,
+        linked_work_items: [],
+        state: "reviewed",
+        triage: {
+          decision: "no_filing",
+          reason: "own noise",
+          decided_at: "2026-12-07T09:05:00Z",
+          by_run: "01JTRIAGER000000000000000",
+        },
+      },
+    ]);
+    const row = barRows(renderer)[0]!;
+    TestRenderer.act(() => {
+      (row.props as { onClick: (event: unknown) => void }).onClick({ target: {} });
+    });
+    const text = textFromNode(renderer.toJSON());
+    expect(text).toContain("no_filing");
+    expect(text).toContain("own noise");
+  });
+});

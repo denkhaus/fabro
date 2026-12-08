@@ -1,4 +1,4 @@
-import { ArchiveBoxIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
+import { ArchiveBoxIcon, MagnifyingGlassIcon, TrashIcon } from "@heroicons/react/24/outline";
 import type { BoardColumn } from "@qltysh/fabro-api-client";
 
 import { ColumnPickerButton } from "../../components/runs-list/column-picker-button";
@@ -18,6 +18,11 @@ interface RunsToolbarProps {
   createdFilter: CreatedFilter;
   statusFilter: Set<BoardColumn>;
   includeArchived: boolean;
+  /** The Show-deletables cleanup filter (work#1969). */
+  deletablesOnly: boolean;
+  /** The count of currently `deletable: true` rows in the loaded run set —
+   * what the flip reveals. Null while the run set has not loaded. */
+  deletableCount: number | null;
   view: ViewMode;
   hiddenColumns: Set<ToggleableColumn>;
   allRepos: string[];
@@ -28,6 +33,7 @@ interface RunsToolbarProps {
   onCreatedFilterChange: (value: CreatedFilter) => void;
   onStatusFilterChange: (value: Set<BoardColumn>) => void;
   onIncludeArchivedChange: (value: boolean) => void;
+  onDeletablesOnlyChange: (value: boolean) => void;
   onViewChange: (value: ViewMode) => void;
   onHiddenColumnsChange: (value: Set<ToggleableColumn>) => void;
 }
@@ -39,6 +45,8 @@ export function RunsToolbar({
   createdFilter,
   statusFilter,
   includeArchived,
+  deletablesOnly,
+  deletableCount,
   view,
   hiddenColumns,
   allRepos,
@@ -49,6 +57,7 @@ export function RunsToolbar({
   onCreatedFilterChange,
   onStatusFilterChange,
   onIncludeArchivedChange,
+  onDeletablesOnlyChange,
   onViewChange,
   onHiddenColumnsChange,
 }: RunsToolbarProps) {
@@ -105,6 +114,26 @@ export function RunsToolbar({
       >
         <ArchiveBoxIcon className="size-4" aria-hidden="true" />
         <span>Show archived</span>
+      </button>
+
+      {/* The Show-deletables toggle (work#1969): the cleanup view. It sits
+          right of "Show archived" (decision 4), scopes the board to the
+          rows the delete door stands open on (decision 1), and carries the
+          deletable count in the CLI's `· N` density convention so the
+          operator sees what the flip reveals before flipping it
+          (decision 3). */}
+      <button
+        type="button"
+        onClick={() => onDeletablesOnlyChange(!deletablesOnly)}
+        aria-pressed={deletablesOnly}
+        title={deletablesOnly ? "Show all runs" : "Show only deletable runs"}
+        className={`inline-flex items-center gap-1.5 rounded-md border border-line bg-panel/80 px-3 py-2 text-xs font-medium transition-colors ${deletablesOnly ? "text-teal-500" : "text-fg-muted hover:text-fg-3"}`}
+      >
+        <TrashIcon className="size-4" aria-hidden="true" />
+        <span>Show deletables</span>
+        {deletableCount != null && (
+          <span className="font-mono text-xs text-fg-muted">· {deletableCount}</span>
+        )}
       </button>
 
       <div className="ml-auto flex items-center gap-2">

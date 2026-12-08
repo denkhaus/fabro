@@ -12,6 +12,7 @@ import type {
 import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { Markdown } from "../components/stage-renderers/primitives";
+import { WorkItemLockBadge } from "../components/work-item-lock-badge";
 import { formatAbsoluteDateTime, formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 import { labelBadgeClass, prioBadgeClass, trackerItemState, typeBadgeClass, workItemLinkClass } from "../components/badges";
 
@@ -51,6 +52,10 @@ interface WorkItemRow {
   lane: string;
   type: string;
   state: string | null;
+  /** The operator lock (denkhaus/work#1420) as the door stamped it:
+   * undefined when the door omitted the field — the badge renders
+   * nothing, never a fake verdict. */
+  locked?: boolean;
   url: string;
   updatedAt: string;
   /** The filed instant as epoch milliseconds; null when no date is known. */
@@ -163,6 +168,7 @@ function toRow(item: WorkItem): WorkItemRow {
     // vocabulary (completed-only closures ARE merged work) so the
     // table's links wear the observations table's per-state colors.
     state: trackerItemState(item.state ?? null),
+    locked: item.locked,
     url: item.url ?? "",
     updatedAt: item.updatedAt ?? "",
     filedAt: epochMillis(filedDate(item)),
@@ -196,12 +202,18 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
       // segment is not routable — the router decodes before matching
       // and the segment splits (the live deep link fell back to the
       // list, 2026-11-10).
-      <Link
-        to={`/work/item?key=${encodeURIComponent(row.key)}`}
-        className={`font-mono ${workItemLinkClass(row.state)} hover:underline`}
-      >
-        {row.key}
-      </Link>
+      <span className="inline-flex items-center gap-1.5">
+        <Link
+          to={`/work/item?key=${encodeURIComponent(row.key)}`}
+          className={`font-mono ${workItemLinkClass(row.state)} hover:underline`}
+        >
+          {row.key}
+        </Link>
+        {/* The operator lock's table indicator (denkhaus/work#2058):
+            beside the identity, so a locked item reads as locked where
+            the operator scans for claimable work. */}
+        <WorkItemLockBadge locked={row.locked} />
+      </span>
     ),
     // The key is an opaque string: the column sorts by it (work#1853).
     sortKey: "key",
@@ -393,6 +405,10 @@ export function WorkItemDetail() {
       <div className="flex flex-wrap items-baseline gap-3">
         <h1 className="text-lg font-medium text-fg">{item.title}</h1>
         <span className="font-mono text-sm text-teal-500">{item.itemKey}</span>
+        {/* The operator lock's detail indicator (denkhaus/work#2058):
+            the live case (work#1682) read locked-in-the-store as
+            free-to-claim in the web. */}
+        <WorkItemLockBadge locked={item.locked} />
         <Link
           to={`/work?${new URLSearchParams(searchParams).toString()}`}
           className="ml-auto text-xs text-fg-muted hover:text-fg"

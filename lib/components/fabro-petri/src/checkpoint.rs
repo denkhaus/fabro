@@ -275,6 +275,21 @@ pub enum CheckpointError {
         #[source]
         source: EnvError,
     },
+    /// The staged publish bundle did not carry every object its fetch
+    /// needed: `git bundle create` on a shallow checkout — a full clone of
+    /// a shallow source is silently shallow — or on one read while its
+    /// object store mutated truncates at the boundary without declaring a
+    /// prerequisite, and the fetch into the repository dies traversing the
+    /// packed commit's parents (the fabro-df60 class; denkhaus/work#799,
+    /// #2041). The publish retried once, healed from the platform
+    /// worktree, and still missed objects.
+    #[error(
+        "the snapshot bundle of {key} did not carry all objects it referenced (an incomplete bundle — the sandbox checkout is shallow or was read mid-mutation; retry and heal from the platform worktree both failed): {detail}"
+    )]
+    IncompleteBundle {
+        key:    CheckpointKey,
+        detail: String,
+    },
 }
 
 /// Where a workspace's `git` runs: in a directory on this host, or inside
@@ -1012,6 +1027,18 @@ impl RunWorkspaces {
     /// since the newest ancestor the snapshot repository already holds,
     /// read out of the sandbox in parts, fetched into the repository, and
     /// named there under the checkpoint's ref.
+    ///
+    /// The pack is healed once when it comes back incomplete
+    /// (denkhaus/work#2041, the fabro-df60 class): `git bundle create`
+    /// truncates silently at a shallow boundary without declaring a
+    /// prerequisite, so the fetch into the repository dies traversing the
+    /// packed commit's parents. The heal backfills the repository's
+    /// ancestry from the platform worktree the checkout was packed from
+    /// — the concurrent-mutation window's other end, where the history is
+    /// complete by the time the checkpoint runs — and packs and fetches
+    /// once more. A second incomplete fetch fails as
+    /// [`CheckpointError::IncompleteBundle`], naming the bundle case
+    /// instead of the bare git error.
     async fn publish_from_sandbox(
         &self,
         env: &Arc<dyn ExecEnv>,
@@ -1059,31 +1086,57 @@ impl RunWorkspaces {
                 &bundle,
             ])
             .await?;
-            self.git(&site, "bundle create", &[
-                "bundle", "create", &bundle, &revision,
-            ])
-            .await?;
-            let bytes = self.read_out(env, &site, &bundle).await?;
             let staged = self.run_dir.join("snapshots").join(format!(
                 "{workspace}.publish-{}.bundle",
                 key.transfer_name()
             ));
-            fs::write(&staged, &bytes)
-                .await
-                .map_err(|source| CheckpointError::Io {
-                    path: staged.clone(),
-                    source,
-                })?;
+            // A shallow checkout truncates the bundle at its graft
+            // boundary, and the first fetch dies on the ancestry the
+            // bundle then misses: backfill that ancestry up front.
+            if self.shallow_checkout(&site).await? {
+                self.backfill_ancestry(&repository).await;
+            }
             let fetched = self
-                .git(&Site::Host(repository.clone()), "fetch", &[
-                    "fetch",
-                    "-q",
-                    &staged.to_string_lossy(),
+                .pack_and_fetch(
+                    env,
+                    &site,
+                    &repository,
+                    &staged,
+                    &bundle,
+                    &revision,
                     &branch,
-                ])
+                )
                 .await;
-            let _ = fs::remove_file(&staged).await;
-            fetched?;
+            match fetched {
+                Err(error) if incomplete_bundle(&error) => {
+                    // The pack missed objects the fetch needed — a
+                    // shallow or mid-mutation checkout. Heal the
+                    // repository's ancestry from the platform worktree,
+                    // then pack and fetch once more.
+                    self.backfill_ancestry(&repository).await;
+                    self.pack_and_fetch(
+                        env,
+                        &site,
+                        &repository,
+                        &staged,
+                        &bundle,
+                        &revision,
+                        &branch,
+                    )
+                    .await
+                    .map_err(|error| {
+                        if incomplete_bundle(&error) {
+                            CheckpointError::IncompleteBundle {
+                                key,
+                                detail: command_detail(&error),
+                            }
+                        } else {
+                            error
+                        }
+                    })?;
+                }
+                other => other?,
+            }
             self.git(&Site::Host(repository.clone()), "update-ref", &[
                 "update-ref",
                 &key.snapshot_ref(),
@@ -1095,6 +1148,89 @@ impl RunWorkspaces {
         .await;
         self.remove_transfer(&site, &bundle).await;
         published
+    }
+
+    /// One publish attempt: pack the run branch in the sandbox, read the
+    /// bundle out in parts, and fetch it into the snapshot repository.
+    async fn pack_and_fetch(
+        &self,
+        env: &Arc<dyn ExecEnv>,
+        site: &Site,
+        repository: &Path,
+        staged: &Path,
+        bundle: &str,
+        revision: &str,
+        branch: &str,
+    ) -> Result<(), CheckpointError> {
+        self.git(site, "bundle create", &[
+            "bundle", "create", bundle, revision,
+        ])
+        .await?;
+        let bytes = self.read_out(env, site, bundle).await?;
+        fs::write(staged, &bytes)
+            .await
+            .map_err(|source| CheckpointError::Io {
+                path: staged.to_path_buf(),
+                source,
+            })?;
+        let staged = staged.to_string_lossy().into_owned();
+        let fetched = self
+            .git(&Site::Host(repository.to_path_buf()), "fetch", &[
+                "fetch", "-q", &staged, branch,
+            ])
+            .await;
+        let _ = fs::remove_file(&staged).await;
+        fetched.map(|_| ())
+    }
+
+    /// Whether the sandbox checkout's repository is shallow: its bundles
+    /// truncate at the graft boundary without declaring a prerequisite,
+    /// the fabro-df60 class (denkhaus/work#799, #2041). A failed probe
+    /// is `false` — the fetch decides, not the probe.
+    async fn shallow_checkout(&self, site: &Site) -> Result<bool, CheckpointError> {
+        Ok(self
+            .git_status(site, "rev-parse", &["rev-parse", "--is-shallow-repository"])
+            .await?
+            .as_deref()
+            .is_some_and(|answer| answer.trim() == "true"))
+    }
+
+    /// Bring the run branch's ancestry into the snapshot repository from
+    /// the platform worktree the checkout was packed from: the run
+    /// scratch root's `worktree`, beside this run directory. The fetch
+    /// claims no ref (FETCH_HEAD only); it places the objects an
+    /// incomplete bundle's fetch needs to traverse its packed commits'
+    /// parents. Best effort: no worktree, or a fetch that fails, leaves
+    /// the retry to decide — the heal never fails a publish by itself.
+    async fn backfill_ancestry(&self, repository: &Path) {
+        let Some(worktree) = self.platform_worktree() else {
+            return;
+        };
+        let worktree = worktree.to_string_lossy().into_owned();
+        match self
+            .git(&Site::Host(repository.to_path_buf()), "fetch", &[
+                "fetch", "-q", &worktree, "HEAD",
+            ])
+            .await
+        {
+            Ok(_) => tracing::info!(
+                worktree = %worktree,
+                "backfilled the snapshot repository's ancestry from the platform worktree"
+            ),
+            Err(error) => tracing::warn!(
+                error = %error,
+                worktree = %worktree,
+                "could not backfill the snapshot repository's ancestry from the platform worktree"
+            ),
+        }
+    }
+
+    /// The platform worktree the run's checkout was packed from, when the
+    /// run directory sits in the run scratch layout that keeps one beside
+    /// it (`RunScratch::worktree_dir`, beside the `petri` root).
+    fn platform_worktree(&self) -> Option<PathBuf> {
+        let worktree = self.run_dir.parent()?.join("worktree");
+        worktree.exists().then_some(worktree)
     }
 
     /// Where a transfer file of this run waits inside a sandbox.
@@ -1513,6 +1649,30 @@ fn detail(stderr: &[u8]) -> String {
         .find(|index| *index >= start)
         .unwrap_or(0);
     text[start..].to_string()
+}
+
+/// Whether a publish failure is the incomplete-bundle case: the staged
+/// bundle did not carry every object its fetch needed — git's
+/// `did not send all necessary objects` / `Failed to traverse parents`
+/// signature of a bundle that `git bundle create` truncated at a shallow
+/// or mid-mutation boundary without declaring a prerequisite (the
+/// fabro-df60 class; denkhaus/work#799, #2041).
+fn incomplete_bundle(error: &CheckpointError) -> bool {
+    let CheckpointError::Command { action, detail, .. } = error else {
+        return false;
+    };
+    action == "fetch"
+        && (detail.contains("did not send all necessary objects")
+            || detail.contains("Failed to traverse parents"))
+}
+
+/// The git detail of a command failure, for the named incomplete-bundle
+/// error: the run's record keeps the underlying git output.
+fn command_detail(error: &CheckpointError) -> String {
+    match error {
+        CheckpointError::Command { detail, .. } => detail.clone(),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -2035,5 +2195,203 @@ mod tests {
         let long = "x".repeat(600);
         assert_eq!(detail(long.as_bytes()).len(), 512);
         assert_eq!(detail(b""), "no output");
+    }
+
+    #[test]
+    fn incomplete_bundle_matches_the_publish_fetch_signature_only() {
+        let signature = CheckpointError::Command {
+            action: "fetch".to_string(),
+            status: "non-zero exit".to_string(),
+            detail: "error: Could not read 76c7e2c63940dfa06d2e0174c90f6e472bcf5c68\n\
+                     fatal: Failed to traverse parents of commit c2bcabc8e94e1623ca43a8f0523bdb2cddbdca1a\n\
+                     error: the bundle did not send all necessary objects"
+                .to_string(),
+        };
+        assert!(
+            incomplete_bundle(&signature),
+            "the fabro-df60 signature classifies as the incomplete-bundle case"
+        );
+        let traverse_only = CheckpointError::Command {
+            action: "fetch".to_string(),
+            status: "non-zero exit".to_string(),
+            detail: "fatal: Failed to traverse parents of commit c2bcabc".to_string(),
+        };
+        assert!(incomplete_bundle(&traverse_only));
+        let other_fetch = CheckpointError::Command {
+            action: "fetch".to_string(),
+            status: "non-zero exit".to_string(),
+            detail: "fatal: could not read Username".to_string(),
+        };
+        assert!(!incomplete_bundle(&other_fetch));
+        let bundle_create = CheckpointError::Command {
+            action: "bundle create".to_string(),
+            status: "non-zero exit".to_string(),
+            detail: "fatal: Repository does not have any refs".to_string(),
+        };
+        assert!(!incomplete_bundle(&bundle_create));
+        let timed_out = CheckpointError::TimedOut {
+            action:  "fetch".to_string(),
+            timeout: Duration::from_secs(1),
+        };
+        assert!(!incomplete_bundle(&timed_out));
+        let named = CheckpointError::IncompleteBundle {
+            key:    CheckpointKey {
+                execution: 0,
+                firing:    1,
+                attempt:   1,
+            },
+            detail: "the git detail".to_string(),
+        };
+        assert!(
+            named.to_string().contains("incomplete bundle"),
+            "the failure detail names the bundle case: {named}"
+        );
+        assert!(named.to_string().contains("the git detail"));
+    }
+
+    /// Run `git` in `cwd` and return its stdout; a failure fails the test
+    /// with git's stderr.
+    async fn run_git(cwd: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@fabro.test")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@fabro.test")
+            .output()
+            .await
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} in {} failed: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The fabro-df60 heal (denkhaus/work#2041): a publish bundle packed
+    /// from a checkout that came up shallow truncates at the graft
+    /// boundary, its fetch into the snapshot repository fails traversing
+    /// the packed commit's parents, and the backfill from the platform
+    /// worktree beside the run directory lets the retry complete — the
+    /// start checkpoint passes instead of killing the lap.
+    #[tokio::test]
+    async fn an_incomplete_publish_bundle_is_healed_from_the_platform_worktree() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let scratch = root.path();
+        // The run scratch layout: the platform worktree beside the run's
+        // petri directory, whose snapshots/ holds the repository and the
+        // staged bundle.
+        let workspaces = RunWorkspaces::new(
+            scratch.join("petri"),
+            "run-1".to_string(),
+            GitAuthor::default(),
+            &RunCheckpointSettings::default(),
+        );
+        let workspace = "invocation-0-scope-0";
+        let key = CheckpointKey {
+            execution: 0,
+            firing:    1,
+            attempt:   1,
+        };
+
+        // The platform worktree: full history at the target tip.
+        let worktree = scratch.join("worktree");
+        fs::create_dir_all(&worktree).await.expect("the worktree");
+        run_git(&worktree, &["init", "-q"]).await;
+        fs::write(worktree.join("story.txt"), "one\n")
+            .await
+            .expect("a file");
+        run_git(&worktree, &["add", "."]).await;
+        run_git(&worktree, &["commit", "-q", "-m", "c1"]).await;
+        fs::write(worktree.join("story.txt"), "one\ntwo\n")
+            .await
+            .expect("a change");
+        run_git(&worktree, &["commit", "-q", "-am", "c2"]).await;
+
+        // The sandbox checkout a mid-mutation pack delivered: a clone that
+        // grafted at the tip (a full clone of a shallow source is silently
+        // shallow), with the checkpoint commit on the run branch.
+        let sandbox = scratch.join("sandbox");
+        run_git(scratch, &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            &format!("file://{}", worktree.display()),
+            "sandbox",
+        ])
+        .await;
+        let branch = workspaces.run_branch();
+        run_git(&sandbox, &["checkout", "-q", "-B", &branch]).await;
+        fs::write(sandbox.join("story.txt"), "one\ntwo\nthree\n")
+            .await
+            .expect("the stage's change");
+        run_git(&sandbox, &["commit", "-q", "-am", "checkpoint"]).await;
+        let sha = run_git(&sandbox, &["rev-parse", "HEAD"]).await;
+        let refspec = format!("refs/heads/{branch}");
+
+        // The staged publish bundle, as read_out would deliver it.
+        let repository = workspaces
+            .ensure_snapshot_repository(workspace)
+            .await
+            .expect("the snapshot repository");
+        let staged = repository
+            .parent()
+            .expect("the snapshots directory")
+            .join(format!("{workspace}.publish-0-1-1.bundle"));
+        run_git(&sandbox, &[
+            "bundle",
+            "create",
+            &staged.to_string_lossy(),
+            &refspec,
+        ])
+        .await;
+
+        // The first fetch fails with the incomplete-bundle signature.
+        let site = Site::Host(repository.clone());
+        let staged = staged.to_string_lossy().into_owned();
+        let error = workspaces
+            .git(&site, "fetch", &["fetch", "-q", &staged, &refspec])
+            .await
+            .expect_err("the truncated bundle's fetch fails");
+        assert!(
+            incomplete_bundle(&error),
+            "the failure names the incomplete-bundle case: {error}"
+        );
+
+        // The heal: backfill the repository's ancestry from the platform
+        // worktree, then retry.
+        workspaces.backfill_ancestry(&repository).await;
+        workspaces
+            .git(&site, "fetch", &["fetch", "-q", &staged, &refspec])
+            .await
+            .expect("the healed fetch");
+
+        // The checkpoint's ref lands and the history traverses: the
+        // published commit's whole ancestry is in the repository.
+        workspaces
+            .git(&site, "update-ref", &[
+                "update-ref",
+                &key.snapshot_ref(),
+                &sha,
+            ])
+            .await
+            .expect("the ref");
+        assert_eq!(
+            workspaces.find(workspace, key).await.expect("the lookup"),
+            Some(sha.clone()),
+            "the checkpoint is published"
+        );
+        let count: usize = run_git(&repository, &["rev-list", "--count", &sha])
+            .await
+            .parse()
+            .expect("a count");
+        assert!(
+            count >= 3,
+            "the repository holds the run branch's whole ancestry, not a graft: {count} commits"
+        );
     }
 }
