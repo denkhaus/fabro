@@ -24,6 +24,12 @@ import type { AutomationQuietCause } from './automation-quiet-cause';
 import type { AutomationScheduleBreakerState } from './automation-schedule-breaker-state';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { AutomationScheduleHealth } from './automation-schedule-health';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AutomationScheduleHealthPolicy } from './automation-schedule-health-policy';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { AutomationScheduleSkipState } from './automation-schedule-skip-state';
 
 /**
@@ -57,6 +63,18 @@ export interface AutomationScheduleTrigger {
      * The one quiet-cause verdict for this schedule\'s line (denkhaus/work#1459): why the schedule is quiet, classified once server-side where the provider window, breaker, skip record and run history meet. Known causes (`held`, `breaker`, `last_error`, `idle`, `disabled`) suppress the drift arms, so a held or breaker-paused line is never read as a stall; `drift_lag` is the silent stall and `drift` a line whose fires are attempted but not succeeding. Null when the line is not quiet (a success within the watchdog tick window). Read-only; input values are stripped; never persisted.
      */
     'quiet_cause'?: AutomationQuietCause;
+    /**
+     * The DECLARED health policy (denkhaus/work#1931): the stall window in tick intervals, the grace window after a fresh enablement, and the lap-latency window for hung runs. Input on create/replace; part of the automation revision; null uses the engine defaults.
+     */
+    'health_policy'?: AutomationScheduleHealthPolicy;
+    /**
+     * When this trigger was (last) enabled (denkhaus/work#1931): the grace arm\'s anchor, stamped by the store on the disabled -> enabled flip and on create, carried across a replace that keeps the trigger enabled. Read-only; input values are stripped.
+     */
+    'enabled_at'?: string | null;
+    /**
+     * The derived health state (denkhaus/work#1931): the declared policy evaluated server-side over the run history and the trigger\'s own facts. Four benign arms — `exempt` (disabled), `grace` (fresh enablement), `in_flight` (a lap is running), `healthy` (a fresh pass, skip, or a quiet with a known cause) — and two alarm arms, `stalled` (the silent stall) and `hung` (a run past the lap-latency window). A trip emits one event plus one aggregated notification; the facility never auto-repairs (ADR-0019). Read-only; input values are stripped; never persisted.
+     */
+    'health'?: AutomationScheduleHealth;
 }
 
 export const AutomationScheduleTriggerTypeEnum = {

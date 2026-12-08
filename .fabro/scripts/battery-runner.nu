@@ -98,21 +98,10 @@ const SMOKES = [
     # channel shim (package-absent and generate-failure deferred-action
     # records, the green regen leaving its output for the checkpoint).
     '.fabro/workflows/develop/scripts/ts-client-regen-smoke.nu'
-    # watchdog stall check (ADR-0039 stage F, denkhaus/work#1107): the
-    # dead-man watch's arms — silent when disabled (the pause is
-    # authoritative), healthy when fresh completed passes sit inside the
-    # window or a fresh slot skip is on record, GEAR STALL alarm past
-    # the window or on a silent gear — through the channel shim's
-    # automations/ps doors.
-    '.fabro/workflows/watchdog/scripts/stall-check-smoke.nu'
-    # watchdog status-split check (denkhaus/work#1752): the second
-    # LLM-free rule's arms — clean terminals (agreeing or
-    # non-comparable halves) stay silent, both split directions alarm
-    # (engine green/fold red, engine red/fold green), the declared scan
-    # window bounds the sweep, and the declaration + graph pins hold
-    # (on_failure=exit, no absorber edge) — through the channel shim's
-    # ps/inspect doors.
-    '.fabro/workflows/watchdog/scripts/status-split-check-smoke.nu'
+    # (The two watchdog smokes retired with denkhaus/work#1931: the
+    # watchdog workflow retired into the engine-side automation health
+    # facility — the stall arms are pinned by the fabro-automation
+    # health suite, the split check's function with it.)
     # work shim per-facade flag guard (#1130, born from the sprint-78
     # --all incident): foreign flags refuse naming the pair, owned flags
     # parse, the log entry carries exactly the spec's LOGGED flags —

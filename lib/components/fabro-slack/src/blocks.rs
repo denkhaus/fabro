@@ -371,6 +371,76 @@ pub fn automation_breaker_pause_blocks(details: &AutomationBreakerPauseBlocks<'_
     blocks
 }
 
+/// Data needed to render an automation health alarm notification
+/// (denkhaus/work#1931).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationHealthAlarmBlocks<'a> {
+    pub automation_id:    &'a str,
+    pub automation_label: &'a str,
+    pub trigger_id:       &'a str,
+    /// The alarm state's name: `stalled` or `hung`.
+    pub state:            &'a str,
+    /// For `stalled`: when the newest succeeded run was created, if any.
+    pub last_success:     Option<chrono::DateTime<chrono::Utc>>,
+    /// For `hung`: the in-flight lap's run id.
+    pub active_run:       Option<&'a str>,
+    /// For `hung`: the lap's age in minutes at detection.
+    pub lap_age:          Option<i64>,
+}
+
+/// The ONE aggregated notification emitted when a declared health
+/// policy trips (denkhaus/work#1931): names the alarm state and the
+/// facts a human needs to decide — the facility never auto-repairs
+/// (needs-user, ADR-0019).
+pub fn automation_health_alarm_blocks(details: &AutomationHealthAlarmBlocks<'_>) -> Vec<Value> {
+    let alarm_text = if details.state == "hung" {
+        format!(
+            "run `{}` has not terminated within the declared lap-latency window (age {}m)",
+            lifecycle_field(details.active_run.unwrap_or("unknown")),
+            details.lap_age.unwrap_or_default(),
+        )
+    } else {
+        format!(
+            "enabled, and nothing produced in the declared stall window (last success {})",
+            details
+                .last_success
+                .map_or_else(|| "never".to_string(), |at| at.to_rfc3339()),
+        )
+    };
+    let mut blocks = vec![
+        json!({
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": "Fabro automation health alarm",
+                "emoji": true
+            }
+        }),
+        text_block(&format!(
+            "*{}* — schedule `{}` health state `{}`: {}.",
+            lifecycle_field(details.automation_label),
+            lifecycle_field(details.trigger_id),
+            lifecycle_field(details.state),
+            alarm_text,
+        )),
+    ];
+    let fields = vec![
+        lifecycle_mrkdwn_field(
+            "Automation",
+            &format!("`{}`", lifecycle_field(details.automation_id)),
+        ),
+        lifecycle_mrkdwn_field("Health state", lifecycle_field(details.state).as_str()),
+    ];
+    blocks.push(json!({
+        "type": "section",
+        "fields": fields
+    }));
+    blocks.push(text_block(
+        "No action was taken: the health facility surfaces, it never repairs (ADR-0019 — a human decides).",
+    ));
+    blocks
+}
+
 /// Data needed to render a run lifecycle notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLifecycleBlocks<'a> {
@@ -694,6 +764,51 @@ mod tests {
         );
         assert_eq!(elements[1]["text"]["text"], "TypeScript");
         assert_eq!(elements[2]["text"]["text"], "Python");
+    }
+
+    /// The health alarm notification (denkhaus/work#1931): both alarm
+    /// arms name the automation, the trigger and the state; `hung`
+    /// names the run and its age, `stalled` the last success; both say
+    /// NO action was taken (needs-user, ADR-0019).
+    #[test]
+    fn automation_health_alarm_blocks_name_the_alarm_and_disclaim_repair() {
+        let stalled = super::automation_health_alarm_blocks(&AutomationHealthAlarmBlocks {
+            automation_id:    "merger",
+            automation_label: "Merger",
+            trigger_id:       "schedule",
+            state:            "stalled",
+            last_success:     None,
+            active_run:       None,
+            lap_age:          None,
+        });
+        let text = lifecycle_text(&stalled);
+        assert!(text.contains("Merger"), "names the automation: {text}");
+        assert!(text.contains("stalled"), "names the state: {text}");
+        assert!(
+            text.contains("last success never"),
+            "names the dark line: {text}"
+        );
+        assert!(
+            text.contains("never repairs"),
+            "the needs-user disclaimer rides the alarm: {text}"
+        );
+
+        let hung = super::automation_health_alarm_blocks(&AutomationHealthAlarmBlocks {
+            automation_id:    "merger",
+            automation_label: "Merger",
+            trigger_id:       "schedule",
+            state:            "hung",
+            last_success:     None,
+            active_run:       Some("01M4KMWYRQDJ54ZSS08NJNH74N"),
+            lap_age:          Some(131),
+        });
+        let text = lifecycle_text(&hung);
+        assert!(text.contains("hung"), "names the state: {text}");
+        assert!(
+            text.contains("01M4KMWYRQDJ54ZSS08NJNH74N"),
+            "names the hung run: {text}"
+        );
+        assert!(text.contains("131m"), "names the lap age: {text}");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use fabro_util::error as error_util;
 use tokio::time::{sleep, timeout};
 use tracing::{Instrument, error, info, info_span, warn};
 
+use super::automation_health::check_automation_health;
 use super::{AppState, handler};
 use crate::automation_materializer::AutomationRunMaterializeInput;
 
@@ -688,6 +689,7 @@ async fn scheduler_tick(
     state: &Arc<AppState>,
     planner: &mut AutomationSchedulePlanner,
     lag_watchdog: &mut AutomationLagWatchdog,
+    health_watchdog: &mut super::automation_health::AutomationHealthWatchdog,
 ) {
     let automations = match state.automation_store().list().await {
         Ok(automations) => automations,
@@ -801,12 +803,17 @@ async fn scheduler_tick(
     // fabro-79d8 watchdog: after firing, turn a silent schedule
     // stall into one WARN per episode (ingestible by log monitors).
     check_automation_lag(state, lag_watchdog, &automations, now).await;
+    // denkhaus/work#1931: the declared health policy's alarm pass — a
+    // trip emits one event plus one aggregated notification (the
+    // breaker's precedent); no auto-repair, needs-user (ADR-0019).
+    check_automation_health(state, health_watchdog, &automations, now).await;
 }
 
 pub(crate) fn spawn_automation_scheduler(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut planner = AutomationSchedulePlanner::default();
         let mut lag_watchdog = AutomationLagWatchdog::default();
+        let mut health_watchdog = super::automation_health::AutomationHealthWatchdog::default();
         let shutdown = state.shutdown_token();
 
         loop {
@@ -824,6 +831,7 @@ pub(crate) fn spawn_automation_scheduler(state: Arc<AppState>) {
                 &state,
                 &mut planner,
                 &mut lag_watchdog,
+                &mut health_watchdog,
             )))
             .await
             {
@@ -1297,6 +1305,9 @@ pub(crate) mod tests {
             provider_window: None,
             skip: None,
             quiet_cause: None,
+            health_policy: None,
+            enabled_at: None,
+            health: None,
         })
     }
 
@@ -3365,6 +3376,84 @@ dockerfile = { path = "Dockerfile" }
 
     // --- fabro-3d97: automation circuit breaker integration tests ---
 
+    /// Capturing sink for health-alarm notifications
+    /// (denkhaus/work#1931).
+    #[derive(Clone, Default)]
+    pub(crate) struct CapturedHealthNotices(
+        std::sync::Arc<std::sync::Mutex<Vec<crate::server::automation_health::HealthAlarmNotice>>>,
+    );
+
+    #[async_trait::async_trait]
+    impl crate::server::automation_health::AutomationHealthNotifier for CapturedHealthNotices {
+        async fn notify_health_alarm(
+            &self,
+            notice: &crate::server::automation_health::HealthAlarmNotice,
+        ) {
+            self.0
+                .lock()
+                .expect("captured health notices lock should not be poisoned")
+                .push(notice.clone());
+        }
+    }
+
+    /// denkhaus/work#1931: a declared policy with a tight stall window and
+    /// a past-the-grace evaluation instant trips exactly ONE notification
+    /// for the episode — the second pass stays silent, the wiring through
+    /// the AppState notifier carries the trip.
+    #[tokio::test]
+    async fn a_stalled_declared_policy_trips_one_notification_per_episode() {
+        let materializer = TestAutomationRunMaterializer::fail_invalid_target();
+        let notices = CapturedHealthNotices::default();
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .automation_materializer(materializer)
+            .automation_health_notifier(std::sync::Arc::new(notices.clone()))
+            .build();
+        let mut trigger = schedule_trigger("schedule", "*/15 * * * *", true);
+        let AutomationTrigger::Schedule(ref mut schedule) = trigger else {
+            panic!("test trigger should be a schedule");
+        };
+        schedule.health_policy = Some(fabro_automation::ScheduleHealthPolicy {
+            stall_intervals:     Some(1),
+            grace_minutes:       Some(1),
+            lap_latency_minutes: None,
+        });
+        create_automation(state.as_ref(), "stalled-line", "Stalled", vec![trigger]).await;
+
+        let automations = state.automation_store().list().await.unwrap();
+        // The evaluation instant sits past the one-minute grace the store
+        // stamped at create — a dark line (no runs, no skips) reads
+        // stalled under the declared 1x window.
+        let now = Utc::now() + chrono::Duration::minutes(2);
+        let mut watchdog = crate::server::automation_health::AutomationHealthWatchdog::default();
+        let trips = crate::server::automation_health::check_automation_health(
+            state.as_ref(),
+            &mut watchdog,
+            &automations,
+            now,
+        )
+        .await;
+        assert_eq!(trips.len(), 1, "the stalled line trips: {trips:?}");
+        assert_eq!(trips[0].state, fabro_automation::ScheduleHealth::Stalled);
+        assert_eq!(
+            notices.0.lock().expect("notices lock").len(),
+            1,
+            "one aggregated notification for the episode"
+        );
+
+        // The same episode stays silent on the next pass.
+        let second = crate::server::automation_health::check_automation_health(
+            state.as_ref(),
+            &mut watchdog,
+            &automations,
+            now + chrono::Duration::minutes(1),
+        )
+        .await;
+        assert!(second.is_empty(), "one alarm per episode: {second:?}");
+        assert_eq!(notices.0.lock().expect("notices lock").len(), 1);
+    }
+
     /// Capturing sink for breaker-pause notifications.
     #[derive(Clone, Default)]
     pub(crate) struct CapturedBreakerNotices(
@@ -3399,6 +3488,9 @@ dockerfile = { path = "Dockerfile" }
             provider_window:   None,
             skip:              None,
             quiet_cause:       None,
+            health_policy:     None,
+            enabled_at:        None,
+            health:            None,
         };
         seed_work_project(state).await;
         state

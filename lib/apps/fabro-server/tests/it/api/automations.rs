@@ -226,7 +226,45 @@ fn assert_schedule_trigger_with_quiet_cause(
         .expect("automation response should include triggers")
         .iter()
         .find(|trigger| trigger["id"] == "nightly")
-        .expect("automation response should include nightly schedule trigger");
+        .expect("automation response should include nightly schedule trigger")
+        .clone();
+
+    // denkhaus/work#1931: the enablement anchor is runtime state the
+    // store stamps — present exactly on enabled triggers, value
+    // non-deterministic (the creation instant). Assert its presence,
+    // then compare the rest exactly.
+    let enabled_at = trigger.get("enabled_at").cloned();
+    if enabled {
+        assert!(
+            enabled_at.is_some(),
+            "an enabled trigger carries its enablement anchor: {trigger}"
+        );
+    } else {
+        assert!(
+            enabled_at.is_none(),
+            "a disabled trigger carries no anchor: {trigger}"
+        );
+    }
+    let mut trigger = trigger;
+    let trigger_object = trigger
+        .as_object_mut()
+        .expect("trigger should be an object");
+    trigger_object.remove("enabled_at");
+    // denkhaus/work#1931: stamped reads carry the derived health state
+    // beside the quiet-cause verdict (a fresh enablement reads `grace`);
+    // unstamped create responses carry neither.
+    let health = trigger_object.remove("health");
+    if quiet_cause.is_some() {
+        assert!(
+            health.is_some_and(|health| health.is_string()),
+            "a stamped read carries the derived health state: {trigger}"
+        );
+    } else {
+        assert!(
+            health.is_none(),
+            "an unstamped response carries no health state: {trigger}"
+        );
+    }
 
     let mut expected = json!({
         "type": "schedule",
@@ -237,7 +275,7 @@ fn assert_schedule_trigger_with_quiet_cause(
     if let Some(cause) = quiet_cause {
         expected["quiet_cause"] = json!(cause);
     }
-    assert_eq!(trigger, &expected);
+    assert_eq!(trigger, expected);
 }
 
 async fn persisted_automation(sqlite_path: &Path, id: &str) -> Option<Value> {
@@ -395,17 +433,21 @@ async fn automation_persists_across_app_rebuild() {
     )
     .await;
 
-    // The rebuilt GET stamps the read-model quiet-cause verdict
-    // (work#1459): a fresh automation with no run history classifies as
-    // drift_lag. The persisted shape itself round-trips unchanged —
-    // only the verdict is read-time decoration.
+    // The rebuilt GET stamps the read-model verdicts: the quiet-cause
+    // (work#1459 — a fresh automation with no run history classifies as
+    // drift_lag) and the derived health state (denkhaus/work#1931 — the
+    // fresh enablement reads `grace`, the re-arm arm that fixes
+    // work#1928's false first-tick stall). The persisted shape itself
+    // round-trips unchanged — the verdicts are read-time decoration.
     let mut expected = created;
-    expected["triggers"]
+    let nightly = expected["triggers"]
         .as_array_mut()
         .expect("created automation carries triggers")
         .iter_mut()
         .find(|trigger| trigger["id"] == "nightly")
-        .expect("the nightly schedule trigger exists")["quiet_cause"] = json!("drift_lag");
+        .expect("the nightly schedule trigger exists");
+    nightly["quiet_cause"] = json!("drift_lag");
+    nightly["health"] = json!("grace");
     assert_eq!(retrieved, expected);
 }
 

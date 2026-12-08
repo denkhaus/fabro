@@ -50,6 +50,8 @@ export * from './automation-provider-window-state';
 export * from './automation-quiet-cause';
 export * from './automation-ref';
 export * from './automation-schedule-breaker-state';
+export * from './automation-schedule-health';
+export * from './automation-schedule-health-policy';
 export * from './automation-schedule-skip-reason';
 export * from './automation-schedule-skip-state';
 export * from './automation-schedule-trigger';

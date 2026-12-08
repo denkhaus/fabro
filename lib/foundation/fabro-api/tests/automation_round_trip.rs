@@ -4,6 +4,8 @@ use fabro_api::types::{
     AutomationProviderWindowFact as ApiProviderWindowFact,
     AutomationProviderWindowState as ApiProviderWindowState, AutomationQuietCause as ApiQuietCause,
     AutomationScheduleBreakerState as ApiScheduleBreakerState,
+    AutomationScheduleHealth as ApiScheduleHealth,
+    AutomationScheduleHealthPolicy as ApiScheduleHealthPolicy,
     AutomationScheduleSkipReason as ApiScheduleSkipReason,
     AutomationScheduleSkipState as ApiScheduleSkipState, AutomationTrigger as ApiAutomationTrigger,
     CreateAutomationRequest as ApiCreateAutomationRequest,
@@ -390,4 +392,77 @@ fn the_quiet_cause_verdict_round_trips_the_public_json_shape() {
         encoded["triggers"][0].get("quiet_cause").is_none(),
         "a absent verdict must not serialize: {encoded}"
     );
+}
+
+/// The derived health state and the declared health policy
+/// (denkhaus/work#1931) round-trip the public JSON shape: the state is
+/// the catalog-spelled snake_case value, optional on the schedule
+/// trigger and absent by default; the policy is input with every window
+/// optional; the enablement anchor is a read-only timestamp.
+#[test]
+fn the_health_state_and_policy_round_trip_the_public_json_shape() {
+    const _: fn(ApiScheduleHealth) -> fabro_automation::ScheduleHealth = |value| value;
+    const _: fn(ApiScheduleHealthPolicy) -> fabro_automation::ScheduleHealthPolicy = |value| value;
+
+    for (wire, expected) in [
+        ("exempt", fabro_automation::ScheduleHealth::Exempt),
+        ("grace", fabro_automation::ScheduleHealth::Grace),
+        ("in_flight", fabro_automation::ScheduleHealth::InFlight),
+        ("healthy", fabro_automation::ScheduleHealth::Healthy),
+        ("stalled", fabro_automation::ScheduleHealth::Stalled),
+        ("hung", fabro_automation::ScheduleHealth::Hung),
+    ] {
+        let state: ApiScheduleHealth = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
+        assert_eq!(state, expected);
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            format!("\"{wire}\"")
+        );
+    }
+
+    let policy = json!({
+        "stall_intervals": 2,
+        "grace_minutes": 15,
+        "lap_latency_minutes": 90
+    });
+    let decoded: ApiScheduleHealthPolicy = serde_json::from_value(policy.clone()).unwrap();
+    assert_eq!(decoded, fabro_automation::ScheduleHealthPolicy {
+        stall_intervals:     Some(2),
+        grace_minutes:       Some(15),
+        lap_latency_minutes: Some(90),
+    });
+    assert_eq!(serde_json::to_value(decoded).unwrap(), policy);
+    let defaulted: ApiScheduleHealthPolicy = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(defaulted.stall_intervals, None);
+
+    let automation = json!({
+        "id": "merger",
+        "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "name": "Merger",
+        "description": null,
+        "environment_id": "toolchain",
+        "last_error": null,
+        "target": { "kind": "git", "repo": "fabro-sh/fabro", "branch": "main" },
+        "workflow": "merger",
+        "triggers": [json!({
+            "id": "schedule",
+            "type": "schedule",
+            "enabled": true,
+            "expression": "*/15 * * * *",
+            "health": "hung",
+            "health_policy": policy,
+            "enabled_at": "2026-12-07T09:00:00Z",
+        })]
+    });
+    let api: ApiAutomation = serde_json::from_value(automation.clone()).unwrap();
+    let fabro_automation::AutomationTrigger::Schedule(schedule) = &api.triggers[0] else {
+        panic!("the trigger should be a schedule");
+    };
+    assert_eq!(
+        schedule.health,
+        Some(fabro_automation::ScheduleHealth::Hung)
+    );
+    assert_eq!(schedule.health_policy, Some(decoded));
+    assert!(schedule.enabled_at.is_some());
+    assert_eq!(serde_json::to_value(&api).unwrap(), automation);
 }

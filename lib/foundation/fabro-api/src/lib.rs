@@ -34,6 +34,12 @@ pub mod types {
         // like the window facts, so the scheduler's bookkeeping and the API
         // payload cannot drift into parallel shapes.
         ScheduleBreakerState as AutomationScheduleBreakerState,
+        // denkhaus/work#1931: the derived health state and the declared
+        // health policy ride the domain types, so the health door's
+        // evaluation and the API payload cannot drift into parallel
+        // shapes.
+        ScheduleHealth as AutomationScheduleHealth,
+        ScheduleHealthPolicy as AutomationScheduleHealthPolicy,
         // Fork (denkhaus/work#1716): the skip record rides the domain types,
         // so the scheduler's bookkeeping and the API payload cannot drift.
         ScheduleSkipReason as AutomationScheduleSkipReason,

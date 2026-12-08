@@ -174,6 +174,7 @@ pub(crate) mod acceptance;
 mod app_state_tests;
 mod ask_fabro_runtime;
 pub(crate) mod automation_breaker;
+pub(crate) mod automation_health;
 #[cfg(test)]
 mod automation_materializer_tests;
 mod automation_scheduler;
@@ -802,6 +803,7 @@ pub struct AppState {
     execute_in_process: bool,
     slack_service: Option<Arc<SlackService>>,
     automation_breaker_notifier: Option<Arc<dyn AutomationBreakerNotifier>>,
+    automation_health_notifier: Option<Arc<dyn automation_health::AutomationHealthNotifier>>,
     slack_started: AtomicBool,
     github_webhook_secret: Option<String>,
     /// The fork's provider window gate (fabro-986b, provider-scoped since
@@ -1050,6 +1052,11 @@ pub(crate) struct AppStateConfig {
     /// Slack notifier from the Slack service.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) automation_breaker_notifier_override: Option<Arc<dyn AutomationBreakerNotifier>>,
+    /// denkhaus/work#1931: health-alarm notifier override for tests;
+    /// production wires the Slack notifier from the Slack service.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) automation_health_notifier_override:
+        Option<Arc<dyn automation_health::AutomationHealthNotifier>>,
 
     pub(crate) resolved_settings: ResolvedAppStateSettings,
     /// Execute runs in this process instead of a worker (tests only).
@@ -2588,6 +2595,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         work_tracker_override_materialized,
         #[cfg(any(test, feature = "test-support"))]
         automation_breaker_notifier_override,
+        #[cfg(any(test, feature = "test-support"))]
+        automation_health_notifier_override,
     } = config;
 
     let store_pool = db_pool.clone();
@@ -2740,6 +2749,15 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     #[cfg(any(test, feature = "test-support"))]
     let automation_breaker_notifier =
         { automation_breaker_notifier_override.or(automation_breaker_notifier) };
+    let automation_health_notifier: Option<Arc<dyn automation_health::AutomationHealthNotifier>> =
+        slack_service.as_ref().map(|service| {
+            Arc::new(automation_health::SlackHealthNotifier::new(Arc::clone(
+                service,
+            ))) as Arc<dyn automation_health::AutomationHealthNotifier>
+        });
+    #[cfg(any(test, feature = "test-support"))]
+    let automation_health_notifier =
+        { automation_health_notifier_override.or(automation_health_notifier) };
     Ok(Arc::new(AppState {
         runs: Mutex::new(HashMap::new()),
         aggregate_usage: Mutex::new(UsageAccumulator::default()),
@@ -2815,6 +2833,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         execute_in_process,
         slack_service,
         automation_breaker_notifier,
+        automation_health_notifier,
         slack_started: AtomicBool::new(false),
         provider_gate: AsyncMutex::new(super::server::fork_line_recovery::GateState::new()),
         // Startup snapshot for the sync router build; rotating the webhook

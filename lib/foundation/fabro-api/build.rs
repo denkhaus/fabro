@@ -883,6 +883,20 @@ fn main() {
         // enum, so the door's classification and the API output cannot
         // drift into parallel shapes.
         ("AutomationQuietCause", "fabro_automation::QuietCause", &[]),
+        // denkhaus/work#1931: the derived health state and the declared
+        // health policy ride the domain types, so the health door's
+        // evaluation and the API output cannot drift into parallel
+        // shapes.
+        (
+            "AutomationScheduleHealth",
+            "fabro_automation::ScheduleHealth",
+            &[],
+        ),
+        (
+            "AutomationScheduleHealthPolicy",
+            "fabro_automation::ScheduleHealthPolicy",
+            &[],
+        ),
         // Fork (fabro-0611, b869 step 3): the admission-derived model
         // providers ride the domain type, so the gate's stored fallback and
         // the API output cannot drift into parallel shapes.

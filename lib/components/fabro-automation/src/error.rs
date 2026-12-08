@@ -15,6 +15,8 @@ pub enum AutomationValidationError {
     InvalidAutomationTriggerId { value: String },
     #[error("schedule trigger {trigger_id:?} breaker threshold must be at least 1")]
     InvalidBreakerThreshold { trigger_id: String },
+    #[error("schedule trigger {trigger_id:?} health policy windows must be positive")]
+    InvalidHealthPolicy { trigger_id: String },
     #[error("automation name must not be empty")]
     EmptyName,
     #[error("automation environment is required")]
@@ -94,6 +96,18 @@ pub enum AutomationStoreError {
     },
     #[error("stored automation {id} has an unreadable skip record")]
     StoredSkipState {
+        id:     AutomationId,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("stored automation {id} has an unreadable health policy")]
+    StoredHealthPolicy {
+        id:     AutomationId,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the health policy for automation {id} could not be encoded")]
+    HealthPolicyEncode {
         id:     AutomationId,
         #[source]
         source: serde_json::Error,
@@ -215,6 +229,8 @@ impl AutomationStoreError {
             Self::ProviderWindowEncode { .. } => "provider_window_encode",
             Self::StoredSkipState { .. } => "stored_skip_state",
             Self::SkipStateEncode { .. } => "skip_state_encode",
+            Self::StoredHealthPolicy { .. } => "stored_health_policy",
+            Self::HealthPolicyEncode { .. } => "health_policy_encode",
             Self::StoredModelProviders { .. } => "stored_model_providers",
             Self::ModelProvidersEncode { .. } => "model_providers_encode",
             Self::StoredWorkflowSourceShape { .. } => "stored_workflow_source_shape",

@@ -323,6 +323,29 @@ pub struct ScheduleTrigger {
     /// strip it; the store never persists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_cause:       Option<crate::QuietCause>,
+    /// The DECLARED health policy (denkhaus/work#1931): the stall
+    /// window in tick intervals, the grace window after a fresh
+    /// enablement, and the lap-latency window for hung runs. Input on
+    /// create/replace; part of the revision; `None` uses the engine
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_policy:     Option<crate::ScheduleHealthPolicy>,
+    /// When this trigger was (last) enabled (denkhaus/work#1931): the
+    /// grace arm's anchor, stamped by the store on the disabled ->
+    /// enabled flip and on create. Runtime state outside the revision;
+    /// input paths strip it; the store carries it across a replace
+    /// that keeps the trigger enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_at:        Option<chrono::DateTime<chrono::Utc>>,
+    /// The derived health state (denkhaus/work#1931): exempt, grace,
+    /// in_flight, healthy, stalled (the silent stall), or hung (a run
+    /// past the lap-latency window) — evaluated by
+    /// [`crate::ScheduleHealth::stamp_automation`] over the declared
+    /// policy where the run history meets the trigger facts. Read-only
+    /// through the API; input paths strip it; the store never persists
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health:            Option<crate::ScheduleHealth>,
 }
 
 /// Why a scheduled slot was skipped.
@@ -593,6 +616,12 @@ fn normalize_replace(
         // The quiet-cause verdict rides the same rule (denkhaus/work#1459):
         // it is derived at read time, never accepted as input.
         schedule.quiet_cause = None;
+        // The derived health state rides the same rule
+        // (denkhaus/work#1931); the enablement timestamp is the store's
+        // runtime fact, also never accepted as input. The declared
+        // health POLICY stays: it is the trigger's own contract.
+        schedule.health = None;
+        schedule.enabled_at = None;
     }
     schedules.sort_by(|left, right| left.id.cmp(&right.id));
 
@@ -675,6 +704,18 @@ fn validate_triggers(triggers: &[AutomationTrigger]) -> Result<(), AutomationVal
                         });
                     }
                 }
+                // The declared health policy (denkhaus/work#1931): every
+                // window must be positive — a zero or negative window would
+                // alarm on every evaluation.
+                if trigger.health_policy.is_some_and(|policy| {
+                    policy.stall_intervals.is_some_and(|value| value < 1)
+                        || policy.grace_minutes.is_some_and(|value| value < 1)
+                        || policy.lap_latency_minutes.is_some_and(|value| value < 1)
+                }) {
+                    return Err(AutomationValidationError::InvalidHealthPolicy {
+                        trigger_id: id.to_string(),
+                    });
+                }
                 if trigger.expression.split_whitespace().count() != 5 {
                     return Err(AutomationValidationError::InvalidCronFieldCount {
                         trigger_id: id.to_string(),
@@ -737,6 +778,9 @@ mod tests {
             provider_window: None,
             skip: None,
             quiet_cause: None,
+            health_policy: None,
+            enabled_at: None,
+            health: None,
         })
     }
 
@@ -805,6 +849,101 @@ mod tests {
             stripped.skip.is_none(),
             "client-supplied skip records must be stripped: {stripped:?}"
         );
+    }
+
+    /// The derived health state and the enablement timestamp are runtime
+    /// facts (denkhaus/work#1931): client-supplied values are stripped;
+    /// the DECLARED policy survives as the trigger's own contract.
+    #[test]
+    fn replace_strips_client_supplied_health_state_and_enablement_but_keeps_the_policy() {
+        let mut replacement = replace_with_source(None);
+        let AutomationTrigger::Schedule(mut schedule) = schedule_trigger("schedule", "* * * * *")
+        else {
+            panic!("test trigger should be a schedule");
+        };
+        schedule.health = Some(crate::ScheduleHealth::Stalled);
+        schedule.enabled_at = Some(chrono::Utc::now());
+        schedule.health_policy = Some(crate::ScheduleHealthPolicy {
+            stall_intervals:     Some(2),
+            grace_minutes:       Some(10),
+            lap_latency_minutes: Some(90),
+        });
+        replacement.triggers = vec![AutomationTrigger::Schedule(schedule)];
+
+        let (automation, bytes) =
+            Automation::from_replace(AutomationId::new("strip-health").unwrap(), replacement)
+                .unwrap();
+        let AutomationTrigger::Schedule(stripped) = &automation.triggers[0] else {
+            panic!("stored trigger should be a schedule");
+        };
+        assert!(stripped.health.is_none(), "runtime health must be stripped");
+        assert!(stripped.enabled_at.is_none(), "enablement must be stripped");
+        assert_eq!(
+            stripped.health_policy,
+            Some(crate::ScheduleHealthPolicy {
+                stall_intervals:     Some(2),
+                grace_minutes:       Some(10),
+                lap_latency_minutes: Some(90),
+            }),
+            "the declared policy is input, not runtime state"
+        );
+        // The policy rides the persisted TOML (part of the revision).
+        let toml = String::from_utf8(bytes.clone()).unwrap();
+        assert!(
+            toml.contains("[triggers.health_policy]"),
+            "the policy persists as the trigger's own sub-table: {toml}"
+        );
+        let decoded = Automation::from_toml_bytes(
+            AutomationId::new("strip-health").unwrap(),
+            bytes.as_slice(),
+        )
+        .unwrap();
+        let AutomationTrigger::Schedule(round) = &decoded.triggers[0] else {
+            panic!("decoded trigger should be a schedule");
+        };
+        assert_eq!(round.health_policy, stripped.health_policy);
+        assert!(round.health.is_none() && round.enabled_at.is_none());
+    }
+
+    /// A declared policy with non-positive windows is rejected at the
+    /// validation door (denkhaus/work#1931).
+    #[test]
+    fn validation_rejects_non_positive_health_policy_windows() {
+        for policy in [
+            crate::ScheduleHealthPolicy {
+                stall_intervals:     Some(0),
+                grace_minutes:       None,
+                lap_latency_minutes: None,
+            },
+            crate::ScheduleHealthPolicy {
+                stall_intervals:     None,
+                grace_minutes:       Some(-1),
+                lap_latency_minutes: None,
+            },
+            crate::ScheduleHealthPolicy {
+                stall_intervals:     None,
+                grace_minutes:       None,
+                lap_latency_minutes: Some(0),
+            },
+        ] {
+            let mut replacement = replace_with_source(None);
+            let AutomationTrigger::Schedule(mut schedule) =
+                schedule_trigger("schedule", "* * * * *")
+            else {
+                panic!("test trigger should be a schedule");
+            };
+            schedule.health_policy = Some(policy);
+            replacement.triggers = vec![AutomationTrigger::Schedule(schedule)];
+            let error =
+                Automation::from_replace(AutomationId::new("bad-policy").unwrap(), replacement)
+                    .unwrap_err();
+            assert!(
+                matches!(error, crate::AutomationStoreError::Validation {
+                    source: AutomationValidationError::InvalidHealthPolicy { .. },
+                }),
+                "non-positive windows must be rejected: {error}"
+            );
+        }
     }
 
     fn replace_with_source(

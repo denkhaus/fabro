@@ -53,9 +53,10 @@ const CONSUMER_ANCHOR = [
 const CONSUMER_LANES = [
     [workflow name];
     [develop lane-check.nu]
-    [watchdog stall-check.nu]
-    [watchdog status-split-check.nu]
 ]
+# (the two watchdog consumers left the list with denkhaus/work#1931: the
+# watchdog workflow RETIRED into the engine-side automation health
+# facility — its checks no longer source this module.)
 
 def consumer-src [workflow: string, name: string]: nothing -> string {
     open --raw ($DIR | path join '..' 'workflows' $workflow 'scripts' $name)
@@ -160,7 +161,7 @@ def test-observation-record-argv []: nothing -> nothing {
 }
 
 def test-run-set-title-argv []: nothing -> nothing {
-    let argv = (work_channel run-set-title-argv 'https://mirtuell.net' 'Watchdog: all enabled gears healthy')
+    let argv = (work_channel run-set-title-argv 'https://mirtuell.net' 'Lane: all checks green')
     assert-eq ($argv | first) 'run' 'set-title argv starts at the run facade'
     let verb_at = (first-index-of $argv 'set-title')
     let server_at = (first-index-of $argv '--server')
@@ -172,15 +173,15 @@ def test-run-set-title-argv []: nothing -> nothing {
     # No --run: a pass script titles its OWN run via the engine-bound
     # FABRO_RUN_ID (the builder's contract, #1159 follow-through).
     assert-eq ($argv | any {|a| $a == '--run'}) false 'set-title argv carries no --run (FABRO_RUN_ID owns the target)'
-    assert-eq ($argv | last) 'Watchdog: all enabled gears healthy' 'the title rides as the final positional'
+    assert-eq ($argv | last) 'Lane: all checks green' 'the title rides as the final positional'
 }
 
 def test-door-read-argv []: nothing -> nothing {
-    # work#1150: the lane check's work-list and the watchdog's
+    # work#1150: the lane check's work-list and the retired watchdog's
     # automations-list/ps reads retired their inline literals into the
     # builders. Each pin freezes the RETIRED literal byte-for-byte —
-    # these are the shapes the lane-check and stall-check smokes drive
-    # against the channel shim.
+    # these are the shapes the lane-check smoke drives against the
+    # channel shim.
     let srv = 'http://127.0.0.1:32276'
     assert-eq (work_channel work-list-argv $srv 'fabro-proof' 'develop') [
         'work' '--server' $srv 'list' '--project' 'fabro-proof' '--lane' 'develop' '--limit' '1' '--json'
@@ -188,9 +189,9 @@ def test-door-read-argv []: nothing -> nothing {
     assert-eq (work_channel automations-list-argv $srv) [
         'automations' '--server' $srv 'list' '--json'
     ] 'automations-list-argv equals the retired stall-check literal (facade-level --server)'
-    assert-eq (work_channel ps-argv $srv --all --workflow 'watchdog') [
-        'ps' '--server' $srv '--all' '--json' '--workflow' 'watchdog'
-    ] 'ps-argv equals the retired stall-check literal (verb-level --server)'
+    assert-eq (work_channel ps-argv $srv --all --workflow 'develop') [
+        'ps' '--server' $srv '--all' '--json' '--workflow' 'develop'
+    ] 'ps-argv equals the retired per-workflow literal (verb-level --server)'
     # The bare ps read: no --all, no workflow filter — the caller-scoped
     # default the shim smoke's owned-ps arm drives.
     assert-eq (work_channel ps-argv $srv) [
@@ -400,7 +401,6 @@ def test-recorded-check-quote-guard []: nothing -> nothing {
 # run_workflow != succeeded).
 const TERMINAL_CONSUMERS = [
     '.fabro/scripts/push-gate.nu'
-    '.fabro/workflows/watchdog/scripts/stall-check.nu'
     '.fabro/scripts/salvage-analysis.nu'
     '.fabro/scripts/salvage-pull.nu'
     '.fabro/scripts/fabro-work-shim.nu'
