@@ -20,6 +20,7 @@ import {
   ReviewTargetQuestion,
   safeReviewTarget,
 } from "./review-target-question";
+import { Markdown } from "./stage-renderers/primitives";
 import {
   DockComposer,
   RunDockShell,
@@ -156,13 +157,15 @@ function InterviewQuestionDock({
 }
 
 /**
- * Context arrives collapsed. It repeats material the operator has usually
- * already read in the stage stream above, so it earns a line rather than a
- * standing panel.
+ * Context is the asking side's Markdown pitch — what the operator must read
+ * to answer responsibly (a human gate's previous-stage response, or an
+ * agent's wait-what pitch). It renders as Markdown ABOVE the question and
+ * option controls, open by default so the pitch is seen before answering;
+ * it folds to one line when the operator already knows it.
  */
 function ContextPanel({ text }: { text: string }) {
   return (
-    <details className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line">
+    <details open className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[0.6875rem] tracking-wide text-fg-muted uppercase transition-colors hover:text-fg-3 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-teal-500 [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon
           className="size-3 shrink-0 transition-transform group-open:rotate-90"
@@ -174,7 +177,7 @@ function ContextPanel({ text }: { text: string }) {
         </span>
       </summary>
       <div className="px-3 pb-2.5 text-sm/6 text-fg-2">
-        <pre className="font-sans whitespace-pre-wrap">{text}</pre>
+        <Markdown content={text} />
       </div>
     </details>
   );

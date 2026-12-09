@@ -291,26 +291,33 @@ describe("InterviewDock", () => {
 
   test("renders the optional context_display section", () => {
     const question = makeQuestion({
-      context_display: "Plan:\n1. Deploy\n2. Verify",
+      context_display: "## Plan\n\nDeploy, then verify.",
     });
     const tree = render(
       <InterviewDock runId="run-1" questions={[question]} />,
     );
     const text = textContent(tree.toJSON());
     expect(text).toContain("Context from preceding stage");
-    expect(text).toContain("1. Deploy");
+    const markdown = tree.root.findAll(
+      (node) => node.props.dangerouslySetInnerHTML !== undefined,
+    );
+    expect(markdown).toHaveLength(1);
+    expect(markdown[0]!.props.dangerouslySetInnerHTML.__html).toContain(
+      "<h2>Plan</h2>",
+    );
   });
 
-  test("context starts closed so it costs one line, not a standing panel", () => {
+  test("context renders as Markdown above the controls, open by default so the pitch is read before answering", () => {
     const question = makeQuestion({
-      context_display: "Plan:\n1. Deploy\n2. Verify",
+      context_display: "## Why this question\n\nThe deploy is hot.",
     });
     const tree = render(
       <InterviewDock runId="run-1" questions={[question]} />,
     );
     const details = tree.root.findAllByType("details");
     expect(details).toHaveLength(1);
-    expect(details[0]!.props.open).toBeFalsy();
+    expect(details[0]!.props.open).toBeTruthy();
+    expect(details[0]!.props.dangerouslySetInnerHTML).toBeUndefined();
   });
 
   test("omits the question type subtitle that the answer buttons already state", () => {

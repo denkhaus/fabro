@@ -26,15 +26,16 @@ vendor = "vendor/petri"
 fork = "denkhaus/petri"
 branch = "fabro"
 # In-tree edit ahead of the fork commit: denkhaus/work#2032 (checkout
-# ownership strip). The fork_sha/tree_sha below still name the last
-# EXPORTED commit; run `just vendor export petri -m "..."` on a host
-# with fork push access to land the fork commit and rewrite this
-# section to match.
-fork_sha = "3e0126f2fee20fc822a5c028be725e4d9506a598"
+# ownership strip) on top of the fork export of run
+# 01M9DRH6PN33GATQQWP85J2V9D (petri questions). The fork_sha/tree_sha
+# below still name the last EXPORTED commit; run `just vendor export
+# petri -m "..."` on a host with fork push access to land the fork
+# commit and rewrite this section to match.
+fork_sha = "c6e041a64755561f8204f4d836f2e40ab7e46d68"
 upstream = "lithoscomputer/petri"
 upstream_sha = "e46845bd0139dd04e9e795d3201b5b9b4b8b1026"
-tree_sha = "efeecd3588b2c2a70a6fd9e2e36e8ac33f009210"
-content_sha256 = "2b806d2e62f362e505fb6cd3e67bf89ecbb85cc2878929df643bedfdaff4364a"
+tree_sha = "30484398c3bcd724f7e871b2d9abd7a9d8592096"
+content_sha256 = "05b0c16b7c15aca07703b569b538a43b471e5b747c5d7663deae55a5334a0398"
 files = 944
 crates = [
     "petri-attractor-steps",
@@ -53,23 +54,23 @@ crates = [
     "petri-store",
     "petri-testkit",
 ]
-imported = "2026-12-06"
+imported = "2026-12-09"
 [pebble]
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
-fork_sha = "15d7d09273ccd8b79d21572db76e4cddcc532190"
+fork_sha = "997a2025e6cbd2aa9b89f6faf8c9afffc9292718"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
-tree_sha = "3dedfbf97fab53b577b8dd3a6b8b8c80256f2f19"
-content_sha256 = "da84f3158fa49a371721b6c9e386a812891f5446ba0d320a345ada608216cb5d"
+tree_sha = "351a77c51b26325fdf71228daebfab3396579ecf"
+content_sha256 = "4e671c86cc885db2320c41361429dd4d62ce9ff020e87ad489c8536436e1d89b"
 files = 527
 crates = [
     "pebble-agent",
     "pebble-cli-core",
     "pebble-coding-agent",
 ]
-imported = "2026-12-02"
+imported = "2026-12-09"
 [sandbox-driver]
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"
