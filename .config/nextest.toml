@@ -97,3 +97,15 @@ leak-timeout = "2s"
     filter = "package(fabro-petri)"
     slow-timeout = { period = "30s", terminate-after = 4 }
 
+    # Convergence-poll retry tier (work#2028): the it-target scenario
+    # lifecycle tests poll a run's durable convergence, and under the
+    # full-parallel IT tier (380 tests) a starved worker missed the poll
+    # window (observed: failed at 25.6s under load, passed solo in 0.58s).
+    # The polls now key on a wall-clock budget (CONVERGENCE_BUDGET in the
+    # it helpers); this tier adds one CI-profile retry so a load transient
+    # fails the tier only when it fails twice — the solo re-run evidence
+    # says the class is transient, not a real regression signal.
+    [[profile.ci.overrides]]
+    filter = "package(fabro-server) & test(/scenario::lifecycle::/)"
+    retries = 1
+
