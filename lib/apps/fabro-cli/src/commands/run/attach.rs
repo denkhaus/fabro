@@ -236,17 +236,7 @@ async fn attach_petri_run_with_client(
             replayed_exit_code = Some(ExitCode::from(code));
         }
     }
-    if let Some(exit_code) = replayed_exit_code.or_else(|| {
-        // A post-#1908 interview freezes the run at `HumanNeeded` — a
-        // terminal status whose pending question attach exists to ask.
-        // The settled short-circuit must not swallow it: the loop's
-        // interview handler asks, and the answer's close resumes the run
-        // (the `HumanNeeded -> Running` arm, the one outbound transition
-        // the freeze allows).
-        let frozen_interview = matches!(state.status, RunStatus::HumanNeeded);
-        (state.is_settled() && !frozen_interview)
-            .then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
-    }) {
+    if let Some(exit_code) = replayed_exit_code.or_else(|| settled_exit_code(state)) {
         finish_progress(&mut progress_ui, opts.json_output);
         return Ok(exit_code);
     }
@@ -775,6 +765,19 @@ fn answer_requires_reattach(answer: &fabro_interview::Answer) -> bool {
     )
 }
 
+fn settled_exit_code(state: &server_client::RunProjection) -> Option<ExitCode> {
+    // A post-#1908 interview freezes the run at `HumanNeeded` — a
+    // terminal status whose pending question attach exists to ask.
+    // The settled short-circuit must not swallow it (denkhaus/work#2001
+    // owns the exemption as a deliberate production change): the loop's
+    // interview handler asks, and the answer's close resumes the run
+    // (the `HumanNeeded -> Running` arm, the one outbound transition
+    // the freeze allows).
+    let frozen_interview = matches!(state.status, RunStatus::HumanNeeded);
+    (state.is_settled() && !frozen_interview)
+        .then(|| state_exit_code(state).unwrap_or(ExitCode::from(1)))
+}
+
 fn state_exit_code(state: &server_client::RunProjection) -> Option<ExitCode> {
     if let Some(conclusion) = &state.conclusion {
         let success = matches!(
@@ -863,6 +866,56 @@ mod tests {
             "pending_control": null,
             "created_at": "2026-04-05T12:00:00Z"
         })
+    }
+
+    fn run_state_response_with_status(
+        run_id: RunId,
+        status: serde_json::Value,
+    ) -> serde_json::Value {
+        let mut response = terminal_run_state_response(run_id);
+        response["status"] = status;
+        response
+    }
+
+    fn projection_with_status(
+        run_id: RunId,
+        status: serde_json::Value,
+    ) -> server_client::RunProjection {
+        serde_json::from_value(run_state_response_with_status(run_id, status)).unwrap()
+    }
+
+    /// denkhaus/work#2001: the frozen interview is exempt from the settled
+    /// short-circuit. A post-#1908 run parked at `human_needed` IS settled
+    /// (terminal), but its pending question is what attach exists to ask —
+    /// the replay short-circuit must hold the attach open for the interview
+    /// handler instead of exiting.
+    #[test]
+    fn a_frozen_interview_is_exempt_from_the_settled_short_circuit() {
+        let run_id = fabro_types::fixtures::RUN_1;
+        let projection =
+            projection_with_status(run_id, serde_json::json!({ "kind": "human_needed" }));
+
+        assert!(projection.is_settled(), "the frozen interview is settled");
+        assert!(settled_exit_code(&projection).is_none());
+    }
+
+    /// denkhaus/work#2001: every other settled state still short-circuits
+    /// the replay — the exemption covers `human_needed` and nothing else.
+    #[test]
+    fn every_other_settled_state_still_short_circuits() {
+        let run_id = fabro_types::fixtures::RUN_1;
+        for status in [
+            serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
+            serde_json::json!({ "kind": "failed", "reason": "cancelled" }),
+            serde_json::json!({ "kind": "dead" }),
+        ] {
+            let projection = projection_with_status(run_id, status.clone());
+            assert!(projection.is_settled(), "{status} should be settled");
+            assert!(
+                settled_exit_code(&projection).is_some(),
+                "{status} should short-circuit the replay"
+            );
+        }
     }
 
     #[tokio::test]

@@ -29,6 +29,15 @@ pub(crate) const MINIMAL_DOT: &str = r#"digraph Test {
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub(crate) const POLL_ATTEMPTS: usize = 500;
 
+/// Wall-clock budget for convergence polls (work#2028). An attempt-count
+/// budget shrinks exactly when it is needed most: under the full-parallel
+/// IT tier, load stretches every iteration, so 500 attempts bought only
+/// 25.6s of real polling before the observed flake exhausted them (the
+/// same test passed solo in 0.58s). Keying the budget on elapsed time
+/// instead keeps the convergence window load-independent; 60s sits well
+/// under the ci profile's 120s hard kill for fabro-server.
+pub(crate) const CONVERGENCE_BUDGET: Duration = Duration::from_mins(1);
+
 #[derive(Clone)]
 pub(crate) struct TestAppSettings {
     pub server_settings:       ServerSettings,
@@ -344,16 +353,19 @@ pub(crate) async fn wait_for_run_status_not_in(
     run_id: &str,
     unexpected: &[&str],
 ) -> String {
-    for _ in 0..POLL_ATTEMPTS {
-        let body = run_json(app, run_id).await;
-        let status = body["lifecycle"]["status"]["kind"]
-            .as_str()
-            .expect("run response should include a tagged status kind")
-            .to_string();
-        if unexpected.iter().all(|candidate| *candidate != status) {
-            return status;
+    time::timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let body = run_json(app, run_id).await;
+            let status = body["lifecycle"]["status"]["kind"]
+                .as_str()
+                .expect("run response should include a tagged status kind")
+                .to_string();
+            if unexpected.iter().all(|candidate| *candidate != status) {
+                return status;
+            }
+            sleep(POLL_INTERVAL).await;
         }
-        sleep(POLL_INTERVAL).await;
-    }
-    panic!("run {run_id} stayed in {unexpected:?}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("run {run_id} stayed in {unexpected:?} for {CONVERGENCE_BUDGET:?}"))
 }

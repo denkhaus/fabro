@@ -16,11 +16,11 @@ import {
 } from "../lib/mutations";
 import { ApiError } from "../lib/api-client";
 import { displayLabel } from "./interview-label";
-import { Markdown } from "./stage-renderers/primitives";
 import {
   ReviewTargetQuestion,
   safeReviewTarget,
 } from "./review-target-question";
+import { Markdown } from "./stage-renderers/primitives";
 import {
   DockComposer,
   RunDockShell,
@@ -157,24 +157,21 @@ function InterviewQuestionDock({
 }
 
 /**
- * Context arrives open: it is the why behind the question — the pitch an
- * asking agent wrote so the questions can be answered responsibly — so it is
- * presented, not hidden behind a click. It stays collapsible, because a human
- * gate repeats material the operator has usually already read in the stage
- * stream above. Rendered as Markdown: the pitch is written in Markdown.
+ * Context is the asking side's Markdown pitch — what the operator must read
+ * to answer responsibly (a human gate's previous-stage response, or an
+ * agent's wait-what pitch). It renders as Markdown ABOVE the question and
+ * option controls, open by default so the pitch is seen before answering;
+ * it folds to one line when the operator already knows it.
  */
 function ContextPanel({ text }: { text: string }) {
   return (
-    <details
-      open
-      className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line"
-    >
+    <details open className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[0.6875rem] tracking-wide text-fg-muted uppercase transition-colors hover:text-fg-3 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-teal-500 [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon
           className="size-3 shrink-0 transition-transform group-open:rotate-90"
           aria-hidden="true"
         />
-        Context
+        Context from preceding stage
         <span className="ml-auto truncate pl-3 font-sans text-xs tracking-normal normal-case group-open:hidden">
           {contextPreview(text)}
         </span>

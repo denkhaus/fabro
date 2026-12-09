@@ -60,9 +60,10 @@ pub(crate) const RECHECK_INTERVAL_SECS: i64 = 600;
 /// failure with a TransientInfra category and a `rate_limit` signature
 /// detail (spelled `rate_limit` or `rate_limited` depending on provider).
 /// The message prose is never parsed here. The run-side status shape is
-/// either the legacy `Failed { soft_stop }` or the new terminal park
-/// `Blocked { quota_rate_limit }` the lifecycle table remaps quota deaths
-/// to.
+/// the terminal park `Blocked { quota_rate_limit }` the lifecycle table
+/// remaps quota deaths to, or the legacy `Failed { soft_stop }` wire
+/// shape of rows stored before work#1995 parked soft stops (kept for
+/// deserialization; no producer writes it).
 #[must_use]
 /// The terminal failure of a summary run, from the conclusion the fold
 /// recorded (lifecycle.conclusion_failure, W1-2).
@@ -1173,10 +1174,12 @@ mod breaker_exemption_pin {
     use std::sync::Arc;
 
     use fabro_automation::AutomationId;
+    use fabro_types::RunStatus;
 
     use super::super::automation_scheduler::tests::{
         breaker_test_state, create_breakable_automation, due_minute, park_run_with_signature,
-        prime_time, stored_breaker_trigger, stored_runs_chronological, succeeding_materializer,
+        prime_time, seed_run_row, stored_breaker_trigger, stored_runs_chronological,
+        succeeding_materializer,
     };
     use super::super::automation_scheduler::{AutomationSchedulePlanner, run_due_schedules_once};
 
@@ -1221,8 +1224,9 @@ mod breaker_exemption_pin {
             "quota parks count toward neither the latch nor a reset"
         );
 
-        // Control: a NON-quota transient park still counts — the breaker
-        // stays armed for real defects.
+        // Control: a NON-quota soft stop parks too (work#1995) — it never
+        // counts; the gear-wedge protection a soft-stop storm used to
+        // carry rides the engine-side automation health (work#1931).
         let runs = stored_runs_chronological(state.as_ref()).await;
         park_run_with_signature(
             state.as_ref(),
@@ -1241,8 +1245,67 @@ mod breaker_exemption_pin {
             .breaker
             .expect("facts persist");
         assert_eq!(
+            facts.consecutive_count, 0,
+            "soft-stop parks count toward neither the latch nor a reset (work#1995)"
+        );
+
+        // Control: a REAL terminal failure still counts — the breaker
+        // stays armed for genuine defects.
+        run_due_schedules_once(Arc::clone(&state), &mut planner, due_minute(7)).await;
+        let runs = stored_runs_chronological(state.as_ref()).await;
+        let failed_run = runs[runs.len() - 1].id;
+        let automation_ref = runs[runs.len() - 1].automation.clone();
+        {
+            use fabro_types::outcome::{FailureCategory, FailureDetail};
+            use fabro_types::{FailureReason, FailureSignature, RunFailure};
+            seed_run_row(
+                state.as_ref(),
+                &failed_run,
+                RunStatus::Failed {
+                    reason: FailureReason::TransientInfra,
+                },
+                automation_ref,
+                Some(fabro_types::Conclusion {
+                    timestamp:            chrono::Utc::now(),
+                    status:               fabro_types::StageOutcome::Failed {
+                        retry_requested: false,
+                    },
+                    timing:               fabro_types::RunTiming::default(),
+                    failure:              Some(RunFailure {
+                        reason: FailureReason::TransientInfra,
+                        detail: {
+                            let mut detail = FailureDetail::new(
+                                "provider outage: api_transient|zai|server_error".to_string(),
+                                FailureCategory::TransientInfra,
+                            );
+                            detail.signature = Some(FailureSignature(
+                                "api_transient|zai|server_error".to_string(),
+                            ));
+                            detail
+                        },
+                    }),
+                    final_git_commit_sha: None,
+                    stages:               Vec::new(),
+                    usage:                None,
+                    diff:                 fabro_types::RunDiff::default(),
+                    total_retries:        0,
+                }),
+            )
+            .await;
+        }
+        run_due_schedules_once(Arc::clone(&state), &mut planner, due_minute(8)).await;
+        let automation = state
+            .automation_store()
+            .get(&AutomationId::new("quota-recheck").unwrap())
+            .await
+            .unwrap()
+            .expect("automation should exist");
+        let facts = stored_breaker_trigger(&automation)
+            .breaker
+            .expect("facts persist");
+        assert_eq!(
             facts.consecutive_count, 1,
-            "non-quota parks keep counting toward the latch"
+            "real terminal failures keep counting toward the latch"
         );
     }
 }

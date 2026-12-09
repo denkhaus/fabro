@@ -37,8 +37,8 @@ use serde_json::{Value, json};
 
 use super::petri::{
     RunningServer, answer, count_of, run_detached, run_detached_with, run_json, run_status,
-    run_stream, settled_stream, stream_names, wait_for_questions, wait_for_status, wait_for_worker,
-    wait_until_gate_is_polled, write_petri_workflow,
+    run_status_kind, run_stream, settled_stream, stream_names, wait_for_questions, wait_for_status,
+    wait_for_worker, wait_until_gate_is_polled, write_petri_workflow,
 };
 use crate::support::TEST_DEV_TOKEN;
 
@@ -944,16 +944,20 @@ async fn an_interrupt_of_a_gate_stage_is_refused_with_no_live_turn() {
     ]);
     // Post-#1908 the pending gate question freezes the run at
     // `human_needed` (the interview column); the pre-flip `blocked`
-    // expectation described the old producer.
-    assert_eq!(run_status(&server, &run_id).await, "human_needed");
+    // expectation described the old producer. Typed (work#1997): the
+    // assertion names the vocabulary enum, not the wire literal.
+    assert_eq!(
+        run_status_kind(&server, &run_id).await,
+        fabro_types::RunStatusKind::HumanNeeded
+    );
 
     answer(&server, &run_id, &question_id, json!({ "kind": "yes" })).await;
     let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
-        status,
-        "succeeded",
+        status.parse::<fabro_types::RunStatusKind>().ok(),
+        Some(fabro_types::RunStatusKind::Succeeded),
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );

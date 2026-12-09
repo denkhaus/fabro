@@ -4256,6 +4256,25 @@ fn add_pr_upgrade_hint(err: anyhow::Error) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    //! # Test-mock conventions
+    //!
+    //! **Hand-rolled HTTP/TCP mocks must be run-channel-floor-probe
+    //! tolerant (work#2053).** Inside every run sandbox — exactly where
+    //! `just qualitygate` runs — `FABRO_RUN_CHANNEL_TOKEN` is in the
+    //! env, and the first `send_api`-backed call then fires the one-shot
+    //! ADR-0042 floor probe as `GET /api/v1/system/info` BEFORE the
+    //! test's own request. A mock that answers every request with
+    //! 200+JSON deserializes as `SystemInfoResponse` with no version and
+    //! the floor refuses, reddening the first request the mock sees.
+    //! Give every raw-TCP mock the fails-open shape: answer non-target
+    //! requests with a bare 404 (content-length 0, unrecorded, keep
+    //! accepting) until the expected request arrives — see
+    //! `spawn_run_listing_server`, the refresh, attach-stream, and
+    //! comments mocks below.
+    //! `raw_tcp_mocks_answer_non_target_requests_with_404` lints this
+    //! file for the shape. httpmock servers inherit it for free:
+    //! unmatched requests 404 by default.
+
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4296,6 +4315,60 @@ mod tests {
         // The landing floor refuses nothing today — the mechanism's
         // first exercise is the first deliberate bump.
         assert!(enforce_run_channel_floor(Some("0.0.1"), RUN_CHANNEL_MIN_SERVER).is_ok());
+    }
+
+    /// Source-scan lint for the test-mock convention (work#2053): every
+    /// raw-TCP mock response writer in this crate must carry a bare-404
+    /// branch nearby. In a run channel the first `send_api` call fires
+    /// the one-shot ADR-0042 floor probe (`GET /api/v1/system/info`)
+    /// before the test's own request; a mock that 200s the probe with
+    /// JSON deserializes as `SystemInfoResponse` with no version and the
+    /// floor refuses — the reddening class this lint pins out. The probe
+    /// fails open on the 404, so the convention is: each
+    /// "HTTP/1.1 200 OK" writer in a hand-rolled mock sits within 30
+    /// lines of a "HTTP/1.1 404 Not Found" writer.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a source-scan lint over the crate's own committed files is intentionally \
+                  synchronous one-shot I/O, not a Tokio path"
+    )]
+    fn raw_tcp_mocks_answer_non_target_requests_with_404() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders: Vec<String> = Vec::new();
+        let entries =
+            std::fs::read_dir(&src).unwrap_or_else(|err| panic!("cannot read {src:?}: {err}"));
+        for entry in entries {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let path = entry.path();
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("cannot read {path:?}: {err}"));
+            let lines: Vec<&str> = source.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                if !line.contains("HTTP/1.1 200 OK") {
+                    continue;
+                }
+                let has_404_nearby = lines
+                    .iter()
+                    .skip(index.saturating_sub(30))
+                    .take(61)
+                    .any(|candidate| candidate.contains("HTTP/1.1 404 Not Found"));
+                if !has_404_nearby {
+                    let file = path.file_name().unwrap().to_string_lossy().to_string();
+                    offenders.push(format!("{file}:{}", index + 1));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "raw-TCP mock(s) at {offenders:?} answer with 200 OK but carry no bare-404 \
+             branch within 30 lines — every hand-rolled mock must answer the run-channel \
+             floor probe (GET /api/v1/system/info) with a bare 404 so the probe fails \
+             open (work#2053; see the test-mock conventions at the top of this module)"
+        );
     }
 
     use chrono::Duration as ChronoDuration;
@@ -4480,8 +4553,30 @@ mod tests {
     /// (denkhaus/work#227): `list_store_runs_filtered` asks for exactly
     /// the caller's slice — in flight, one repository, one recorded pull
     /// request outcome — instead of pulling an unfiltered inventory.
+    ///
+    /// The wire contract must also hold with the one-shot ADR-0042 floor
+    /// probe in front of the listing (work#2052): the probe fires only
+    /// when the run-channel token is present, which inside a run sandbox
+    /// is ambient and on a dev machine is absent — an accident of
+    /// environment, never coverage. Setting the token here makes the
+    /// probe fire deterministically in EVERY environment, so the mock's
+    /// fails-open probe tolerance (404 off the record, keep accepting
+    /// until the listing arrives) is pinned everywhere it can regress.
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the pin must reproduce the in-run channel env exactly; nextest runs one \
+                  test per process, so the mutation cannot leak into siblings"
+    )]
     async fn list_store_runs_filtered_pins_the_in_flight_slice_on_the_wire() {
+        // nextest runs one test per process, so this process-local
+        // mutation cannot leak into sibling tests; the var is removed on
+        // the way out anyway (the attach-stream pin below uses the same
+        // pattern).
+        std::env::set_var(
+            fabro_static::EnvVars::FABRO_RUN_CHANNEL_TOKEN,
+            "test-channel",
+        );
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let base_url = spawn_run_listing_server(Arc::clone(&requests), vec![], vec![]).await;
         let client = Client::new_no_proxy(&base_url).unwrap();
@@ -4514,6 +4609,7 @@ mod tests {
             "the pull request state must ride the wire: {}",
             lines[0]
         );
+        std::env::remove_var(fabro_static::EnvVars::FABRO_RUN_CHANNEL_TOKEN);
     }
 
     /// Mocks `POST /api/v1/workflow-versions` for exactly this version body.
@@ -5231,6 +5327,21 @@ mod tests {
                 let mut request = vec![0_u8; 4096];
                 let read = stream.read(&mut request).await.unwrap();
                 let request = String::from_utf8_lossy(&request[..read]);
+                // In a run channel (`FABRO_RUN_CHANNEL_TOKEN` present in
+                // the agent env) the one-shot ADR-0042 floor probe rides
+                // `GET /api/v1/system/info` through `send_api` BEFORE the
+                // radius or comments read; a 200 body here deserializes
+                // as SystemInfoResponse with no version and the floor
+                // refuses. Answer the probe with a bare 404 (it fails
+                // open, unrecorded) and keep accepting — the same shape
+                // as every other hand-rolled mock in this module
+                // (work#2053; see the test-mock conventions up top).
+                if request.starts_with("GET /api/v1/system/info HTTP/1.1") {
+                    let not_found =
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    stream.write_all(not_found.as_bytes()).await.unwrap();
+                    continue;
+                }
                 let body = if request.contains("/comments") {
                     r#"{"comments":[{"author":"octo","body":"the operator's answer"}]}"#
                 } else {

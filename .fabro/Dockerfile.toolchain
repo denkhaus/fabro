@@ -73,6 +73,19 @@ RUN set -eux; \
 # artifacts are the warm starting point of run builds.
 ENV CARGO_TARGET_DIR=/opt/target
 
+# Build-headroom reserve (denkhaus/work#2045): run sandboxes build into
+# /opt/target on the container's root overlay, which saturated mid-build
+# (rustc "No space left on device", SQLite disk-full) in run
+# 01M98J0R6RAAFKSHAGZ2GN9V1M; the incremental cache was the single
+# largest reclaim (~4.8G) and is worthless across runs (terminal cleanup
+# deletes /opt/target when the run ends anyway). Baking incremental-off
+# is the incident's proven recovery posture, so the overlay keeps those
+# gigabytes free for the build itself. The env_guard-stage prune
+# (.fabro/scripts/build-headroom-guard.sh) covers sandboxes whose free
+# space is already below threshold; pinned by
+# .fabro/scripts/build-headroom-fixtures.nu.
+ENV CARGO_INCREMENTAL=0
+
 # bun rides the mise toolset (lab exemplar): the bun.sh/install script
 # failed on the ubuntu base ("unzip is required") and mise pins bun@1.4.0
 # the same way the lab runner image does. sd/ml install through the mise
@@ -398,3 +411,20 @@ RUN set -eux; \
     du -sh "$cache"; \
     cd /; \
     rm -rf /tmp/js-deps
+
+# Git ownership bridge (denkhaus/work#1998, last layer by design): the
+# engine prepares the run checkout and /workspace/.git as the
+# server-side user (ubuntu), while run containers execute as root —
+# libgit2 (the git2 crate behind `fabro validate`'s worktree discovery)
+# refuses with `repository path is not owned by current user`, which
+# reddenens the fabro-cli cmd::validate suite (e.g.
+# model_fallback_table_is_not_catalog_checked_by_offline_validation,
+# simple_does_not_connect_to_configured_server) in EVERY fresh sandbox
+# before any diff is judged. SYSTEM level, not HOME: /etc/gitconfig is
+# visible to test subprocesses with isolated HOMEs (LightweightCli's
+# env_clear drops fabro-test's env-var shim, and a global ~/.gitconfig
+# would be invisible there too). This is the proven in-run repair from
+# runs 01M95NAB1N482K6SXMG5ZYWA4N1 / 01M95JQY7SNPJ23J7P5S4SHJN1 /
+# 01M930MCX1S87AJS0JPV4XD3Z promoted to the image bake, so a fresh
+# sandbox needs no manual repair.
+RUN git config --system --add safe.directory /workspace

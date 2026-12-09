@@ -77,6 +77,20 @@ impl Storage {
         self.root.join("automations")
     }
 
+    /// The server-owned git repo context (denkhaus/work#2068): a bare
+    /// repository the server initializes at boot and runs its own forge
+    /// pushes FROM (`git -C <dir>`), so a forge write never depends on
+    /// the server process's working directory — in a container that cwd
+    /// is whatever the image starts in (usually `/`, not a repository,
+    /// and the delete cascade's git push fails locally before the forge
+    /// is ever contacted). Inert: nothing checks out here and no hook of
+    /// a real checkout ever runs (the cascade passes
+    /// `core.hooksPath=/dev/null` regardless).
+    #[must_use]
+    pub fn git_work_dir(&self) -> PathBuf {
+        self.root.join("git-work")
+    }
+
     #[must_use]
     pub fn objects_dir(&self) -> PathBuf {
         self.root.join("objects")
@@ -240,6 +254,22 @@ mod tests {
         assert!(
             !automation_state_dir.starts_with(storage.scratch_dir()),
             "the automation state home must never sit under the run scratch root"
+        );
+    }
+
+    #[test]
+    fn git_work_dir_lives_under_the_storage_root_outside_the_run_scratch() {
+        let storage = Storage::new("/tmp/fabro-data");
+
+        let git_work_dir = storage.git_work_dir();
+
+        assert_eq!(
+            git_work_dir,
+            std::path::Path::new("/tmp/fabro-data/git-work")
+        );
+        assert!(
+            !git_work_dir.starts_with(storage.scratch_dir()),
+            "the server-owned git repo context must never sit under the run scratch root"
         );
     }
 

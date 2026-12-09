@@ -16,10 +16,9 @@
 //! `origin/main` resolves offline. Nothing is fetched from a remote.
 
 use std::collections::VecDeque;
-use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs, io, process};
+use std::{env, fs, process};
 
 use executor::ProcessSpec;
 use ir::{StepEvent, Value};
@@ -177,7 +176,9 @@ fn git_toplevel(path: &Path) -> Option<PathBuf> {
 /// Clone `toplevel` into a temporary directory at `depth` (0 is the full
 /// history), point `origin` at the repository's own origin when it has
 /// one, and pack the clone (its `.git` included) as one tar archive whose
-/// entries are relative to the workspace root.
+/// entries are relative to the workspace root and carry no ownership
+/// (fork, denkhaus/work#2032: the sandbox user that extracts them owns
+/// what it extracted, `.git` included).
 fn pack_clone(toplevel: &Path, depth: i64) -> Result<(Vec<u8>, String, usize), String> {
     let staging = env::temp_dir().join(format!("petri-checkout-{}-{}", process::id(), unique()));
     let clone = staging.join("clone");
@@ -215,37 +216,14 @@ fn clone_and_pack(
     let mut files = 0;
     let mut builder = tar::Builder::new(Vec::new());
     builder.follow_symlinks(false);
-    append_dir(&mut builder, clone, Path::new(""), &mut files)
+    // Fork (denkhaus/work#2032): the fork's ownership-stripping walk, so
+    // the archive lands owned by whoever extracts it in the sandbox.
+    crate::fork_checkout_ownership::append_dir(&mut builder, clone, Path::new(""), &mut files)
         .map_err(|e| format!("could not pack the checkout: {e}"))?;
     let bytes = builder
         .into_inner()
         .map_err(|e| format!("could not finish the checkout archive: {e}"))?;
     Ok((bytes, commit, files))
-}
-
-/// Append every entry under `dir` at `prefix`, so the archive's root is the
-/// clone's root itself and `tar -x -C <workspace>` lands the files there.
-fn append_dir(
-    builder: &mut tar::Builder<Vec<u8>>,
-    dir: &Path,
-    prefix: &Path,
-    files: &mut usize,
-) -> io::Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(DirEntry::file_name);
-    for entry in entries {
-        let path = entry.path();
-        let name = prefix.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            builder.append_dir(&name, &path)?;
-            append_dir(builder, &path, &name, files)?;
-        } else {
-            builder.append_path_with_name(&path, &name)?;
-            *files += 1;
-        }
-    }
-    Ok(())
 }
 
 fn remote_url(repository: &Path, remote: &str) -> Option<String> {

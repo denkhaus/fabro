@@ -492,5 +492,10 @@ fn api_item(item: WorkItem) -> ApiWorkItem {
         // path beside the lock badge.
         blocked_by: Vec::new(),
         blocks:     Vec::new(),
+        // The age line (denkhaus/work#1589) is a read-path overlay like
+        // the two above: unset here, stamped by the served-item read
+        // path from the materialized view rows. Write doors answer
+        // without it — they make no freshness claim.
+        fetched_at: None,
     }
 }

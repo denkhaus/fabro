@@ -23,11 +23,11 @@ fn resolved_run(settings: &fabro_types::WorkflowSettings) -> fabro_types::settin
     settings.run.clone()
 }
 
-fn run_status_response(run_id: &str, status: &str) -> serde_json::Value {
-    let status = match status {
-        "submitted" => json!({ "kind": "submitted" }),
-        other => panic!("unsupported test status {other:?}"),
-    };
+// Typed on purpose (work#1997): the status argument is the vocabulary
+// enum, not a bare string, so a status rename recompiles every call
+// site instead of stranding a stale wire literal here.
+fn run_status_response(run_id: &str, status: fabro_types::RunStatusKind) -> serde_json::Value {
+    let status = json!({ "kind": status });
     remote_run_summary_json(
         run_id,
         "Test Workflow",
@@ -43,7 +43,7 @@ fn mock_intent_create<'a>(
     run_id: &str,
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
 ) -> Mock<'a> {
-    let response = run_status_response(run_id, "submitted").to_string();
+    let response = run_status_response(run_id, fabro_types::RunStatusKind::Submitted).to_string();
     server.mock(|when, then| {
         when.method("POST").path("/api/v1/runs");
         then.respond_with(move |request| {
@@ -119,7 +119,10 @@ fn create_uses_explicit_server_target_and_prints_remote_run_id() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
 
     let output = context
@@ -216,7 +219,10 @@ fn create_defers_provider_validation_to_the_server() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let output = context
         .create_cmd()
@@ -257,7 +263,10 @@ fn create_uses_configured_server_target_without_server_flag() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     context.set_http_target(&server.base_url());
 
@@ -294,7 +303,10 @@ fn create_parent_resolves_parent_and_sends_parent_id_in_intent() {
             .json_body_includes(format!(r#"{{"parent_id":"{parent_id}"}}"#));
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
 
     let output = context
@@ -362,7 +374,10 @@ fn create_cli_server_target_overrides_configured_server_target() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     context.set_http_target(&config_server.base_url());
 
@@ -1106,7 +1121,8 @@ fn create_registers_dependencies_before_the_root_and_then_creates_once() {
     let requests = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
     let requests_for_mock = Arc::clone(&requests);
     let registrations_for_create = Arc::clone(&registrations);
-    let create_response = run_status_response(run_id.as_str(), "submitted").to_string();
+    let create_response =
+        run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted).to_string();
     let create_mock = server.mock(|when, then| {
         when.method("POST").path("/api/v1/runs");
         then.respond_with(move |request| {
@@ -1885,7 +1901,7 @@ fn create_leaves_remote_workflow_run_submitted_without_starting() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("content-type", "application/json")
-            .body(run_status_response(&run_id, "submitted").to_string());
+            .body(run_status_response(&run_id, fabro_types::RunStatusKind::Submitted).to_string());
     });
     let start = server.mock(|when, _then| {
         when.method("POST")

@@ -25,6 +25,7 @@ pub mod contract;
 pub mod directive;
 pub mod fallback;
 pub mod fidelity;
+pub mod fork_checkout_ownership;
 pub mod fork_context_tokens;
 pub mod fork_preamble_policy;
 pub mod fork_url_safe;

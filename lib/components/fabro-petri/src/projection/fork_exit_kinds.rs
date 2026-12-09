@@ -14,12 +14,15 @@
 //!   (fabro-b907/#1072 heritage, work#1908 flip: the guard routed green work to
 //!   a deadlock exit; work is preserved, a human decides — the park lands in
 //!   the blocked column, the "not in order" signal).
-//! - `x.kind="soft"` + a success-shaped finish → `Failed { SoftStop }`
-//!   (infrastructure could not finish; the next run re-enters).
+//! - `x.kind="soft"` + a success-shaped finish → `Blocked { SoftStop }`
+//!   (work#1995, operator grill 2026-12-06: a soft stop PARKS on the first
+//!   strike — infrastructure could not finish, the park pins the claim, and a
+//!   human reads the reason before any retry; supersedes ADR-0010's `Failed {
+//!   SoftStop }` re-entry shape).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fabro_types::{BlockedReason, FailureReason, RunStatus, SuccessReason};
+use fabro_types::{BlockedReason, RunStatus, SuccessReason};
 
 use crate::fork_dot_edges;
 
@@ -153,8 +156,8 @@ impl ExitKinds {
             ("deadlock", "success") if sole_exit_route => Some(RunStatus::Blocked {
                 blocked_reason: BlockedReason::Parked,
             }),
-            ("soft", "success") if sole_exit_route => Some(RunStatus::Failed {
-                reason: FailureReason::SoftStop,
+            ("soft", "success") if sole_exit_route => Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
             }),
             _ => None,
         }
@@ -439,8 +442,8 @@ digraph Develop {
         let kinds = ExitKinds::parse(source);
         assert_eq!(
             kinds.classify("success", Some("node"), "exit"),
-            Some(RunStatus::Failed {
-                reason: FailureReason::SoftStop,
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
             }),
             "no unique survivor: the last declared sibling keeps the legacy reading"
         );
@@ -467,7 +470,7 @@ digraph Develop {
     }
 
     #[test]
-    fn deadlock_success_parks_blocked_parked_and_soft_stays_soft() {
+    fn deadlock_success_parks_blocked_parked_and_soft_parks_blocked_soft_stop() {
         let kinds = ExitKinds::parse(SOURCE);
         assert_eq!(
             kinds.classify("success", Some("reviewer"), "exit"),
@@ -477,10 +480,36 @@ digraph Develop {
         );
         assert!(matches!(
             kinds.classify("success", Some("planner"), "exit"),
-            Some(RunStatus::Failed {
-                reason: FailureReason::SoftStop,
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
             })
         ));
+    }
+
+    /// work#1995 (operator grill 2026-12-06, REVISED in the same session):
+    /// a soft stop PARKS — always, on the first strike. The
+    /// release-and-reclaim effect of `failed(soft_stop)` was the
+    /// wall-running machine itself (the live treadmill, run
+    /// 01M95Q192XN399QK495Y8F28E6 on work#1542); the park pins the claim
+    /// so attention comes before any retry. This pin is red against the
+    /// pre-work#1995 classifier.
+    #[test]
+    fn a_soft_stop_parks_blocked_on_the_first_strike() {
+        let kinds = ExitKinds::parse(SOURCE);
+        let status = kinds
+            .classify("success", Some("planner"), "exit")
+            .expect("the soft exit classifies");
+        assert_eq!(
+            status,
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
+            },
+            "the first strike parks blocked(soft_stop), never failed(soft_stop)"
+        );
+        assert!(
+            !status.is_terminal(),
+            "the park is non-terminal: no breaker strike"
+        );
     }
 
     #[test]
@@ -593,9 +622,10 @@ digraph Develop {
         );
     }
 
-    /// The regression pin for denkhaus/work#1865: a planner-FAILED
-    /// finish must end the run `failed`, never plain-succeeded. The
-    /// incident route — `planner -> exit [label="Planner failed",
+    /// The regression pin for denkhaus/work#1865, re-pointed by
+    /// denkhaus/work#1995: a planner-FAILED finish must end the run
+    /// blocked(soft_stop), never plain-succeeded. The incident route —
+    /// `planner -> exit [label="Planner failed",
     /// condition="outcome=failed"]`, a PLAIN edge beside the planner's
     /// plain exit siblings — consumed the failure as control flow: the
     /// exit stage succeeded, the terminal fold took the exit stage's
@@ -605,15 +635,17 @@ digraph Develop {
     /// failed" through the `planner_failed_exit` pass-through node —
     /// the `blocked_park` contract (work#1586) with the SOFT kind (a
     /// planner failure is the reviewer/reporter soft-exit class: work
-    /// preserved, the next run re-enters) — whose sole exit edge makes
-    /// `sole_exit_route` (fabro-843d) fire `Failed { SoftStop }`. This
-    /// pin is red against the old graph shape.
+    /// preserved) — whose sole exit edge makes `sole_exit_route`
+    /// (fabro-843d) fire. work#1865 classified that finish
+    /// `Failed { SoftStop }`; work#1995 parks it: the soft stop is the
+    /// first-strike park, its claim pinned until the operator's
+    /// disposition. This pin is red against the pre-work#1995 shapes.
     #[expect(
         clippy::disallowed_methods,
         reason = "the regression test reads the checked-in develop graph synchronously"
     )]
     #[test]
-    fn the_planner_failed_route_ends_failed() {
+    fn the_planner_failed_route_parks_blocked_soft_stop() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../.fabro/workflows/develop/workflow.fabro");
         let source = std::fs::read_to_string(&path)
@@ -631,7 +663,7 @@ digraph Develop {
         assert_eq!(
             kinds.kind_of("planner_failed_exit", "exit"),
             Some("soft"),
-            "the hop must carry the soft kind (work#1865): a planner failure ends failed, the next run re-enters"
+            "the hop must carry the soft kind (work#1865): a planner failure parks blocked(soft_stop) (work#1995)"
         );
         assert!(
             !kinds.has_plain_edge("planner_failed_exit", "exit"),
@@ -639,10 +671,10 @@ digraph Develop {
         );
         assert_eq!(
             kinds.classify("success", Some("planner_failed_exit"), "exit"),
-            Some(RunStatus::Failed {
-                reason: FailureReason::SoftStop,
+            Some(RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
             }),
-            "a planner-failed finish ends failed(soft_stop), never plain-succeeded (work#1865)"
+            "a planner-failed finish parks blocked(soft_stop), never plain-succeeded (work#1865, work#1995)"
         );
         assert_eq!(
             kinds.label_of("planner_failed_exit", "exit", "success"),
