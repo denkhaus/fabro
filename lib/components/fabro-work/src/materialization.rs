@@ -25,7 +25,10 @@
 //!   per-project key set (the universe) is seeded by one full forge walk on
 //!   first listing and maintained by writes and refreshes. A list then filters,
 //!   sorts and pages locally — the assembly is exact within the universe, and
-//!   the total is exact within it too.
+//!   the total is exact within it too. A listing too large for the walk's page
+//!   budget never completes a universe: the capped walk opens the seed breaker
+//!   (work#1589), and the backoff window holds later listings off the forge
+//!   instead of re-walking the capped pages on every read.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -58,7 +61,8 @@ pub struct MaterializedItem {
 /// What a full walk materialized: how many rows it wrote, how many had
 /// content the view did not already hold, and whether the walk reached
 /// the end of the tracker's listing. An incomplete walk (the page cap)
-/// records no universe, so the next listing retries the seed.
+/// records no universe; it opens the seed breaker (work#1589), which
+/// holds the next listings off the forge for a backoff window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WalkReport {
     pub refreshed: usize,
@@ -356,6 +360,64 @@ ON CONFLICT(project_id, item_key) DO UPDATE SET seen_at_ms = excluded.seen_at_ms
             .await?;
         Ok(())
     }
+
+    /// The project's seed breaker record, if a walk left one open: when
+    /// the capped walk ended and how many items it saw. `None` when no
+    /// breaker is recorded (never walked, or the last walk completed).
+    pub async fn seed_breaker(&self, project_id: &str) -> Result<Option<SeedBreaker>> {
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT opened_at_ms, items_seen FROM work_item_seed_breaker WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(opened_at_ms, items_seen)| SeedBreaker {
+            opened_at_ms,
+            items_seen: usize::try_from(items_seen).unwrap_or(usize::MAX),
+        }))
+    }
+
+    /// Record an open seed breaker: the last walk ended at the page cap
+    /// without exhausting the listing (denkhaus/work#1589). Replaces any
+    /// earlier record — the newest capped walk owns the window.
+    pub async fn open_seed_breaker(&self, project_id: &str, items_seen: usize) -> Result<()> {
+        sqlx::query(
+            r"
+INSERT INTO work_item_seed_breaker (project_id, opened_at_ms, items_seen)
+VALUES (?, ?, ?)
+ON CONFLICT(project_id) DO UPDATE SET
+    opened_at_ms = excluded.opened_at_ms,
+    items_seen = excluded.items_seen
+",
+        )
+        .bind(project_id)
+        .bind(Utc::now().timestamp_millis())
+        .bind(i64::try_from(items_seen).unwrap_or(i64::MAX))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Clear the seed breaker: a walk completed, the universe is exact
+    /// again, and the listing path returns to the walk-on-cold posture.
+    pub async fn clear_seed_breaker(&self, project_id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM work_item_seed_breaker WHERE project_id = ?")
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+/// One recorded seed breaker (denkhaus/work#1589): a page-capped walk's
+/// end time and item count — the listing path's hold-off record against
+/// re-walking a universe that can never complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedBreaker {
+    /// When the capped walk ended, epoch milliseconds.
+    pub opened_at_ms: i64,
+    /// How many items the capped walk saw.
+    pub items_seen:   usize,
 }
 
 /// Order the view's rows the way the filter asks (denkhaus/work#1853).
@@ -563,9 +625,20 @@ impl std::fmt::Debug for MaterializedTracker {
 const WALK_PAGE: usize = 100;
 
 /// The walk's page budget: ~3000 items. A project whose listing exceeds
-/// it walks incomplete (no universe replacement, the seed retries on
-/// the next listing) instead of burning an unbounded quota on one read.
+/// it walks incomplete (no universe replacement) and opens the seed
+/// breaker (work#1589) instead of burning an unbounded quota on one
+/// read.
 const WALK_MAX_PAGES: usize = 30;
+
+/// How long an open seed breaker holds the listing path off the forge
+/// (work#1589): within this window after a page-capped walk, a listing
+/// serves the view's rows WITHOUT a forge walk — the capped-universe
+/// circuit breaker. After the window the seed retries once, and a walk
+/// that completes clears the breaker. Ten minutes: long enough that a
+/// project past the cap stops re-walking 30 forge pages on every read,
+/// short enough that a project shrinking under the cap recovers on its
+/// own.
+const SEED_BREAKER_BACKOFF_MS: i64 = 10 * 60 * 1000;
 
 impl MaterializedTracker {
     #[must_use]
@@ -672,16 +745,36 @@ impl MaterializedTracker {
             .await
             .context("reading the materialized work items")?;
         if universe.is_empty() {
+            // The capped-universe circuit breaker (work#1589, fold 2): a
+            // walk that ended at the page cap left an open breaker, and
+            // within the backoff window the listing serves the view's
+            // rows WITHOUT a forge walk — a >3000-item project would
+            // otherwise re-walk 30 forge pages on EVERY listing with
+            // silent truncation past the cap. After the window the seed
+            // retries (a walk that then completes clears the breaker).
+            // The explicit refresh door is exempt: it walks regardless.
+            if let Some(breaker) = self
+                .views
+                .seed_breaker(project_id)
+                .await
+                .context("reading the work-item seed breaker")?
+            {
+                let age_ms = Utc::now().timestamp_millis() - breaker.opened_at_ms;
+                if age_ms < SEED_BREAKER_BACKOFF_MS {
+                    tracing::warn!(
+                        project = project_id,
+                        rows = rows.len(),
+                        breaker_age_secs = age_ms / 1000,
+                        breaker_items = breaker.items_seen,
+                        "work-item seed breaker open; the listing serves the materialized rows without a forge walk"
+                    );
+                    return Ok(rows);
+                }
+            }
+            let walk = self.walk_and_materialize(project).await;
             if rows.is_empty() {
-                self.walk_and_materialize(project)
-                    .await
-                    .context("seeding the work-item view from the forge")?;
-                rows = self
-                    .views
-                    .items(project_id)
-                    .await
-                    .context("reading the materialized work items")?;
-            } else if let Err(error) = self.walk_and_materialize(project).await {
+                walk.context("seeding the work-item view from the forge")?;
+            } else if let Err(error) = walk {
                 let oldest_age = rows
                     .iter()
                     .map(|row| row.fetched_at)
@@ -694,13 +787,12 @@ impl MaterializedTracker {
                     error = ?error,
                     "work-item view seed failed; the listing serves the materialized rows"
                 );
-            } else {
-                rows = self
-                    .views
-                    .items(project_id)
-                    .await
-                    .context("reading the materialized work items")?;
             }
+            rows = self
+                .views
+                .items(project_id)
+                .await
+                .context("reading the materialized work items")?;
             return Ok(rows);
         }
         let cached: HashSet<String> = rows.iter().map(|row| row.item.item_key.clone()).collect();
@@ -753,9 +845,15 @@ impl MaterializedTracker {
 
     /// One full walk of the forge's project listing (every state), every
     /// item materialized, the universe replaced with exactly the keys
-    /// the walk saw — but only when the walk completed. An
-    /// incomplete walk records no universe, so the next listing retries
-    /// the seed.
+    /// the walk saw — but only when the walk completed. An incomplete
+    /// walk records no universe; it opens the seed breaker
+    /// (work#1589), so the next listing holds off the forge for the
+    /// backoff window instead of re-walking the capped pages. The
+    /// exactly-cap edge (a listing of exactly full pages, where the
+    /// exhaustion signal cannot fire on the last full page) records the
+    /// breaker like a larger project: it never carries a universe, its
+    /// listings serve the capped walk's rows, and the seed retries
+    /// after the window.
     async fn walk_and_materialize(&self, project: &WorkProject) -> anyhow::Result<WalkReport> {
         let project_id = project.project_id.as_str();
         let mut report = WalkReport::default();
@@ -796,6 +894,23 @@ impl MaterializedTracker {
                 .replace_universe(project_id, &keys)
                 .await
                 .context("replacing the work-item universe")?;
+            // A completed walk makes the universe exact again: the
+            // breaker (if any earlier capped walk left one) is spent.
+            self.views
+                .clear_seed_breaker(project_id)
+                .await
+                .context("clearing the work-item seed breaker")?;
+        } else {
+            tracing::warn!(
+                project = project_id,
+                pages = WALK_MAX_PAGES,
+                items = report.refreshed,
+                "work-item seed walk hit the page cap; the breaker holds the next listings off the forge"
+            );
+            self.views
+                .open_seed_breaker(project_id, report.refreshed)
+                .await
+                .context("opening the work-item seed breaker")?;
         }
         Ok(report)
     }
@@ -1845,6 +1960,193 @@ mod tests {
         assert!(
             tracker.list(&project(), open_filter()).await.is_err(),
             "nothing materialized, nothing to serve: the listing fails as today"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // The seed breaker (denkhaus/work#1589, fold 2)
+    // ------------------------------------------------------------------
+
+    /// A fixture whose view store and pool the test can also reach: the
+    /// breaker tests assert the store record and backdate it.
+    async fn breaker_fixture() -> (
+        tempfile::TempDir,
+        Arc<ScriptedForge>,
+        MaterializedTracker,
+        WorkItemViewStore,
+        sqlx::SqlitePool,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let database = fabro_db::Database::connect(directory.path().join("fabro.sqlite3"))
+            .await
+            .unwrap();
+        database.migrate().await.unwrap();
+        let pool = database.clone_pool();
+        let views = WorkItemViewStore::new(pool.clone());
+        let forge = Arc::new(ScriptedForge::new(project()));
+        let tracker = MaterializedTracker::new(
+            Arc::clone(&forge) as Arc<dyn TrackerProvider>,
+            Arc::new(WorkItemViewStore::new(pool.clone())),
+        );
+        (directory, forge, tracker, views, pool)
+    }
+
+    /// Seed the forge with `count` open items, all carrying the project
+    /// label — a listing large enough to exercise the walk's page
+    /// budget.
+    fn seed_many(forge: &ScriptedForge, count: u64) {
+        let label = project().project_label;
+        let mut state = forge.state.lock().expect("forge state lock");
+        state.next_number = count + 1;
+        for number in 1..=count {
+            let item = item(number, &format!("Bulk item {number}"), "open", &[&label]);
+            state.items.insert(item.item_key.clone(), item);
+        }
+    }
+
+    /// THE BREAKER PIN (work#1589, fold 2): a listing past the walk's
+    /// page cap ends the walk capped — no universe, the breaker OPEN —
+    /// and the next listing within the backoff window serves the
+    /// materialized rows WITHOUT another forge call. Before the
+    /// breaker, every listing re-walked all capped pages.
+    #[tokio::test]
+    async fn a_page_capped_seed_opens_the_breaker_and_stops_rewalking() {
+        let (_directory, forge, tracker, views, _pool) = breaker_fixture().await;
+        seed_many(&forge, 3001);
+
+        let first = tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(first.len(), 50, "the listing serves its page");
+        let walk_calls = forge.list_calls();
+        assert_eq!(walk_calls, 30, "the capped walk stops at the page budget");
+        assert!(
+            views.universe("fabro").await.unwrap().is_empty(),
+            "a capped walk records no universe"
+        );
+        assert_eq!(
+            views
+                .seed_breaker("fabro")
+                .await
+                .unwrap()
+                .map(|b| b.items_seen),
+            Some(3000),
+            "the breaker records the capped walk"
+        );
+
+        let second = tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(second.len(), 50, "the breaker still serves the page");
+        assert_eq!(
+            forge.list_calls(),
+            walk_calls,
+            "the open breaker holds the listing off the forge"
+        );
+    }
+
+    /// THE EXACTLY-CAP EDGE (work#1589, fold 2): a listing of exactly
+    /// the budget's worth of full pages cannot fire the exhaustion
+    /// signal on its last full page, so it is capped in the record's
+    /// eyes — the breaker opens, the universe stays empty, and the
+    /// listing is served locally like any capped project.
+    #[tokio::test]
+    async fn an_exactly_cap_listing_records_the_breaker_too() {
+        let (_directory, forge, tracker, views, _pool) = breaker_fixture().await;
+        seed_many(&forge, 3000);
+
+        let first = tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(first.len(), 50, "the listing serves its page");
+        assert_eq!(forge.list_calls(), 30, "the walk fills its page budget");
+        assert!(
+            views.universe("fabro").await.unwrap().is_empty(),
+            "the exhaustion signal cannot fire on the last full page"
+        );
+        assert!(
+            views.seed_breaker("fabro").await.unwrap().is_some(),
+            "the exactly-cap listing opens the breaker like a larger one"
+        );
+    }
+
+    /// THE WINDOW-RETRY PIN (work#1589, fold 2): after the backoff
+    /// window the breaker no longer holds the listing off the forge —
+    /// the seed retries once, and a walk that completes clears the
+    /// breaker and records the universe.
+    #[tokio::test]
+    async fn an_expired_breaker_retries_the_seed_and_a_complete_walk_clears_it() {
+        let (_directory, forge, tracker, views, pool) = breaker_fixture().await;
+        seed_many(&forge, 3001);
+        tracker.list(&project(), open_filter()).await.unwrap();
+        let walk_calls = forge.list_calls();
+        assert_eq!(walk_calls, 30);
+
+        // Backdate the breaker past the backoff window.
+        let stale_opened_at = Utc::now().timestamp_millis() - 11 * 60 * 1000;
+        sqlx::query(
+            "UPDATE work_item_seed_breaker SET opened_at_ms = ? WHERE project_id = 'fabro'",
+        )
+        .bind(stale_opened_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The seed retries — and the forge now answers a listing the
+        // walk can exhaust (items left the project: 3001 - 502 = 2499,
+        // a length whose last page is short, so the exhaustion signal
+        // fires).
+        {
+            let mut state = forge.state.lock().expect("forge state lock");
+            for number in 2500..=3001 {
+                state.items.remove(&format!("denkhaus/work#{number}"));
+            }
+        }
+        tracker.list(&project(), open_filter()).await.unwrap();
+        assert!(
+            forge.list_calls() > walk_calls,
+            "the expired breaker lets the seed retry"
+        );
+        assert_eq!(
+            views.seed_breaker("fabro").await.unwrap(),
+            None,
+            "a completed walk clears the breaker"
+        );
+        assert_eq!(
+            views.universe("fabro").await.unwrap().len(),
+            2499,
+            "a completed walk records the universe"
+        );
+    }
+
+    /// A complete seed walk never records a breaker (work#1589): the
+    /// breaker is the capped walk's record, not the walk's.
+    #[tokio::test]
+    async fn a_complete_seed_walk_records_no_breaker() {
+        let (_directory, forge, tracker, views, _pool) = breaker_fixture().await;
+        seed_forge(&forge, &project());
+        tracker.list(&project(), open_filter()).await.unwrap();
+        assert_eq!(
+            views.seed_breaker("fabro").await.unwrap(),
+            None,
+            "an exhaustible listing opens no breaker"
+        );
+        assert!(
+            !views.universe("fabro").await.unwrap().is_empty(),
+            "the completed walk records the universe"
+        );
+    }
+
+    /// The explicit refresh door is exempt from the breaker (work#1589):
+    /// it walks regardless of an open record — the operator action is
+    /// never broken.
+    #[tokio::test]
+    async fn the_refresh_door_walks_with_the_breaker_open() {
+        let (_directory, forge, tracker, views, _pool) = breaker_fixture().await;
+        seed_many(&forge, 3001);
+        tracker.list(&project(), open_filter()).await.unwrap();
+        assert!(views.seed_breaker("fabro").await.unwrap().is_some());
+        let walk_calls = forge.list_calls();
+
+        let report = tracker.refresh_project(&project()).await.unwrap();
+        assert!(!report.complete, "the refreshed walk is capped too");
+        assert!(
+            forge.list_calls() > walk_calls,
+            "the refresh door walks with the breaker open"
         );
     }
 
