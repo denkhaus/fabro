@@ -260,11 +260,11 @@ fn dump_exports_completed_run_snapshot() {
     ----- stderr -----
     ");
 
-    assert_snapshot!(dump_file_summary(&output_dir), @"
+    assert_snapshot!(normalize_final_checkpoint_seq(dump_file_summary(&output_dir)), @"
     checkpoints/0025.json
     checkpoints/0037.json
     checkpoints/0049.json
-    checkpoints/0061.json
+    checkpoints/<final-seq>.json
     events.jsonl
     graph.fabro
     run.json
@@ -344,4 +344,63 @@ fn dump_file_summary(output_dir: &std::path::Path) -> String {
         .collect();
     files.sort();
     files.join("\n") + "\n"
+}
+
+/// Blank the FINAL checkpoint filename's stream seq in a dump summary.
+///
+/// The export names each checkpoint file after the checkpoint record's
+/// stream seq, and the final (exit-stage) one is load-dependent: the
+/// engine's transition hook appends that record while the run-level tail
+/// records are appended beside it by other actors, and under full-workspace
+/// parallel nextest either order can win the last stream slots (the
+/// fabro-0664 tail-ordering family; observed as work#1428 in the gate of
+/// run 01M7NP326YG2ZT744QW377DH9V, where the last file shifted
+/// checkpoints/0061.json to checkpoints/0062.json while every other file,
+/// the checkpoint COUNT, and the 14-file total stayed identical). The seq
+/// is baked into the stream once recorded, so re-running the dump cannot
+/// converge it — a retry would not deflake this assertion.
+///
+/// Normalizing only the last line keeps the strong pins: the three
+/// engine-cadence checkpoint seqs, the exactly-four-checkpoint count, and
+/// the full file-set shape stay exact; only the racy tail number is
+/// released (work#1428's demand: a red here must be a real drift, not a
+/// load artifact).
+fn normalize_final_checkpoint_seq(summary: String) -> String {
+    let placeholder = "checkpoints/<final-seq>.json".to_string();
+    let mut lines: Vec<String> = summary.lines().map(str::to_string).collect();
+    let normalized = lines.iter_mut().rev().any(|line| {
+        let is_checkpoint_file = line
+            .strip_prefix("checkpoints/")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .is_some_and(|seq| seq.len() == 4 && seq.bytes().all(|b| b.is_ascii_digit()));
+        if is_checkpoint_file {
+            *line = placeholder.clone();
+        }
+        is_checkpoint_file
+    });
+    assert!(
+        normalized,
+        "dump summary should carry at least one checkpoint file:\n{summary}"
+    );
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+#[test]
+fn normalize_final_checkpoint_seq_only_blanks_the_last_checkpoint_file() {
+    let summary = concat!(
+        "checkpoints/0025.json\n",
+        "checkpoints/0062.json\n",
+        "events.jsonl\n",
+        "run.json\n",
+    );
+    assert_eq!(
+        normalize_final_checkpoint_seq(summary.to_string()),
+        concat!(
+            "checkpoints/0025.json\n",
+            "checkpoints/<final-seq>.json\n",
+            "events.jsonl\n",
+            "run.json\n",
+        )
+    );
 }
