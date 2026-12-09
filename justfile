@@ -233,6 +233,13 @@ clean mode="stale":
 qualitygate *args:
     nu scripts/qualitygate.nu {{ args }}
 
+# Vocabulary-flip consumer sweep (work#1997): the mandatory pre-land
+# step of the flip checklist (docs/internal/vocabulary-flip-checklist.md).
+# Pass the OLD variant strings the flip retires; RED (exit 1) names every
+# consumer that must be updated in the same change.
+vocab-sweep *terms:
+    nu scripts/vocab-sweep.nu {{ terms }}
+
 # Deterministic verification dispatcher (fabro-6e7f): stage-scoped checks
 # derived from the diff — `just verify implementer` is the one mechanical
 # verification call agent stages make; the tester gate stays authoritative.

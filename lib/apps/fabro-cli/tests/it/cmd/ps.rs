@@ -198,7 +198,11 @@ fn ps_default_lists_human_needed_runs_without_flags() {
     let context = test_context!();
     let server = MockServer::start();
     let mut interview = ps_listing_row("frozen interview goal", 30);
-    interview["lifecycle"]["status"] = serde_json::json!({"kind": "human_needed"});
+    // Typed status (work#1997): the wire form is the enum's own
+    // serialization, so a vocabulary rename recompiles this fixture
+    // instead of stranding a stale literal.
+    interview["lifecycle"]["status"] =
+        serde_json::json!({ "kind": fabro_types::RunStatusKind::HumanNeeded });
     let terminal = ps_listing_row("finished goal", 20);
     let list_mock = ps_mock_listing(&server, &[interview, terminal], false);
 
@@ -220,7 +224,10 @@ fn ps_default_lists_human_needed_runs_without_flags() {
         1,
         "only the interview run should list: {runs:#?}"
     );
-    assert_eq!(runs[0]["status"]["kind"], "human_needed");
+    assert_eq!(
+        runs[0]["status"]["kind"],
+        serde_json::json!(fabro_types::RunStatusKind::HumanNeeded)
+    );
     assert_eq!(runs[0]["title"], "frozen interview goal");
 
     let table = context
@@ -230,8 +237,9 @@ fn ps_default_lists_human_needed_runs_without_flags() {
         .expect("ps table should execute");
     assert!(table.status.success(), "ps table should succeed");
     let stdout = String::from_utf8_lossy(&table.stdout);
+    let interview_status = fabro_types::RunStatusKind::HumanNeeded.to_string();
     assert!(
-        stdout.contains("frozen interview goal") && stdout.contains("human_needed"),
+        stdout.contains("frozen interview goal") && stdout.contains(&interview_status),
         "the default table should carry the interview row with its status:\n{stdout}"
     );
     assert!(
