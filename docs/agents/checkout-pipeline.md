@@ -34,16 +34,21 @@ Key facts:
 
 - The PLATFORM (fabro-server) prepares the worktree; the ENGINE packs
   it. Nothing clones inside the sandbox.
-- Git ownership (work#1998): the platform prepares the worktree as the
-  server-side user (ubuntu), the sandbox runs as root, so
-  `/workspace/.git` arrives ubuntu-owned and libgit2 (git2, behind
-  `fabro validate`'s worktree discovery) refuses `repository path is
-  not owned by current user`. The toolchain image bridges it at the
-  source: `.fabro/Dockerfile.toolchain` bakes `git config --system
-  --add safe.directory /workspace` (system level so test subprocesses
-  with isolated HOMEs still see it). A fresh sandbox therefore needs
-  no manual repair; if a new environment image appears, it must carry
-  the same bridge.
+- Git ownership (work#1998 → work#2032): the platform prepares the
+  worktree as the server-side user (ubuntu), the sandbox runs as root,
+  and libgit2 (git2, behind `fabro validate`'s worktree discovery)
+  refuses `repository path is not owned by current user` when
+  `/workspace/.git` arrives carrying the packing-side uid. The durable
+  fix (work#2032) is at the pack source: the checkout step's archive
+  (`checkout.rs`, through the fork module
+  `fork_checkout_ownership.rs`) writes every entry with uid/gid 0 and
+  no user/group name, so extraction by ANY user lands that user's own
+  ownership — root extracts root-owned, a non-root user cannot chown
+  at all. Mode bits and mtimes still survive. The earlier bridge
+  (`.fabro/Dockerfile.toolchain` bakes
+  `git config --system --add safe.directory /workspace`, system level
+  so test subprocesses with isolated HOMEs still see it) stays as
+  belt-and-braces for archives that predate the fix.
 - A fresh run's worktree sits at the target branch tip; the run's
   checkpoint commits make it drift. A SUCCESSFUL run's branch is pushed
   as `fabro/run/<run-id>` (run_publish, the PR basis — the merger

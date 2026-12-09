@@ -25,12 +25,17 @@
 vendor = "vendor/petri"
 fork = "denkhaus/petri"
 branch = "fabro"
+# In-tree edit ahead of the fork commit: denkhaus/work#2032 (checkout
+# ownership strip). The fork_sha/tree_sha below still name the last
+# EXPORTED commit; run `just vendor export petri -m "..."` on a host
+# with fork push access to land the fork commit and rewrite this
+# section to match.
 fork_sha = "3e0126f2fee20fc822a5c028be725e4d9506a598"
 upstream = "lithoscomputer/petri"
 upstream_sha = "e46845bd0139dd04e9e795d3201b5b9b4b8b1026"
 tree_sha = "efeecd3588b2c2a70a6fd9e2e36e8ac33f009210"
-content_sha256 = "cd01aceb22c20d779fbd38970f0c6d428e64ad764dec78d73114d260d4c61318"
-files = 942
+content_sha256 = "2b806d2e62f362e505fb6cd3e67bf89ecbb85cc2878929df643bedfdaff4364a"
+files = 944
 crates = [
     "petri-attractor-steps",
     "petri-driver",
