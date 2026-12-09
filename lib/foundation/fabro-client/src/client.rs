@@ -47,6 +47,19 @@ const DEFAULT_CONTROL_PLANE_REQUEST_TIMEOUT: std::time::Duration =
 /// adjudicator's packet pre-fetch) reads the answer channel with the
 /// endpoint's real latency.
 const WORK_COMMENTS_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
+/// The resolve-push doors' own request budget (denkhaus/work#2073): the
+/// server-side landing is a git OBJECT TRANSFER, not a control-plane
+/// read — it mints the push token (forge round trips), resolves and
+/// bundles the resolution out of the calling run's sandbox (several
+/// sandbox git calls, each with its own 30s ceiling), fetches the
+/// origin branch plus a bundle of up to 64 MiB into the scratch
+/// repository, and pushes to the forge. The 30s control-plane default
+/// starved that real latency into a client timeout whose failure forced
+/// a full re-resolve, so both doors (the run door and the session
+/// pull-request door — they share the landing) carry the transfer's own
+/// budget. The door is idempotent besides: a re-drive of the same
+/// commit answers `pushed` without re-pushing.
+const RESOLVE_PUSH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
 const DEFAULT_HEALTH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Matches the `Retry-After` the server sends on the 202
 /// (`PULL_REQUEST_CREATION_RETRY_AFTER` in `fabro-server`).
@@ -2686,23 +2699,32 @@ impl Client {
     /// commit on the target run's own branch server-side. The server
     /// enforces the merger workflow allowlist, the `fabro/run/<id>`
     /// branch scope, and the fast-forward rule; a refused push surfaces
-    /// as an error carrying the door's refusal code.
+    /// as an error carrying the door's refusal code. The call carries
+    /// the door's own transfer budget (denkhaus/work#2073), not the
+    /// control-plane default.
     pub async fn push_run_resolution(
         &self,
         run_id: &RunId,
         commit: &str,
     ) -> Result<types::RunPushResolutionResponse> {
         let response = self
-            .send_api(|client| async move {
-                client
-                    .push_run_resolution()
-                    .id(run_id.to_string())
-                    .body(types::RunPushResolutionRequest {
-                        commit: commit.to_string(),
-                    })
-                    .send()
-                    .await
-            })
+            .send_api_with_budget(
+                // The door's own transfer budget (denkhaus/work#2073):
+                // bundling out of the sandbox, the scratch fetches, and
+                // the forge push are object-transfer latency, not a
+                // 30s control-plane read.
+                Some(RESOLVE_PUSH_REQUEST_TIMEOUT),
+                |client| async move {
+                    client
+                        .push_run_resolution()
+                        .id(run_id.to_string())
+                        .body(types::RunPushResolutionRequest {
+                            commit: commit.to_string(),
+                        })
+                        .send()
+                        .await
+                },
+            )
             .await?;
         Ok(response.into_inner())
     }
@@ -2713,7 +2735,9 @@ impl Client {
     /// the open + merge:enabled admission, the branch scope (never the
     /// base branch, never fabro/run/), and the fast-forward rule; a
     /// refused push surfaces as an error carrying the door's refusal
-    /// code.
+    /// code. The call carries the door's own transfer budget
+    /// (denkhaus/work#2073): the landing is the run door's shared
+    /// object transfer.
     pub async fn push_pull_request_resolution(
         &self,
         pull_request: &str,
@@ -2721,17 +2745,23 @@ impl Client {
         commit: &str,
     ) -> Result<types::PullRequestPushResolutionResponse> {
         let response = self
-            .send_api(|client| async move {
-                client
-                    .push_pull_request_resolution()
-                    .id(pull_request.to_string())
-                    .body(types::PullRequestPushResolutionRequest {
-                        repo:   repo.to_string(),
-                        commit: commit.to_string(),
-                    })
-                    .send()
-                    .await
-            })
+            .send_api_with_budget(
+                // The doors share `land_resolution_for` — the same
+                // bundle-out-of-sandbox, scratch-fetch, and push
+                // latency (denkhaus/work#2073).
+                Some(RESOLVE_PUSH_REQUEST_TIMEOUT),
+                |client| async move {
+                    client
+                        .push_pull_request_resolution()
+                        .id(pull_request.to_string())
+                        .body(types::PullRequestPushResolutionRequest {
+                            repo:   repo.to_string(),
+                            commit: commit.to_string(),
+                        })
+                        .send()
+                        .await
+                },
+            )
             .await?;
         Ok(response.into_inner())
     }
@@ -5381,6 +5411,76 @@ mod tests {
             .unwrap();
         assert_eq!(comments.comments.len(), 1);
         assert_eq!(comments.comments[0].author, "octo");
+        server.abort();
+    }
+
+    /// The resolve-push door carries its OWN latency budget
+    /// (denkhaus/work#2073): against a server slower than the
+    /// control-plane default, a default-budget read (the radius door)
+    /// times out while the resolve push still completes — the git
+    /// object transfer must not starve on the 30s default that forced
+    /// full re-resolves on one transport timeout.
+    #[tokio::test]
+    async fn push_run_resolution_outlives_the_control_plane_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0_u8; 4096];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                // The one-shot ADR-0042 floor probe rides the system-info
+                // read before the door (the comments test's shape, work
+                // #2053): answer a bare 404 (fail-open) and keep
+                // accepting.
+                if request.starts_with("GET /api/v1/system/info HTTP/1.1") {
+                    let not_found =
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    stream.write_all(not_found.as_bytes()).await.unwrap();
+                    continue;
+                }
+                let body = if request.contains("/resolution") {
+                    r#"{"run_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","pushed":true,"run_branch":"fabro/run/01ARZ3NDEKTSV4RRFFQ69G5FAV","head_sha":"f6602d9c8"}"#
+                } else {
+                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residual":[]}"#
+                };
+                // Slower than the 50ms control-plane budget below, well
+                // inside the resolve-push door's own transfer budget.
+                time::sleep(Duration::from_millis(150)).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let target = ServerTarget::http_url(format!("http://{addr}")).unwrap();
+        let client = Client::builder()
+            .target(target)
+            .request_timeout(Duration::from_millis(50))
+            .connect()
+            .await
+            .unwrap();
+
+        let radius = client
+            .work_item_radius("fabro", "denkhaus/work#7")
+            .await
+            .unwrap_err();
+        assert!(
+            radius.to_string().contains("timed out"),
+            "the radius read keeps the control-plane budget: {radius}"
+        );
+        let run_id: RunId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let pushed = client
+            .push_run_resolution(&run_id, "f6602d9c8")
+            .await
+            .unwrap();
+        assert!(pushed.pushed);
+        assert_eq!(pushed.head_sha, "f6602d9c8");
+        assert_eq!(pushed.run_branch, "fabro/run/01ARZ3NDEKTSV4RRFFQ69G5FAV");
         server.abort();
     }
 
