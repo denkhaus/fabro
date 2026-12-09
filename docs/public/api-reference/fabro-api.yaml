@@ -22993,6 +22993,17 @@ components:
           format: date-time
           nullable: true
           description: When the tracker closed the item; null while it is open.
+        fetchedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            The stale-served notice (denkhaus/work#1589, ADR-0050
+            decision 4): when the materialized view row this answer
+            served was last fetched from the tracker, as an ISO 8601
+            timestamp. A caller comparing it to now learns the honest
+            age of the content. Null when the door makes no freshness
+            claim (write answers, providers without a view).
         locked:
           type: boolean
           description: >-

@@ -1252,8 +1252,20 @@ fn scheduler_capacity_counts_only_runs_occupying_slots() {
     assert!(!counts_toward_scheduler_capacity(RunStatus::Runnable));
     assert!(counts_toward_scheduler_capacity(RunStatus::Starting));
     assert!(counts_toward_scheduler_capacity(RunStatus::Running));
-    assert!(counts_toward_scheduler_capacity(RunStatus::Blocked {
+    // Blocked holds no engine process (denkhaus/work#2072): parks never
+    // consume a scheduler slot — five parked runs starved the whole line
+    // while every scheduled fire queued runnable forever.
+    assert!(!counts_toward_scheduler_capacity(RunStatus::Blocked {
         blocked_reason: BlockedReason::HumanInputRequired,
+    }));
+    assert!(!counts_toward_scheduler_capacity(RunStatus::Blocked {
+        blocked_reason: BlockedReason::Parked,
+    }));
+    assert!(!counts_toward_scheduler_capacity(RunStatus::Blocked {
+        blocked_reason: BlockedReason::QuotaRateLimit,
+    }));
+    assert!(!counts_toward_scheduler_capacity(RunStatus::Blocked {
+        blocked_reason: BlockedReason::SoftStop,
     }));
     assert!(counts_toward_scheduler_capacity(RunStatus::Paused {
         prior_block: None,

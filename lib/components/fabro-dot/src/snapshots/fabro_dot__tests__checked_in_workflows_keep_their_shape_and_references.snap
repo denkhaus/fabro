@@ -13,6 +13,7 @@ expression: report
 .fabro/workflows/develop/workflow.fabro: Develop nodes=15 edges=32
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
+  script-argument:.fabro/scripts/build-headroom-guard.sh@env_guard
   script-argument:.fabro/workflows/develop/scripts/planner-preflight.nu@preflight
   file:output_schema:schemas/planner-output.schema.json@planner
   file:prompt:prompts/planner.md@planner

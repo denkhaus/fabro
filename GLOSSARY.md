@@ -292,7 +292,12 @@ work-item claim holds through ordinary uniqueness, the dispositions
 fresh lap (the worker has finished). The verdict bar and the card's
 cause (the exit edge's label, work#1418) carry the why. Before the
 flip the park froze the run terminal at `human_needed`; wire history
-keeps those old shapes (accepted, work#1908).
+keeps those old shapes (accepted, work#1908). A park holds no
+capacity (work#2072): `counts_toward_scheduler_capacity` counts only
+`Starting | Running | Paused`, so a parked run never consumes a
+`max_concurrent_runs` slot — capacity divides compute power, and a
+park's worker has concluded; a resumed park re-enters the queue like
+any runnable run.
 
 ## Soft stop
 

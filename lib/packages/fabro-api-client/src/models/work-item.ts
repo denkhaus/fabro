@@ -41,6 +41,10 @@ export interface WorkItem {
      */
     'closedAt'?: string;
     /**
+     * The stale-served notice (denkhaus/work#1589, ADR-0050 decision 4): when the materialized view row this answer served was last fetched from the tracker, as an ISO 8601 timestamp. A caller comparing it to now learns the honest age of the content. Null when the door makes no freshness claim (write answers, providers without a view).
+     */
+    'fetchedAt'?: string;
+    /**
      * The operator lock (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door; the lane is untouched. The lock lives in the store, not the tracker, so the field is optional — the doors that overlay it (list, single-item reads, the lock and unlock doors) answer truthfully; a door that omits it makes no claim either way.
      */
     'locked'?: boolean;

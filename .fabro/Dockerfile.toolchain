@@ -73,6 +73,19 @@ RUN set -eux; \
 # artifacts are the warm starting point of run builds.
 ENV CARGO_TARGET_DIR=/opt/target
 
+# Build-headroom reserve (denkhaus/work#2045): run sandboxes build into
+# /opt/target on the container's root overlay, which saturated mid-build
+# (rustc "No space left on device", SQLite disk-full) in run
+# 01M98J0R6RAAFKSHAGZ2GN9V1M; the incremental cache was the single
+# largest reclaim (~4.8G) and is worthless across runs (terminal cleanup
+# deletes /opt/target when the run ends anyway). Baking incremental-off
+# is the incident's proven recovery posture, so the overlay keeps those
+# gigabytes free for the build itself. The env_guard-stage prune
+# (.fabro/scripts/build-headroom-guard.sh) covers sandboxes whose free
+# space is already below threshold; pinned by
+# .fabro/scripts/build-headroom-fixtures.nu.
+ENV CARGO_INCREMENTAL=0
+
 # bun rides the mise toolset (lab exemplar): the bun.sh/install script
 # failed on the ubuntu base ("unzip is required") and mise pins bun@1.4.0
 # the same way the lab runner image does. sd/ml install through the mise
