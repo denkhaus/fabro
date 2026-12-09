@@ -24,7 +24,11 @@
 //!   after the grace window; a claim whose run is terminal moves to
 //!   `awaiting_merge` (PR open) or releases (no PR — the failed family
 //!   pre-verdict, denkhaus/work#1620, otherwise the verdict arms) — run status
-//!   is the truth, wall-clock age is not (no 6-hour timer).
+//!   is the truth, wall-clock age is not (no 6-hour timer). An `awaiting_merge`
+//!   claim whose integration evidence is recorded (the `closable` verdict, an
+//!   observed-merged PR) LANDS (denkhaus/work#2071): a merged PR can no longer
+//!   pin the lane while a closing pass that never runs holds the only land
+//!   path.
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
 //!
@@ -35,6 +39,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
 use fabro_types::PUBLISH_SWEEP_SOURCE;
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
@@ -162,6 +167,10 @@ pub(crate) struct ReconcileReport {
     pub labels_cleared:     usize,
     pub orphans_released:   usize,
     pub terminal_moved:     usize,
+    /// Awaiting-merge claims the sweep landed because their run's
+    /// integration evidence is recorded (denkhaus/work#2071): a merged
+    /// PR can no longer pin the lane awaiting a close that never ran.
+    pub merged_landed:      usize,
     /// Run-id labels deleted by the label collections that ran.
     pub labels_gc:          u64,
     /// Runs the publish arm found stranded this pass — the
@@ -321,9 +330,11 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                             // failure window, work#1463). Integration
                             // evidence (a `closable` verdict, an
                             // observed-merged PR) outranks a stale
-                            // refusal INSIDE the fold, so an externally
-                            // merged PR holds for the closing pass
-                            // instead of releasing unlanded.
+                            // refusal INSIDE the fold — and it LANDS the
+                            // claim (denkhaus/work#2071): a PR the
+                            // platform recorded merged must not pin the
+                            // lane by construction while a closing pass
+                            // that never runs holds the only land path.
                             let fold = match super::acceptance::live_claim_fold(
                                 state,
                                 &claim,
@@ -378,6 +389,56 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                         ),
                                     }
                                     continue;
+                                }
+                                fabro_work::AcceptanceState::ClosableLanded => {
+                                    // The claim's integration evidence is
+                                    // recorded (denkhaus/work#2071): the
+                                    // merger integrated (a `closable`
+                                    // verdict) or the platform observed
+                                    // the PR merged, and no closing pass
+                                    // consumed it. LAND — never release:
+                                    // the work IS in the target, so the
+                                    // land bookkeeping stands and the
+                                    // item's fold reads the
+                                    // landed-but-open class (the closing
+                                    // pass's own input) instead of a live
+                                    // claim pinning the lane. The land
+                                    // record mirrors the close door's
+                                    // (best effort: a failed append
+                                    // retries never — the claim row is
+                                    // the authority).
+                                    match state
+                                        .work_store()
+                                        .land(&claim.claim_id, claim.pr_url.as_deref())
+                                        .await
+                                    {
+                                        Ok(_landed) => {
+                                            report.merged_landed += 1;
+                                            if let Err(error) = super::run_records::append(
+                                                state,
+                                                claim.run_id,
+                                                PlatformRecord::WorkLanded(WorkLandedRecord {
+                                                    claim_id:   claim.claim_id.clone(),
+                                                    project_id: claim.project_id.clone(),
+                                                    item_key:   claim.item_key.clone(),
+                                                }),
+                                            )
+                                            .await
+                                            {
+                                                tracing::warn!(
+                                                    claim_id = %claim.claim_id,
+                                                    run_id = %claim.run_id,
+                                                    error = ?error,
+                                                    "work reconciler: land record append failed"
+                                                );
+                                            }
+                                        }
+                                        Err(error) => tracing::warn!(
+                                            claim_id = %claim.claim_id,
+                                            error = ?error,
+                                            "work reconciler: merged-claim land failed"
+                                        ),
+                                    }
                                 }
                                 _ => {}
                             }
@@ -1716,10 +1777,11 @@ mod tests {
     }
 
     /// Integration evidence outranks a stale refusal INSIDE the fold
-    /// (denkhaus/work#1555): a PR the platform observed MERGED holds
-    /// for the closing pass even when the adjudicator's verdict said
-    /// refused — the work is in the target; releasing would strand the
-    /// land bookkeeping.
+    /// (denkhaus/work#1555): a PR the platform observed MERGED lands the
+    /// claim (denkhaus/work#2071) even when the adjudicator's verdict
+    /// said refused — the work is in the target; releasing would strand
+    /// the land bookkeeping, so the land arm fires, never the refused
+    /// release.
     #[tokio::test]
     async fn an_externally_merged_pr_survives_a_stale_refusal() {
         let tracker = Arc::new(ScriptedTracker::default());
@@ -1759,12 +1821,87 @@ mod tests {
         )
         .await;
 
-        let _ = run_pass(&state).await;
-        let held = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        let report = run_pass(&state).await;
         assert_eq!(
-            held.state,
-            fabro_work::ClaimState::AwaitingMerge,
-            "the observed merge outranks the stale refusal: the claim holds for the closing pass"
+            report.merged_landed, 1,
+            "the observed merge landed the claim through the land arm"
+        );
+        let landed = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(
+            landed.state,
+            fabro_work::ClaimState::Landed,
+            "the observed merge outranks the stale refusal: the claim LANDS, never releases"
+        );
+        assert!(
+            landed.release_reason.is_none(),
+            "a land never writes a release reason"
+        );
+    }
+
+    /// The regression pin of denkhaus/work#2071: an `awaiting_merge`
+    /// claim whose run's PR is recorded MERGED (and the run terminal)
+    /// transitions automatically — the pass lands it, and the lane
+    /// GRANTS again while such a claim exists. The production shape: a
+    /// succeeded run, its PR merged, no verdicts at all (the closing
+    /// pass never ran), and three `fabro_work_next` attempts all
+    /// blocked by the pinned lane.
+    #[tokio::test]
+    async fn a_recorded_merged_pr_lands_its_awaiting_merge_claim_and_grants_again() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#2071".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("grant wins");
+        };
+        store.activate(&claim.claim_id).await.expect("activate");
+        let pr_url = "https://github.com/denkhaus/fabro/pull/2071";
+        store
+            .await_merge(&claim.claim_id, pr_url)
+            .await
+            .expect("await merge");
+
+        // The terminal run row with its PR recorded MERGED; no verdicts
+        // at all — the closing pass never ran.
+        seed_projection(
+            &state,
+            run_id,
+            "merged PR run",
+            Some((pr_url, Some(fabro_types::PullRequestState::Merged))),
+        )
+        .await;
+
+        // Before the fix this pass left the claim at awaiting_merge and
+        // the lane unclaimable; now it lands.
+        let report = run_pass(&state).await;
+        assert_eq!(report.merged_landed, 1, "the merged PR landed the claim");
+        let landed = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(landed.state, fabro_work::ClaimState::Landed);
+        assert!(landed.pr_url.as_deref() == Some(pr_url));
+
+        // The lane grants again: a new run's claim on the same item
+        // wins while the landed claim exists.
+        let successor = fabro_types::RunId::new();
+        let regranted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   "denkhaus/work#2071".to_string(),
+                run_id:     successor,
+                lane:       "develop".to_string(),
+            })
+            .await
+            .expect("grant read");
+        assert!(
+            matches!(regranted, fabro_work::GrantOutcome::Granted(_)),
+            "the develop lane grants again while the merged claim is landed"
         );
     }
 
