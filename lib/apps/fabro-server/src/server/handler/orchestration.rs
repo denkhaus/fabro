@@ -27,7 +27,7 @@ use fabro_api::types::{
     ObservationManageRequestAction, ObservationManageResponse, ObservationWorkItemLink,
     PaginationMeta, RunMergeResponse, RunObservation, RunObservationList,
     RunOrchestrationMarkRequest, RunOrchestrationMarkResponse, RunQueueEntry,
-    RunQueueEntryAcceptance, RunQueueEntryVerdict, RunQueueList,
+    RunQueueEntryAcceptance, RunQueueEntryVerdict, RunQueueList, RunResolveResponse,
 };
 use fabro_store::platform_records::{
     ObservationRecordedRecord, ObservationState, PlatformRecord, PlatformRecordKind,
@@ -35,7 +35,8 @@ use fabro_store::platform_records::{
 };
 use fabro_types::settings::run::{MergeStrategy, RunGrantsSettings};
 use fabro_types::{
-    OrchestrationField, OrchestrationVerdict, Principal, PullRequestLink, PullRequestState, RunId,
+    FailureReason, OrchestrationField, OrchestrationVerdict, Principal, PullRequestLink,
+    PullRequestState, RunId, SuccessReason,
 };
 use futures_util::future::join_all;
 use tracing::info;
@@ -58,6 +59,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/queue", get(list_queue))
         .route("/runs/{id}/orchestration", post(mark_orchestration))
         .route("/runs/{id}/merge", post(merge_run))
+        .route("/runs/{id}/resolve", post(resolve_parked_run))
         .route(
             "/runs/{id}/resolution",
             post(super::super::resolution_push::push_run_resolution),
@@ -1268,6 +1270,177 @@ async fn merge_run(
             ))
         }
     }
+}
+
+/// The run-resolve door (denkhaus/work#2081, following work#2072):
+/// settle ANOTHER run's resumable park — a `blocked(parked)`,
+/// `blocked(soft_stop)`, or `blocked(quota_rate_limit)` run whose worker
+/// has concluded (work#2072 evicted its managed-map entry, so no engine
+/// process exists) — to the terminal verdict the target's own recorded
+/// conclusion names, without spawning a worker. This is the
+/// resume-equivalent verdict (a resumed concluded park terminates with
+/// nothing pending, observed live 2026-12-09), delegated to the workflow
+/// whose sweep can prove the park settled.
+///
+/// The authorization chain mirrors the merge door arm by arm: the
+/// caller's worker token names the WRITER, a run never resolves itself,
+/// and the writer's workflow must declare the `run_resolve` grant
+/// (ADR-0052) — the engine knows no workflow by name. The door's own
+/// guards: only resumable parks resolve (an already-terminal target
+/// answers 200 with `park_settled: false`, the idempotent re-drive a retry
+/// needs; every other live shape is a typed 409), no engine process may
+/// hold the target, and a park with no recorded conclusion never
+/// resolves — the door settles the verdict the run recorded, it never
+/// invents one. The sweep-side guard (only parks whose work item CLOSED
+/// resolve; open-item parks stay untouched, ADR-0057 semantics) lives
+/// with the declaring workflow's scripts.
+async fn resolve_parked_run(
+    RequiredRunManagementActor(principal): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(target): Path<RunId>,
+) -> Result<Response, ApiError> {
+    let Principal::Worker { run_id: writer } = principal else {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Only workflow runs resolve parked runs. Users disposition parks through the run \
+             doors.",
+            "resolve_not_allowed",
+        ));
+    };
+    if writer == target {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "A run cannot resolve itself — it resolves OTHER runs' parks (denkhaus/work#2081; \
+             the self-judgment refusal of the verdict and merge doors).",
+            "resolve_self",
+        ));
+    }
+    if !grants_for_writer(&state, &writer).await?.run_resolve {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Only workflow runs whose workflow declares `run_resolve = true` under \
+             `[run.grants]` resolve parked runs (ADR-0052)."
+                .to_string(),
+            "resolve_not_allowed",
+        ));
+    }
+    // The target must exist and settle its projection — the park shape
+    // and the recorded conclusion read off it.
+    let projection = run_records::require_projection(&state, target).await?;
+    let status = projection.status;
+    // Idempotence: a target that is already terminal answers 200 without
+    // writing — a retry after a resolved park (or a sweep re-drive of a
+    // run that concluded on its own) must never see a failure.
+    if status.is_terminal() {
+        return Ok(Json(RunResolveResponse {
+            run_id:         target.to_string(),
+            park_settled:   false,
+            terminal_status: status.to_string(),
+            by_run:         writer.to_string(),
+        })
+        .into_response());
+    }
+    if !status.is_resumable_park() {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "Run {target} is {status} — the resolve door settles only resumable parks \
+                 (blocked(parked), blocked(soft_stop), blocked(quota_rate_limit)): runs whose \
+                 worker concluded and whose park waits for a disposition. Live and \
+                 decision-request runs are never this door's to write."
+            ),
+            "resolve_not_a_park",
+        ));
+    }
+    // A park holds no engine process (work#2072 evicts the concluded
+    // entry at worker exit): a managed-map entry means someone else is
+    // driving the run — refuse rather than race them.
+    {
+        let runs = state.runs.lock().expect("runs lock poisoned");
+        if runs.contains_key(&target) {
+            return Err(ApiError::with_code(
+                StatusCode::CONFLICT,
+                format!(
+                    "An engine process is still running for run {target} — a managed entry \
+                     exists; the resolve door serves only workerless parks."
+                ),
+                "resolve_engine_running",
+            ));
+        }
+    }
+    // The verdict the door settles is the one the target RECORDED: a
+    // green conclusion resolves to succeeded, a failed conclusion to the
+    // recorded failure's reason. A park with no recorded conclusion (or
+    // one the matrix cannot carry, e.g. a terminated classification on a
+    // park — fabro-2c4a's category error) never resolves.
+    let Some(conclusion) = projection.conclusion.clone() else {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "Run {target} carries no recorded conclusion — the resolve door settles the \
+                 verdict the run recorded, never invents one; disposition this park through \
+                 the retry or operator doors."
+            ),
+            "resolve_no_recorded_verdict",
+        ));
+    };
+    let record = if conclusion.status.is_successful() {
+        let mut record = run_records::succeeded(SuccessReason::Completed);
+        record.source = Some("run_resolve".to_string());
+        record.reason = Some(format!(
+            "resolved by run {writer} through the run-resolve door (denkhaus/work#2081): the \
+             park's recorded green conclusion"
+        ));
+        record
+    } else if let Some(failure) = conclusion.failure.as_ref().filter(|failure| {
+        conclusion.status.is_failure() && failure.reason != FailureReason::Terminated
+    }) {
+        let mut record = run_records::failed(failure.reason, failure.detail.message.clone());
+        record.source = Some("run_resolve".to_string());
+        record.reason = Some(format!(
+            "resolved by run {writer} through the run-resolve door (denkhaus/work#2081): the \
+             park's recorded failure"
+        ));
+        record
+    } else {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "Run {target}'s recorded conclusion ({}) names no terminal verdict the door \
+                 can settle — the park resolves through a disposition, never an invented one.",
+                conclusion.status
+            ),
+            "resolve_no_recorded_verdict",
+        ));
+    };
+    let settled = record.status.clone().unwrap_or_else(|| status);
+    run_records::lifecycle(&state, target, record)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                error = ?err,
+                target_run_id = %target,
+                writer_run_id = %writer,
+                "run-resolve door: recording the settlement failed"
+            );
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Recording the run's resolution failed.",
+            )
+        })?;
+    info!(
+        target_run_id = %target,
+        writer_run_id = %writer,
+        settled_status = %settled,
+        "resumable park resolved to its recorded terminal verdict (run-resolve door)"
+    );
+    Ok(Json(RunResolveResponse {
+        run_id:         target.to_string(),
+        park_settled:   true,
+        terminal_status: settled.to_string(),
+        by_run:         writer.to_string(),
+    })
+    .into_response())
 }
 
 /// Record the merge outcome on the run's stored pull request link

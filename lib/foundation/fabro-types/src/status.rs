@@ -311,6 +311,19 @@ impl RunStatus {
         ) {
             return true;
         }
+        // The resolve door's channel (denkhaus/work#2081): a resumable
+        // park whose worker concluded may settle to the terminal verdict
+        // the run's own conclusion recorded — the run-resolve door is a
+        // DELIBERATE park-crossing writer beside the publish resume, and
+        // a green recorded conclusion over a soft-stop or quota park
+        // (shapes the channel above never covered) reaches `Succeeded`
+        // only through it. The door derives the verdict from the
+        // recorded conclusion (never invents one), refuses every
+        // non-park shape, and the work#2012 guard
+        // [`RunStatus::terminal_record_status`] is unchanged.
+        if self.is_resumable_park() && matches!(to, Self::Succeeded { .. }) {
+            return true;
+        }
         // A resumable park is never "terminated" (fabro-2c4a, re-learned
         // by the probe-06 drive race on the blocked-parked shape,
         // 2026-12-03): the park means the worker CONCLUDED its run — a
@@ -858,6 +871,16 @@ mod tests {
                 reason: FailureReason::Terminated,
             }),
             "the worker-exit race never clobbers the park (fabro-2c4a)"
+        );
+        // The resolve door's channel (work#2081): a soft-stop park whose
+        // recorded conclusion was green settles to succeeded through the
+        // run-resolve door — the resume-equivalent verdict, without
+        // spawning a worker.
+        assert!(
+            soft_park.can_transition_to(RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            }),
+            "the resolve door settles a soft-stop park to its recorded verdict"
         );
     }
 

@@ -303,4 +303,90 @@ if ($itemless_drive.envelope | get -o preferred_next_label) != "Settled, next" {
     fail $"the itemless park settles nothing — the lap continues: ($itemless_drive.envelope | get -o preferred_next_label)"
 }
 
+# --- Arm 10 (the resolve arm, work#2081): the claims-ledger walk that
+# reaches the queue-invisible parks. A closed-item park resolves to its
+# recorded terminal verdict through the run-resolve door; an OPEN-item
+# park is NEVER resolved (the guard: a human still decides, ADR-0057);
+# a live closed-item claim is a typed skip, never a write and never a
+# stage failure.
+let RESOLVE_PARK_GREEN = "01PARKGRN0000000000000000A"
+let RESOLVE_PARK_OPEN = "01PARKGRN0000000000000000B"
+let RESOLVE_LIVE = "01PARKACT0000000000000000C"
+let resolve_state = (mktemp -t adjudicator-settle-resolve.XXXXXX.json)
+write-shim-state $resolve_state {
+    items: [
+        {itemKey: "denkhaus/work#20", title: "The closed park item", body: "the item body", state: "closed", labels: []}
+        {itemKey: "denkhaus/work#21", title: "The OPEN park item", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#22", title: "The closed live item", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [
+        {claimId: "claim-20", itemKey: "denkhaus/work#20", runId: $RESOLVE_PARK_GREEN, lane: "loop", state: "active"}
+        {claimId: "claim-21", itemKey: "denkhaus/work#21", runId: $RESOLVE_PARK_OPEN, lane: "loop", state: "active"}
+        {claimId: "claim-22", itemKey: "denkhaus/work#22", runId: $RESOLVE_LIVE, lane: "loop", state: "active"}
+    ],
+    nextKey: 9420, log: [],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $RESOLVE_PARK_GREEN, workflowSlug: "develop", status: "blocked(parked)"}
+        {runId: $RESOLVE_PARK_OPEN, workflowSlug: "develop", status: "blocked(parked)"}
+        {runId: $RESOLVE_LIVE, workflowSlug: "develop", status: "running"}
+    ],
+    observations: [],
+}
+let stdin_resolve = ({packets: [], parked_sweep: [], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let resolved = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $resolve_state [] $SETTLE_RUN $"($stdin_resolve)\n")
+if $resolved.exit_code != 0 {
+    fail $"the resolve lap must exit green: ($resolved.stderr | str substring 0..300)"
+}
+if ($resolved.envelope | get -o preferred_next_label) != "Queue empty" {
+    fail $"the resolve arm changes no routing — the empty lap still routes Queue empty: ($resolved.envelope | get -o preferred_next_label)"
+}
+let resolve_state_after = (open --raw $resolve_state | from json)
+let resolve_log = ($resolve_state_after | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'resolve')
+})
+let resolved_targets = ($resolve_log | each {|l| $l.argv | get -o 2 | default ''})
+if ($RESOLVE_PARK_GREEN not-in $resolved_targets) {
+    fail $"the closed-item park drives the resolve door: ($resolve_log | to json -r)"
+}
+if ($RESOLVE_PARK_OPEN in $resolved_targets) {
+    fail $"THE GUARD: an open-item park never reaches the resolve door — a human still decides: ($resolve_log | to json -r)"
+}
+if ($RESOLVE_LIVE not-in $resolved_targets) {
+    fail $"a live closed-item claim still drives the door — its typed refusal is the skip: ($resolve_log | to json -r)"
+}
+let runs_after = ($resolve_state_after | get -o runs | default [])
+if (($runs_after | where {|r| $r.runId == $RESOLVE_PARK_GREEN} | get -o 0 | default {} | get -o status | default '') != "succeeded(completed)") {
+    fail $"the closed-item park settles to its recorded terminal verdict: ($runs_after | to json -r)"
+}
+if (($runs_after | where {|r| $r.runId == $RESOLVE_PARK_OPEN} | get -o 0 | default {} | get -o status | default '') != "blocked(parked)") {
+    fail $"THE GUARD: the open-item park's status is untouched: ($runs_after | to json -r)"
+}
+if (($runs_after | where {|r| $r.runId == $RESOLVE_LIVE} | get -o 0 | default {} | get -o status | default '') != "running") {
+    fail $"the live run's typed refusal changes nothing: ($runs_after | to json -r)"
+}
+# One park-resolved note per resolution, on the settle run — the lap
+# dedupe and the operator's record.
+let resolve_notes = ($resolve_state_after | get -o observations | default [] | where {|o|
+    $o.runId == $SETTLE_RUN and $o.category == "note" and ($o.text | str starts-with $"park-resolved: ($RESOLVE_PARK_GREEN)")
+})
+if ($resolve_notes | length) != 1 {
+    fail $"exactly one park-resolved note records the resolution: ($resolve_state_after | get -o observations | default [] | to json -r)"
+}
+
+# --- Arm 11 (the resolve dedupe): a park the lap already resolved
+# (its park-resolved note) never re-drives the door — the note is the
+# lap dedupe; the door itself is idempotent anyway.
+let stdin_resolve_again = ({packets: [], parked_sweep: [], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let resolved_again = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $resolve_state [] $SETTLE_RUN $"($stdin_resolve_again)\n")
+if $resolved_again.exit_code != 0 {
+    fail $"the dedupe resolve lap must exit green: ($resolved_again.stderr | str substring 0..300)"
+}
+let resolve_log_after = (open --raw $resolve_state | from json | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'resolve')
+})
+if (($resolve_log_after | where {|l| ($l.argv | get -o 2 | default '') == $RESOLVE_PARK_GREEN} | length) != 1) {
+    fail $"a park the lap already resolved is never re-driven: ($resolve_log_after | to json -r)"
+}
+
 end-fail-gate

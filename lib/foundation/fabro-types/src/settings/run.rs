@@ -1108,6 +1108,13 @@ pub struct RunGrantsSettings {
     pub merge:              bool,
     /// The runs may use the resolve push door.
     pub resolve_push:       bool,
+    /// The runs may use the run-resolve door: settle ANOTHER run's
+    /// resumable park (a park whose worker concluded) to the terminal
+    /// verdict the run's own conclusion recorded — without spawning a
+    /// worker (denkhaus/work#2081). The door refuses every non-park
+    /// shape; the sweep-side guard (a closed work item) stays with the
+    /// workflow's own scripts.
+    pub run_resolve:        bool,
 }
 
 impl RunGrantsSettings {

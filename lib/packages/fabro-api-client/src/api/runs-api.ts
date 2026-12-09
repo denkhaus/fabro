@@ -108,6 +108,8 @@ import type { RunPushResolutionResponse } from '../models';
 // @ts-ignore
 import type { RunQueueList } from '../models';
 // @ts-ignore
+import type { RunResolveResponse } from '../models';
+// @ts-ignore
 import type { RunSandboxFileMap } from '../models';
 // @ts-ignore
 import type { RunTimelineResponse } from '../models';
@@ -1665,6 +1667,46 @@ export const RunsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * The run-resolve door (denkhaus/work#2081, following work#2072): a workflow run settles ANOTHER run\'s resumable park (a `blocked(parked)`, `blocked(soft_stop)`, or `blocked(quota_rate_limit)` run whose worker has concluded) to the terminal verdict the target\'s own recorded conclusion names — `succeeded` for a green conclusion, `failed` with the recorded failure\'s reason — without spawning a worker. This is the resume-equivalent verdict (a resumed concluded park terminates with nothing pending), delegated to the workflow whose sweep can prove the park settled. Authorization mirrors the verdict door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `run_resolve` grant (`[run.grants]`, ADR-0052), and a run cannot resolve itself (403, code `resolve_self`). The door\'s own guards: the target\'s status must be a resumable park (409, `resolve_not_a_park` — live, terminal, and decision-request runs are never this door\'s to write; a target that is already terminal answers 200 with `resolved: false`, the idempotent re-drive), no engine process may be running for the target (409, `resolve_engine_running`), and a park with no recorded conclusion (409, `resolve_no_recorded_verdict`) never resolves — the door never invents a verdict. The terminal lifecycle record the door appends carries the source `run_resolve` and a reason naming the writer run, the door\'s audit trail. The sweep-side guard (only parks whose work item closed resolve; open-item parks stay untouched, ADR-0057 semantics) lives with the declaring workflow\'s scripts — the engine knows no workflow by name.
+         * @summary Resolve a Parked Run to Its Recorded Terminal Verdict
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resolveParkedRun: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('resolveParkedRun', 'id', id)
+            const localVarPath = `/api/v1/runs/{id}/resolve`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Resolves a run selector to one durable run summary using server-owned selector semantics.
          * @summary Resolve Run Selector
          * @param {string} selector Run selector, such as a run ID prefix, workflow slug, or workflow name.
@@ -2837,6 +2879,19 @@ export const RunsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The run-resolve door (denkhaus/work#2081, following work#2072): a workflow run settles ANOTHER run\'s resumable park (a `blocked(parked)`, `blocked(soft_stop)`, or `blocked(quota_rate_limit)` run whose worker has concluded) to the terminal verdict the target\'s own recorded conclusion names — `succeeded` for a green conclusion, `failed` with the recorded failure\'s reason — without spawning a worker. This is the resume-equivalent verdict (a resumed concluded park terminates with nothing pending), delegated to the workflow whose sweep can prove the park settled. Authorization mirrors the verdict door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `run_resolve` grant (`[run.grants]`, ADR-0052), and a run cannot resolve itself (403, code `resolve_self`). The door\'s own guards: the target\'s status must be a resumable park (409, `resolve_not_a_park` — live, terminal, and decision-request runs are never this door\'s to write; a target that is already terminal answers 200 with `resolved: false`, the idempotent re-drive), no engine process may be running for the target (409, `resolve_engine_running`), and a park with no recorded conclusion (409, `resolve_no_recorded_verdict`) never resolves — the door never invents a verdict. The terminal lifecycle record the door appends carries the source `run_resolve` and a reason naming the writer run, the door\'s audit trail. The sweep-side guard (only parks whose work item closed resolve; open-item parks stay untouched, ADR-0057 semantics) lives with the declaring workflow\'s scripts — the engine knows no workflow by name.
+         * @summary Resolve a Parked Run to Its Recorded Terminal Verdict
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async resolveParkedRun(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<RunResolveResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.resolveParkedRun(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunsApi.resolveParkedRun']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Resolves a run selector to one durable run summary using server-owned selector semantics.
          * @summary Resolve Run Selector
          * @param {string} selector Run selector, such as a run ID prefix, workflow slug, or workflow name.
@@ -3436,6 +3491,16 @@ export const RunsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.renderWorkflowGraph(renderWorkflowGraphRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * The run-resolve door (denkhaus/work#2081, following work#2072): a workflow run settles ANOTHER run\'s resumable park (a `blocked(parked)`, `blocked(soft_stop)`, or `blocked(quota_rate_limit)` run whose worker has concluded) to the terminal verdict the target\'s own recorded conclusion names — `succeeded` for a green conclusion, `failed` with the recorded failure\'s reason — without spawning a worker. This is the resume-equivalent verdict (a resumed concluded park terminates with nothing pending), delegated to the workflow whose sweep can prove the park settled. Authorization mirrors the verdict door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `run_resolve` grant (`[run.grants]`, ADR-0052), and a run cannot resolve itself (403, code `resolve_self`). The door\'s own guards: the target\'s status must be a resumable park (409, `resolve_not_a_park` — live, terminal, and decision-request runs are never this door\'s to write; a target that is already terminal answers 200 with `resolved: false`, the idempotent re-drive), no engine process may be running for the target (409, `resolve_engine_running`), and a park with no recorded conclusion (409, `resolve_no_recorded_verdict`) never resolves — the door never invents a verdict. The terminal lifecycle record the door appends carries the source `run_resolve` and a reason naming the writer run, the door\'s audit trail. The sweep-side guard (only parks whose work item closed resolve; open-item parks stay untouched, ADR-0057 semantics) lives with the declaring workflow\'s scripts — the engine knows no workflow by name.
+         * @summary Resolve a Parked Run to Its Recorded Terminal Verdict
+         * @param {string} id Unique run identifier (ULID).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resolveParkedRun(id: string, options?: RawAxiosRequestConfig): AxiosPromise<RunResolveResponse> {
+            return localVarFp.resolveParkedRun(id, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Resolves a run selector to one durable run summary using server-owned selector semantics.
          * @summary Resolve Run Selector
          * @param {string} selector Run selector, such as a run ID prefix, workflow slug, or workflow name.
@@ -4016,6 +4081,17 @@ export class RunsApi extends BaseAPI {
      */
     public renderWorkflowGraph(renderWorkflowGraphRequest: RenderWorkflowGraphRequest, options?: RawAxiosRequestConfig) {
         return RunsApiFp(this.configuration).renderWorkflowGraph(renderWorkflowGraphRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The run-resolve door (denkhaus/work#2081, following work#2072): a workflow run settles ANOTHER run\'s resumable park (a `blocked(parked)`, `blocked(soft_stop)`, or `blocked(quota_rate_limit)` run whose worker has concluded) to the terminal verdict the target\'s own recorded conclusion names — `succeeded` for a green conclusion, `failed` with the recorded failure\'s reason — without spawning a worker. This is the resume-equivalent verdict (a resumed concluded park terminates with nothing pending), delegated to the workflow whose sweep can prove the park settled. Authorization mirrors the verdict door: the caller\'s worker token names the WRITER run, the writer\'s workflow must declare the `run_resolve` grant (`[run.grants]`, ADR-0052), and a run cannot resolve itself (403, code `resolve_self`). The door\'s own guards: the target\'s status must be a resumable park (409, `resolve_not_a_park` — live, terminal, and decision-request runs are never this door\'s to write; a target that is already terminal answers 200 with `resolved: false`, the idempotent re-drive), no engine process may be running for the target (409, `resolve_engine_running`), and a park with no recorded conclusion (409, `resolve_no_recorded_verdict`) never resolves — the door never invents a verdict. The terminal lifecycle record the door appends carries the source `run_resolve` and a reason naming the writer run, the door\'s audit trail. The sweep-side guard (only parks whose work item closed resolve; open-item parks stay untouched, ADR-0057 semantics) lives with the declaring workflow\'s scripts — the engine knows no workflow by name.
+     * @summary Resolve a Parked Run to Its Recorded Terminal Verdict
+     * @param {string} id Unique run identifier (ULID).
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public resolveParkedRun(id: string, options?: RawAxiosRequestConfig) {
+        return RunsApiFp(this.configuration).resolveParkedRun(id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

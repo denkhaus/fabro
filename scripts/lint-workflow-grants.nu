@@ -37,6 +37,7 @@ const ALLOWED = [
         work_item_close: false
         merge: true
         resolve_push: true
+        run_resolve: false
     }
     {
         workflow: 'adjudicator'
@@ -50,6 +51,11 @@ const ALLOWED = [
         work_item_close: true
         merge: false
         resolve_push: false
+        # work#2081: the settle stage's stale-park sweep resolves a
+        # settled park's RUN to its recorded terminal verdict — the
+        # closed-item guard lives in settle.nu, the shape guard at the
+        # door.
+        run_resolve: true
     }
     {
         workflow: 'triager'
@@ -58,10 +64,11 @@ const ALLOWED = [
         work_item_close: false
         merge: false
         resolve_push: false
+        run_resolve: false
     }
 ]
 
-const BOOL_KEYS = [observation_triage, work_item_close, merge, resolve_push]
+const BOOL_KEYS = [observation_triage, work_item_close, merge, resolve_push, run_resolve]
 
 def main []: nothing -> nothing {
     let files = (glob '.fabro/workflows/*/workflow.toml')

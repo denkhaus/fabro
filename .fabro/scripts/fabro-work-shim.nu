@@ -116,6 +116,7 @@ const ARMS = [
     ["run" "queue" [server field workflow verdict requires json] [server field workflow verdict requires json]]
     ["run" "merge" [server json] [server json]]
     ["run" "mark" [server json] [server json]]
+    ["run" "resolve" [server json] [server json]]
     ["run" "set-title" [server run json] [server run json]]
     ["pr" "list" [server repo state label json] [server repo state label json]]
     ["pr" "merge-by-id" [server repo method json] [server repo method json]]
@@ -439,6 +440,42 @@ def main [
             let marks = ($logged | get -o marks | default [])
             save-state $p ($logged | upsert marks ($marks | append {runId: $run_id, field: $wanted_field, verdict: $verdict, byRun: $writer}))
             print $"run ($run_id) marked ($wanted_field): ($verdict) \(by run ($writer)\)"
+        }
+        ["run" "resolve"] => {
+            # The run-resolve door's fake (denkhaus/work#2081): a
+            # resumable-park fixture run settles to its recorded terminal
+            # verdict — the fixture's `conclusion` when it carries one
+            # (green → succeeded(completed), failed → the recorded
+            # reason), else the green default the observed live resume
+            # produced. A terminal target answers idempotently; every
+            # other shape refuses with the door's typed codes, bracketed
+            # like the real CLI renders them.
+            let logged = (enter (arm-spec "run" "resolve") $p $s $argv $stdin_text $provided)
+            let run_id = ($positional | get -o 0 | default '')
+            if ($run_id | is-empty) {
+                print -e $"fabro-work-shim: run resolve needs '<run-id>', got: ($argv | str join ' ')"
+                exit 2
+            }
+            let runs = ($logged | get -o runs | default [])
+            let target = ($runs | where {|r| $r.runId == $run_id} | get -o 0 | default null)
+            if $target == null {
+                print -e $"fabro-work-shim: no fixture run '($run_id)' — not found"
+                exit 1
+            }
+            let writer = ($env.FABRO_RUN_ID? | default "01SHIM0000000000000000000")
+            let status = ($target | get -o status | default 'running')
+            let terminal = ($status in ["succeeded(completed)" "succeeded" "failed(workflow_error)" "failed" "human_needed" "dead"])
+            if $terminal {
+                print ({run_id: $run_id, park_settled: false, terminal_status: $status, by_run: $writer} | to json --raw)
+            } else if ($status | str starts-with "blocked") {
+                let recorded = ($target | get -o conclusion | default 'succeeded(completed)')
+                let updated = ($runs | each {|r| if $r.runId == $run_id { $r | upsert status $recorded } else { $r } })
+                save-state $p ($logged | upsert runs $updated)
+                print ({run_id: $run_id, park_settled: true, terminal_status: $recorded, by_run: $writer} | to json --raw)
+            } else {
+                print -e $"run ($run_id) is ($status) — the resolve door settles only resumable parks [resolve_not_a_park]"
+                exit 1
+            }
         }
         ["run" "set-title"] => {
             # The title door's fake (fabro-9711/ADR-0030, work#1159): the
