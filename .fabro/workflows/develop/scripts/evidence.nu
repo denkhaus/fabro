@@ -251,6 +251,20 @@ def numstat-rows [base: string]: nothing -> list<record<add: string, del: string
     | each {|l| $l | parse --regex '(?P<add>\d+|-)\s+(?P<del>\d+|-)\s+(?P<path>.+)$' | get 0 }
 }
 
+# Paths whose worktree content differs from HEAD (staged or unstaged) —
+# the tracked-file half of git status: exactly the paths the stat map can
+# list while NO checkpoint blob carries them (work#2004: run
+# 01M95TF4H6's .mulch/mulch.config.yaml +1/-0, blobless — the reviewer
+# had to reconcile it from raw git status). Untracked files never reach
+# the numstat and stay the worktree section's business. Fail-open: a
+# failed read classifies nothing dirty (every tag degrades to covered,
+# never a stage failure).
+def dirty-paths []: nothing -> list<string> {
+    let out = (do { git diff --numstat HEAD } | complete)
+    if $out.exit_code != 0 { return [] }
+    ($out.stdout | parse --regex '(?m)^(?P<add>\d+|-)\s+(?P<del>\d+|-)\s+(?P<path>.+)$' | get -o path | default [])
+}
+
 def total [rows: list, col: string]: nothing -> int {
     # Guard the empty case: `math sum` errors on an empty stream (seen with
     # a clean worktree and no run base), and numstat "-" counts as 0.
@@ -484,7 +498,34 @@ def integrity-line-counts [
 ]: nothing -> string {
     let seed_files = ($seed_rows | get -o path | default [])
     let churn_files = ($churn_rows | get -o path | default [])
-    $"integrity: seed-work=($seed_files | length) files +(total $seed_rows add)/-(total $seed_rows del) | loop-churn=($churn_files | length) files +(total $churn_rows add)/-(total $churn_rows del) | worktree=($wt_label)"
+    let dirty_n = (($seed_rows | append $churn_rows) | where {|r| row-dirty $r} | length)
+    let head = $"integrity: seed-work=($seed_files | length) files +(total $seed_rows add)/-(total $seed_rows del) | loop-churn=($churn_files | length) files +(total $churn_rows add)/-(total $churn_rows del)"
+    # The dirty clause is concatenated, not interpolated: a literal "("
+    # inside a $"..." string opens a subexpression (the nu paren trap).
+    ($head + " | dirty-files=" + ($dirty_n | into string) + " (no checkpoint blob, work#2004) | worktree=" + $wt_label)
+}
+
+# Per-file pull-door classification (work#2004): [diff-covered] — the
+# worktree matches HEAD for the path, so the whole listed delta is
+# committed and the checkpoint/run pull doors produce it; [dirty ...] —
+# the path differs from HEAD, so part or all of the listed delta is
+# UNCOMMITTED worktree churn no checkpoint blob carries. The reviewer
+# reconciles a listed-but-blobless path from THIS tag (dirty
+# loop-asset churn on churn rows, uncommitted work it names as a finding
+# on seed rows), never from raw git status. Rows without a "dirty"
+# field classify as covered (pure-fixture compatibility).
+def row-dirty [r: any]: nothing -> bool {
+    ($r | get -o dirty | default false)
+}
+
+def pull-tag [r: any, is_churn: bool]: nothing -> string {
+    if not (row-dirty $r) {
+        "[diff-covered]"
+    } else if $is_churn {
+        "[dirty loop-asset churn — no checkpoint blob]"
+    } else {
+        "[dirty — no checkpoint blob]"
+    }
 }
 
 # Per-file plus/minus stat map right under the integrity header
@@ -493,15 +534,17 @@ def integrity-line-counts [
 # integrity counts, seed work first and loop churn second, each tagged.
 # Every file on the map must be pulled (fabro_run_diffs, paged via
 # fabro_blob) and adjudicated; a file the pull doors cannot produce is
-# a finding the reviewer names, never a silent skip. Pure: rows in,
-# text out.
+# a finding the reviewer names, never a silent skip — and a
+# [dirty ...] tag is the EXPLICIT classification that settles the
+# listed-but-blobless class without raw git status (work#2004). Pure:
+# rows in, text out.
 def stat-map-section [seed_rows: list, churn_rows: list]: nothing -> string {
-    let head = "\n== stat map: every changed file since run base, +adds/-dels (completeness checklist — every file listed here must be pulled and adjudicated; seed = seed work, churn = loop churn) ==\n"
+    let head = "\n== stat map: every changed file since run base, +adds/-dels (completeness checklist — every file listed here must be pulled and adjudicated; seed = seed work, churn = loop churn; tag [diff-covered] = committed, pull its patch; tag [dirty ...] = uncommitted worktree churn, NO checkpoint blob — adjudicate from the tag, not raw git status, work#2004) ==\n"
     if ($seed_rows | is-empty) and ($churn_rows | is-empty) {
         return ($head + "(no changed files since run base)\n")
     }
-    let seed_lines = ($seed_rows | each {|r| $"seed  +($r.add)/-($r.del) ($r.path)" })
-    let churn_lines = ($churn_rows | each {|r| $"churn +($r.add)/-($r.del) ($r.path)" })
+    let seed_lines = ($seed_rows | each {|r| $"seed  +($r.add)/-($r.del) ($r.path) (pull-tag $r false)" })
+    let churn_lines = ($churn_rows | each {|r| $"churn +($r.add)/-($r.del) ($r.path) (pull-tag $r true)" })
     $head + ($seed_lines | append $churn_lines | str join "\n") + "\n"
 }
 
@@ -512,7 +555,7 @@ def seed-work-files-section [seed_rows: list]: nothing -> string {
     } else {
         let lines = ($seed_rows
             | sort-by {|r| diff-sort-key $r.path }
-            | each {|r| $"($r.path) +($r.add)/-($r.del)" } | str join "\n")
+            | each {|r| $"($r.path) +($r.add)/-($r.del) (pull-tag $r false)" } | str join "\n")
         $"($head)($lines)\n"
     }
 }
@@ -522,7 +565,7 @@ def loop-churn-section [churn_rows: list]: nothing -> string {
     if ($churn_rows | is-empty) {
         $head + "(none)\n"
     } else {
-        let lines = ($churn_rows | each {|r| $"($r.path) +($r.add)/-($r.del)" } | str join "\n")
+        let lines = ($churn_rows | each {|r| $"($r.path) +($r.add)/-($r.del) (pull-tag $r true)" } | str join "\n")
         $"($head)($lines)\n"
     }
 }
@@ -539,12 +582,12 @@ def anomaly-section [churn_rows: list]: nothing -> string {
     if ($churn_rows | is-empty) {
         return ($head + "(no anomaly files against the run base — loop files changed before the base only)\n")
     }
-    let lines = ($churn_rows | each {|r| $"($r.path) +($r.add)/-($r.del)" } | str join "\n")
+    let lines = ($churn_rows | each {|r| $"($r.path) +($r.add)/-($r.del) (pull-tag $r true)" } | str join "\n")
     $"($head)($lines)\n"
 }
 
 def worktree-section [wt_lines: list<string>]: nothing -> string {
-    let head = "\n== working tree == git status --porcelain (untracked files show here; they are in NO checkpoint diff — flag any that look like seed work or artifacts) ==\n"
+    let head = "\n== working tree == git status --porcelain (untracked files show here; they are in NO checkpoint diff — flag any that look like seed work or artifacts; a stat-map line tagged [dirty ...] names a tracked path whose uncommitted delta also appears here, work#2004) ==\n"
     if ($wt_lines | is-empty) {
         $head + "(clean)\n"
     } else {
@@ -595,7 +638,8 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     # run-machinery stage records about the workflow itself, consumed later
     # by the improve workflow. They are NO review input —
     # dropped here, so they appear in NO record and NO count.
-    let rows = (numstat-rows $base.base | where {|r| not ($r.path | str starts-with ".fabro/journal/")})
+    let rows = (numstat-rows $base.base | where {|r| not ($r.path | str starts-with ".fabro/journal/")}
+        | each {|r| $r | insert dirty ($r.path in (dirty-paths)) })
     # The claimed seed FIRST: its description names the files the spec
     # mandates, and spec-named files are seed work in EVERY lane
     # (fabro-d76c) — a spec that names a loop-path file (a develop
