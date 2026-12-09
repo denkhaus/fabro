@@ -20,7 +20,10 @@ pub use forge_pr::{
     ForgeMergeMethod, ForgePullRequest, ForgePullRequestDetail, ForgePullRequestError,
     LABEL_DOOR_LABEL, PullRequestForge, RUN_BRANCH_PREFIX,
 };
-pub use hold::{GateVerdict, HoldReason, failed_pre_verdict, gate_verdict, hold_reason};
+pub use hold::{
+    GateVerdict, HoldReason, failed_pre_verdict, gate_verdict, hold_reason,
+    prior_claim_awaits_verdict,
+};
 pub use materialization::{
     MaterializedItem, MaterializedTracker, SeedBreaker, WalkReport, WorkItemViewStore,
 };
