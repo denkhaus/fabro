@@ -39,6 +39,16 @@ leak-timeout = "500ms"
     filter = "package(fabro-server)"
     slow-timeout = { period = "5s", terminate-after = 4 }
 
+    # fabro-work's breaker fixtures (work#1589 fold 2) walk the full
+    # 30-page seed budget against 3001 scripted forge items — the two
+    # walk-per-test cases measured 1.3-2.5s solo and hit the 3s global
+    # hard kill under the gate's full-parallel load (run
+    # 01M9EBDFGN8D12Y4MPZYPQXW2P tester: two timeouts, both retries).
+    # Same per-package room the heavyweight-walk crates already get.
+    [[profile.default.overrides]]
+    filter = "package(fabro-work)"
+    slow-timeout = { period = "5s", terminate-after = 4 }
+
     [[profile.default.overrides]]
     filter = "package(fabro-workflow)"
     slow-timeout = { period = "2s", terminate-after = 3 }
@@ -87,6 +97,10 @@ leak-timeout = "2s"
 
     [[profile.ci.overrides]]
     filter = "package(fabro-server)"
+    slow-timeout = { period = "30s", terminate-after = 4 }
+
+    [[profile.ci.overrides]]
+    filter = "package(fabro-work)"
     slow-timeout = { period = "30s", terminate-after = 4 }
 
     [[profile.ci.overrides]]
