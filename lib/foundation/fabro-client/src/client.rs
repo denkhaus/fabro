@@ -4328,12 +4328,17 @@ mod tests {
     /// "HTTP/1.1 200 OK" writer in a hand-rolled mock sits within 30
     /// lines of a "HTTP/1.1 404 Not Found" writer.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a source-scan lint over the crate's own committed files is intentionally \
+                  synchronous one-shot I/O, not a Tokio path"
+    )]
     fn raw_tcp_mocks_answer_non_target_requests_with_404() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders: Vec<String> = Vec::new();
-        let mut entries =
+        let entries =
             std::fs::read_dir(&src).unwrap_or_else(|err| panic!("cannot read {src:?}: {err}"));
-        while let Some(entry) = entries.next() {
+        for entry in entries {
             let entry = entry.unwrap();
             if entry.path().extension().is_none_or(|ext| ext != "rs") {
                 continue;
