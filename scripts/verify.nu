@@ -501,6 +501,21 @@ def stage-implementer [] {
     # sibling property, and reds on every mock builder out of sync.
     # BEFORE the nothing-to-verify return: a spec-only diff still runs
     # this lane.
+    # The safety-invariants lane (denkhaus/work#2056): the line's
+    # delete/reap/claim invariants asserted over board-shape fixtures —
+    # UNCONDITIONAL, before the nothing-to-verify return, because the
+    # 2026-12-07 composition bugs (#2041/#2043/#2055) lived in fixture
+    # shapes no per-unit lane ever built. Pure nu, no cargo; the
+    # qualitygate's battery tier (battery-runner all, both main paths)
+    # carries the same battery for the gate itself.
+    print "== safety-invariants lane (board-shape property fixtures, work#2056) =="
+    let res = (do { ^nu scripts/safety-invariants-fixtures.nu } | complete)
+    if ($res.exit_code != 0) {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print "verify: FAIL safety-invariants"
+        red-verdict-exit $t.base 'safety-invariants' 'board fixtures' ["nu" "scripts/safety-invariants-fixtures.nu"] ($res.stdout + $res.stderr)
+    }
+    print "verify: PASS safety-invariants"
     if $t.api_spec {
         print "== api-mock-sync lane \(spec required-field diff, work#1773\) =="
         let res = (do { ^nu scripts/lint-api-mock-sync.nu --base $t.base } | complete)
