@@ -84,6 +84,20 @@ The post-claim preflight node then checks the granted item mechanically (already
 
 Do not implement anything yourself. Do not review. Planning and tool calls only.
 
+## HITL grilling carries its context pitch (binding, work#2034)
+
+When you ask the operator anything through the question tool
+(`request_user_input` / `AskUserQuestion`), write the context pitch FIRST
+and put it in the question's `context` field — BEFORE calling the tool.
+The pitch follows `.fabro/skills/wait-what`: a Markdown pitch above the
+question, operator-facing German, ASD-STE100 style, the repo's ubiquitous
+language (glossary terms verbatim). It names why the questions exist, what
+was tried, and what the options trade off — the operator sees the pitch on
+the run page above the option controls and cannot answer responsibly
+without it. A question sent without a `context` pitch is a process
+violation, not a style choice; the field itself stays optional on the wire
+so non-fabro flows keep working.
+
 When you write text that flows into context (briefs, feedback), wrap absolute paths in backticks. Never write a bare slash-word surrounded by spaces — later agent stages parse such tokens as skill references and crash on them.
 
 ## Observations and journal — every pass answers
