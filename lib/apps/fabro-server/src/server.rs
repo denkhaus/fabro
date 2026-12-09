@@ -187,6 +187,8 @@ mod completions_tests;
 #[cfg(test)]
 mod deletion_blockers_tests;
 #[cfg(test)]
+mod deletion_safety_invariant_tests;
+#[cfg(test)]
 mod demo_mode_tests;
 pub(crate) mod fork_bounded_work_supervisor;
 #[cfg(test)]

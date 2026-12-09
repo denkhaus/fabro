@@ -309,6 +309,17 @@ const BATTERIES = [
     # git-mode base resolution is driven end to end over a scratch
     # repo.
     'scripts/api-mock-sync-fixtures.nu'
+    # Safety-table invariant battery (denkhaus/work#2056): the line's
+    # delete/reap/claim invariants as properties over SEEDED
+    # BOARD-SHAPE FIXTURES — the compositions the per-unit fixtures
+    # never built (resumed parks, quota windows, trunk-move checkout
+    # windows, mixed boards). Carries the work#2055 regression proof
+    # (the pre-fix evaluator reads the incident board deletable while
+    # the invariant REDS) and presence pins holding the lane's Rust
+    # teeth and wiring in place. Runs on every gate: this battery tier
+    # (both qualitygate main paths) plus the verify.nu implementer
+    # lane's unconditional arm.
+    'scripts/safety-invariants-fixtures.nu'
 ]
 
 def run-list [kind: string, paths: list<string>]: nothing -> bool {
