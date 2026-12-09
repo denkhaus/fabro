@@ -485,7 +485,7 @@ impl FabroToolBackend for ClientBackend {
                     .grant_work_item(project, item_key, run_id, lane)
                     .await?;
                 Ok(types::WorkClaimNextResponse {
-                    outcome: match granted.outcome {
+                    outcome:  match granted.outcome {
                         types::WorkClaimGrantOutcome::Granted => {
                             types::WorkClaimNextOutcome::Granted
                         }
@@ -496,8 +496,9 @@ impl FabroToolBackend for ClientBackend {
                             types::WorkClaimNextOutcome::Empty
                         }
                     },
-                    claim:   Some(granted.claim),
-                    item:    granted.item,
+                    claim:    Some(granted.claim),
+                    item:     granted.item,
+                    pr_state: None,
                 })
             }
             None => {

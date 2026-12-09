@@ -188,6 +188,7 @@ mod completions_tests;
 mod deletion_blockers_tests;
 #[cfg(test)]
 mod deletion_origin_branch_tests;
+#[cfg(test)]
 mod deletion_safety_invariant_tests;
 #[cfg(test)]
 mod demo_mode_tests;

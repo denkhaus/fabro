@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { PullRequestState } from './pull-request-state';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { WorkClaim } from './work-claim';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -30,4 +33,8 @@ export interface WorkClaimNextResponse {
     'outcome': WorkClaimNextOutcome;
     'claim'?: WorkClaim;
     'item'?: WorkItem;
+    /**
+     * The blocking claim\'s pull request merge state, resolved live from the blocking claim run\'s stored projection (denkhaus/work#2082). Present only on the backpressure-blocked outcome; `merged` names a blocking claim whose pull request is already recorded merged — the serving stack lags the repo\'s land arm, so the caller can route or park instead of spinning claim laps.
+     */
+    'prState'?: PullRequestState;
 }
