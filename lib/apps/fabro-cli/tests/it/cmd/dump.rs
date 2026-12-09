@@ -260,7 +260,7 @@ fn dump_exports_completed_run_snapshot() {
     ----- stderr -----
     ");
 
-    assert_snapshot!(normalize_final_checkpoint_seq(dump_file_summary(&output_dir)), @"
+    assert_snapshot!(normalize_final_checkpoint_seq(&dump_file_summary(&output_dir)), @"
     checkpoints/0025.json
     checkpoints/0037.json
     checkpoints/0049.json
@@ -365,7 +365,7 @@ fn dump_file_summary(output_dir: &std::path::Path) -> String {
 /// the full file-set shape stay exact; only the racy tail number is
 /// released (work#1428's demand: a red here must be a real drift, not a
 /// load artifact).
-fn normalize_final_checkpoint_seq(summary: String) -> String {
+fn normalize_final_checkpoint_seq(summary: &str) -> String {
     let placeholder = "checkpoints/<final-seq>.json".to_string();
     let mut lines: Vec<String> = summary.lines().map(str::to_string).collect();
     let normalized = lines.iter_mut().rev().any(|line| {
@@ -374,7 +374,7 @@ fn normalize_final_checkpoint_seq(summary: String) -> String {
             .and_then(|rest| rest.strip_suffix(".json"))
             .is_some_and(|seq| seq.len() == 4 && seq.bytes().all(|b| b.is_ascii_digit()));
         if is_checkpoint_file {
-            *line = placeholder.clone();
+            line.clone_from(&placeholder);
         }
         is_checkpoint_file
     });
@@ -395,7 +395,7 @@ fn normalize_final_checkpoint_seq_only_blanks_the_last_checkpoint_file() {
         "run.json\n",
     );
     assert_eq!(
-        normalize_final_checkpoint_seq(summary.to_string()),
+        normalize_final_checkpoint_seq(summary),
         concat!(
             "checkpoints/0025.json\n",
             "checkpoints/<final-seq>.json\n",
