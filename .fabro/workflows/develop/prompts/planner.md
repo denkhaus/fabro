@@ -84,7 +84,7 @@ The post-claim preflight node then checks the granted item mechanically (already
 
 Do not implement anything yourself. Do not review. Planning and tool calls only.
 
-## HITL grilling carries its context pitch (binding, work#2034)
+## HITL grilling carries its context pitch (binding)
 
 When you ask the operator anything through the question tool
 (`request_user_input` / `AskUserQuestion`), write the context pitch FIRST
