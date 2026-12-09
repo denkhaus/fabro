@@ -34,7 +34,7 @@ use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::super::{AppState, run_publish};
+use super::super::{AppState, git_work_dir, run_publish};
 use crate::error::ApiError;
 use crate::run_files_fallback::redact;
 use crate::server::run_records;
@@ -572,12 +572,20 @@ pub(in crate::server) async fn delete_run_origin_branch(
     Ok(())
 }
 
-/// Delete one branch on the origin, engine-mediated like `run_publish`'s
-/// push: the server's push credentials, the token never in argv or a
-/// URL. GitHub origins mint a push token and FAIL CLOSED when minting
-/// fails — a silent skip would strand the branch forever, since the run
-/// that owns it is being deleted. Non-GitHub origins (a local fixture, a
-/// self-hosted remote) push with git's ambient credentials.
+/// Delete one branch on the origin. Two arms (denkhaus/work#2068),
+/// dispatched on the origin's forge:
+///
+/// - GitHub origins delete the ref through the forge API — no git process and
+///   no repo context at all.
+/// - Every other origin pushes with git FROM the server-owned repo context
+///   ([`git_work_dir::ensure_git_work_dir`]), never the server process's
+///   working directory — in the prod container that cwd is `/`, and git failed
+///   locally before the forge was contacted.
+///
+/// Both arms fail closed exactly the same: the server's push
+/// credentials (the token never in argv, a URL or a log), a forge write
+/// that fails refuses the delete, and only a confirmed-missing ref
+/// counts as success.
 async fn delete_origin_branch(
     state: &AppState,
     run_id: &RunId,
@@ -585,63 +593,165 @@ async fn delete_origin_branch(
     branch: &str,
 ) -> Result<(), ApiError> {
     let https_url = fabro_github::ssh_url_to_https(origin_url);
-    let is_github = fabro_github::parse_github_owner_repo(&https_url).is_ok();
-    // A GitHub push authenticates against the HTTPS form; every other
-    // origin pushes its raw URL with ambient credentials.
-    let push_url = if is_github {
-        https_url
-    } else {
-        origin_url.to_string()
+    match fabro_github::parse_github_owner_repo(&https_url) {
+        Ok((owner, repo)) => {
+            delete_github_origin_branch(state, run_id, origin_url, &owner, &repo, branch).await
+        }
+        Err(_) => delete_local_origin_branch(state, run_id, origin_url, branch).await,
+    }
+}
+
+/// The GitHub arm: the forge API deletes
+/// `refs/heads/{branch}` (`DELETE
+/// /repos/{owner}/{repo}/git/refs/heads/{branch}`,
+/// [`fabro_github::delete_ref_with_client`]) with the same minted push
+/// token today's push used — fail closed when minting fails, a silent
+/// skip would strand the branch forever, since the run that owns it is
+/// being deleted. A confirmed-missing ref (422 "Reference does not
+/// exist", or a 404) is success: the cascade is idempotent under
+/// retries and under a branch deleted by hand.
+async fn delete_github_origin_branch(
+    state: &AppState,
+    run_id: &RunId,
+    origin_url: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(), ApiError> {
+    let token_pair = run_publish::mint_push_token(state, origin_url)
+        .await
+        .map_err(|mint| match mint {
+            run_publish::TokenMint::Unavailable => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "deleting the run's origin branch needs the GitHub integration; \
+                 configure it or delete the branch by hand",
+            ),
+            run_publish::TokenMint::Failed(error) => {
+                tracing::error!(
+                    run_id = %run_id,
+                    error = %error,
+                    "minting the branch-deletion push token failed"
+                );
+                ApiError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "minting the branch-deletion push token failed",
+                )
+            }
+        })?;
+    let (_, token) = token_pair;
+    // Values that must never reach the log: the token authenticates the
+    // API call, and forge answers ride the rendered error below, so the
+    // error path scrubs the token before anything is logged (the same
+    // discipline the git arm applies to its stderr).
+    let sensitive = [token.clone()];
+    let client = state.http_client().map_err(|err| {
+        tracing::error!(
+            run_id = %run_id,
+            error = %err,
+            "building the branch-deletion HTTP client failed"
+        );
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "deleting the run's origin branch failed to build an HTTP client",
+        )
+    })?;
+    let answer = timeout(
+        BRANCH_DELETE_TIMEOUT,
+        fabro_github::delete_ref_with_client(
+            &client,
+            state.github_api_base_url.as_str(),
+            &token,
+            owner,
+            repo,
+            branch,
+        ),
+    )
+    .await;
+    let outcome = match answer {
+        Ok(outcome) => outcome,
+        Err(_elapsed) => {
+            tracing::error!(
+                run_id = %run_id,
+                branch = %branch,
+                "deleting the run's origin branch timed out"
+            );
+            return Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "deleting the run's origin branch timed out",
+            ));
+        }
     };
+    match outcome {
+        Ok(_) => {
+            tracing::info!(
+                run_id = %run_id,
+                branch = %branch,
+                "the run's origin branch died with the run"
+            );
+            Ok(())
+        }
+        Err(error) => {
+            // The credentials leave with the scrub: the log and the
+            // error path see only redacted text (the strategy prohibits
+            // raw forge answers carrying credential-shaped material).
+            let rendered = redact(&error.to_string(), Some(&sensitive));
+            tracing::error!(
+                run_id = %run_id,
+                branch = %branch,
+                error = %rendered,
+                "deleting the run's origin branch failed"
+            );
+            Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "deleting the run's origin branch failed; the run stays until the forge answers",
+            ))
+        }
+    }
+}
+
+/// The non-GitHub arm (a local fixture, a self-hosted remote): the git
+/// push, run FROM the server-owned repo context with git's ambient
+/// credentials. The context directory is what git needs — a valid
+/// repository to call home — not a source tree; it is bare, nothing
+/// ever checks out in it, and `core.hooksPath=/dev/null` keeps whatever
+/// hooks an operator might place there out of the cascade (the cascade
+/// is a forge write, never a hook's concern — the same pattern
+/// `run_files.rs` uses for its sandbox git reads).
+async fn delete_local_origin_branch(
+    state: &AppState,
+    run_id: &RunId,
+    origin_url: &str,
+    branch: &str,
+) -> Result<(), ApiError> {
+    let work_dir = git_work_dir::ensure_git_work_dir(&state.server_storage_dir())
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                run_id = %run_id,
+                error = %error,
+                "preparing the server git work directory failed"
+            );
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "deleting the run's origin branch failed to prepare the server git work directory",
+            )
+        })?;
     let mut command = Command::new("git");
-    // Values that must never reach the log: the push authenticates
-    // through the minted token, and git stderr routinely embeds
-    // credential-bearing URLs, so every stderr use below scrubs these
-    // first (the same scrub the files-fallback fetch applies).
-    let mut sensitive: Vec<String> = Vec::new();
-    // `core.hooksPath=/dev/null`: the push runs with the server's working
-    // directory, and a repo there with a pre-push hook (the line's own
-    // lefthook, a developer checkout) would run that hook against the
-    // cascade — the same pattern `run_files.rs` uses for its sandbox git
-    // reads. The cascade is a forge write, never a hook's concern.
     command
+        .arg("-C")
+        .arg(&work_dir)
         .args([
             "-c",
             "core.hooksPath=/dev/null",
             "push",
             "--delete",
-            &push_url,
+            origin_url,
             &format!("refs/heads/{branch}"),
         ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if is_github {
-        let token_pair = run_publish::mint_push_token(state, origin_url)
-            .await
-            .map_err(|mint| match mint {
-                run_publish::TokenMint::Unavailable => ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "deleting the run's origin branch needs the GitHub integration; \
-                     configure it or delete the branch by hand",
-                ),
-                run_publish::TokenMint::Failed(error) => {
-                    tracing::error!(
-                        run_id = %run_id,
-                        error = %error,
-                        "minting the branch-deletion push token failed"
-                    );
-                    ApiError::new(
-                        StatusCode::BAD_GATEWAY,
-                        "minting the branch-deletion push token failed",
-                    )
-                }
-            })?;
-        let (_, token) = token_pair;
-        sensitive.push(token.clone());
-        fabro_github::apply_probe_git_env(&mut command, &token);
-    }
     let attempt = timeout(BRANCH_DELETE_TIMEOUT, command.output()).await;
     let output = match attempt {
         Ok(output) => output.map_err(|err| {
@@ -663,6 +773,9 @@ async fn delete_origin_branch(
             ));
         }
     };
+    // No minted token on this arm (ambient credentials), so the scrub
+    // list is empty and only the base redaction applies.
+    let sensitive: Vec<String> = Vec::new();
     let raw_stderr = String::from_utf8_lossy(&output.stderr);
     // The credentials leave with the scrub: the log and the error path
     // see only redacted text (the strategy prohibits raw git stderr —

@@ -649,6 +649,19 @@ where
     let shared_settings = Arc::new(RwLock::new(disk_document));
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("creating data directory {}", data_dir.display()))?;
+    // The server-owned git repo context (denkhaus/work#2068): initialize
+    // the bare repository at boot so the delete cascade's non-GitHub
+    // pushes run from a repo the server owns instead of the process cwd.
+    // Best-effort: the cascade re-ensures per use, and a GitHub-only
+    // deployment needs no git at all — a failed init never stops the
+    // serve, it only delays the first non-GitHub branch cascade.
+    if let Err(error) = server::git_work_dir::ensure_git_work_dir(&data_dir).await {
+        warn!(
+            error = %error,
+            "initializing the server git work directory failed; \
+             the branch-deletion cascade will retry per use"
+        );
+    }
     let database = fabro_db::Database::connect(&sqlite_path).await?;
     database.migrate().await?;
     fabro_vault::import_legacy_json_once(database.pool(), &vault_path)
