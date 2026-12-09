@@ -126,6 +126,12 @@ const SMOKES = [
     # the real-question park refused with records riding the triager,
     # the sweep-only lap, the lap dedupe, the item-less park.
     '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
+    # The adjudicate prompt's contract pin (denkhaus/work#2022): the
+    # pinned-facet re-contract rule — the merge verdict refuses to
+    # enable a change that reds a pinned facet without the facet's
+    # re-contract in the same merge — stays in the prompt's own
+    # wording. Pure file assertions, the graph-contract-smoke pattern.
+    '.fabro/workflows/adjudicator/scripts/adjudicate-contract-smoke.nu'
     # The merger fast path (ADR-0039 stage E): clean merge + enabled
     # mark through the door, the merge_conflict packet, the malformed
     # PR-less park, parked re-entry, workflow filter — through the shim.
