@@ -4553,8 +4553,30 @@ mod tests {
     /// (denkhaus/work#227): `list_store_runs_filtered` asks for exactly
     /// the caller's slice — in flight, one repository, one recorded pull
     /// request outcome — instead of pulling an unfiltered inventory.
+    ///
+    /// The wire contract must also hold with the one-shot ADR-0042 floor
+    /// probe in front of the listing (work#2052): the probe fires only
+    /// when the run-channel token is present, which inside a run sandbox
+    /// is ambient and on a dev machine is absent — an accident of
+    /// environment, never coverage. Setting the token here makes the
+    /// probe fire deterministically in EVERY environment, so the mock's
+    /// fails-open probe tolerance (404 off the record, keep accepting
+    /// until the listing arrives) is pinned everywhere it can regress.
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the pin must reproduce the in-run channel env exactly; nextest runs one \
+                  test per process, so the mutation cannot leak into siblings"
+    )]
     async fn list_store_runs_filtered_pins_the_in_flight_slice_on_the_wire() {
+        // nextest runs one test per process, so this process-local
+        // mutation cannot leak into sibling tests; the var is removed on
+        // the way out anyway (the attach-stream pin below uses the same
+        // pattern).
+        std::env::set_var(
+            fabro_static::EnvVars::FABRO_RUN_CHANNEL_TOKEN,
+            "test-channel",
+        );
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let base_url = spawn_run_listing_server(Arc::clone(&requests), vec![], vec![]).await;
         let client = Client::new_no_proxy(&base_url).unwrap();
@@ -4587,6 +4609,7 @@ mod tests {
             "the pull request state must ride the wire: {}",
             lines[0]
         );
+        std::env::remove_var(fabro_static::EnvVars::FABRO_RUN_CHANNEL_TOKEN);
     }
 
     /// Mocks `POST /api/v1/workflow-versions` for exactly this version body.
