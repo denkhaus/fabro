@@ -43,6 +43,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The fork's checkout-ownership pin (denkhaus/work#2032) unpacks the
+# archive the checkout packs, so the test target needs the tar crate.
+tar = { workspace = true }
 pebble-coding-agent = { workspace = true, features = ["test-util"] }
 # The fallback unit tests resolve chains against a catalog whose providers use
 # the OpenAI adapter; the library itself needs no adapter.
