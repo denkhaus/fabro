@@ -189,6 +189,57 @@ fn ps_default_excludes_non_running_runs() {
     ");
 }
 
+/// The default scope surfaces the interview runs (work#1989): a frozen
+/// `human_needed` run is terminal in the lifecycle sense but the
+/// operator's action surface, so plain `fabro ps` — no `-a` — lists it
+/// while the ordinary terminal verdicts stay hidden.
+#[test]
+fn ps_default_lists_human_needed_runs_without_flags() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mut interview = ps_listing_row("frozen interview goal", 30);
+    interview["lifecycle"]["status"] = serde_json::json!({"kind": "human_needed"});
+    let terminal = ps_listing_row("finished goal", 20);
+    let list_mock = ps_mock_listing(&server, &[interview, terminal], false);
+
+    let output = context
+        .ps()
+        .args([
+            "--json",
+            "--server",
+            &format!("{}/api/v1", server.base_url()),
+        ])
+        .output()
+        .expect("ps should execute");
+
+    assert!(output.status.success(), "ps should succeed");
+    let runs: Vec<Value> = serde_json::from_slice(&output.stdout).expect("ps JSON should parse");
+    list_mock.assert();
+    assert_eq!(
+        runs.len(),
+        1,
+        "only the interview run should list: {runs:#?}"
+    );
+    assert_eq!(runs[0]["status"]["kind"], "human_needed");
+    assert_eq!(runs[0]["title"], "frozen interview goal");
+
+    let table = context
+        .ps()
+        .args(["--server", &format!("{}/api/v1", server.base_url())])
+        .output()
+        .expect("ps table should execute");
+    assert!(table.status.success(), "ps table should succeed");
+    let stdout = String::from_utf8_lossy(&table.stdout);
+    assert!(
+        stdout.contains("frozen interview goal") && stdout.contains("human_needed"),
+        "the default table should carry the interview row with its status:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("finished goal"),
+        "an ordinary terminal run stays hidden without -a:\n{stdout}"
+    );
+}
+
 #[test]
 fn ps_all_json_lists_created_and_completed_runs() {
     let context = test_context!();
