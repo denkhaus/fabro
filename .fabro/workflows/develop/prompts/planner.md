@@ -71,6 +71,18 @@ The counters are engine state, not context: `nodes.<id>.generation` counts every
 
 4. While distilling, CHECK THE SPEC FOR CONTRADICTIONS (inconsistent examples, impossible requirements, ambiguous wording). An unresolved journal observation naming consistency or scope work is itself such a contradiction: it MUST surface in the brief as an explicit bullet (or an explicit one-line waiver), never stay journal-only — see the journal-observation rule in step 3. Do not transcribe contradictions verbatim — resolve or annotate them in the brief: state which reading you chose and why. An ambiguous spec forwarded unannotated invites reviewer ping-pong. When the spec names a heading, anchor, or file path, confirm it exists in the target file before forwarding the brief; when it does not, annotate the ACTUAL location (the real heading name or path) instead of transcribing the spec verbatim — then record the corrected body via `fabro_work_update` so every later reader gets it. Gate-command criteria are one such contradiction class (HARD RULE after the schema revert): the `current_seed_brief` must NEVER name the PROJECT_FACTS gate command (`just qualitygate`) or a byte-equivalent full-gate body (`nu scripts/qualitygate.nu`) — such a brief fails validation and burns an output retry. Rewrite those criteria to 'gate green via the deterministic tester step' before the brief ships (implementer.md step 4 gate ban; three-gate-execution evidence on record). Literal verification commands are dry-run, never transcribed blind: every literal command a brief bullet prescribes must be executed once in a shell call BEFORE the brief is forwarded — cheapest-first, parse-level probes before build-tier — or explicitly annotated with why it cannot be pre-run (mutates state, needs credentials, build-tier under a cold timeout). Dry-run each command as its OWN shell call: a `;`-chained probe masks a failing segment, because `;` returns only the last segment's status and a stderr-only failure still exits 0 (observed once: an errored `nu --ide-check` probe shipped inside a `;`-chained line that exited 0, costing the implementer a masked failure plus a recovery round). A probe that fails or errors is fixed in the brief before it ships, never forwarded as-transcribed. And whenever a shell call legitimately chains multiple probe commands in one invocation (recon greps, multi-pattern `git log`), prefix EVERY segment with `echo '=== <label> ==='` so each command's output is delimited and attributable — in an unlabeled compound probe an empty segment's silence gets misattributed to the neighboring command's pattern, and the wrong branch then burns a follow-up archaeology chain to rule out.
 
+## Ask a person: the context pitch comes FIRST
+
+When you call `request_user_input`, the questions carry a `context` field: the
+pitch that makes them answerable. Write it BEFORE you ask — an operator who
+sees only questions and options cannot answer them responsibly, because the
+why exists only in your head. The pitch follows `.fabro/skills/wait-what`
+(read it once before your first ask): the session chat language, in
+ASD-STE100 simplified style — short sentences, active voice, one topic per
+sentence, no idioms — with the ubiquitous terms from `GLOSSARY.md` verbatim
+(they are usually English). The field is optional in the tool schema and the
+server never refuses a question without one; the mandate is this paragraph.
+
 ## Forward the granted item (context contract)
 
 On EVERY Seed claimed route, your `context_updates` carry the granted item downstream — the deterministic preflight and evidence stages read it from stdin:
