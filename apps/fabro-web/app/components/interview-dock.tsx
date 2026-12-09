@@ -16,6 +16,7 @@ import {
 } from "../lib/mutations";
 import { ApiError } from "../lib/api-client";
 import { displayLabel } from "./interview-label";
+import { Markdown } from "./stage-renderers/primitives";
 import {
   ReviewTargetQuestion,
   safeReviewTarget,
@@ -156,25 +157,30 @@ function InterviewQuestionDock({
 }
 
 /**
- * Context arrives collapsed. It repeats material the operator has usually
- * already read in the stage stream above, so it earns a line rather than a
- * standing panel.
+ * Context arrives open: it is the why behind the question — the pitch an
+ * asking agent wrote so the questions can be answered responsibly — so it is
+ * presented, not hidden behind a click. It stays collapsible, because a human
+ * gate repeats material the operator has usually already read in the stage
+ * stream above. Rendered as Markdown: the pitch is written in Markdown.
  */
 function ContextPanel({ text }: { text: string }) {
   return (
-    <details className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line">
+    <details
+      open
+      className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[0.6875rem] tracking-wide text-fg-muted uppercase transition-colors hover:text-fg-3 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-teal-500 [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon
           className="size-3 shrink-0 transition-transform group-open:rotate-90"
           aria-hidden="true"
         />
-        Context from preceding stage
+        Context
         <span className="ml-auto truncate pl-3 font-sans text-xs tracking-normal normal-case group-open:hidden">
           {contextPreview(text)}
         </span>
       </summary>
       <div className="px-3 pb-2.5 text-sm/6 text-fg-2">
-        <pre className="font-sans whitespace-pre-wrap">{text}</pre>
+        <Markdown content={text} />
       </div>
     </details>
   );

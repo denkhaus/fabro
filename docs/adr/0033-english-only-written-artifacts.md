@@ -38,10 +38,13 @@ the agent read the file's language as the stronger local signal.
    German additions: add English, and translate the whole file in the
    same change. Mixed-language files are forbidden. A translated artifact
    is translated as a whole file, never partially.
-4. **One exemption:** test DATA whose purpose is non-English model
-   output (for example a prompt that deliberately asks the model to
-   answer in German to prove a language behavior). Exemptions are named
-   in the artifact, not assumed.
+4. **Exemptions (named, never assumed):** test DATA whose purpose is
+   non-English model output (for example a prompt that deliberately asks
+   the model to answer in German to prove a language behavior); and the
+   HITL question `context` field (work#2034, user directive 2026-12-07):
+   the pitch an agent writes into `request_user_input` is operator-facing
+   German, because the operator who answers it chats in German. Enforced
+   only through `.fabro/skills/wait-what` and the develop planner prompt.
 5. **Enforcement lives in the review gates.** The `iterate` skill checks
    language in Phase 3 (review) and before commiting in Phase 5
    (integrate); the `integrate` skill checks it inside the docs axis of

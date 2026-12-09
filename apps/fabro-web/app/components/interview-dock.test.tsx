@@ -289,19 +289,29 @@ describe("InterviewDock", () => {
     expect(tree.toJSON()).toBeNull();
   });
 
-  test("renders the optional context_display section", () => {
+  test("renders the optional context_display section as Markdown", () => {
     const question = makeQuestion({
-      context_display: "Plan:\n1. Deploy\n2. Verify",
+      context_display: "The **fork** blocks the queue.",
     });
     const tree = render(
       <InterviewDock runId="run-1" questions={[question]} />,
     );
     const text = textContent(tree.toJSON());
-    expect(text).toContain("Context from preceding stage");
-    expect(text).toContain("1. Deploy");
+    expect(text).toContain("Context");
+    const htmlNodes = tree.root.findAll(
+      (node) => node.props.dangerouslySetInnerHTML !== undefined,
+    );
+    expect(
+      htmlNodes.some((node) =>
+        String(node.props.dangerouslySetInnerHTML.__html).includes(
+          "<strong>fork</strong>",
+        ),
+      ),
+      "the context renders through the Markdown pipeline",
+    ).toBe(true);
   });
 
-  test("context starts closed so it costs one line, not a standing panel", () => {
+  test("context starts open so the pitch is presented, and can still collapse", () => {
     const question = makeQuestion({
       context_display: "Plan:\n1. Deploy\n2. Verify",
     });
@@ -310,7 +320,7 @@ describe("InterviewDock", () => {
     );
     const details = tree.root.findAllByType("details");
     expect(details).toHaveLength(1);
-    expect(details[0]!.props.open).toBeFalsy();
+    expect(details[0]!.props.open).toBeTruthy();
   });
 
   test("omits the question type subtitle that the answer buttons already state", () => {
