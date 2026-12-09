@@ -428,7 +428,7 @@ export const HumanInTheLoopApiAxiosParamCreator = function (configuration?: Conf
             };
         },
         /**
-         * Downloads a file from the run\'s sandbox environment.
+         * Downloads a file from the run\'s sandbox environment. The door is operator-facing and deliberately UNBOUNDED (work#2039): a download is a human\'s explicit act, so the whole file transfers however large it is. The agent-side read cap lives on /sandbox/tool-file because an agent reads autonomously; this door intentionally carries no such cap (the transfer still lands in a server temp file before the response).
          * @summary Download Sandbox File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -475,7 +475,7 @@ export const HumanInTheLoopApiAxiosParamCreator = function (configuration?: Conf
             };
         },
         /**
-         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright.
+         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright. The cap is this door\'s alone because an agent reads autonomously; the operator download door /sandbox/file is deliberately unbounded (work#2039).
          * @summary Read Sandbox Tool File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -1158,7 +1158,7 @@ export const HumanInTheLoopApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Downloads a file from the run\'s sandbox environment.
+         * Downloads a file from the run\'s sandbox environment. The door is operator-facing and deliberately UNBOUNDED (work#2039): a download is a human\'s explicit act, so the whole file transfers however large it is. The agent-side read cap lives on /sandbox/tool-file because an agent reads autonomously; this door intentionally carries no such cap (the transfer still lands in a server temp file before the response).
          * @summary Download Sandbox File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -1172,7 +1172,7 @@ export const HumanInTheLoopApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright.
+         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright. The cap is this door\'s alone because an agent reads autonomously; the operator download door /sandbox/file is deliberately unbounded (work#2039).
          * @summary Read Sandbox Tool File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -1441,7 +1441,7 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
             return localVarFp.getSandboxArchive(id, path, options).then((request) => request(axios, basePath));
         },
         /**
-         * Downloads a file from the run\'s sandbox environment.
+         * Downloads a file from the run\'s sandbox environment. The door is operator-facing and deliberately UNBOUNDED (work#2039): a download is a human\'s explicit act, so the whole file transfers however large it is. The agent-side read cap lives on /sandbox/tool-file because an agent reads autonomously; this door intentionally carries no such cap (the transfer still lands in a server temp file before the response).
          * @summary Download Sandbox File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -1452,7 +1452,7 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
             return localVarFp.getSandboxFile(id, path, options).then((request) => request(axios, basePath));
         },
         /**
-         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright.
+         * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright. The cap is this door\'s alone because an agent reads autonomously; the operator download door /sandbox/file is deliberately unbounded (work#2039).
          * @summary Read Sandbox Tool File
          * @param {string} id Unique run identifier (ULID).
          * @param {string} path
@@ -1691,7 +1691,7 @@ export class HumanInTheLoopApi extends BaseAPI {
     }
 
     /**
-     * Downloads a file from the run\'s sandbox environment.
+     * Downloads a file from the run\'s sandbox environment. The door is operator-facing and deliberately UNBOUNDED (work#2039): a download is a human\'s explicit act, so the whole file transfers however large it is. The agent-side read cap lives on /sandbox/tool-file because an agent reads autonomously; this door intentionally carries no such cap (the transfer still lands in a server temp file before the response).
      * @summary Download Sandbox File
      * @param {string} id Unique run identifier (ULID).
      * @param {string} path
@@ -1703,7 +1703,7 @@ export class HumanInTheLoopApi extends BaseAPI {
     }
 
     /**
-     * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright.
+     * Reads one file from the named run\'s sandbox for the Ask Fabro supervisor (work#1680): the supervisor registry\'s `fabro_run_file` data plane. Read-only and bounded — the read refuses instead of truncating when the file exceeds the size cap or is not UTF-8 text, and sensitive paths (run_files_security denylist) are refused outright. The cap is this door\'s alone because an agent reads autonomously; the operator download door /sandbox/file is deliberately unbounded (work#2039).
      * @summary Read Sandbox Tool File
      * @param {string} id Unique run identifier (ULID).
      * @param {string} path
