@@ -74,8 +74,12 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
   [--reason "..."]` — frees every live claim the item holds back to the
   queue, each one named. The run end is claim-blind by design
   (HOLD-UNTIL-ADJUDICATION, denkhaus/work#1774): a terminal run keeps
-  its claim until the adjudicator verdicts (the reconciler releases on
-  a refused verdict) or the close lands-or-releases — this verb is the
+  its claim until the adjudicator verdicts — the reconciler releases
+  on a refused verdict AND on the failed family pre-verdict
+  (denkhaus/work#1620: a terminal `failed`/`dead` run with no verdict
+  never reaches the adjudicator, so the reconciler releases its claim
+  with the "run failed pre-verdict" reason on its next pass) — or the
+  close lands-or-releases — this verb is the
   operator's manual way out of a stale hold, and the door `lock` names
   when it refuses ("release it before locking").
 - **Dependencies (native edges, work#1682)**: `fabro work --server …
