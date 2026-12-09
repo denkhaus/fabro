@@ -4,8 +4,10 @@
 //! stage. The standalone runner has the repository on the host (the root
 //! `--repo` names, else the bundle root above the workflow file) and the
 //! workspace wherever the scope's executor put it, on the host or inside a
-//! container. The root `start` stage therefore clones the repository on the
-//! host at the configured depth, packs the clone as one tarball, and hands
+//! container. The root `start` stage therefore clones the repository on
+//! the host — at the FULL history, whatever `[run.clone]` depth the
+//! layers configured (fork, denkhaus/work#2063) — packs the clone as
+//! one tarball, and hands
 //! it to the environment's own `tar` through the executor, the delivery
 //! the GitHub Actions checkout uses, so a Docker workspace receives the
 //! same files as a host workspace and mode bits survive.
@@ -25,6 +27,8 @@ use ir::{StepEvent, Value};
 use serde::Deserialize;
 use steps::StepCtx;
 use tokio::task;
+
+use crate::fork_full_history;
 
 /// The failure class of a checkout that could not be delivered.
 pub const CLASS: &str = "checkout";
@@ -102,10 +106,14 @@ pub async fn seed(ctx: &StepCtx, config: &Value) -> Result<Option<Delivered>, Ch
         .await;
         return Ok(None);
     };
-    let depth = checkout.depth;
+    // Fork (denkhaus/work#2063): the delivered checkout always carries
+    // the full history — the configured depth is not honored (the
+    // frontend has forced `depth = 0` since fork 603e40e; the clone
+    // side refuses to honor a cut too, and refuses a shallow source).
+    let depth = fork_full_history::delivered_depth(checkout.depth);
     let (tarball, commit, files) = {
         let toplevel = toplevel.clone();
-        task::spawn_blocking(move || pack_clone(&toplevel, depth))
+        task::spawn_blocking(move || pack_clone(&toplevel))
             .await
             .map_err(|e| CheckoutError(format!("the checkout did not complete: {e}")))?
             .map_err(CheckoutError)?
@@ -173,36 +181,41 @@ fn git_toplevel(path: &Path) -> Option<PathBuf> {
         .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
 }
 
-/// Clone `toplevel` into a temporary directory at `depth` (0 is the full
-/// history), point `origin` at the repository's own origin when it has
+/// Clone `toplevel` into a temporary directory at the FULL history
+/// (fork, denkhaus/work#2063: the configured depth is not honored),
+/// point `origin` at the repository's own origin when it has
 /// one, and pack the clone (its `.git` included) as one tar archive whose
 /// entries are relative to the workspace root and carry no ownership
 /// (fork, denkhaus/work#2032: the sandbox user that extracts them owns
 /// what it extracted, `.git` included).
-fn pack_clone(toplevel: &Path, depth: i64) -> Result<(Vec<u8>, String, usize), String> {
+///
+/// Fork (denkhaus/work#2043): the staging workspace is bounded and
+/// self-cleaning — the slot serializes parallel packs (a released burst
+/// once exhausted `/tmp` and killed every colliding lap with ENOSPC),
+/// the sweep clears residue a killed process left, and the cleanup guard
+/// removes the staging directory on every exit.
+fn pack_clone(toplevel: &Path) -> Result<(Vec<u8>, String, usize), String> {
+    let _slot = crate::fork_checkout_slots::acquire();
+    for swept in crate::fork_checkout_slots::sweep_stale(&env::temp_dir()) {
+        tracing::warn!(
+            path = %swept.display(),
+            "checkout: swept a stale checkout staging workspace (dead owner)"
+        );
+    }
     let staging = env::temp_dir().join(format!("petri-checkout-{}-{}", process::id(), unique()));
     let clone = staging.join("clone");
+    let _cleanup = crate::fork_checkout_slots::StagingCleanup::new(staging.clone());
     fs::create_dir_all(&staging)
         .map_err(|e| format!("could not create {}: {e}", staging.display()))?;
-    let result = clone_and_pack(toplevel, depth, &clone);
-    let _ = fs::remove_dir_all(&staging);
-    result
+    clone_and_pack(toplevel, &clone)
 }
 
-fn clone_and_pack(
-    toplevel: &Path,
-    depth: i64,
-    clone: &Path,
-) -> Result<(Vec<u8>, String, usize), String> {
-    // `file://` so `--depth` applies: Git ignores depth on a plain local path.
-    let url = format!("file://{}", toplevel.display());
-    let mut command = Command::new("git");
-    command.args(["clone", "--quiet", "--no-hardlinks"]);
-    if depth > 0 {
-        command.arg(format!("--depth={depth}"));
-    }
-    command.arg(&url).arg(clone);
-    run(&mut command, "git clone")?;
+fn clone_and_pack(toplevel: &Path, clone: &Path) -> Result<(Vec<u8>, String, usize), String> {
+    // Fork (denkhaus/work#2063): the clone is the fork's full-history
+    // clone — the configured depth is not honored, and a clone that
+    // comes out shallow anyway (a shallow source worktree) is refused
+    // loudly instead of silently truncating the run's publish bundles.
+    fork_full_history::clone_full_history(toplevel, clone)?;
     if let Some(origin) = remote_url(toplevel, "origin") {
         let mut command = Command::new("git");
         command
