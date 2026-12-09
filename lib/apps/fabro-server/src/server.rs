@@ -191,6 +191,8 @@ mod demo_mode_tests;
 pub(crate) mod fork_bounded_work_supervisor;
 #[cfg(test)]
 mod fork_bounded_work_supervisor_tests;
+#[cfg(test)]
+mod fork_capacity_deadlock_tests;
 pub(crate) mod fork_env_build_reaper;
 #[cfg(test)]
 mod fork_env_build_reaper_tests;
@@ -3204,12 +3206,16 @@ fn compute_queue_positions(runs: &HashMap<RunId, ManagedRun>) -> HashMap<RunId, 
 }
 
 pub(in crate::server) fn counts_toward_scheduler_capacity(status: RunStatus) -> bool {
+    // Capacity divides compute power (denkhaus/work#2072): a slot is an
+    // engine process. `Blocked` parks hold no process — a park's provider
+    // window is held by the fork_line_recovery gate, and a parked worker
+    // has concluded — so parks never consume a slot; a resumed park
+    // re-enters the queue like any runnable run and waits for a free
+    // slot. `Paused` still counts: a paused run can hold a live worker
+    // process and its sandbox.
     matches!(
         status,
-        RunStatus::Starting
-            | RunStatus::Running
-            | RunStatus::Blocked { .. }
-            | RunStatus::Paused { .. }
+        RunStatus::Starting | RunStatus::Running | RunStatus::Paused { .. }
     )
 }
 
@@ -3867,6 +3873,35 @@ fn status_after_worker_exit(live: RunStatus, stored: RunStatus, exit_success: bo
             reason: FailureReason::Terminated,
         }
     }
+}
+
+/// The managed-map settlement at worker exit (denkhaus/work#2072): the
+/// worker has concluded, so a run whose settled status is terminal or a
+/// resumable park holds no engine process anymore. Its entry is evicted —
+/// the durable projection becomes the run's only live surface and the
+/// resume door stops answering "an engine process is still running" for
+/// process-less parks; a restart's reconcile path also works from the
+/// durable records, not this map. Every other exit keeps the entry and
+/// updates it in place. Returns whether the entry was evicted.
+fn settle_managed_map_at_worker_exit(
+    runs: &mut HashMap<RunId, ManagedRun>,
+    run_id: RunId,
+    settled: RunStatus,
+    final_error: Option<String>,
+    run_dir: Option<std::path::PathBuf>,
+) -> bool {
+    if settled.is_terminal() || settled.is_resumable_park() {
+        return runs.remove(&run_id).is_some();
+    }
+    if let Some(managed_run) = runs.get_mut(&run_id) {
+        managed_run.status = settled;
+        if final_error.is_some() {
+            managed_run.error = final_error;
+        }
+        managed_run.run_dir = run_dir;
+        clear_live_run_state(managed_run);
+    }
+    false
 }
 
 async fn drain_worker_stderr(
@@ -4548,22 +4583,29 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     accumulate_concluded_run_usage(&state, &final_state);
 
     let mut runs = state.runs.lock().expect("runs lock poisoned");
-    if let Some(managed_run) = runs.get_mut(&run_id) {
-        managed_run.status =
-            status_after_worker_exit(managed_run.status, final_state.status, worker_exit.success);
-        managed_run.error = final_state
-            .conclusion
-            .as_ref()
-            .and_then(|conclusion| {
-                conclusion.failure.as_ref().map(|failure| {
-                    render_compact_with_causes(&failure.detail.message, &failure.detail.causes)
-                })
+    let live = runs
+        .get(&run_id)
+        .map_or(final_state.status, |managed_run| managed_run.status);
+    let settled = status_after_worker_exit(live, final_state.status, worker_exit.success);
+    let evicted = settle_managed_map_at_worker_exit(
+        &mut runs,
+        run_id,
+        settled,
+        final_state.conclusion.as_ref().and_then(|conclusion| {
+            conclusion.failure.as_ref().map(|failure| {
+                render_compact_with_causes(&failure.detail.message, &failure.detail.causes)
             })
-            .or_else(|| managed_run.error.clone());
-        managed_run.run_dir = Some(run_dir);
-        clear_live_run_state(managed_run);
-    }
+        }),
+        Some(run_dir),
+    );
     drop(runs);
+    if evicted {
+        tracing::info!(
+            run_id = %run_id,
+            status = ?settled,
+            "Evicted the concluded run from the managed map — no engine process is left on it"
+        );
+    }
     state.scheduler_notify.notify_one();
 }
 

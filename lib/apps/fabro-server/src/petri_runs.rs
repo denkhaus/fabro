@@ -792,15 +792,21 @@ mod tests {
         }
         assert_eq!(counted, 1, "the worker's exit was handled");
 
+        // The exit evicts the concluded run's managed entry (work#2072):
+        // a settled run holds no engine process, so the durable
+        // projection — not the map — owns its status from here.
         assert_eq!(
             state.test_managed_run_status(&run_id),
-            Some(succeeded),
-            "the exit did not move the settled status"
+            None,
+            "the exit evicted the settled run from the managed map"
         );
         let run_state = run_records::projection(&state, run_id)
             .await
             .expect("the run state loads")
             .expect("the run projects");
-        assert_eq!(run_state.status, succeeded);
+        assert_eq!(
+            run_state.status, succeeded,
+            "the exit did not move the settled status"
+        );
     }
 }
