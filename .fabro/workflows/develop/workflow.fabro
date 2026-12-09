@@ -56,11 +56,16 @@ digraph Develop {
     // it. Fail-closed with a teaching error naming the correct fire
     // command; toolchain-placed runs pass in milliseconds and change
     // nothing.
+    // Build-headroom guard (denkhaus/work#2045): chained after the
+    // placement guard, still POSIX sh. Advisory by design (exit 0 even
+    // when a removal is refused): a disk condition the run cannot fix
+    // by dying must never end the run at env_guard. Timeout widened
+    // from 30s: the prune arm rm's multi-GB re-creatable caches.
     env_guard [
-        label="Toolchain guard: fail-closed placement check",
+        label="Toolchain guard: fail-closed placement check + build-headroom prune",
         shape=parallelogram,
-        script="sh .fabro/scripts/toolchain-guard.sh develop",
-        timeout="30s",
+        script="sh .fabro/scripts/toolchain-guard.sh develop && sh .fabro/scripts/build-headroom-guard.sh",
+        timeout="120s",
         max_retries=0,
         // work#1277: the default `route` policy let a red guard take its
         // unconditional edge into the planner (sprint-85 misfire). `exit`

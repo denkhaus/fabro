@@ -205,6 +205,13 @@ const BATTERIES = [
     # drift means run sandboxes and dev hosts speak different CLI
     # dialects. RED names both versions.
     '.fabro/scripts/tool-pin-parity-fixtures.nu'
+    # Build-headroom battery (denkhaus/work#2045): the run-sandbox root
+    # overlay saturation guard — the develop env_guard prune arm
+    # (below-threshold prune of re-creatable caches: incremental,
+    # registry/src, large extensionless deps binaries, dry-run and
+    # no-op shapes) plus the toolchain image's CARGO_INCREMENTAL=0
+    # reserve pin.
+    '.fabro/scripts/build-headroom-fixtures.nu'
     # planner-preflight anchor battery (fabro-83df report-only
     # end-to-end case included; 0.5s measured 2026-09-19)
     '.fabro/scripts/planner-preflight-anchor-fixtures.nu'
