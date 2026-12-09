@@ -84,6 +84,24 @@ For ONE run per response, in order:
       opening the stage stream. Never wait for an answer: park, then
       route Next run like every other verdict — the filter guarantees
       the settled packet never re-serves.
+
+   **The pinned-facet re-contract rule (work#2022, the work#1538
+   incident):** a product change that alters a contract a FACETS row
+   pins (the bench repository's facet catalog) must carry the facet's
+   re-contract in the bench repository in the SAME change — the rule
+   that already binds workflow assets ("every `.fabro/workflows/**`
+   change lands WITH a bench surface") extends to engine changes that
+   move a pinned facet. When the run's patch or its painpoints name a
+   pinned facet the change reds or moves, and no bench re-contract
+   rides the same merge (no bench change in the diff, no bench-surface
+   evidence among the run's facts), the verdict is `merge=refused`
+   naming the missing re-contract — a merged change that silently
+   reds the bench is the correlated-failure shape work#1553 named, on
+   the merge side: the verdict that a thing is done would come from
+   the same chain that built it. The same rule applies to the blocked
+   review's `merge=verified` arm: an already-landed change that reds a
+   pinned facet without its re-contract is NOT confirmed — name the
+   missing re-contract in the park instead.
 2. **The triage boundary (ADR-0044).** You do NOT file follow-ups and
    you do NOT record triage decisions — the triager gear owns every
    painpoint's disposition (file, link-existing, no-filing) globally.
