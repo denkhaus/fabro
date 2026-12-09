@@ -289,31 +289,27 @@ describe("InterviewDock", () => {
     expect(tree.toJSON()).toBeNull();
   });
 
-  test("renders the optional context_display section as Markdown", () => {
+  test("renders the optional context_display section", () => {
     const question = makeQuestion({
-      context_display: "The **fork** blocks the queue.",
+      context_display: "## Plan\n\nDeploy, then verify.",
     });
     const tree = render(
       <InterviewDock runId="run-1" questions={[question]} />,
     );
     const text = textContent(tree.toJSON());
-    expect(text).toContain("Context");
-    const htmlNodes = tree.root.findAll(
+    expect(text).toContain("Context from preceding stage");
+    const markdown = tree.root.findAll(
       (node) => node.props.dangerouslySetInnerHTML !== undefined,
     );
-    expect(
-      htmlNodes.some((node) =>
-        String(node.props.dangerouslySetInnerHTML.__html).includes(
-          "<strong>fork</strong>",
-        ),
-      ),
-      "the context renders through the Markdown pipeline",
-    ).toBe(true);
+    expect(markdown).toHaveLength(1);
+    expect(markdown[0]!.props.dangerouslySetInnerHTML.__html).toContain(
+      "<h2>Plan</h2>",
+    );
   });
 
-  test("context starts open so the pitch is presented, and can still collapse", () => {
+  test("context renders as Markdown above the controls, open by default so the pitch is read before answering", () => {
     const question = makeQuestion({
-      context_display: "Plan:\n1. Deploy\n2. Verify",
+      context_display: "## Why this question\n\nThe deploy is hot.",
     });
     const tree = render(
       <InterviewDock runId="run-1" questions={[question]} />,
@@ -321,6 +317,7 @@ describe("InterviewDock", () => {
     const details = tree.root.findAllByType("details");
     expect(details).toHaveLength(1);
     expect(details[0]!.props.open).toBeTruthy();
+    expect(details[0]!.props.dangerouslySetInnerHTML).toBeUndefined();
   });
 
   test("omits the question type subtitle that the answer buttons already state", () => {

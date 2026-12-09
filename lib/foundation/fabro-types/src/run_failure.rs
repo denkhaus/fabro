@@ -9,9 +9,13 @@ pub struct RunFailure {
 }
 
 /// Fork (fabro-986b): classify a failure as quota-rate-limit class. The
-/// engine-side quota park (ADR-0021) writes `SoftStop` + transient-infra +
-/// a `rate_limit` signature; server-side gates and the automation breaker
-/// exemption key off this predicate.
+/// engine-side quota park (ADR-0021) records `SoftStop` +
+/// transient-infra + a `rate_limit` signature; server-side gates and
+/// the automation breaker exemption key off this predicate. The
+/// `SoftStop` reason is the failure-RECORD classification (work#1995
+/// kept it for the record class and the historical wire shape — a
+/// soft stop's run STATUS parks `Blocked { soft_stop }`, but its
+/// recorded failure still names the soft-stop class).
 pub fn is_quota_rate_limit_failure(failure: &RunFailure) -> bool {
     use crate::outcome::FailureCategory;
 
@@ -52,6 +56,48 @@ mod tests {
                     "category": "deterministic"
                 }
             })
+        );
+    }
+
+    /// work#1995: the quota-rate-limit class still keys on the SoftStop
+    /// reason (the failure-record class) with the TransientInfra category
+    /// and the `rate_limit` signature — the run status parks
+    /// `blocked(soft_stop)`, the record keeps the class.
+    #[test]
+    fn quota_rate_limit_classifies_on_reason_category_and_signature() {
+        let quota = |reason: FailureReason, signature: Option<&str>| RunFailure {
+            reason,
+            detail: {
+                let mut detail =
+                    FailureDetail::new("window closed", FailureCategory::TransientInfra);
+                detail.signature = signature.map(|s| crate::FailureSignature(s.to_string()));
+                detail
+            },
+        };
+        assert!(
+            super::is_quota_rate_limit_failure(&quota(
+                FailureReason::SoftStop,
+                Some("api_transient|rate_limit")
+            )),
+            "soft-stop + transient infra + rate_limit signature is the quota class"
+        );
+        assert!(
+            !super::is_quota_rate_limit_failure(&quota(
+                FailureReason::SoftStop,
+                Some("api_transient|timeout")
+            )),
+            "a non-rate-limit signature is not the quota class"
+        );
+        assert!(
+            !super::is_quota_rate_limit_failure(&quota(FailureReason::SoftStop, None)),
+            "no signature is not the quota class"
+        );
+        assert!(
+            !super::is_quota_rate_limit_failure(&quota(
+                FailureReason::TransientInfra,
+                Some("api_transient|rate_limit")
+            )),
+            "the reason gates the class"
         );
     }
 }

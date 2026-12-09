@@ -131,12 +131,17 @@ impl RunStatus {
     /// The post-flip park (work#1908, `Blocked { Parked }`) is the same
     /// shape: the worker concluded at a deadlock exit or escalation, and
     /// the dispositions — retry, retry-on-latest, archive — are the way
-    /// out. An active block (`HumanInputRequired`) is NOT a park: that run
+    /// out. The first-strike soft-stop park (work#1995, `Blocked {
+    /// SoftStop }`) is the same shape over a soft exit: the worker
+    /// concluded, the park pins the claim, and the retry is a fresh lap.
+    /// An active block (`HumanInputRequired`) is NOT a park: that run
     /// waits for an answer, not for a resume.
     #[must_use]
     pub fn is_resumable_park(self) -> bool {
         matches!(self, Self::Blocked {
-            blocked_reason: BlockedReason::QuotaRateLimit | BlockedReason::Parked,
+            blocked_reason: BlockedReason::QuotaRateLimit
+                | BlockedReason::Parked
+                | BlockedReason::SoftStop,
         })
     }
 
@@ -510,8 +515,11 @@ pub enum FailureReason {
     /// Cycle guard tripped (fork, fabro-b907/ADR-0010): deadlock exits
     /// preserve work; a human decides.
     Deadlock,
-    /// Infrastructure hiccup (fork, ADR-0010): soft exits re-enter on the
-    /// next run.
+    /// LEGACY wire shape (work#1995, operator grill 2026-12-06): no
+    /// producer ends a run `failed(soft_stop)` anymore — a soft stop
+    /// parks `Blocked { SoftStop }` on the first strike. The variant
+    /// stays so historical wire shapes (stored projections, old
+    /// lifecycle records) deserialize; new runs never carry it.
     SoftStop,
 }
 
@@ -539,7 +547,8 @@ impl FailureReason {
             | Self::BudgetExhausted
             | Self::SandboxInitFailed
             // Fork taxonomy (ADR-0010, fabro-54f0): every one of these
-            // classifies a run that already started.
+            // classifies a run that already started (SoftStop is the
+            // work#1995 legacy wire shape — kept for deserialization).
             | Self::Deadlock
             | Self::SoftStop => false,
         }
@@ -610,6 +619,17 @@ pub enum BlockedReason {
     /// through the dispositions (retry, retry-on-latest, archive); the
     /// run's worker has finished, so the retry is a fresh lap.
     Parked,
+    /// The first-strike soft-stop park (work#1995, operator grill
+    /// 2026-12-06): a soft exit — `x.kind="soft"` over a success-shaped
+    /// finish — parks the run HERE, never `failed`. A retry only
+    /// self-heals when it can change the outcome; a soft stop is a
+    /// situation that needs a human reading the reason, and the park
+    /// pins the claim so the item cannot re-enter the pool while parked
+    /// (the release-and-reclaim treadmill). The exit edge's DOT label
+    /// (work#1418) is the park card's cause; the dispositions (retry,
+    /// archive, fix-forward) are the way out, and the retry is a fresh
+    /// lap. Supersedes ADR-0010's `Failed { SoftStop }` shape.
+    SoftStop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,6 +817,48 @@ mod tests {
         assert!(!parked.can_transition_to(RunStatus::Failed {
             reason: FailureReason::Terminated,
         }));
+    }
+
+    /// work#1995 (operator grill 2026-12-06): the first-strike soft-stop
+    /// park. A soft exit parks `Blocked { soft_stop }` — the same
+    /// resumable-park shape as `blocked(parked)`: active (the claim holds
+    /// through ordinary uniqueness, the item never re-enters the pool
+    /// while parked), non-terminal (no breaker strike), retry-able as a
+    /// fresh lap, and the terminated-refusal the quota park learned
+    /// (fabro-2c4a) applies to it alike.
+    #[test]
+    fn a_soft_stop_park_is_the_first_strike_park_shape() {
+        let soft_park = RunStatus::Blocked {
+            blocked_reason: BlockedReason::SoftStop,
+        };
+
+        assert_eq!(soft_park.to_string(), "blocked(soft_stop)");
+        assert_eq!(
+            serde_json::to_string(&soft_park).unwrap(),
+            r#"{"kind":"blocked","blocked_reason":"soft_stop"}"#
+        );
+        assert!(soft_park.is_active());
+        assert!(!soft_park.is_terminal());
+        assert!(
+            soft_park.is_resumable_park(),
+            "the soft park is a resumable park"
+        );
+        assert!(
+            soft_park.can_transition_to(RunStatus::Running),
+            "the retry door accepts the park: a fresh lap"
+        );
+        assert!(
+            soft_park.can_transition_to(RunStatus::Failed {
+                reason: FailureReason::WorkflowError,
+            }),
+            "the park may end failed through a disposition"
+        );
+        assert!(
+            !soft_park.can_transition_to(RunStatus::Failed {
+                reason: FailureReason::Terminated,
+            }),
+            "the worker-exit race never clobbers the park (fabro-2c4a)"
+        );
     }
 
     #[test]

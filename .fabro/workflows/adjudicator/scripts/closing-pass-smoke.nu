@@ -9,6 +9,16 @@
 # already-closed item's refusal is DONE, not a failure (the door's
 # idempotence). No live server: the shim fakes every door; the argv
 # grammar against the REAL parser is pinned below.
+#
+# work#2022 (the work#1538 incident): the closes-when proof guard — an
+# item whose Closes-when names a proof OUTSIDE the pull request (a full
+# workbench pass) is NOT closed by the closing pass until that proof is
+# recorded on the item (an answer-channel comment). The RED-first pin:
+# the bench-demand item with no recorded proof stays OPEN, gets NO
+# close call, and the envelope NAMES the outstanding clause; the same
+# shape with the proof on record closes normally. The pure helpers are
+# unit-pinned beside the drive (bench, deploy-window and live-proof
+# clauses, token join, plain bodies pass through).
 
 const SCRIPTS_DIR = (path self | path dirname)
 
@@ -22,6 +32,16 @@ load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-closing-pass-smoke')}
 # — plus a pending run (the verdict filter keeps it out) and a smoke
 # workflow's run (the workflow filter keeps it out).
 const ADJUDICATOR_RUN = "01ADJUDICATOR00000000000000A"
+# work#2022: the #1538-shaped closes-when — a full workbench pass is a
+# proof OUTSIDE the pull request.
+const BENCH_CLOSES_WHEN = "## Demand
+
+Fix the filing.
+
+## Closes when
+
+A full workbench pass files ZERO work items into denkhaus/work and the production filing behavior is unchanged.
+"
 let state = (mktemp -t closing-pass.XXXXXX.json)
 write-shim-state $state {
     items: [
@@ -32,6 +52,14 @@ write-shim-state $state {
         # agent pass's blocked review verified it and the pass lands
         # the close the review left open.
         {itemKey: "denkhaus/work#5", title: "Verified already landed", body: "the item body", state: "open", labels: []}
+        # work#2022: the proof waiter — the closes-when names a full
+        # workbench pass (outside the PR) and the item carries NO
+        # recorded proof; it must stay open with the clause named.
+        {itemKey: "denkhaus/work#6", title: "The bench-proof waiter", body: $BENCH_CLOSES_WHEN, state: "open", labels: []}
+        # work#2022: the proof-recorded shape — the same closes-when
+        # with the bench pass on record in the answer channel; it
+        # closes normally.
+        {itemKey: "denkhaus/work#7", title: "The bench-proof landed", body: $BENCH_CLOSES_WHEN, state: "open", labels: []}
     ],
     claims: [],
     nextKey: 9001,
@@ -41,6 +69,8 @@ write-shim-state $state {
         {runId: "01RADIUSRUN00000000000000B", workflowSlug: "develop", status: "succeeded", title: "the radius waiter run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 602}, claimedItem: "denkhaus/work#2", project: "fabro"}
         {runId: "01CLOSEDRUN00000000000000C", workflowSlug: "develop", status: "succeeded", title: "the already-landed re-entry", pullRequest: {owner: "denkhaus", repo: "fabro", number: 603}, claimedItem: "denkhaus/work#3", project: "fabro"}
         {runId: "01VERIFIEDRUN00000000000F", workflowSlug: "develop", status: "succeeded", title: "the verified park", pullRequest: null, claimedItem: "denkhaus/work#5", project: "fabro"}
+        {runId: "01BENCHWAITER00000000000G", workflowSlug: "develop", status: "succeeded", title: "the bench-proof waiter run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 604}, claimedItem: "denkhaus/work#6", project: "fabro"}
+        {runId: "01BENCHLANDED00000000000H", workflowSlug: "develop", status: "succeeded", title: "the bench-proof landed run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 605}, claimedItem: "denkhaus/work#7", project: "fabro"}
         {runId: "01PENDINGRUN0000000000000D", workflowSlug: "develop", status: "succeeded", title: "not yet merged", claimedItem: null, project: null}
         {runId: "01SMOKERUN00000000000000E", workflowSlug: "smoke", status: "succeeded", title: "another workflow's run", claimedItem: null, project: null}
     ],
@@ -49,6 +79,8 @@ write-shim-state $state {
         {runId: "01RADIUSRUN00000000000000B", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01CLOSEDRUN00000000000000C", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01PENDINGRUN0000000000000D", field: "closable", verdict: "pending", byRun: "01PREVMERGER00000000000000F"}
+        {runId: "01BENCHWAITER00000000000G", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
+        {runId: "01BENCHLANDED00000000000H", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         # work#1968: the blocked review's verdict — written by an
         # adjudicator run (the close door's provenance check).
         {runId: "01VERIFIEDRUN00000000000F", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
@@ -56,6 +88,11 @@ write-shim-state $state {
     observations: [],
     radius: {
         "denkhaus/work#2": [{itemKey: "denkhaus/work#4", title: "The open blocker", state: "open"}]
+    },
+    # work#2022: the proof record — the answer channel carries the
+    # bench pass (the fabro-test PR record).
+    comments: {
+        "denkhaus/work#7": [{author: "the-operator", body: "the bench half is on record: full workbench pass green — fabro-test PR #4243 (probe-48 re-contract)", createdAt: "2026-12-08T10:00:00Z"}]
     },
     merges: [],
 }
@@ -84,19 +121,41 @@ if (do $item "denkhaus/work#2").state != "open" {
 if (do $item "denkhaus/work#5").state != "closed" {
     fail $"the verified park's item must land through the close door: ($after.items | to json -r)"
 }
-# work#1450: the radius pre-check is the guard — every closable entry
-# gets exactly one radius read (the tracker radius is the deferral
-# state), and ONLY the empty-radius entries reach the close door.
+# work#2022: the RED-first pin. The bench-proof waiter (closes-when
+# names a full workbench pass, no proof recorded on the item) stays
+# OPEN — the merged PR is never that proof; the proof-recorded twin
+# closes normally.
+if (do $item "denkhaus/work#6").state != "open" {
+    fail $"the bench-proof waiter must stay open until the proof is on record \(work#2022\): ($after.items | to json -r)"
+}
+if (do $item "denkhaus/work#7").state != "closed" {
+    fail $"the proof-recorded item must land: ($after.items | to json -r)"
+}
+# work#1450 + work#2022: every closable entry gets exactly one body
+# read (the proof guard), the proof waiter gets a comments read and NO
+# radius read (the proof deferral runs first), and every entry that
+# passes both guards gets one radius pre-check.
+let show_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' show '})
+if ($show_log | length) != 6 {
+    fail $"every closable entry gets one body read: ($show_log | to json -r)"
+}
+let comments_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' comments '})
+if ($comments_log | length) != 2 {
+    fail $"exactly the proof-clause entries read the comments channel: ($comments_log | to json -r)"
+}
+if (($comments_log | where {|l| ($l.argv | str join ' ') =~ 'work#6'}) | length) != 1 {
+    fail $"the proof waiter's comments read must happen: ($comments_log | to json -r)"
+}
 let radius_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'radius'})
-if ($radius_log | length) != 4 {
-    fail $"every closable entry gets one radius pre-check read: ($radius_log | to json -r)"
+if ($radius_log | length) != 5 {
+    fail $"only the proof-cleared entries get the radius pre-check read: ($radius_log | to json -r)"
 }
 if (($radius_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
     fail $"the radius read must carry the entry's project: ($radius_log | to json -r)"
 }
 let close_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'close'})
-if ($close_log | length) != 3 {
-    fail $"only the empty-radius entries reach the close door: ($close_log | to json -r)"
+if ($close_log | length) != 4 {
+    fail $"only the proof-cleared, empty-radius entries reach the close door: ($close_log | to json -r)"
 }
 # The verified close names its arm (the tracker comment is the record).
 let verified_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#5'})
@@ -125,8 +184,56 @@ let closing_rec = ($envelope | get context_updates | get -o 'output.closing')
 if ($closing_rec | get -o radius_deferred | default []) != ["denkhaus/work#2"] {
     fail $"the envelope must defer the waiter: ($closing_rec | to json -r)"
 }
+# work#2022: the outstanding proof is NAMED, never silently deferred.
+let pending = ($closing_rec | get -o proof_pending | default ['sentinel'])
+if ($pending | length) != 1 or (($pending | get -o 0 | default {}) | get -o item | default '') != "denkhaus/work#6" {
+    fail $"the envelope must name the bench-proof waiter's outstanding clause: ($closing_rec | to json -r)"
+}
+if not ((($pending | get -o 0 | default {}) | get -o proof | default '') | str contains 'workbench pass') {
+    fail $"the named proof must quote the outstanding clause: ($closing_rec | to json -r)"
+}
 if ($closing_rec | get -o radius_open | default ['sentinel']) != [] {
     fail $"the race-fallback list must stay empty here: ($closing_rec | to json -r)"
+}
+
+# --- work#2022: the pure helpers, unit-pinned (RED-first at the guard's
+# own logic — bench, deploy-window and live-proof clauses name external
+# proofs; plain closes-when clauses never do; the token joins the
+# answer channel).
+use closing-pass.nu [closes-when-external-proof, proof-on-record?]
+
+let bench_clause = (closes-when-external-proof $BENCH_CLOSES_WHEN)
+if ($bench_clause | get -o token | default '') == '' {
+    fail $"the workbench clause must name an external proof: ($bench_clause | to json -r)"
+}
+if not (($bench_clause | get -o clause | default '') | str contains 'workbench pass') {
+    fail $"the matched clause must be the closes-when line: ($bench_clause | to json -r)"
+}
+let deploy_clause = (closes-when-external-proof "## Closes when
+
+The deploy window completes with zero errors.")
+if (($deploy_clause | get -o token | default '') != 'deploy window') {
+    fail $"a deploy-window clause names the external proof: ($deploy_clause | to json -r)"
+}
+let live_clause = (closes-when-external-proof "## Closes when
+
+A live proof on the production feed confirms the fix.")
+if (($live_clause | get -o token | default '') != 'live proof') {
+    fail $"a live-proof clause names the external proof: ($live_clause | to json -r)"
+}
+if (closes-when-external-proof "## Closes when
+
+The -n flag rejects 0 and negatives; the tests pin it.") != null {
+    fail "a plain closes-when clause must never defer a close"
+}
+if (closes-when-external-proof "no closes-when section at all") != null {
+    fail "a body without a closes-when section must never defer a close"
+}
+if not (proof-on-record? $bench_clause.token [{author: "the-operator", body: "full workbench pass green — fabro-test PR #4243"}]) {
+    fail "a comment carrying the proof's token records the proof"
+}
+if (proof-on-record? $bench_clause.token [{author: "the-operator", body: "the merge landed"}]) {
+    fail "a comment without the proof's token records nothing"
 }
 
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
@@ -140,11 +247,14 @@ pin-argvs $dead [
     [run queue --field merge --verdict verified --workflow develop --json --server $dead]
     [work --server $dead radius --project fabro "denkhaus/work#1" --json]
     [work --server $dead close --project fabro "denkhaus/work#1" --reason "landed via merger"]
+    # work#2022: the proof guard's two doors.
+    [work --server $dead show --project fabro "denkhaus/work#1" --json]
+    [work --server $dead comments --project fabro "denkhaus/work#1" --json]
 ]
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches

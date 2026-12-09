@@ -181,7 +181,11 @@ impl ServerRunLookup {
 /// Which slice of the run store a listing shows (the `ps` tri-state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RunListScope {
-    /// Default: active runs only.
+    /// Default: active runs, plus the `human_needed` interview runs
+    /// (work#1989): `human_needed` is lifecycle-terminal but the
+    /// operator's action surface — the run waits on an answer — so the
+    /// default view never hides it. Other terminal verdicts
+    /// (`succeeded`/`failed`/`dead`) stay `-a`-only.
     #[default]
     Active,
     /// `-a`: every run, terminal and archived included.
@@ -200,7 +204,13 @@ pub(crate) fn filter_server_runs(
 ) -> Vec<ServerRunInfo> {
     runs.iter()
         .filter(|run| match scope {
-            RunListScope::Active => run.status().is_active(),
+            // work#1989: a frozen interview run (`human_needed`) is
+            // terminal in the lifecycle sense yet operator-actionable —
+            // the interview column the operator answers — so the default
+            // scope keeps it visible without flags.
+            RunListScope::Active => {
+                run.status().is_active() || matches!(run.status(), RunStatus::HumanNeeded)
+            }
             RunListScope::All => true,
             RunListScope::Archived => run.archived(),
         })

@@ -511,6 +511,20 @@ pub(super) async fn run_status(server: &RunningServer, run_id: &str) -> String {
         .to_string()
 }
 
+/// The run's status kind as the typed vocabulary (work#1997): scenario
+/// assertions compare the enum, so a vocabulary rename fails this parse
+/// at the assertion instead of stranding a stale wire literal three
+/// stages later at the gate.
+pub(super) async fn run_status_kind(
+    server: &RunningServer,
+    run_id: &str,
+) -> fabro_types::RunStatusKind {
+    use std::str::FromStr as _;
+
+    let wire = run_status(server, run_id).await;
+    fabro_types::RunStatusKind::from_str(&wire).expect("the run's status kind is in the vocabulary")
+}
+
 pub(super) async fn wait_for_status(
     server: &RunningServer,
     run_id: &str,

@@ -48,7 +48,11 @@ export function RunVerdict({ runId }: { runId: string }) {
   // The post-flip park (work#1908): the deadlock-exit/escalation shape in
   // the blocked column — non-terminal, the dispositions are the way out.
   const parked = status.kind === "blocked" && status.blocked_reason === "parked";
-  if (!humanNeeded && !failed && !ownerParked && !parked) return null;
+  // The first-strike soft-stop park (work#1995): a soft exit parks here —
+  // the claim pins, a human reads the reason before any retry.
+  const softParked =
+    status.kind === "blocked" && status.blocked_reason === "soft_stop";
+  if (!humanNeeded && !failed && !ownerParked && !parked && !softParked) return null;
   const deletable = canDelete(status.kind);
 
   // Schema shape (RunLifecycle): the recorded stop reason is
@@ -60,11 +64,13 @@ export function RunVerdict({ runId }: { runId: string }) {
   const question = (run as { current_question?: { text?: string } | null }).current_question ?? null;
   const context = ownerParked
     ? "The run is parked in Blocked by the owner: a retry intent — its work-item claim holds while it waits. Retry, retry on latest, or archive clears the park; dragging it back out of Blocked restores the recorded verdict."
-    : parked
-      ? "The run is parked in Blocked: a deadlock exit or escalation — the not-in-order signal. Read the recorded why, then retry on the current line tip, retry on latest, or archive to clear the park."
-      : humanNeeded
-        ? "The run stopped on a question. Answer it here or on the board card; the run continues where it stopped once the question closes."
-        : "The run ended with a failure. The recorded reason is below; retry re-runs the failed stage on the files before it, retry on latest re-drives it on the current workflow version and line tip with the checkpoint work carried, fork continues from the last checkpoint, archive clears it off the board, delete removes it for good.";
+    : softParked
+      ? "The run soft-stopped and parked in Blocked: infrastructure could not finish. Its work-item claim is pinned — read the recorded why, then retry (a fresh lap), archive, or fix-forward on the run branch."
+      : parked
+        ? "The run is parked in Blocked: a deadlock exit or escalation — the not-in-order signal. Read the recorded why, then retry on the current line tip, retry on latest, or archive to clear the park."
+        : humanNeeded
+          ? "The run stopped on a question. Answer it here or on the board card; the run continues where it stopped once the question closes."
+          : "The run ended with a failure. The recorded reason is below; retry re-runs the failed stage on the files before it, retry on latest re-drives it on the current workflow version and line tip with the checkpoint work carried, fork continues from the last checkpoint, archive clears it off the board, delete removes it for good.";
 
   const act = async (kind: "retry" | "retry-latest" | "fork" | "archive" | "delete") => {
     setBusy(kind);
@@ -114,16 +120,18 @@ export function RunVerdict({ runId }: { runId: string }) {
 
   const verdictLabel = ownerParked
     ? "owner-parked"
-    : parked
-      ? "parked"
-      : humanNeeded
-        ? "waiting on a question"
-        : "failed";
+    : softParked
+      ? "soft-stopped"
+      : parked
+        ? "parked"
+        : humanNeeded
+          ? "waiting on a question"
+          : "failed";
 
   return (
     <>
       <div
-        className={`rounded-md border px-4 py-3 ${humanNeeded || ownerParked || parked ? "border-amber/40 bg-amber/5" : "border-coral/30 bg-coral/5"}`}
+        className={`rounded-md border px-4 py-3 ${humanNeeded || ownerParked || parked || softParked ? "border-amber/40 bg-amber/5" : "border-coral/30 bg-coral/5"}`}
       >
         <p className="font-mono text-[11px] uppercase tracking-wide text-fg-muted">
           {`verdict — ${verdictLabel}`}
@@ -160,7 +168,7 @@ export function RunVerdict({ runId }: { runId: string }) {
               dispositions clear the park. Delete is terminal-only
               (canDelete), so the same guard keeps it off a parked pane
               for the mirror reason. */}
-          {!ownerParked && !parked && (
+          {!ownerParked && !parked && !softParked && (
             <button
               type="button"
               disabled={busy != null}

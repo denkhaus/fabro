@@ -161,6 +161,45 @@ if not ($map | str starts-with "\n== stat map") {
 if not ((stat-map-section [] []) | str contains "(no changed files since run base)") {
     fail "stat-map-section empty input must render the none note"
 }
+# work#2004: the per-file pull-door classification beside the stat map —
+# a fixture row without a dirty field is [diff-covered] (pure-fixture
+# compatibility), a dirty churn row is EXPLICITLY classified as dirty
+# loop-asset churn with no checkpoint blob (the run 01M95TF4H6
+# .mulch/mulch.config.yaml class: listed +1/-0, no blob from any pull
+# door, reviewer reconciled from raw git status), and a dirty seed row
+# names uncommitted work the doors cannot show. The header teaches the
+# tag contract.
+if not ($map | str contains "seed  +10/-2 lib/a.rs [diff-covered]") {
+    fail $"work#2004: a covered seed line must be tagged: ($map)"
+}
+if not ($map | str contains "churn +1/-1 justfile [diff-covered]") {
+    fail $"work#2004: a covered churn line must be tagged: ($map)"
+}
+if not ($map | str contains "work#2004") {
+    fail "stat-map-section must teach the dirty-tag contract in its header (work#2004)"
+}
+let map_seed_dirty = [{add: "2" del: "0" path: "lib/b.rs" dirty: true}]
+let map_churn_dirty = [{add: "1" del: "0" path: ".mulch/mulch.config.yaml" dirty: true}]
+let map_dirty = (stat-map-section $map_seed_dirty $map_churn_dirty)
+if not ($map_dirty | str contains "seed  +2/-0 lib/b.rs [dirty — no checkpoint blob]") {
+    fail $"work#2004: a dirty seed line must name the pull gap: ($map_dirty)"
+}
+if not ($map_dirty | str contains "churn +1/-0 .mulch/mulch.config.yaml [dirty loop-asset churn — no checkpoint blob]") {
+    fail $"work#2004: a dirty churn line must be explicitly classified loop-asset churn: ($map_dirty)"
+}
+# The pure helpers behind the tags: row-dirty defaults false (fixture
+# compatibility), pull-tag's three arms.
+if (row-dirty {add: "1" del: "0" path: "x.rs"}) { fail "work#2004: a row without a dirty field must classify covered" }
+if not (row-dirty {add: "1" del: "0" path: "x.rs" dirty: true}) { fail "work#2004: a dirty row must classify dirty" }
+if (pull-tag {add: "1" del: "0" path: "x.rs"} true) != "[diff-covered]" {
+    fail "work#2004: pull-tag covered arm"
+}
+if (pull-tag {add: "1" del: "0" path: "x.rs" dirty: true} true) != "[dirty loop-asset churn — no checkpoint blob]" {
+    fail "work#2004: pull-tag dirty churn arm"
+}
+if (pull-tag {add: "1" del: "0" path: "x.rs" dirty: true} false) != "[dirty — no checkpoint blob]" {
+    fail "work#2004: pull-tag dirty seed arm"
+}
 
 # integrity-section: the header names both bases mechanically and the
 # counts line carries the seed/churn totals plus the worktree label.
@@ -168,8 +207,15 @@ let integ = (integrity-section "abc1234" "denkhaus/work#1: T" "abc1234 (run base
 if not ($integ | str contains "evidence: base=abc1234 seed=denkhaus/work#1: T diff-base=abc1234 (run base)") {
     fail $"integrity-section must carry the header line: ($integ)"
 }
-if not ($integ | str contains "integrity: seed-work=1 files +10/-2 | loop-churn=1 files +1/-1 | worktree=clean") {
+if not ($integ | str contains "integrity: seed-work=1 files +10/-2 | loop-churn=1 files +1/-1 | dirty-files=0 (no checkpoint blob, work#2004) | worktree=clean") {
     fail $"integrity-section must carry the counts line: ($integ)"
+}
+# work#2004: the integrity counts name how many stat-map rows are dirty
+# (listed-but-blobless) so the reviewer reconciles the class without
+# raw git status.
+let integ_dirty = (integrity-section "abc1234" "denkhaus/work#1: T" "abc1234 (run base)" $map_seed_dirty $map_churn_dirty "dirty: 1 entries")
+if not ($integ_dirty | str contains "dirty-files=2 (no checkpoint blob, work#2004)") {
+    fail $"work#2004: the counts line must count dirty rows across both classes: ($integ_dirty)"
 }
 
 # seed-work-files-section: the classification's review-scope list —
@@ -180,6 +226,13 @@ let files_sec = (seed-work-files-section [
 ])
 if not ($files_sec | str contains "seed work: changed files (review scope — pull each file's patch)") {
     fail $"seed-work-files-section must carry the pull-scope header: ($files_sec)"
+}
+if not ($files_sec | str contains "lib/a.rs +10/-2 [diff-covered]") {
+    fail $"work#2004: the seed-work list must tag the pull-door class: ($files_sec)"
+}
+let files_dirty = (seed-work-files-section [{add: "2" del: "0" path: "lib/b.rs" dirty: true}])
+if not ($files_dirty | str contains "lib/b.rs +2/-0 [dirty — no checkpoint blob]") {
+    fail $"work#2004: a dirty seed-work row must name the pull gap: ($files_dirty)"
 }
 let files_lines = ($files_sec | lines | where {|l| $l | str contains "+"})
 if (($files_lines | get 0) | str contains "lib/a.rs") == false {
@@ -197,8 +250,12 @@ let churn_sec = (loop-churn-section [{add: "1" del: "1" path: "justfile"}])
 if not ($churn_sec | str contains "loop churn (dev-loop machinery") {
     fail $"loop-churn-section must carry its header: ($churn_sec)"
 }
-if not ($churn_sec | str contains "justfile +1/-1") {
-    fail $"loop-churn-section must list the numstat line: ($churn_sec)"
+if not ($churn_sec | str contains "justfile +1/-1 [diff-covered]") {
+    fail $"work#2004: the loop-churn list must tag the pull-door class: ($churn_sec)"
+}
+let churn_dirty = (loop-churn-section [{add: "1" del: "0" path: ".mulch/mulch.config.yaml" dirty: true}])
+if not ($churn_dirty | str contains ".mulch/mulch.config.yaml +1/-0 [dirty loop-asset churn — no checkpoint blob]") {
+    fail $"work#2004: a dirty churn row must be explicitly classified: ($churn_dirty)"
 }
 if not ((loop-churn-section []) | str contains "(none)") {
     fail "loop-churn-section empty input must render the none note"
@@ -216,6 +273,13 @@ if not ($anom | str contains "adjudicate EVERY listed file") {
 }
 if not ($anom | str contains "scripts/x.nu +3/-4") {
     fail $"anomaly-section must list the numstat line: ($anom)"
+}
+if not ($anom | str contains "scripts/x.nu +3/-4 [diff-covered]") {
+    fail $"work#2004: the anomaly list must tag the pull-door class: ($anom)"
+}
+let anom_dirty = (anomaly-section [{add: "1" del: "0" path: ".mulch/mulch.config.yaml" dirty: true}])
+if not ($anom_dirty | str contains ".mulch/mulch.config.yaml +1/-0 [dirty loop-asset churn — no checkpoint blob]") {
+    fail $"work#2004: a dirty anomaly row must be explicitly classified — adjudication cannot pull its patch: ($anom_dirty)"
 }
 if ($anom | str contains "diff --git") {
     fail "anomaly-section must render NO diff text (ADR-0051 — the reviewer pulls)"
@@ -655,6 +719,43 @@ try {
     if $ev_noserver.exit_code != 1 {
         fail "a missing FABRO_SERVER must be refused loudly (exit 1)"
     }
+
+    # (a3) work#2004, the incident reproduced end to end: a tracked
+    # loop-asset file modified but UNCOMMITTED (the .mulch auto-touch
+    # class of run 01M95TF4H6 — listed +1/-0 in the stat map while NO
+    # checkpoint blob carries it) must be EXPLICITLY classified in the
+    # stored evidence, and a committed row must be tagged diff-covered —
+    # the reviewer reconciles both from the metadata, never raw git
+    # status. A checkpoint-marked commit anchors the run base first so
+    # the committed/dirty split is real, then base.txt changes in a
+    # plain commit (covered) and justfile takes an uncommitted line.
+    echo j | save -f ($erepo | path join 'justfile')
+    git -C $erepo add justfile
+    git -C $erepo commit -qm $"fabro\(($RUN_ID)\): the fixture implementing checkpoint"
+    echo two | save -f ($erepo | path join 'base.txt')
+    git -C $erepo add base.txt
+    git -C $erepo commit -qm "second"
+    echo churn | save -a ($erepo | path join 'justfile')
+    let dirty_state = ($erepo | path join 'dirty-state.json')
+    {items: [{itemKey: "denkhaus/work#1", title: "T", body: "b", state: "open", labels: []}],
+     claims: [{claimId: "c3", itemKey: "denkhaus/work#1", runId: $RUN_ID, lane: "", state: "granted"}],
+     nextKey: 8001, log: []} | to json --raw | save -f $dirty_state
+    let ev_dirty = (drive ($SCRIPTS_DIR | path join "evidence.nu") $dirty_state [--work-item] '' '{"itemKey":"denkhaus/work#1"}')
+    if $ev_dirty.exit_code != 0 {
+        fail $"work#2004: the dirty-classification run must stay green: ($ev_dirty.stderr | str substring 0..240)"
+    }
+    if not ($ev_dirty.stdout | str contains "churn +1/-0 justfile [dirty loop-asset churn — no checkpoint blob]") {
+        fail $"work#2004: the uncommitted tracked loop path must be explicitly classified dirty: ($ev_dirty.stdout | lines | where {|l| $l | str contains 'justfile'} | str join ';')"
+    }
+    if not ($ev_dirty.stdout | str contains "seed  +1/-1 base.txt [diff-covered]") {
+        fail $"work#2004: the committed seed row must be tagged diff-covered: ($ev_dirty.stdout | lines | where {|l| $l | str contains 'base.txt'} | str join ';')"
+    }
+    if not ($ev_dirty.stdout | str contains "dirty-files=1") {
+        fail $"work#2004: the integrity header must count the dirty row: ($ev_dirty.stdout | str substring 0..200)"
+    }
+    if not ($ev_dirty.stdout | str contains "work#2004") {
+        fail "work#2004: the stat-map header must teach the dirty-tag contract"
+    }
 } finally {
     # fail-exits bypass this (nu cannot catch exit); mktemp -t keeps any
     # leak in the system temp dir, never the worktree
@@ -927,7 +1028,7 @@ pin-argvs 'http://127.0.0.1:1' [
 ]
 rm -rf $guard_tmp
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2 + the legitimate-empty-diff arm and its stream label source, work#1994)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978) verified"
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2 + the legitimate-empty-diff arm and its stream label source, work#1994)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978)/dirty-tag-classification (per-file pull-door tags + integrity dirty count + the e2e incident arm, work#2004) verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
