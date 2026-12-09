@@ -13,8 +13,9 @@
 //!   walk a bracket far away, so every edge statement up to that bracket
 //!   collapses into one bogus statement (fabro-8615: the revisor's plain
 //!   `select -> exit` route vanished, and a green "Nothing to revise" pass
-//!   classified as `Failed { SoftStop }` — the misleading status of the seeds
-//!   and mulch revisor runs, fabro-79ba);
+//!   classified as the soft exit — the misleading status of the seeds and mulch
+//!   revisor runs, fabro-79ba; `failed(soft_stop)` then, `blocked(soft_stop)`
+//!   since work#1995);
 //! - a BARE edge (`start -> select`, no attribute list) let the walk inherit
 //!   the attribute block of the NEXT edge.
 //!

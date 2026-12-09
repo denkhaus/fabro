@@ -1286,17 +1286,20 @@ mod tests {
         );
     }
 
-    /// The soft-stop ending (denkhaus/work#1774's incident, superseded
-    /// for the no-verdict case by denkhaus/work#1620): a run that ends
-    /// `failed / soft_stop` with no pull request and no verdict is the
-    /// failed family — the reconciler's terminal-run arm RELEASES its
-    /// claim with the named pre-verdict reason (the run never enters
-    /// the adjudicator's queue, so the stage-E hold was a forever-hold
-    /// and the operator door the only way out). The run-end path stays
-    /// claim-blind (work#1774): the release is the reconciler's, and
-    /// the next lap's preflight salvage check owns the stranded diff.
+    /// The soft-stop park (work#1995, operator grill 2026-12-06): a run
+    /// that soft-stops parks `blocked(soft_stop)` — NON-terminal — and
+    /// its claim stays GRANTED through the reconciler's passes (the
+    /// park rules, work#1908 lineage: no separate soft_stop release
+    /// branch remains). The pre-work#1995 shape — the terminal
+    /// `failed / soft_stop` ending releasing pre-verdict (work#1620's
+    /// rule, work#1774's incident) — was the release-and-reclaim
+    /// treadmill itself (the live burn: run
+    /// 01M95Q192XN399QK495Y8F28E6 on work#1542): the item freed, the
+    /// next lap re-claimed it, the same wall repeated. The claim yields
+    /// only to a disposition (the retry door's fresh lap, the refused
+    /// verdict, the item close).
     #[tokio::test]
-    async fn a_terminal_soft_stop_run_releases_its_claim_pre_verdict() {
+    async fn a_soft_stop_park_pins_its_claim_through_the_reconciler() {
         let tracker = Arc::new(ScriptedTracker::default());
         let (state, store) = state_with(Arc::clone(&tracker)).await;
         let soft_stop_run = fabro_types::RunId::new();
@@ -1311,8 +1314,9 @@ mod tests {
             .expect("grant");
         assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
 
-        // The terminal run row WITHOUT a pull request: the projection the
-        // reconciler reads, carrying the incident's soft_stop reason.
+        // The parked run row WITHOUT a pull request: the projection the
+        // reconciler reads, carrying the soft-stop park and its recorded
+        // cause (the conclusion failure names the soft-stop class).
         let mut projection = fabro_types::RunProjection::new(
             "soft-stopped run".to_string(),
             fabro_types::RunSpec {
@@ -1335,9 +1339,20 @@ mod tests {
             },
             chrono::Utc::now(),
         );
-        projection.status = fabro_types::RunStatus::Failed {
-            reason: fabro_types::FailureReason::SoftStop,
+        projection.status = fabro_types::RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::SoftStop,
         };
+        projection.conclusion = Some(fabro_types::Conclusion::outcome_only(
+            chrono::Utc::now(),
+            fabro_types::outcome::StageOutcome::Succeeded,
+            Some(fabro_types::RunFailure {
+                reason: fabro_types::FailureReason::SoftStop,
+                detail: fabro_types::FailureDetail::new(
+                    "soft stop — parked for a decision: retry, archive, or fix-forward",
+                    fabro_types::FailureCategory::TransientInfra,
+                ),
+            }),
+        ));
         let pool = state.stores.run_summaries.pool();
         let mut tx = pool.begin().await.expect("seed tx");
         fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
@@ -1360,9 +1375,8 @@ mod tests {
         .expect("projection row seed");
         tx.commit().await.expect("seed commit");
 
-        // Two passes: the release is idempotent — the first pass
-        // releases (the failed family, pre-verdict), the second finds
-        // no live claim and releases nothing again.
+        // Two passes: the park pin is stable — neither pass releases,
+        // the claim stays granted until a disposition.
         let _ = run_pass(&state).await;
         let _ = run_pass(&state).await;
 
@@ -1371,8 +1385,8 @@ mod tests {
                 .active_claim_for_run(&soft_stop_run)
                 .await
                 .expect("claim read")
-                .is_none(),
-            "the soft-stop run no longer holds a live claim"
+                .is_some(),
+            "the soft-stop park keeps holding its live claim (work#1995: the item does not re-enter the pool)"
         );
         let released = store
             .released_claims_of_run(&soft_stop_run)
@@ -1380,13 +1394,8 @@ mod tests {
             .expect("released claims read");
         assert_eq!(
             released.len(),
-            1,
-            "exactly one release across two reconciler passes"
-        );
-        assert_eq!(
-            released[0].release_reason.as_deref(),
-            Some("run failed pre-verdict"),
-            "the soft-stop ending releases with the work#1620 named reason"
+            0,
+            "no release across two reconciler passes: the treadmill is structurally gone"
         );
     }
 

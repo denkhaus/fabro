@@ -30,6 +30,26 @@ keeps the work#1194 divergence machinery armed against late verdicts,
 which a non-terminal kind would silently lose. P3's consumer split
 lands through the same flip (the hold seam, the breaker, the board
 columns all read the new shapes).
+Amended 2026-12-08 (denkhaus/work#1995, operator grill 2026-12-06
+REVISED in the same session): a soft stop parks — always, on the
+FIRST strike. `x.kind="soft"` over a success-shaped finish classifies
+`Blocked { SoftStop }` instead of `Failed { SoftStop }`; the park pins
+the claim (the item never re-enters the pool while parked), and the
+park card — cause (the exit edge's label, work#1418) plus
+dispositions (retry, archive, fix-forward) — is the attention vehicle.
+The earlier second-strike mechanism is superseded before
+implementation: a retry only self-heals when it can change the
+outcome, and the release-and-reclaim effect of the terminal failure
+was the wall-running machine itself (the live treadmill, run
+01M95Q192XN399QK495Y8F28E6 on work#1542). The reconciler's terminal
+soft_stop release posture (work#1620) folds into the park rules — no
+separate soft_stop branch remains. Breaker: parks are non-terminal and
+never counted, so soft stops stop generating breaker strikes; the
+gear-wedge protection the breaker carried for soft-stop storms now
+depends on the engine-side automation health (work#1931, landed).
+Wire history keeps the `failed(soft_stop)` value as a
+deserialization-only legacy shape (the work#1908 precedent for old
+rows).
 
 ## Context
 

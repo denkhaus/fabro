@@ -3528,16 +3528,18 @@ dockerfile = { path = "Dockerfile" }
         });
 
         // Fork park taxonomy (fabro-e566/986b): quota-class signatures end
-        // as a resumable BLOCKED park; non-quota soft stops are ordinary
-        // `Failed { SoftStop }` terminals — exactly what the breaker counts.
+        // as a resumable BLOCKED park; non-quota soft stops park too
+        // (work#1995: a soft stop parks blocked(soft_stop) on the first
+        // strike — non-terminal, never a breaker strike; the gear-wedge
+        // protection rides the engine-side automation health, work#1931).
         let quota_park = signature.contains("rate_limit");
         let status = if quota_park {
             RunStatus::Blocked {
                 blocked_reason: fabro_types::BlockedReason::QuotaRateLimit,
             }
         } else {
-            RunStatus::Failed {
-                reason: FailureReason::SoftStop,
+            RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::SoftStop,
             }
         };
         let _ = &automation; // used below

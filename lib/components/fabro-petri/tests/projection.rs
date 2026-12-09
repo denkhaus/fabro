@@ -1872,9 +1872,10 @@ async fn a_window_a_conditional_edge_consumed_still_parks_the_run() {
 }
 
 /// The control for the same seam: when the soft exit is the node's SOLE
-/// route to `exit`, a success-shaped finish still downgrades to
-/// `Failed { SoftStop }` (fabro-843d). The comment-aware scan must not
-/// disable the downgrade itself.
+/// route to `exit`, a success-shaped finish still parks
+/// `Blocked { SoftStop }` (fabro-843d; work#1995 re-shaped the soft stop
+/// from a failure to the first-strike park). The comment-aware scan must
+/// not disable the park itself.
 const SOLE_SOFT_EXIT_WORKFLOW: &str = r#"digraph SoleSoft {
     graph [goal="Leave only through the soft exit"]
     start [shape=Mdiamond]
@@ -2171,7 +2172,7 @@ async fn a_raw_green_verdict_record_takes_the_parked_run_to_succeeded_through_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sole_soft_kind_edge_still_downgrades_a_green_finish() {
+async fn a_sole_soft_kind_edge_parks_a_green_finish() {
     let scenario = scenario(
         "soft-sole",
         &[
@@ -2188,9 +2189,9 @@ async fn a_sole_soft_kind_edge_still_downgrades_a_green_finish() {
         .expect("stored");
     assert_eq!(
         stored.status,
-        RunStatus::Failed {
-            reason: FailureReason::SoftStop,
+        RunStatus::Blocked {
+            blocked_reason: BlockedReason::SoftStop,
         },
-        "the sole soft route still parks the green finish"
+        "the sole soft route parks the green finish blocked(soft_stop) (work#1995)"
     );
 }

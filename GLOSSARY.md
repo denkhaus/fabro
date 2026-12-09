@@ -294,6 +294,27 @@ cause (the exit edge's label, work#1418) carry the why. Before the
 flip the park froze the run terminal at `human_needed`; wire history
 keeps those old shapes (accepted, work#1908).
 
+## Soft stop
+
+The first-strike soft-stop park (work#1995, operator grill 2026-12-06,
+ADR-0045 amendment): a soft exit — `x.kind="soft"` over a
+success-shaped finish, the "infrastructure could not finish" class —
+parks the run as `Blocked { SoftStop }` in the blocked column, NEVER
+as `failed(soft_stop)`. A retry only self-heals when it can change the
+outcome; where the same situation re-enters deterministically the
+release-and-reclaim effect of a terminal failure was the wall-running
+machine itself (the live treadmill: run 01M95Q192XN399QK495Y8F28E6
+on work#1542). The park pins the claim (the item never re-enters the
+pool while parked); the park card's cause (the exit edge's label,
+work#1418) plus the dispositions (retry, archive, fix-forward) are the
+attention vehicle — the retry is a fresh lap. No breaker strike: the
+park is non-terminal; gear-wedge visibility for soft-stop storms rides
+the automation health facility (work#1931). Not a **failure**: the
+`failed(soft_stop)` wire shape is a legacy deserialization-only value.
+Not the **Park**: the park is the deadlock family's "not in order"
+signal; the soft stop is the infra-hiccup family's "needs a human
+reading the reason" signal — both non-terminal, same dispositions.
+
 ## Interview
 
 The question flow: a run's stage asks the operator a formulated
