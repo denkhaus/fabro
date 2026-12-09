@@ -77,6 +77,7 @@ fn listed_into_port(item: ListedPullRequest) -> ForgePullRequest {
         url:         item.html_url,
         labels:      item.labels,
         head_branch: item.head_branch,
+        body:        item.body,
     }
 }
 
@@ -370,5 +371,43 @@ mod listing_tests {
                 .expect("the listing reads");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].head_branch, None);
+    }
+
+    /// The listing carries the body beside the title (denkhaus/work#1957):
+    /// the merger's session arm parses the goal convention from title and
+    /// body to close goal-named items at the merge; a PR without a body
+    /// lists `None` (the issues endpoint omits the field, not the value).
+    #[tokio::test]
+    async fn the_listing_carries_the_body_beside_the_title() {
+        let with_body = ISSUE.replace(
+            "\"title\":\"session work\",",
+            "\"title\":\"session work\",\"body\":\"Work denkhaus/work#1957: the session arm closes the named item.\",",
+        );
+        let without_body = ISSUE.replace("\"number\":777,", "\"number\":778,");
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/issues?state=open&per_page=100",
+                200,
+                &format!("[{with_body},{without_body}]"),
+            )
+            .on(
+                HttpMethod::Get,
+                "/pulls?state=open&per_page=100",
+                500,
+                r#"{"message":"boom"}"#,
+            );
+        let creds = GitHubCredentials::Pat("test-token".to_string());
+        let ctx = crate::GitHubContext::new(&creds, "https://api.github.com");
+        let listed =
+            crate::list_pull_requests_with_client(&mock, &ctx, "denkhaus", "fabro", "open", None)
+                .await
+                .expect("the listing reads");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            listed[0].body.as_deref(),
+            Some("Work denkhaus/work#1957: the session arm closes the named item.")
+        );
+        assert_eq!(listed[1].body, None);
     }
 }

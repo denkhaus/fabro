@@ -205,6 +205,15 @@ export def work-show-argv [srv: string, project: string, work_item: string]: not
     ['work' '--server' $srv 'show' '--project' $project $work_item '--json']
 }
 
+# Pure: the argv for one work-claims read (the live claim ledger,
+# denkhaus/work#1957: the merger's session arm resolves the goal-named
+# item's claim run through it — the run the session arm marks
+# closable=enabled so the closing pass lands the close). The work
+# facade seats --server at the FACADE level, like show/radius/close.
+export def work-claims-argv [srv: string, project: string]: nothing -> list<string> {
+    ['work' '--server' $srv 'claims' '--project' $project '--json']
+}
+
 # Pure: the argv for one work-close write (the closing pass's door,
 # ADR-0039 stage E): the adjudicator closes the merged run's item; the
 # claim lands server-side (merge-complete).

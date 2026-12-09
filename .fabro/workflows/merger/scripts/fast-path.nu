@@ -31,10 +31,19 @@
 # request is the identity, the head branch the work surface — and
 # re-enters every pass until the resolve pass lands a resolution (the
 # PR list is the anti-join: a merged pull request no longer lists).
+#
+# THE SESSION CLOSE (denkhaus/work#1957, the stale-open item class):
+# a merged session pull request's goal-named items — the `Work
+# owner/repo#<n>: ...` convention parsed from title and body — get the
+# run arm's mark+close treatment: the session arm marks each named
+# item's claim run closable=enabled, and the adjudicator's closing
+# pass lands the close (the close door's merge-complete arm — the
+# chain, never this script, closes).
 
 use ../../../scripts/lib/work_channel.nu [
-    server, run-merge-argv, cli, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
+    server, run-merge-argv, cli, read-queue-hard, mark-run-hard, emit-envelope, title-own-run, work-claims-argv
 ]
+use ../../../scripts/lib/work_key.nu [goal-named-keys, normalize-key]
 
 const CALLER = 'merger-fast-path'
 const FIELD = 'closable'
@@ -101,6 +110,68 @@ export def origin-repo [url: string]: nothing -> any {
     }
 }
 
+# The session arm's closure chain (denkhaus/work#1957): the run arm's
+# mark+close treatment, session half. A merged session pull request's
+# goal-named items — the targeted-build goal convention `Work
+# owner/repo#<n>: ...`, parsed from title AND body by work_key's
+# goal-named-keys (the same parse the planner's claim gate uses) — get
+# their claim runs marked closable=enabled exactly as the run arm marks
+# a run whose pull request it merged: the adjudicator's closing pass
+# lands the close on its next sweep (the close door's merge-complete
+# arm). Convention-scoped ONLY — never guessed links; a merge naming
+# no convention item leaves everything, loudly. A named item with no
+# live claim cannot be marked (nothing holds it — the operator's
+# close) and reports loudly instead.
+#
+# The claim ledger read is HARD (fact-failure discipline): a failed
+# read fails the stage — the engine retries, and the mark door is
+# idempotent at the fold. KNOWN GAP: a merged session pull request
+# leaves the OPEN worklist, so a lap that fails BETWEEN the merge and
+# the mark strands the close on the retry (the run arm re-enters
+# through the queue; a session has no re-entry) — the failure stays
+# loud in this run's events, and the stranded shape is the stale-open
+# class this arm exists to drain.
+def mark-goal-named-claims [srv: string, pr: record]: nothing -> record {
+    let text = (($pr | get -o title | default '') + "\n" + ($pr | get -o body | default ''))
+    let keys = (goal-named-keys $text | each {|k| normalize-key $k } | uniq)
+    if ($keys | is-empty) {
+        print $"($CALLER): session pull request #($pr.id) names no goal-convention item — the session close is convention-scoped, nothing guessed \(work#1957\)"
+        return {marked: [], unclaimed: []}
+    }
+    let claims_res = (cli $CALLER (work-claims-argv $srv 'fabro'))
+    if $claims_res.exit_code != 0 {
+        print -e $"($CALLER): work claims read failed — the session close cannot resolve the claim runs: ($claims_res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let claims = (try { $claims_res.stdout | from json } catch { null })
+    let claims_kind = ($claims | describe)
+    if not (($claims_kind | str starts-with "list") or ($claims_kind | str starts-with "table")) {
+        print -e $"($CALLER): work claims returned unparsable output — the session close cannot resolve the claim runs"
+        exit 1
+    }
+    mut marked = []
+    mut unclaimed = []
+    for key in $keys {
+        let live = ($claims | where {|c|
+            (($c | get -o itemKey | default '') == $key) and (
+                ($c | get -o state | default '') in [granted active awaiting_merge]
+            )
+        })
+        if ($live | is-empty) {
+            print $"($CALLER): session pull request #($pr.id) names \($key) with no live claim — nothing to mark, the operator owns that close"
+            $unclaimed = ($unclaimed | append $key)
+            continue
+        }
+        let run_id = ($live | get 0 | get -o runId)
+        # The note rides the verdict-rationale channel (mark-run-hard):
+        # the session PR, not the run's own pull request, landed the
+        # work — the record says WHY this run's verdict says enabled.
+        mark-run-hard $CALLER 'closable' $run_id 'enabled' $"session PR #($pr.id) landed this item's work — the merger's session arm marks the claim run so the closing pass lands the close \(work#1957\)"
+        $marked = ($marked | append {item: $key, run: $run_id})
+    }
+    {marked: $marked, unclaimed: $unclaimed}
+}
+
 # The label arm (ADR-0040's session half, work#1205): open pull requests
 # of the checkout's repository carrying the merge:enabled label — session
 # work integrating through the same door the run sweep uses. Run pull
@@ -119,22 +190,22 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
     let origin = (do { git remote get-url origin } | complete)
     if $origin.exit_code != 0 {
         print -e $"($CALLER): label arm cannot resolve the checkout origin — skipping"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: {marked: [], unclaimed: []}}
     }
     let repo = (origin-repo $origin.stdout)
     if $repo == null {
         print -e $"($CALLER): label arm cannot parse the origin '($origin.stdout | str trim)' — skipping"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: {marked: [], unclaimed: []}}
     }
 
     let list_res = (cli $CALLER ['pr' 'list' '--server' $srv '--repo' $repo '--label' 'merge:enabled' '--json'])
     if $list_res.exit_code != 0 {
         print -e $"($CALLER): label door unavailable on this server — skipping the session arm: ($list_res.stderr | str trim | str substring 0..160)"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: {marked: [], unclaimed: []}}
     }
     let prs = ($list_res.stdout | from json | get -o data | default [])
     if ($prs | is-empty) {
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: {marked: [], unclaimed: []}}
     }
     print $"($CALLER): label arm: ($prs | length) session pull request\(s\) admitted"
 
@@ -142,6 +213,8 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
     mut red = []
     mut conflicts = []
     mut failed = []
+    mut marked = []
+    mut unclaimed = []
     for pr in $prs {
         let merge_res = (cli $CALLER ['pr' 'merge-by-id' $pr.id '--server' $srv '--repo' $repo '--method' 'merge' '--json'])
         if $merge_res.exit_code != 0 {
@@ -163,11 +236,18 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
         let smoke_verdict = (if $smoke { 'green' } else { smoke-merged-tree })
         if $smoke_verdict == 'green' {
             $merged = ($merged | append $pr.id)
+            # work#1957: the goal-named closure — a green-smoke session
+            # merge marks the named items' claim runs closable=enabled
+            # (the run arm's mark+close treatment, session half; a red
+            # smoke never marks — the tree does not check).
+            let closed = (mark-goal-named-claims $srv $pr)
+            $marked = ($marked ++ $closed.marked)
+            $unclaimed = ($unclaimed ++ $closed.unclaimed)
         } else {
             $red = ($red | append $pr.id)
         }
     }
-    {listed: ($prs | length), merged: $merged, red_smoke: $red, conflicts: $conflicts, failed: $failed}
+    {listed: ($prs | length), merged: $merged, red_smoke: $red, conflicts: $conflicts, failed: $failed, closed: {marked: $marked, unclaimed: $unclaimed}}
 }
 
 def main [--smoke]: nothing -> nothing {
@@ -246,8 +326,8 @@ def main [--smoke]: nothing -> nothing {
 
     # The pass title (#1159 follow-through): the sweep shape lands on
     # the board tile. Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke; parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
-    print $"($CALLER): merged \(($merged_enabled | length)\) runs with green smoke; session arm merged \(($label.merged | length)\) of \(($label.listed)\) \(($label.red_smoke | length)\) red\)($conflict_summary)($failed_summary); parked \(($smoke_parked | length)\) on red smoke and \(($malformed_parked | length)\) malformed; \(($packets | length)\) packet\(s\) for the agent pass"
+    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke \(closed \(($label.closed.marked | length)\) goal-named\); parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
+    print $"($CALLER): merged \(($merged_enabled | length)\) runs with green smoke; session arm merged \(($label.merged | length)\) of \(($label.listed)\) \(($label.red_smoke | length)\) red\) and marked \(($label.closed.marked | length)\) goal-named claim run\(s\) closable \(work#1957; \(($label.closed.unclaimed | length)\) named without a live claim\)($conflict_summary)($failed_summary); parked \(($smoke_parked | length)\) on red smoke and \(($malformed_parked | length)\) malformed; \(($packets | length)\) packet\(s\) for the agent pass"
     let integration = {
         packets: $packets,
         merged_enabled: $merged_enabled,

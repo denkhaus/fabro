@@ -1076,6 +1076,11 @@ pub struct ListedPullRequest {
     /// merger's conflict packet names the branch the resolve pass
     /// materializes).
     pub head_branch: Option<String>,
+    /// The pull request's body text (denkhaus/work#1957): the issues
+    /// endpoint serves it beside the title, and the merger's session
+    /// arm parses the goal convention from title and body to close
+    /// goal-named items at the merge.
+    pub body:        Option<String>,
 }
 
 /// The repo-level listing behind the label door: pull requests by state,
@@ -1116,6 +1121,11 @@ pub async fn list_pull_requests_with_client(
         html_url:     String,
         state:        String,
         pull_request: Option<serde_json::Value>,
+        /// The pull request's body (denkhaus/work#1957): the issues
+        /// endpoint serves it beside the title; a PR without a body
+        /// lists `None`.
+        #[serde(default)]
+        body:         Option<String>,
     }
 
     let token = ctx
@@ -1170,6 +1180,7 @@ pub async fn list_pull_requests_with_client(
                 html_url:    item.html_url,
                 labels:      item.labels.into_iter().map(|label| label.name).collect(),
                 head_branch: None,
+                body:        item.body,
             })
         })
         .collect();

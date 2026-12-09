@@ -466,6 +466,7 @@ async fn list_repository_pull_requests(
                     url:         item.url,
                     labels:      item.labels,
                     head_branch: item.head_branch,
+                    body:        item.body,
                 })
                 .collect(),
         })

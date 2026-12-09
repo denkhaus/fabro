@@ -77,6 +77,19 @@ run procedure that follows it.
    request leaves the worklist by itself. A red smoke is reported in
    the lap (the operator reverts) — the fast path's own posture for a
    session pull request it merged.
+   The goal-named close (work#1957) IS a verdict to write: BEFORE the
+   retry merge, read the pull request's title and body from the label
+   listing (`fabro pr list --repo <owner/name> --label merge:enabled
+   --server "$FABRO_SERVER" --json` — the pull request still lists
+   while open); if its text names a work item by the goal convention
+   (`Work owner/repo#<n>: ...` — the same parse the targeted-build
+   goal uses; title AND body, never a guessed link), then after the
+   green smoke resolve the named item's live claim
+   (`fabro work claims --project fabro --json`) and mark that claim's
+   run `closable=enabled` (`fabro run mark <run-id> closable=enabled
+   --server "$FABRO_SERVER"`) so the closing pass lands the close; a
+   body that names nothing skips loudly in your lap. A red smoke never
+   marks.
 4. **Park what you cannot resolve.** A session conflict that needs a
    human (a semantic clash between two intents, a branch whose premise
    the line has overtaken) parks: record an observation note whose text

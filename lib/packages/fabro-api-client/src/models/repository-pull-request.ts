@@ -33,4 +33,8 @@ export interface RepositoryPullRequest {
      * The head branch name (the session branch the pull request integrates from), when the listing could name it. The merger\'s conflict packet hands it to the resolve pass (denkhaus/work#1869).
      */
     'head_branch'?: string;
+    /**
+     * The pull request\'s body text, when the listing carries it (the label door lists through the issues endpoint, which serves it beside the title). The merger\'s session arm parses the goal convention (`Work owner/repo#<n>: ...`) from title and body to close goal-named items at the merge (denkhaus/work#1957).
+     */
+    'body'?: string;
 }
