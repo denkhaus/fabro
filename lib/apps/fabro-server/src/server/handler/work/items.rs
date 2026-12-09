@@ -1253,6 +1253,23 @@ async fn served_items(
         .edges(&project.project_id)
         .await
         .map_err(store_error)?;
+    // The stale-served notice (denkhaus/work#1589, ADR-0050 decision 4):
+    // `MaterializedItem.fetched_at` crossing the API. The read doors
+    // serve through the materializing tracker, so the view row of every
+    // served item exists and names when its content was last fetched —
+    // a cold read's row was just written (the age is now), a warm read
+    // carries the honest row age. Items the view never saw (a provider
+    // without a view) answer null — no claim.
+    let view_keys: Vec<(String, String)> = items
+        .iter()
+        .map(|item| (project.project_id.clone(), item.item_key.clone()))
+        .collect();
+    let views = state
+        .stores
+        .work_item_views
+        .get_many(&view_keys)
+        .await
+        .map_err(store_error)?;
     Ok(items
         .into_iter()
         .map(|item| {
@@ -1267,9 +1284,22 @@ async fn served_items(
                 .filter(|edge| edge.blocking_key == item.item_key)
                 .map(|edge| edge.blocked_key.clone())
                 .collect::<Vec<_>>();
-            stamp_edges(stamp_lock(api_item(item), locked), blocked_by, blocks)
+            let fetched_at = views
+                .get(&(project.project_id.clone(), item.item_key.clone()))
+                .map(|row| row.fetched_at);
+            stamp_age(
+                stamp_edges(stamp_lock(api_item(item), locked), blocked_by, blocks),
+                fetched_at,
+            )
         })
         .collect())
+}
+
+/// Stamps the age line (denkhaus/work#1589) onto a served item: the
+/// view row's fetch time, or `None` when no row backs the answer — the
+/// door then makes no freshness claim.
+fn stamp_age(item: ApiWorkItem, fetched_at: Option<chrono::DateTime<chrono::Utc>>) -> ApiWorkItem {
+    ApiWorkItem { fetched_at, ..item }
 }
 
 /// The single-item form of [`served_items`]: the same one-overlay read
@@ -1706,6 +1736,39 @@ mod view_materialization_tests {
         assert_eq!(
             degraded["title"], "Item as the forge serves it",
             "a warm view never fails hard while the forge is down"
+        );
+    }
+
+    /// THE STALE-AGE NOTICE PIN (denkhaus/work#1589, fold 1): the
+    /// single-item GET names the age of the content it served —
+    /// `fetchedAt` from the materialized view row, the field the fold
+    /// found missing (`MaterializedItem.fetched_at` never crossed the
+    /// API). A warm read carries the row's honest age; a cold read's
+    /// row was just written, so the age is now.
+    #[tokio::test]
+    async fn the_work_show_door_names_the_age_of_the_view_row_it_served() {
+        let forge = Arc::new(SwitchForge::new());
+        let state = state_with_forge(Arc::clone(&forge)).await;
+
+        let cold = show_item(&state).await;
+        let fetched_at = cold["fetchedAt"]
+            .as_str()
+            .expect("the cold read names the row's fetch time");
+        let parsed: chrono::DateTime<chrono::Utc> = fetched_at
+            .parse()
+            .expect("fetchedAt is an ISO 8601 timestamp");
+        let age = chrono::Utc::now() - parsed;
+        assert!(
+            age.num_seconds().unsigned_abs() <= 60,
+            "a cold read's row was just fetched: {age}"
+        );
+
+        // A warm read serves the SAME row (write-invalidation only), so
+        // the named age is the row's, not the request's.
+        let warm = show_item(&state).await;
+        assert_eq!(
+            warm["fetchedAt"], fetched_at,
+            "a warm read names the row's unchanged fetch time"
         );
     }
 

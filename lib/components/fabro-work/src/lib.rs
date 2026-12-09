@@ -21,7 +21,9 @@ pub use forge_pr::{
     LABEL_DOOR_LABEL, PullRequestForge, RUN_BRANCH_PREFIX,
 };
 pub use hold::{GateVerdict, HoldReason, failed_pre_verdict, gate_verdict, hold_reason};
-pub use materialization::{MaterializedItem, MaterializedTracker, WalkReport, WorkItemViewStore};
+pub use materialization::{
+    MaterializedItem, MaterializedTracker, SeedBreaker, WalkReport, WorkItemViewStore,
+};
 pub use store::{
     AddEdgeOutcome, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest,
     LinkOutcome, ObservationDecision, ObservationLink, ProjectDeletion, ProjectionMarker,
