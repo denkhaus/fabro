@@ -4,66 +4,72 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fabro_server::server::spawn_scheduler;
 use fabro_server::test_support::test_app_state_with_runtime_settings_in_process;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 use crate::helpers::{
-    POLL_ATTEMPTS, POLL_INTERVAL, api, minimal_intent_json, response_json, response_status,
+    CONVERGENCE_BUDGET, POLL_INTERVAL, api, minimal_intent_json, response_json, response_status,
     run_json, test_settings, wait_for_run_status,
 };
 
 async fn wait_for_question_id(app: &axum::Router, run_id: &str) -> String {
-    for _ in 0..POLL_ATTEMPTS {
-        let req = Request::builder()
-            .method("GET")
-            .uri(api(&format!("/runs/{run_id}/questions")))
-            .body(Body::empty())
-            .expect("questions request should build");
-        let response = app.clone().oneshot(req).await.unwrap();
-        let body = response_json(
-            response,
-            StatusCode::OK,
-            format!("GET /api/v1/runs/{run_id}/questions"),
-        )
-        .await;
-        let arr = body["data"]
-            .as_array()
-            .expect("questions response should include a data array");
-        if let Some(question_id) = arr
-            .first()
-            .and_then(|item| item["id"].as_str())
-            .map(ToOwned::to_owned)
-        {
-            return question_id;
+    timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let req = Request::builder()
+                .method("GET")
+                .uri(api(&format!("/runs/{run_id}/questions")))
+                .body(Body::empty())
+                .expect("questions request should build");
+            let response = app.clone().oneshot(req).await.unwrap();
+            let body = response_json(
+                response,
+                StatusCode::OK,
+                format!("GET /api/v1/runs/{run_id}/questions"),
+            )
+            .await;
+            let arr = body["data"]
+                .as_array()
+                .expect("questions response should include a data array");
+            if let Some(question_id) = arr
+                .first()
+                .and_then(|item| item["id"].as_str())
+                .map(ToOwned::to_owned)
+            {
+                return question_id;
+            }
+            sleep(POLL_INTERVAL).await;
         }
-        sleep(POLL_INTERVAL).await;
-    }
-    panic!("question should have appeared");
+    })
+    .await
+    .expect("question should have appeared within the convergence budget")
 }
 
 async fn wait_for_question(app: &axum::Router, run_id: &str) -> serde_json::Value {
-    for _ in 0..POLL_ATTEMPTS {
-        let req = Request::builder()
-            .method("GET")
-            .uri(api(&format!("/runs/{run_id}/questions")))
-            .body(Body::empty())
-            .expect("questions request should build");
-        let response = app.clone().oneshot(req).await.unwrap();
-        let body = response_json(
-            response,
-            StatusCode::OK,
-            format!("GET /api/v1/runs/{run_id}/questions"),
-        )
-        .await;
-        let arr = body["data"]
-            .as_array()
-            .expect("questions response should include a data array");
-        if let Some(question) = arr.first() {
-            return question.clone();
+    timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let req = Request::builder()
+                .method("GET")
+                .uri(api(&format!("/runs/{run_id}/questions")))
+                .body(Body::empty())
+                .expect("questions request should build");
+            let response = app.clone().oneshot(req).await.unwrap();
+            let body = response_json(
+                response,
+                StatusCode::OK,
+                format!("GET /api/v1/runs/{run_id}/questions"),
+            )
+            .await;
+            let arr = body["data"]
+                .as_array()
+                .expect("questions response should include a data array");
+            if let Some(question) = arr.first() {
+                return question.clone();
+            }
+            sleep(POLL_INTERVAL).await;
         }
-        sleep(POLL_INTERVAL).await;
-    }
-    panic!("question should have appeared");
+    })
+    .await
+    .expect("question should have appeared within the convergence budget")
 }
 
 /// Wait for the post-#1908 cancel-at-interview convergence: the run freezes
@@ -71,20 +77,30 @@ async fn wait_for_question(app: &axum::Router, run_id: &str) -> serde_json::Valu
 /// failure conclusion — Petri records "human interaction interrupted before
 /// an answer was provided" as the conclusion, so the cancelled reason lives
 /// in `conclusion_failure`, not in a status `reason` field.
+///
+/// The poll keys on the wall-clock `CONVERGENCE_BUDGET` (work#2028): an
+/// attempt-count budget shrinks under the full-parallel IT tier, where load
+/// stretches every iteration, and starved the convergence window this
+/// waiter exists to guarantee.
 async fn wait_for_cancelled_interview(app: &axum::Router, run_id: &str) -> serde_json::Value {
-    for _ in 0..POLL_ATTEMPTS {
-        let body = run_json(app, run_id).await;
-        if body["lifecycle"]["status"]["kind"].as_str() == Some("human_needed")
-            && body["lifecycle"]["conclusion_failure"]["reason"].as_str() == Some("cancelled")
-        {
-            return body;
+    timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let body = run_json(app, run_id).await;
+            if body["lifecycle"]["status"]["kind"].as_str() == Some("human_needed")
+                && body["lifecycle"]["conclusion_failure"]["reason"].as_str() == Some("cancelled")
+            {
+                return body;
+            }
+            sleep(POLL_INTERVAL).await;
         }
-        sleep(POLL_INTERVAL).await;
-    }
-    panic!(
-        "run {run_id} did not converge to a cancelled interview (kind=human_needed, \
-            conclusion_failure.reason=cancelled)"
-    );
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "run {run_id} did not converge to a cancelled interview (kind=human_needed, \
+                conclusion_failure.reason=cancelled) within {CONVERGENCE_BUDGET:?}"
+        )
+    })
 }
 
 const GATE_DOT: &str = r#"digraph GateTest {
