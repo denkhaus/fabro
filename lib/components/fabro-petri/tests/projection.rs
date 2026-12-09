@@ -2013,9 +2013,22 @@ fn develop_graph_with_scripted_planner(label: &str) -> String {
         "\n        shape=parallelogram,\n        output_schema=\"routing\",\n        script=\"{script}\"\n    ]"
     );
     let source = format!("{}{}{}", &source[..start], planner, &source[end..]);
-    source.replace(
-        "script=\"sh .fabro/scripts/toolchain-guard.sh develop\"",
-        "script=\"true\"",
+    // Neutralize the env_guard's WHOLE script attribute, not a known
+    // prefix: the guard is a chain (`toolchain-guard.sh develop &&
+    // build-headroom-guard.sh` since #911) and a prefix replace left
+    // the tail live — scripts that do not exist in the fixture bundle,
+    // so the stage failed and the catch-all edge downgraded the run to
+    // Failed. Whatever guards the graph chains, the fixture runs none.
+    let anchor = "script=\"sh .fabro/scripts/toolchain-guard.sh";
+    let guard_start = source.find(anchor).expect("the env_guard script");
+    let guard_end = source[guard_start + anchor.len()..]
+        .find('"')
+        .map(|offset| guard_start + anchor.len() + offset + 1)
+        .expect("the env_guard script closes");
+    format!(
+        "{}script=\"true\"{}",
+        &source[..guard_start],
+        &source[guard_end..]
     )
 }
 
