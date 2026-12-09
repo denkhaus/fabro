@@ -16,12 +16,15 @@ use super::support::{
 };
 use crate::support::{LightweightCli, run_output_filters, run_projection_json, unique_run_id};
 
-fn run_status_response(run_id: &str, status: &str) -> serde_json::Value {
+// Typed on purpose (work#1997): the status argument is the vocabulary
+// enum, not a bare string, so a status rename recompiles every call
+// site instead of stranding a stale wire literal here.
+fn run_status_response(run_id: &str, status: fabro_types::RunStatusKind) -> serde_json::Value {
     let status = match status {
-        "submitted" => serde_json::json!({ "kind": "submitted" }),
-        "pending" => serde_json::json!({ "kind": "pending", "reason": "approval_required" }),
-        "runnable" => serde_json::json!({ "kind": "runnable" }),
-        other => panic!("unsupported test status {other:?}"),
+        fabro_types::RunStatusKind::Pending => {
+            serde_json::json!({ "kind": status, "reason": "approval_required" })
+        }
+        _ => serde_json::json!({ "kind": status }),
     };
     remote_run_summary_json(
         run_id,
@@ -176,14 +179,20 @@ fn detach_uses_explicit_server_target_and_prints_remote_run_id() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let start_mock = server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
 
     let workflow = context.install_fixture("simple.fabro");
@@ -232,14 +241,20 @@ fn run_parent_resolves_parent_and_sends_parent_id_in_intent() {
             .json_body_includes(format!(r#"{{"parent_id":"{parent_id}"}}"#));
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let start_mock = server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
 
     let workflow = context.install_fixture("simple.fabro");
@@ -290,14 +305,20 @@ fn force_flag_travels_to_the_run_intent() {
             .json_body_includes(r#"{"force":true}"#);
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let start_mock = server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
 
     let workflow = context.install_fixture("simple.fabro");
@@ -341,14 +362,20 @@ fn detach_uses_configured_server_target_without_server_flag() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let start_mock = server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
     context.set_http_target(&server.base_url());
 
@@ -572,14 +599,20 @@ fn detach_cli_server_target_overrides_configured_server_target() {
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     let cli_start = cli_server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
     context.set_http_target(&config_server.base_url());
 
@@ -632,14 +665,20 @@ fn remote_foreground_run_consumes_paginated_events_and_prints_server_backed_summ
         when.method("POST").path("/api/v1/runs");
         then.status(201)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "submitted").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Submitted)
+                    .to_string(),
+            );
     });
     server.mock(|when, then| {
         when.method("POST")
             .path(format!("/api/v1/runs/{run_id}/start"));
         then.status(200)
             .header("Content-Type", "application/json")
-            .body(run_status_response(run_id.as_str(), "runnable").to_string());
+            .body(
+                run_status_response(run_id.as_str(), fabro_types::RunStatusKind::Runnable)
+                    .to_string(),
+            );
     });
     let first_page = server.mock(|when, then| {
         when.method("GET")
@@ -1315,7 +1354,10 @@ fn run_starts_remote_workflow_once_and_failures_do_not_refetch() {
             } else {
                 then.status(201)
                     .header("content-type", "application/json")
-                    .body(run_status_response(&run_id, "submitted").to_string());
+                    .body(
+                        run_status_response(&run_id, fabro_types::RunStatusKind::Submitted)
+                            .to_string(),
+                    );
             }
         });
         let start = server.mock(|when, then| {
@@ -1326,7 +1368,10 @@ fn run_starts_remote_workflow_once_and_failures_do_not_refetch() {
             } else {
                 then.status(200)
                     .header("content-type", "application/json")
-                    .body(run_status_response(&run_id, "submitted").to_string());
+                    .body(
+                        run_status_response(&run_id, fabro_types::RunStatusKind::Submitted)
+                            .to_string(),
+                    );
             }
         });
         let trace = root.path().join(format!("trace-{failure}"));
