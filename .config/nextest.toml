@@ -39,6 +39,20 @@ leak-timeout = "500ms"
     filter = "package(fabro-server)"
     slow-timeout = { period = "5s", terminate-after = 4 }
 
+    # fabro-work's breaker fixtures (work#1589 fold 2) walk the full
+    # 30-page seed budget against 3001 scripted forge items — ~3s solo
+    # (two full walks plus SQLite upserts), but the full-workspace
+    # quality gate runs 1200+ tests on the sandbox's 8 cores and the
+    # same tests measured 16-20s+ under that contention (runs
+    # 01M9EBDFGN8D12Y4MPZYPQXW2P tester: repeated 20s hard kills, both
+    # retries). A 5s x 4 budget sits below observed contention, so the
+    # default profile now carries the same 30s x 4 room the ci profile
+    # already grants this package — the gate and CI run the same
+    # full-suite load shape.
+    [[profile.default.overrides]]
+    filter = "package(fabro-work)"
+    slow-timeout = { period = "30s", terminate-after = 4 }
+
     [[profile.default.overrides]]
     filter = "package(fabro-workflow)"
     slow-timeout = { period = "2s", terminate-after = 3 }
@@ -87,6 +101,10 @@ leak-timeout = "2s"
 
     [[profile.ci.overrides]]
     filter = "package(fabro-server)"
+    slow-timeout = { period = "30s", terminate-after = 4 }
+
+    [[profile.ci.overrides]]
+    filter = "package(fabro-work)"
     slow-timeout = { period = "30s", terminate-after = 4 }
 
     [[profile.ci.overrides]]

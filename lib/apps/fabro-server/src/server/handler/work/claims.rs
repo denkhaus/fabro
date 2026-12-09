@@ -25,7 +25,7 @@ use fabro_work::{
     WorkItemFilter, WorkProject,
 };
 
-use super::super::super::{run_records, work_reconciler};
+use super::super::super::{acceptance, run_records, work_reconciler};
 use super::{
     api_item, bind_claim_to_caller, bind_granted_run_id, not_found, resolve_caller_project,
     store_error, tracker_failed, tracker_for,
@@ -230,6 +230,36 @@ pub(in crate::server::handler) async fn grant_claim(
                 ));
             }
         }
+    }
+    // The prior-claim chain lock (denkhaus/work#2100, ADR-0039 round-1
+    // decision 5 — the lock span is claim to merge-complete): an item
+    // whose prior claim released while its run's pull request still
+    // awaits the merge verdict is not grantable — a direct grant (the
+    // `fabro_work_next` item-key path bypasses the picker) would
+    // re-implement work that is waiting to land. The claim pool's
+    // prior-claim arm is the first net; this door's refusal is the
+    // second, the same two-net posture the blocker door runs.
+    if let Some(prior) = awaiting_prior_claim(&state, &project.project_id, &request.item_key)
+        .await
+        .map_err(store_error)?
+    {
+        tracing::warn!(
+            item_key = %request.item_key,
+            prior_run = %prior.run_id,
+            prior_claim = %prior.claim_id,
+            "grant refused: the prior claim run awaits the merge verdict (work#2100)"
+        );
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "item {} is held by prior claim run {} whose pull request awaits the merge \
+                 verdict (work#2100, ADR-0039 decision 5): no second claim while adjudication \
+                 and merge are pending. The item returns to the pool when the adjudicator \
+                 refuses the run or the merge lands.",
+                request.item_key, prior.run_id
+            ),
+            "claim_prior_awaits_verdict",
+        ));
     }
     let outcome = state
         .work_store()
@@ -615,6 +645,38 @@ pub(in crate::server::handler) async fn claim_next(
                 continue;
             }
         }
+        // The prior-claim chain lock (denkhaus/work#2100, ADR-0039
+        // round-1 decision 5 — the lock span is claim to
+        // merge-complete): a candidate with no live claim whose latest
+        // prior claim released while its run's pull request still
+        // awaits the merge verdict stays out of the pool — a fresh
+        // grant would re-implement work that is waiting to land (the
+        // 2026-12-09 incident: a terminal run's open PR, verdict
+        // pending for 6h, and the next lap re-claimed the item). Live
+        // claims are the hold arm above; a read failure holds the item
+        // (fail closed, the hold arm's unreadable-projection posture).
+        if !live_claims.contains_key(&item.item_key) {
+            match awaiting_prior_claim(&state, &project.project_id, &item.item_key).await {
+                Ok(Some(prior)) => {
+                    tracing::debug!(
+                        item_key = %item.item_key,
+                        prior_run = %prior.run_id,
+                        prior_claim = %prior.claim_id,
+                        "work pool: prior claim run awaits the merge verdict; skipped (work#2100)"
+                    );
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        item_key = %item.item_key,
+                        error = ?error,
+                        "work pool: prior claim history read failed; holding the item"
+                    );
+                    continue;
+                }
+            }
+        }
         if let Some(released_at) = stale_basis.get(&item.item_key) {
             let moved_past = item
                 .updated_at
@@ -774,6 +836,34 @@ async fn live_claim_holds(state: &AppState, claim: &fabro_work::WorkClaim) -> bo
         }
         None => false,
     }
+}
+
+/// The prior-claim chain lock's row resolver (denkhaus/work#2100, ADR-0039
+/// round-1 decision 5): the item's LATEST claim, when it RELEASED while its
+/// run's pull request still awaits the merge verdict — the prior claim
+/// [`fabro_work::prior_claim_awaits_verdict`] names. Returns the awaiting
+/// prior claim (for the refusal's message), or `None` when the item is
+/// free. A live latest claim is the hold arm's own case and a landed one
+/// is the closing pass's input — neither awaits. Inputs are local rows
+/// (the claim history, the run's verdict, the PR projection), never the
+/// tracker.
+async fn awaiting_prior_claim(
+    state: &AppState,
+    project_id: &str,
+    item_key: &str,
+) -> Result<Option<WorkClaim>, fabro_work::Error> {
+    let mut history = state
+        .work_store()
+        .claims_for_item(project_id, item_key)
+        .await?;
+    // `claims_for_item` is oldest-first: the latest claim is the item's
+    // current chain position.
+    let Some(prior) = history.pop() else {
+        return Ok(None);
+    };
+    let verdict = work_reconciler::merge_verdict_of_run(state, prior.run_id).await;
+    let pr_state = acceptance::claim_pr_state(state, &prior).await;
+    Ok(fabro_work::prior_claim_awaits_verdict(&prior, verdict, pr_state).then_some(prior))
 }
 
 /// Append a work record to the run's stream, best effort: the claim in the
@@ -1876,6 +1966,184 @@ mod resolve_self_tests {
             held.state,
             fabro_work::ClaimState::Released,
             "the park pin: the claim never yields to a fresh lap"
+        );
+    }
+
+    /// THE CHAIN-LOCK PIN (denkhaus/work#2100, ADR-0039 round-1
+    /// decision 5 — the lock span is claim to merge-complete): a prior
+    /// claim that RELEASED while its run's pull request still awaits
+    /// the merge verdict keeps the item out of the NEXT run's pool.
+    /// The prior run's claim row carries the PR link — the incident's
+    /// shape (the reconciler's pre-verdict release of a run whose PR
+    /// the platform never folded into a verdict: the store's unique
+    /// index cannot refuse, the prior claim is terminal). MUTATION
+    /// PROOF: remove the pool's prior-claim arm and this test fails
+    /// with outcome `granted` on the second lap.
+    #[tokio::test]
+    async fn a_released_prior_claim_with_an_open_pr_blocks_the_next_grant() {
+        use fabro_store::platform_records::RunOrchestrationRecord;
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let git_target = || {
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            })
+        };
+
+        // Lap one: the run claims the lane's only item, opens its PR,
+        // then ends pre-verdict — the claim row carries the PR link and
+        // the reconciler's pre-verdict release frees the ledger row.
+        let first_run = create_run_with_target(&state, git_target()).await;
+        let first = claim_next_for_run(&state, first_run).await;
+        assert_eq!(first["outcome"], "granted", "lap one claims the item");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        state
+            .work_store()
+            .await_merge(&claim_id, "https://github.com/denkhaus/fabro/pull/901")
+            .await
+            .unwrap();
+        state
+            .work_store()
+            .release(&claim_id, "run failed pre-verdict")
+            .await
+            .unwrap();
+
+        // Lap two: a fresh run asks for the lane. The prior claim's
+        // open PR with a pending merge verdict holds the item out of
+        // the pool (work#2100) — no re-implementation of work that is
+        // waiting to land.
+        let second_run = create_run_with_target(&state, git_target()).await;
+        let second = claim_next_for_run(&state, second_run).await;
+        assert_eq!(
+            second["outcome"], "empty",
+            "the prior claim run awaits the merge verdict: {second}"
+        );
+
+        // The lock is verdict-driven, never a blanket suppression: the
+        // adjudicator's refusal frees the chain and the next lap
+        // claims.
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &first_run,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Refused,
+                    by_run:  None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        let third_run = create_run_with_target(&state, git_target()).await;
+        let third = claim_next_for_run(&state, third_run).await;
+        assert_eq!(
+            third["outcome"], "granted",
+            "the refused verdict releases the chain lock: {third}"
+        );
+    }
+
+    /// The direct grant door refuses the same chain lock (work#2100):
+    /// the item-key grant path (`fabro_work_next` with an explicit key)
+    /// bypasses the picker, so the door itself must refuse — the same
+    /// two-net posture the blocker door runs (work#1682).
+    #[tokio::test]
+    async fn the_grant_door_refuses_an_item_whose_prior_claim_awaits_the_verdict() {
+        use fabro_api::types::WorkClaimGrantRequest;
+
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let git_target = || {
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            })
+        };
+
+        // The prior lap: claim, open the PR, release pre-verdict.
+        let first_run = create_run_with_target(&state, git_target()).await;
+        let first = claim_next_for_run(&state, first_run).await;
+        assert_eq!(first["outcome"], "granted", "lap one claims the item");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        state
+            .work_store()
+            .await_merge(&claim_id, "https://github.com/denkhaus/fabro/pull/901")
+            .await
+            .unwrap();
+        state
+            .work_store()
+            .release(&claim_id, "run failed pre-verdict")
+            .await
+            .unwrap();
+
+        // A fresh run asks the DIRECT grant door for the same item: the
+        // refusal names the chain lock (409, work#2100).
+        let next_run = create_run_with_target(&state, git_target()).await;
+        let error = super::grant_claim(
+            RequiredRunManagementActor(Principal::Worker { run_id: next_run }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("self".to_string()),
+            axum::Json(WorkClaimGrantRequest {
+                run_id:   next_run.to_string(),
+                item_key: "denkhaus/work#1".to_string(),
+                lane:     "loop".to_string(),
+            }),
+        )
+        .await
+        .expect_err("the prior claim run awaits the merge verdict");
+        assert_eq!(
+            error.status(),
+            StatusCode::CONFLICT,
+            "the chain lock is a conflict, the blocker door's own posture"
+        );
+        assert!(
+            error.detail().contains("work#2100"),
+            "the refusal names the chain lock: {}",
+            error.detail()
+        );
+        // No claim row landed for the refused run.
+        assert!(
+            state
+                .work_store()
+                .active_claim_for_run(&next_run)
+                .await
+                .unwrap()
+                .is_none(),
+            "the refused grant leaves no claim behind"
         );
     }
 

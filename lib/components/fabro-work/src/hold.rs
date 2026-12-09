@@ -33,7 +33,7 @@
 //! decision 2) — this module is vocabulary over a claim row, never a
 //! second ledger.
 
-use fabro_types::{OrchestrationVerdict, RunId, RunStatus};
+use fabro_types::{OrchestrationVerdict, PullRequestState, RunId, RunStatus};
 
 use crate::store::{ClaimState, WorkClaim};
 
@@ -151,6 +151,49 @@ pub fn failed_pre_verdict(
     merge_verdict.is_none() && matches!(run_status, RunStatus::Failed { .. } | RunStatus::Dead)
 }
 
+/// Whether a RELEASED prior claim's run still owns the item's chain
+/// (denkhaus/work#2100, ADR-0039 round-1 decision 5 — the lock span is
+/// claim to merge-complete): the claim ledger ends at the release, but
+/// a run whose pull request still awaits the merge verdict must not
+/// hand its item to a fresh lap — a new grant would re-implement work
+/// that is already waiting to land. The claim pool's prior-claim arm
+/// and the grant door's refusal read this seam.
+///
+/// Arms:
+/// - only a `released` claim awaits: a live claim is the hold seam's own
+///   ([`hold_reason`]), and a `landed` claim is the closing pass's input —
+///   neither is this seam's.
+/// - a `refused` merge verdict frees the item (the adjudicator's rejection —
+///   the same release [`hold_reason`] names for live claims).
+/// - an observed-merged PR frees it: the work IS in the target; the
+///   landed-but-open class owns the rest.
+/// - an `enabled` or `verified` verdict awaits (the merger, or the close),
+///   whatever the PR evidence says.
+/// - a pending verdict (`None` / `parked`) awaits exactly while PR evidence
+///   stands: an observed open or closed PR, or a PR the claim row itself
+///   recorded with its outcome unobserved. No PR evidence at all is the
+///   misroute / stale-basis class — the item stays claimable.
+#[must_use]
+pub fn prior_claim_awaits_verdict(
+    claim: &WorkClaim,
+    merge_verdict: Option<OrchestrationVerdict>,
+    pr_state: Option<PullRequestState>,
+) -> bool {
+    if claim.state != ClaimState::Released {
+        return false;
+    }
+    match merge_verdict {
+        Some(OrchestrationVerdict::Refused) => return false,
+        Some(OrchestrationVerdict::Enabled | OrchestrationVerdict::Verified) => return true,
+        None | Some(OrchestrationVerdict::Parked) => {}
+    }
+    match pr_state {
+        Some(PullRequestState::Merged) => false,
+        Some(PullRequestState::Open | PullRequestState::Closed) => true,
+        None => claim.pr_url.is_some(),
+    }
+}
+
 /// The push gate's blocking classification (denkhaus/work#1474, the
 /// loop→core promotion of terminal_status.nu's `gate-classification`):
 /// which runs are still working, and which claims hold the line. The
@@ -250,7 +293,7 @@ pub fn gate_verdict(runs: &[(RunId, RunStatus)], claims: &[WorkClaim]) -> GateVe
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use fabro_types::{OrchestrationVerdict, RunId, RunStatus};
+    use fabro_types::{OrchestrationVerdict, PullRequestState, RunId, RunStatus};
 
     use super::{HoldReason, gate_verdict, hold_reason};
     use crate::store::{ClaimState, WorkClaim};
@@ -681,6 +724,103 @@ mod tests {
             assert!(
                 verdict.blocking.is_empty(),
                 "{state:?} holds nothing at the gate"
+            );
+        }
+    }
+
+    // ---- The prior-claim chain lock (denkhaus/work#2100) ------------
+
+    /// A released prior claim whose run carries PR evidence and a
+    /// pending verdict: the chain still owns the item. An open PR is
+    /// the incident's shape; a closed PR without a verdict still waits
+    /// for one (the acceptance fold's own wording); a PR link on the
+    /// claim row with the outcome unobserved is evidence too.
+    fn released_claim_with_pr() -> WorkClaim {
+        let mut row = claim(ClaimState::Released);
+        row.release_reason = Some("run failed pre-verdict".to_string());
+        row.pr_url = Some("https://github.com/denkhaus/fabro/pull/901".to_string());
+        row
+    }
+
+    fn released_claim_without_pr() -> WorkClaim {
+        let mut row = claim(ClaimState::Released);
+        row.release_reason = Some("misroute".to_string());
+        row
+    }
+
+    #[test]
+    fn a_released_claim_with_pr_evidence_and_a_pending_verdict_awaits() {
+        let row = released_claim_with_pr();
+        for pr in [
+            Some(PullRequestState::Open),
+            Some(PullRequestState::Closed),
+            None,
+        ] {
+            assert!(
+                super::prior_claim_awaits_verdict(&row, None, pr),
+                "pending verdict, PR state {pr:?}: the chain owns the item"
+            );
+        }
+        assert!(
+            super::prior_claim_awaits_verdict(
+                &row,
+                Some(OrchestrationVerdict::Parked),
+                Some(PullRequestState::Open)
+            ),
+            "an open operator escalation is an unsettled verdict: still awaiting"
+        );
+    }
+
+    #[test]
+    fn a_refused_verdict_or_a_merged_pr_frees_the_released_prior_claim() {
+        let row = released_claim_with_pr();
+        for pr in [Some(PullRequestState::Open), None] {
+            assert!(
+                !super::prior_claim_awaits_verdict(&row, Some(OrchestrationVerdict::Refused), pr),
+                "refused verdict, PR state {pr:?}: the adjudicator's rejection frees the item"
+            );
+        }
+        assert!(
+            !super::prior_claim_awaits_verdict(&row, None, Some(PullRequestState::Merged)),
+            "integration evidence: the landed-but-open class owns it, never a fresh grant"
+        );
+    }
+
+    #[test]
+    fn an_enabled_or_verified_verdict_awaits_the_chain_without_pr_evidence() {
+        let row = released_claim_without_pr();
+        assert!(
+            super::prior_claim_awaits_verdict(&row, Some(OrchestrationVerdict::Enabled), None),
+            "an approved-but-unlanded verdict holds the chain (the hold seam's own arm)"
+        );
+        assert!(
+            super::prior_claim_awaits_verdict(&row, Some(OrchestrationVerdict::Verified), None),
+            "the verified park holds for the close"
+        );
+    }
+
+    #[test]
+    fn no_pr_evidence_and_a_pending_verdict_is_the_misroute_class() {
+        let row = released_claim_without_pr();
+        assert!(
+            !super::prior_claim_awaits_verdict(&row, None, None),
+            "a misroute release stays claimable for other runs (work#1186 pin)"
+        );
+    }
+
+    #[test]
+    fn live_and_landed_claims_never_take_the_prior_await_arm() {
+        for state in [
+            ClaimState::Granted,
+            ClaimState::Active,
+            ClaimState::AwaitingMerge,
+            ClaimState::Landed,
+        ] {
+            let mut row = claim(state);
+            row.pr_url = Some("https://github.com/denkhaus/fabro/pull/901".to_string());
+            assert!(
+                !super::prior_claim_awaits_verdict(&row, None, Some(PullRequestState::Open)),
+                "{state:?} is the hold seam's or the closing pass's, never this seam's"
             );
         }
     }
