@@ -40,14 +40,18 @@ leak-timeout = "500ms"
     slow-timeout = { period = "5s", terminate-after = 4 }
 
     # fabro-work's breaker fixtures (work#1589 fold 2) walk the full
-    # 30-page seed budget against 3001 scripted forge items — the two
-    # walk-per-test cases measured 1.3-2.5s solo and hit the 3s global
-    # hard kill under the gate's full-parallel load (run
-    # 01M9EBDFGN8D12Y4MPZYPQXW2P tester: two timeouts, both retries).
-    # Same per-package room the heavyweight-walk crates already get.
+    # 30-page seed budget against 3001 scripted forge items — ~3s solo
+    # (two full walks plus SQLite upserts), but the full-workspace
+    # quality gate runs 1200+ tests on the sandbox's 8 cores and the
+    # same tests measured 16-20s+ under that contention (runs
+    # 01M9EBDFGN8D12Y4MPZYPQXW2P tester: repeated 20s hard kills, both
+    # retries). A 5s x 4 budget sits below observed contention, so the
+    # default profile now carries the same 30s x 4 room the ci profile
+    # already grants this package — the gate and CI run the same
+    # full-suite load shape.
     [[profile.default.overrides]]
     filter = "package(fabro-work)"
-    slow-timeout = { period = "5s", terminate-after = 4 }
+    slow-timeout = { period = "30s", terminate-after = 4 }
 
     [[profile.default.overrides]]
     filter = "package(fabro-workflow)"
