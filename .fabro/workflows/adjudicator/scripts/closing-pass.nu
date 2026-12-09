@@ -36,13 +36,119 @@
 # churning every pass (no attempt, no `updated` bump). The
 # [close_radius_open] refusal arm stays as the race fallback: the read
 # and the door check are not one transaction.
+#
+# THE CLOSES-WHEN PROOF GUARD (denkhaus/work#2022, the work#1538
+# incident): a merged pull request is never the closes-when when the
+# clause names a proof OUTSIDE the pull request — a full bench pass, a
+# deploy window, a live proof. Before every close attempt the pass
+# reads the claimed item's body; a Closes-when clause naming such a
+# proof DEFERS the close until the proof is recorded on the item (an
+# item comment carrying the proof's token — the fabro-test PR record,
+# the deploy window's evidence). The deferral runs BEFORE the radius
+# pre-check and NAMES the outstanding clause (the envelope's
+# proof_pending list): the item stays open after the merge, exactly the
+# demand's shape — the closing pass names the outstanding proof instead
+# of closing. A recorded proof passes the guard; the close proceeds to
+# the radius pre-check as before. Read policy is the radius arm's own:
+# the body and comments reads are HARD (a failed read fails the stage —
+# the guard never silently reads as "no proof").
 
-use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, cli, read-queue-hard, emit-envelope]
+use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, work-show-argv, work-comments-argv, cli, read-queue-hard, emit-envelope]
 
 const CALLER = 'adjudicator-closing-pass'
 const FIELD = 'closable'
 const VERDICT = 'enabled'
 const WORKFLOW = 'develop'
+
+# The external-proof markers (work#2022): Closes-when tokens whose
+# presence names a proof OUTSIDE the pull request — a full bench or
+# workbench pass, a deploy window or deployment, a live proof or live
+# run. A merged PR is never that proof, so a clause carrying one of
+# these tokens defers the close until the item records the proof. The
+# list is narrow on purpose: bare 'live' (an ordinary adjective) never
+# matches; only the compound live-proof/live-run shapes do.
+const PROOF_TOKENS = ['bench pass' 'workbench' 'bench' 'deploy window' 'deployment' 'deploy' 'live proof' 'live run']
+
+# Pure (work#2022): the lines of the body's `Closes when` section —
+# from the heading that names it to the next heading (or the end). A
+# body without the heading answers [].
+def closes-when-section [body: string]: nothing -> list<string> {
+    mut in_section = false
+    mut kept = []
+    for line in ($body | lines) {
+        let trimmed = ($line | str trim)
+        let low = ($trimmed | str lowercase)
+        if ($low | str starts-with '#') {
+            if ($low | str contains 'closes') and ($low | str contains 'when') {
+                $in_section = true
+                continue
+            }
+            if $in_section { break }
+            continue
+        }
+        if $in_section { $kept = ($kept | append $trimmed) }
+    }
+    $kept
+}
+
+# Pure (work#2022): the FIRST Closes-when clause naming a proof outside
+# the pull request — {token, clause} (the token is the first PROOF_TOKEN
+# hit in const order, the clause the trimmed line), null when every
+# clause is PR-internal or the section is absent.
+export def closes-when-external-proof [body: string]: nothing -> any {
+    let matches = (closes-when-section $body | each {|line|
+        let low = ($line | str lowercase)
+        let hits = ($PROOF_TOKENS | where {|t| ($low | str contains $t)})
+        if ($hits | is-empty) { null } else { {token: ($hits | first), clause: $line} }
+    } | where {|m| $m != null})
+    if ($matches | is-empty) { null } else { $matches | first }
+}
+
+# Pure (work#2022): whether the item's comments record the clause's
+# outstanding proof — any comment body carrying the proof's token (the
+# fabro-test PR record, the deploy window's evidence) counts; the
+# answer channel is the record, the token is the join.
+export def proof-on-record? [token: string, comments: list<any>]: nothing -> bool {
+    let low = ($token | str lowercase)
+    $comments | any {|c| (($c | get -o body | default '') | str lowercase | str contains $low)}
+}
+
+# The item body read (work#2022): HARD on transport AND parse failure —
+# the closes-when guard feeds the deferral decision, and a silent empty
+# body would close items whose proof never landed (the exact work#1538
+# incident this guard exists for).
+def read-item-body-hard [srv: string, project: string, work_item: string]: nothing -> string {
+    let res = (cli $CALLER (work-show-argv $srv $project $work_item))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): work show failed for ($work_item): ($res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    if ($parsed | describe | str starts-with "record") {
+        $parsed | get -o body | default ''
+    } else {
+        print -e $"($CALLER): work show returned no item record for ($work_item) — the closes-when guard cannot read blind"
+        exit 1
+    }
+}
+
+# The item comments read (work#2022): the proof record channel, read
+# only when a clause names an external proof. HARD — same policy as the
+# body read (a failed read never reads as "no proof on record").
+def read-comments-hard [srv: string, project: string, work_item: string]: nothing -> list<any> {
+    let res = (cli $CALLER (work-comments-argv $srv $project $work_item))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): work comments failed for ($work_item): ($res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    if ($parsed | describe | str starts-with "record") {
+        $parsed | get -o comments | default []
+    } else {
+        print -e $"($CALLER): work comments returned no record for ($work_item) — the proof channel cannot read blind"
+        exit 1
+    }
+}
 
 # The radius pre-check read (work#1450): the OPEN work items linked to
 # the item's observations — the tracker's own deferral state for the
@@ -83,10 +189,28 @@ def main [--smoke]: nothing -> nothing {
     mut radius_deferred = []
     mut open_radius = []
     mut already_closed = []
+    mut proof_pending = []
     for entry in $closable {
         let run_id = $entry.run.id
         let work_item = $entry.work_item
         let project = $entry.project
+        # work#2022: the closes-when proof guard runs BEFORE the radius
+        # pre-check — a proof outside the pull request (a full bench
+        # pass, a deploy window, a live proof) defers the close until
+        # the item records it, and the outstanding clause is NAMED (the
+        # envelope's proof_pending list) even when a radius would also
+        # defer. No close attempt, no churn — same shape as the radius
+        # deferral below.
+        let body = (read-item-body-hard $srv $project $work_item)
+        let proof = (closes-when-external-proof $body)
+        if $proof != null {
+            let comments = (read-comments-hard $srv $project $work_item)
+            if not (proof-on-record? $proof.token $comments) {
+                $proof_pending = ($proof_pending | append {item: $work_item, proof: $proof.clause})
+                print ($CALLER + ': proof pending for ' + $work_item + ' — the outstanding closes-when clause: ' + $proof.clause)
+                continue
+            }
+        }
         # The pre-check: defer while the radius holds open items — no
         # close attempt, no churn; the door's own refusal would bump
         # `updated` every pass (work#1418's live specimen).
@@ -115,9 +239,12 @@ def main [--smoke]: nothing -> nothing {
         }
     }
 
-    print $"($CALLER): landed \(($landed | length)\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\)"
+    print $"($CALLER): landed \(($landed | length)\), proof-deferred \(($proof_pending | length)\) \(work#2022\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\)"
     let closing = {
         landed: $landed,
+        # work#2022: the outstanding closes-when proofs, named — one
+        # {item, proof} record per deferred close.
+        proof_pending: $proof_pending,
         radius_deferred: $radius_deferred,
         radius_open: $open_radius,
         already_closed: $already_closed,
