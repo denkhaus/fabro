@@ -12,7 +12,6 @@
 //! so an upstream merge cannot drop them together with the feature.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use fabro_api::types::{ApiQuestion, SubmitAnswerRequest};
@@ -20,7 +19,6 @@ use fabro_tool::{FabroToolBackend, ValidatedAskOperator};
 use fabro_types::{Run, RunId, RunProjection, RunStreamItem};
 use fabro_workflow::run_tools::register_named_fabro_run_tools;
 use fabro_workflow::services::FabroRunToolServices;
-use tokio::time::sleep;
 
 struct PinBackend;
 
@@ -193,18 +191,20 @@ impl FabroToolBackend for AnsweringBackend {
     async fn ask_operator(
         &self,
         question: &ValidatedAskOperator,
-    ) -> anyhow::Result<fabro_tool::OperatorAnswer> {
-        Ok(fabro_tool::OperatorAnswer {
-            question_id: "ask~1".to_string(),
-            answer:      format!(
-                "chosen for: {}",
-                question
-                    .options
-                    .first()
-                    .map_or_else(|| question.question.clone(), |option| option.key.clone())
-            ),
-            actor:       Some("operator".to_string()),
-        })
+    ) -> anyhow::Result<fabro_tool::OperatorAskOutcome> {
+        Ok(fabro_tool::OperatorAskOutcome::Answered(
+            fabro_tool::OperatorAnswer {
+                question_id: "ask~1".to_string(),
+                answer:      format!(
+                    "chosen for: {}",
+                    question
+                        .options
+                        .first()
+                        .map_or_else(|| question.question.clone(), |option| option.key.clone())
+                ),
+                actor:       Some("operator".to_string()),
+            },
+        ))
     }
 }
 
@@ -292,11 +292,14 @@ impl FabroToolBackend for SilentBackend {
     async fn ask_operator(
         &self,
         _question: &ValidatedAskOperator,
-    ) -> anyhow::Result<fabro_tool::OperatorAnswer> {
-        // The board never answers: hold the door open past the tool's
-        // timeout guard.
-        sleep(Duration::from_mins(1)).await;
-        unreachable!("the pin's timeout guard fires long before the door closes")
+    ) -> anyhow::Result<fabro_tool::OperatorAskOutcome> {
+        // The board never answers and the door honors its own bound: it
+        // closes the question and reports the timeout (work#2054's
+        // door-owns-the-timeout contract).
+        Ok(fabro_tool::OperatorAskOutcome::TimedOut {
+            question_id:     "ask~1".to_string(),
+            timeout_seconds: 1,
+        })
     }
 }
 

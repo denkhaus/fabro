@@ -541,16 +541,18 @@ pub trait FabroToolBackend: Send + Sync {
         Err(ask_tool_unavailable_error())
     }
 
-    /// `fabro_ask_operator` (denkhaus/work#1974): surface one formulated
-    /// question to the OPERATOR of the calling run through its question
-    /// surface and wait for the board answer. The door enforces the
-    /// interactive gating and the per-run budget; the tool applies the
-    /// timeout fallback itself. Only a run-anchored stage-session
-    /// backend serves it.
+    /// `fabro_ask_operator` (denkhaus/work#1974, work#2054): surface one
+    /// formulated question to the OPERATOR of the calling run through its
+    /// question surface and wait for the board answer. The door owns the
+    /// primary timeout — on timeout it CLOSES the question on the run's
+    /// surface and reports [`OperatorAskOutcome::TimedOut`], so the tool
+    /// returns its proceed guidance instead of failing. The door
+    /// enforces the interactive gating and the per-run budget; only a
+    /// run-anchored stage-session backend serves it.
     async fn ask_operator(
         &self,
         _question: &crate::ValidatedAskOperator,
-    ) -> anyhow::Result<crate::OperatorAnswer> {
+    ) -> anyhow::Result<crate::OperatorAskOutcome> {
         Err(ask_operator_tool_unavailable_error())
     }
 }
@@ -559,7 +561,7 @@ fn ask_tool_unavailable_error() -> anyhow::Error {
     ToolError::message(format!("{FABRO_ASK_TOOL_NAME} is not available")).into()
 }
 
-fn ask_operator_tool_unavailable_error() -> anyhow::Error {
+pub(crate) fn ask_operator_tool_unavailable_error() -> anyhow::Error {
     ToolError::message(format!(
         "{FABRO_ASK_OPERATOR_TOOL_NAME} is not available on this surface; the operator question \
          door serves run-anchored stage sessions of interactive items"

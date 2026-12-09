@@ -811,6 +811,33 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
             let title = record.get("title").and_then(Value::as_str).unwrap_or("");
             Some(format!("{ts}   Title: {title}"))
         }
+        // A question a run's agent asked its operator (denkhaus/work#2054):
+        // rendered as a question line, like the Petri gate questions are.
+        "operator_question.asked" => {
+            let question = record
+                .get("question")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            Some(format!(
+                "{ts} {}  {}",
+                styles.bold_cyan.apply_to("?"),
+                styles.bold.apply_to(question),
+            ))
+        }
+        "operator_question.closed" => {
+            let question_id = record
+                .get("question_id")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let reason = record
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("closed");
+            Some(format!(
+                "{ts}    {} {question_id} closed: {reason}",
+                styles.dim.apply_to("\u{21b3} operator question"),
+            ))
+        }
         "observation.recorded" => {
             // The genus is the observation; a painpoint is one category
             // (ADR-0038). The stage view carries the entries per stage.

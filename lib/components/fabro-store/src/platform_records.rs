@@ -114,6 +114,12 @@ pub enum PlatformRecordKind {
     #[serde(rename = "interview.answered")]
     #[strum(serialize = "interview.answered")]
     InterviewAnswered,
+    #[serde(rename = "operator_question.asked")]
+    #[strum(serialize = "operator_question.asked")]
+    OperatorQuestionAsked,
+    #[serde(rename = "operator_question.closed")]
+    #[strum(serialize = "operator_question.closed")]
+    OperatorQuestionClosed,
     #[serde(rename = "run.branch")]
     #[strum(serialize = "run.branch")]
     RunBranch,
@@ -216,6 +222,18 @@ pub enum PlatformRecord {
     /// Who answered a question, beside the answer Petri recorded.
     #[serde(rename = "interview.answered")]
     InterviewAnswered(InterviewAnsweredRecord),
+    /// A question a run's agent asked its OPERATOR through the
+    /// `fabro_ask_operator` tool (denkhaus/work#2054): the tool-asked
+    /// half of the question surface. Petri records gate questions; a
+    /// tool-asked question has no Petri record, so this platform record
+    /// IS the question's record — the projection folds it into the run's
+    /// pending interviews so the board's interview dock renders it.
+    #[serde(rename = "operator_question.asked")]
+    OperatorQuestionAsked(OperatorQuestionAskedRecord),
+    /// An operator question ended without an answer (the tool's timeout
+    /// fallback): the pending question leaves the surface.
+    #[serde(rename = "operator_question.closed")]
+    OperatorQuestionClosed(OperatorQuestionClosedRecord),
     /// The run branch and base commit Fabro created for the run.
     #[serde(rename = "run.branch")]
     RunBranch(RunBranchRecord),
@@ -328,6 +346,8 @@ impl PlatformRecord {
             Self::RunSuperseded(_) => PlatformRecordKind::RunSuperseded,
             Self::RunNotice(_) => PlatformRecordKind::RunNotice,
             Self::InterviewAnswered(_) => PlatformRecordKind::InterviewAnswered,
+            Self::OperatorQuestionAsked(_) => PlatformRecordKind::OperatorQuestionAsked,
+            Self::OperatorQuestionClosed(_) => PlatformRecordKind::OperatorQuestionClosed,
             Self::RunBranch(_) => PlatformRecordKind::RunBranch,
             Self::GitIdentity(_) => PlatformRecordKind::GitIdentity,
             Self::Checkpoint(_) => PlatformRecordKind::Checkpoint,
@@ -372,6 +392,8 @@ impl PlatformRecord {
             | Self::RunSuperseded(_)
             | Self::RunNotice(_)
             | Self::InterviewAnswered(_)
+            | Self::OperatorQuestionAsked(_)
+            | Self::OperatorQuestionClosed(_)
             | Self::RunBranch(_)
             | Self::GitIdentity(_)
             | Self::RunDiff(_)
@@ -659,6 +681,42 @@ pub struct InterviewAnsweredRecord {
     /// The answer as the person gave it, rendered as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer:    Option<String>,
+}
+
+/// One choice of a tool-asked operator question, as the record carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorQuestionOptionRecord {
+    pub key:         String,
+    pub label:       String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A question a run's agent asked its operator (denkhaus/work#2054).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorQuestionAskedRecord {
+    /// The question's id on the run's question surface (`ask~<n>`).
+    pub question_id:     String,
+    pub question:        String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options:         Vec<OperatorQuestionOptionRecord>,
+    /// The fork's background, for the dock's context display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context:         Option<String>,
+    /// The asking stage's label, when the worker named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage:           Option<String>,
+    /// The wait the tool applies before proceeding on its own.
+    pub timeout_seconds: u64,
+}
+
+/// An operator question that ended without an answer: the tool's timeout
+/// fallback closed it, so it leaves the pending surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorQuestionClosedRecord {
+    pub question_id: String,
+    /// Why it closed (`timeout`, `abandoned`).
+    pub reason:      String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1847,6 +1905,26 @@ mod tests {
                     channel:   Some("web".to_string()),
                     text:      None,
                     answer:    None,
+                })
+            }
+            PlatformRecordKind::OperatorQuestionAsked => {
+                PlatformRecord::OperatorQuestionAsked(OperatorQuestionAskedRecord {
+                    question_id:     "ask~1".to_string(),
+                    question:        "compact cards or list rows?".to_string(),
+                    options:         vec![OperatorQuestionOptionRecord {
+                        key:         "cards".to_string(),
+                        label:       "Compact cards".to_string(),
+                        description: None,
+                    }],
+                    context:         None,
+                    stage:           None,
+                    timeout_seconds: 600,
+                })
+            }
+            PlatformRecordKind::OperatorQuestionClosed => {
+                PlatformRecord::OperatorQuestionClosed(OperatorQuestionClosedRecord {
+                    question_id: "ask~1".to_string(),
+                    reason:      "timeout".to_string(),
                 })
             }
             PlatformRecordKind::RunBranch => PlatformRecord::RunBranch(RunBranchRecord {

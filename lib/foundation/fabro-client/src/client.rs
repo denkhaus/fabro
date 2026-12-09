@@ -3669,6 +3669,50 @@ impl Client {
         Ok(())
     }
 
+    /// Post one operator question to the run's operator-question door
+    /// (denkhaus/work#2054) and get the question's id on the run's
+    /// pending-question surface.
+    pub async fn create_operator_question(
+        &self,
+        run_id: &RunId,
+        body: types::OperatorQuestionCreateRequest,
+    ) -> Result<String> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .create_run_operator_question()
+                    .id(run_id.to_string())
+                    .body(body.clone())
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner().question_id)
+    }
+
+    /// Close an operator question that ended without an answer (the
+    /// tool's timeout fallback), so it leaves the pending surface.
+    pub async fn close_operator_question(
+        &self,
+        run_id: &RunId,
+        qid: &str,
+        reason: &str,
+    ) -> Result<()> {
+        self.send_api(|client| async move {
+            client
+                .close_run_operator_question()
+                .id(run_id.to_string())
+                .qid(qid)
+                .body(types::OperatorQuestionCloseRequest {
+                    reason: reason.to_string(),
+                })
+                .send()
+                .await
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn write_run_blob(&self, run_id: &RunId, data: &[u8]) -> Result<BlobHash> {
         let response = self
             .send_api(|client| async move {

@@ -125,12 +125,21 @@ pub(super) fn build_fabro_run_tool_services(
     worker_token: &str,
     client: fabro_client::Client,
     current_run_id: RunId,
+    operator_interviewer: Option<Arc<ControlInterviewer>>,
 ) -> Option<FabroRunToolServices> {
     if worker_token.trim().is_empty() {
         return None;
     }
-    let backend = ClientBackend::new(Arc::new(client))
+    let mut backend = ClientBackend::new(Arc::new(client))
         .with_workflow_version_packager(Arc::new(SuppliedWorkflowVersionPackager));
+    // The operator-question door (denkhaus/work#2054): the worker mounts
+    // it on the control interviewer its control manager already feeds
+    // answers into, so `fabro_ask_operator` waits on the same path a gate
+    // answer takes. Surfaces without an interviewer (`fabro exec`, MCP)
+    // keep the door's refusal.
+    if let Some(interviewer) = operator_interviewer {
+        backend = backend.with_operator_door(current_run_id, interviewer);
+    }
     Some(FabroRunToolServices {
         backend:        Arc::new(backend),
         current_run_id: Some(current_run_id),

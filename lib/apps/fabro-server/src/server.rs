@@ -246,6 +246,8 @@ mod label_door_tests;
 mod merge_door_tests;
 #[cfg(test)]
 mod model_catalog_tests;
+#[cfg(test)]
+mod operator_question_door_tests;
 pub(crate) mod petri_runs;
 #[cfg(test)]
 mod pr_recovery_twin_tests;

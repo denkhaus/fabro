@@ -988,7 +988,7 @@ export const HumanInTheLoopApiAxiosParamCreator = function (configuration?: Conf
             };
         },
         /**
-         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type.
+         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type. Operator questions asked through `fabro_ask_operator` answer here too — they surface on the same pending-question surface, and the answer returns to the asking agent as the tool result.
          * @summary Submit Run Answer
          * @param {string} id Unique run identifier (ULID).
          * @param {string} qid Unique identifier of a pending question.
@@ -1329,7 +1329,7 @@ export const HumanInTheLoopApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type.
+         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type. Operator questions asked through `fabro_ask_operator` answer here too — they surface on the same pending-question surface, and the answer returns to the asking agent as the tool result.
          * @summary Submit Run Answer
          * @param {string} id Unique run identifier (ULID).
          * @param {string} qid Unique identifier of a pending question.
@@ -1576,7 +1576,7 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
             return localVarFp.steerRun(id, steerRunRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type.
+         * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type. Operator questions asked through `fabro_ask_operator` answer here too — they surface on the same pending-question surface, and the answer returns to the asking agent as the tool result.
          * @summary Submit Run Answer
          * @param {string} id Unique run identifier (ULID).
          * @param {string} qid Unique identifier of a pending question.
@@ -1838,7 +1838,7 @@ export class HumanInTheLoopApi extends BaseAPI {
     }
 
     /**
-     * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type.
+     * Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type. Operator questions asked through `fabro_ask_operator` answer here too — they surface on the same pending-question surface, and the answer returns to the asking agent as the tool result.
      * @summary Submit Run Answer
      * @param {string} id Unique run identifier (ULID).
      * @param {string} qid Unique identifier of a pending question.

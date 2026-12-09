@@ -262,6 +262,24 @@ pub struct OperatorAnswer {
     pub actor:       Option<String>,
 }
 
+/// What a backend door reports for one operator question
+/// (denkhaus/work#2054): the door owns the primary timeout — it must
+/// close the question on the run's surface when the wait ends — so it
+/// reports the timeout itself instead of failing, and the tool maps the
+/// outcome onto its result. The tool's own [`tokio::time::timeout`]
+/// stays as the hang guard for a door that never reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperatorAskOutcome {
+    /// The operator answered; the answer is the tool result.
+    Answered(OperatorAnswer),
+    /// The wait ended without an answer: the door closed the question on
+    /// the surface; proceed with best judgment and record the assumption.
+    TimedOut {
+        question_id:     String,
+        timeout_seconds: u64,
+    },
+}
+
 /// The `fabro_ask_operator` tool result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct AskOperatorResult {
@@ -289,13 +307,13 @@ impl AskOperatorResult {
         }
     }
 
-    fn timed_out(timeout_seconds: u64) -> Self {
+    fn timed_out(question_id: Option<String>, timeout_seconds: u64) -> Self {
         Self {
-            status:      AskOperatorStatus::Timeout,
-            question_id: None,
-            answer:      None,
-            actor:       None,
-            guidance:    Some(format!(
+            status: AskOperatorStatus::Timeout,
+            question_id,
+            answer: None,
+            actor: None,
+            guidance: Some(format!(
                 "no operator answer within {timeout_seconds}s; proceed with your best judgment \
                  and record the assumption (\"assumed X because Y — overridable\") in the run \
                  journal and the PR description"
@@ -307,9 +325,12 @@ impl AskOperatorResult {
 /// Ask this run's operator one question and wait for the answer.
 ///
 /// The backend door carries the wait (the operator answers through the
-/// board); this function applies the timeout as its own final guard, so
-/// a door that hangs cannot hang the agent — the fallback is a RETURN,
-/// never a failure (the item's park-rejection).
+/// board) and owns the primary timeout — it closes the question on the
+/// run's surface when the wait ends. This function keeps a timeout of
+/// its own as the final hang guard ([`DOOR_GRACE_SECONDS`] beyond the
+/// door's bound), so a door that never reports cannot hang the agent —
+/// the fallback is a RETURN, never a failure (the item's
+/// park-rejection).
 pub async fn ask_operator(
     backend: Arc<dyn FabroToolBackend>,
     params: ValidatedAskOperator,
@@ -319,17 +340,30 @@ pub async fn ask_operator(
     resolve_operator_wait(wait, timeout_seconds).await
 }
 
-/// Resolve one operator-answer wait under the timeout fallback. Split
-/// from [`ask_operator`] so the timeout contract is unit-testable
-/// without a backend.
+/// The grace the tool's hang guard grants beyond the door's own timeout
+/// bound, so a door that honors its bound is never cut short here.
+const DOOR_GRACE_SECONDS: u64 = 5;
+
+/// Resolve one operator-question wait. Split from [`ask_operator`] so the
+/// timeout contract is unit-testable without a backend.
 async fn resolve_operator_wait<F>(wait: F, timeout_seconds: u64) -> ToolResult<AskOperatorResult>
 where
-    F: Future<Output = anyhow::Result<OperatorAnswer>>,
+    F: Future<Output = anyhow::Result<OperatorAskOutcome>>,
 {
-    match timeout(Duration::from_secs(timeout_seconds), wait).await {
-        Ok(Ok(answer)) => Ok(AskOperatorResult::answered(answer)),
+    // The door owns the primary timeout (it must close the question on
+    // the surface); this guard only catches a door that hangs past it.
+    let guard = Duration::from_secs(timeout_seconds + DOOR_GRACE_SECONDS);
+    match timeout(guard, wait).await {
+        Ok(Ok(OperatorAskOutcome::Answered(answer))) => Ok(AskOperatorResult::answered(answer)),
+        Ok(Ok(OperatorAskOutcome::TimedOut {
+            question_id,
+            timeout_seconds: door_timeout,
+        })) => Ok(AskOperatorResult::timed_out(
+            Some(question_id),
+            door_timeout,
+        )),
         Ok(Err(err)) => Err(ToolError::from_anyhow(&err)),
-        Err(_elapsed) => Ok(AskOperatorResult::timed_out(timeout_seconds)),
+        Err(_hang) => Ok(AskOperatorResult::timed_out(None, timeout_seconds)),
     }
 }
 
@@ -347,7 +381,7 @@ pub fn ask_operator_text(result: &AskOperatorResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::future::{pending, ready};
+    use std::future::ready;
 
     use super::*;
 
@@ -476,9 +510,12 @@ mod tests {
             answer:      "compact cards".to_string(),
             actor:       Some("operator".to_string()),
         };
-        let result = resolve_operator_wait(ready(Ok(answer)), DEFAULT_OPERATOR_ASK_TIMEOUT_SECONDS)
-            .await
-            .unwrap();
+        let result = resolve_operator_wait(
+            ready(Ok(OperatorAskOutcome::Answered(answer))),
+            DEFAULT_OPERATOR_ASK_TIMEOUT_SECONDS,
+        )
+        .await
+        .unwrap();
         assert_eq!(result.status, AskOperatorStatus::Answered);
         assert_eq!(result.question_id.as_deref(), Some("ask~1"));
         assert_eq!(result.answer.as_deref(), Some("compact cards"));
@@ -491,11 +528,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_silent_operator_times_out_into_proceed_guidance_not_a_failure() {
-        let result: ToolResult<AskOperatorResult> = resolve_operator_wait(pending(), 1).await;
+    async fn a_door_timeout_returns_proceed_guidance_with_the_question_id_not_a_failure() {
+        let result: ToolResult<AskOperatorResult> = resolve_operator_wait(
+            ready(Ok(OperatorAskOutcome::TimedOut {
+                question_id:     "ask~1".to_string(),
+                timeout_seconds: 600,
+            })),
+            DEFAULT_OPERATOR_ASK_TIMEOUT_SECONDS,
+        )
+        .await;
         let result = result.unwrap();
         assert_eq!(result.status, AskOperatorStatus::Timeout);
-        assert!(result.question_id.is_none());
+        assert_eq!(result.question_id.as_deref(), Some("ask~1"));
         assert!(result.answer.is_none());
         let guidance = result.guidance.expect("the timeout carries guidance");
         assert!(

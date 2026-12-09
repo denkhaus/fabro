@@ -4,13 +4,15 @@ use anyhow::Context as _;
 use async_trait::async_trait;
 use fabro_api::types;
 use fabro_client::StoreRunFilter;
+use fabro_interview::{ControlInterviewer, Interviewer as _};
 use fabro_store::platform_records::StagePosition;
 use fabro_types::{
-    PairId, PairMessageRecord, PairMessageRequest, PairRecord, PairTranscriptResponse, Run, RunId,
-    RunIntent, RunPairStatusResponse, RunProjection, RunStreamItem, SessionId, StageId,
-    WorkItemComment,
+    InterviewOption, PairId, PairMessageRecord, PairMessageRequest, PairRecord,
+    PairTranscriptResponse, QuestionType, Run, RunId, RunIntent, RunPairStatusResponse,
+    RunProjection, RunStreamItem, SessionId, StageId, WorkItemComment,
 };
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
+use tracing::warn;
 
 use crate::{
     FabroToolBackend, PrPushResolutionResult, RunMarkOutcome, RunMergeResult,
@@ -28,6 +30,23 @@ pub struct ClientBackend {
     client:                    Arc<::fabro_client::Client>,
     run_scope:                 Option<RunId>,
     workflow_version_packager: Option<Arc<dyn crate::WorkflowVersionPackager>>,
+    /// The operator-question door (denkhaus/work#2054): present only on
+    /// the run worker, where the control channel's answers arrive.
+    operator_door:             Option<OperatorDoor>,
+}
+
+/// The worker's half of the operator-question door: the question is
+/// posted to the server (which surfaces it on the run's pending-question
+/// surface), and the answer comes back over the worker control channel
+/// — an `interview.answer` envelope the worker's control manager applies
+/// to its `ControlInterviewer` by question id, exactly as a gate answer
+/// does. The door owns the timeout: on expiry it closes the question on
+/// the surface and reports the timeout, so the tool returns its proceed
+/// guidance instead of failing.
+#[derive(Clone)]
+struct OperatorDoor {
+    run_id:      RunId,
+    interviewer: Arc<ControlInterviewer>,
 }
 
 impl ClientBackend {
@@ -37,7 +56,26 @@ impl ClientBackend {
             client,
             run_scope: None,
             workflow_version_packager: None,
+            operator_door: None,
         }
+    }
+
+    /// Mount the operator-question door (denkhaus/work#2054): the run's
+    /// worker calls this with the control interviewer its control
+    /// manager already feeds answers into, so a tool-asked question and a
+    /// gate question share one answer path. Backends without the door
+    /// keep refusing `fabro_ask_operator`.
+    #[must_use]
+    pub fn with_operator_door(
+        mut self,
+        run_id: RunId,
+        interviewer: Arc<ControlInterviewer>,
+    ) -> Self {
+        self.operator_door = Some(OperatorDoor {
+            run_id,
+            interviewer,
+        });
+        self
     }
 
     #[must_use]
@@ -770,6 +808,82 @@ impl FabroToolBackend for ClientBackend {
             .await
     }
 
+    /// `fabro_ask_operator` (denkhaus/work#1974, work#2054) over the
+    /// worker's door: post the question to the server (the door enforces
+    /// the interactive gating and the per-run budget, and its record
+    /// surfaces the question on the board), then wait on the control
+    /// interviewer under the question id — the operator's answer arrives
+    /// there over the worker control channel, exactly as a gate answer
+    /// does. On timeout, close the question on the surface and report
+    /// the timeout so the tool returns its proceed guidance.
+    async fn ask_operator(
+        &self,
+        question: &crate::ValidatedAskOperator,
+    ) -> anyhow::Result<crate::OperatorAskOutcome> {
+        let Some(door) = self.operator_door.as_ref() else {
+            return Err(common::ask_operator_tool_unavailable_error());
+        };
+        // The wire names the fork's background `operator_context` (a
+        // schema naming choice, not the tool's parameter name).
+        let request = types::OperatorQuestionCreateRequest {
+            question:         question.question.clone(),
+            options:          question
+                .options
+                .iter()
+                .map(|option| fabro_types::InterviewOption {
+                    key:         option.key.clone(),
+                    label:       option.label.clone(),
+                    description: option.description.clone(),
+                    preview:     None,
+                })
+                .collect(),
+            operator_context: question.context.clone(),
+            stage:            None,
+            timeout_seconds:  question.timeout_seconds.cast_signed(),
+        };
+        let question_id = self
+            .client
+            .create_operator_question(&door.run_id, request)
+            .await
+            .context("the operator-question door refused the question")?;
+
+        let interview_question = operator_interview_question(question_id.clone(), question);
+        let timeout_seconds = question.timeout_seconds;
+        match timeout(
+            std::time::Duration::from_secs(timeout_seconds),
+            door.interviewer.ask(interview_question),
+        )
+        .await
+        {
+            Ok(submission) => Ok(crate::OperatorAskOutcome::Answered(crate::OperatorAnswer {
+                question_id,
+                answer: operator_answer_text(&submission.answer),
+                actor: Some(submission.actor.display()),
+            })),
+            Err(_expired) => {
+                // The wait ended: close the question on the surface so a
+                // late operator answer is refused instead of queued, and
+                // tell the tool to proceed on its own judgment.
+                if let Err(err) = self
+                    .client
+                    .close_operator_question(&door.run_id, &question_id, "timeout")
+                    .await
+                {
+                    warn!(
+                        run_id = %door.run_id,
+                        question_id = %question_id,
+                        error = %err,
+                        "failed to close the timed-out operator question on the surface"
+                    );
+                }
+                Ok(crate::OperatorAskOutcome::TimedOut {
+                    question_id,
+                    timeout_seconds,
+                })
+            }
+        }
+    }
+
     async fn get_run_pair_status(&self, run_id: &RunId) -> anyhow::Result<RunPairStatusResponse> {
         self.ensure_run_scope(run_id)?;
         self.client.get_run_pair_status(run_id).await
@@ -866,9 +980,58 @@ impl FabroToolBackend for ClientBackend {
     }
 }
 
+/// The operator question as the control interviewer knows it: the same
+/// interview shape a gate question uses, so the worker's one answer path
+/// serves both.
+fn operator_interview_question(
+    question_id: String,
+    question: &crate::ValidatedAskOperator,
+) -> fabro_interview::Question {
+    let mut interview_question = fabro_interview::Question::new(
+        question.question.clone(),
+        if question.options.is_empty() {
+            QuestionType::Freeform
+        } else {
+            QuestionType::MultipleChoice
+        },
+    );
+    interview_question.id = question_id;
+    interview_question.options = question
+        .options
+        .iter()
+        .map(|option| InterviewOption {
+            key:         option.key.clone(),
+            label:       option.label.clone(),
+            description: option.description.clone(),
+            preview:     None,
+        })
+        .collect();
+    interview_question.allow_freeform = true;
+    interview_question.timeout_seconds = Some(question.timeout_seconds as f64);
+    interview_question
+}
+
+/// An operator answer as the tool result carries it: the chosen key, the
+/// keys, or the text.
+fn operator_answer_text(answer: &fabro_interview::Answer) -> String {
+    use fabro_interview::AnswerValue;
+    match &answer.value {
+        AnswerValue::Yes => "yes".to_string(),
+        AnswerValue::No => "no".to_string(),
+        AnswerValue::Cancelled => "cancelled".to_string(),
+        AnswerValue::Interrupted => "interrupted".to_string(),
+        AnswerValue::Skipped => "skipped".to_string(),
+        AnswerValue::Timeout => "timed out".to_string(),
+        AnswerValue::Selected(key) => key.clone(),
+        AnswerValue::MultiSelected(keys) => keys.join(", "),
+        AnswerValue::Text(text) => text.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use async_trait::async_trait;
     use fabro_types::{WorkflowVersion, WorkflowVersionId};
@@ -994,6 +1157,143 @@ mod tests {
                 "{} is not available",
                 crate::FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME
             )
+        );
+    }
+
+    /// The operator door (denkhaus/work#2054) end to end at the backend
+    /// seam: the question is posted to the server door, and the answer
+    /// the interviewer holds — what the worker control channel delivers —
+    /// becomes the tool's answer.
+    #[tokio::test]
+    async fn the_operator_door_waits_on_the_interviewer_and_returns_the_answer() {
+        use fabro_interview::{Answer, AnswerSubmission, ControlInterviewer};
+        use fabro_types::SystemActorKind;
+
+        let server = httpmock::MockServer::start_async().await;
+        let run_id = fabro_types::RunId::new();
+        let asked = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path(format!("/api/v1/runs/{run_id}/operator-questions"));
+                then.status(200).json_body(json!({"question_id": "ask~1"}));
+            })
+            .await;
+        let client = ::fabro_client::Client::new_no_proxy(&server.url("")).unwrap();
+        let interviewer = Arc::new(ControlInterviewer::new());
+        let backend = ClientBackend::new(Arc::new(client))
+            .with_operator_door(run_id, Arc::clone(&interviewer));
+
+        let question = crate::ValidatedAskOperator::try_from(crate::FabroAskOperatorParams {
+            question:        "cards or rows?".to_string(),
+            options:         vec![
+                crate::FabroAskOperatorOption {
+                    key:         "cards".to_string(),
+                    label:       "Cards".to_string(),
+                    description: None,
+                },
+                crate::FabroAskOperatorOption {
+                    key:         "rows".to_string(),
+                    label:       "Rows".to_string(),
+                    description: None,
+                },
+            ],
+            context:         None,
+            timeout_seconds: Some(5),
+        })
+        .unwrap();
+
+        // The operator answers while the door waits: this is the answer
+        // the worker control channel would deliver by question id.
+        let answering = Arc::clone(&interviewer);
+        let answer_task = tokio::spawn(async move {
+            sleep(Duration::from_millis(50)).await;
+            answering
+                .submit(
+                    "ask~1",
+                    AnswerSubmission::system(
+                        Answer::selected("cards", fabro_types::InterviewOption {
+                            key:         "cards".to_string(),
+                            label:       "Cards".to_string(),
+                            description: None,
+                            preview:     None,
+                        }),
+                        SystemActorKind::Engine,
+                    ),
+                )
+                .await
+        });
+        let outcome = backend.ask_operator(&question).await.unwrap();
+        answer_task.await.unwrap().unwrap();
+        let crate::OperatorAskOutcome::Answered(answer) = outcome else {
+            panic!("the operator answered: {outcome:?}");
+        };
+        assert_eq!(answer.question_id, "ask~1");
+        assert_eq!(answer.answer, "cards");
+        asked.assert_calls_async(1).await;
+    }
+
+    /// The door owns the timeout: on expiry it closes the question on the
+    /// surface (the close call) and reports the timeout, never an error.
+    #[tokio::test]
+    async fn the_operator_door_times_out_and_closes_the_question_on_the_surface() {
+        let server = httpmock::MockServer::start_async().await;
+        let run_id = fabro_types::RunId::new();
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path(format!("/api/v1/runs/{run_id}/operator-questions"));
+                then.status(200).json_body(json!({"question_id": "ask~1"}));
+            })
+            .await;
+        let closed = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path(format!(
+                        "/api/v1/runs/{run_id}/operator-questions/ask~1/close"
+                    ))
+                    .json_body(json!({"reason": "timeout"}));
+                then.status(204);
+            })
+            .await;
+        let client = ::fabro_client::Client::new_no_proxy(&server.url("")).unwrap();
+        let interviewer = Arc::new(ControlInterviewer::new());
+        let backend = ClientBackend::new(Arc::new(client))
+            .with_operator_door(run_id, Arc::clone(&interviewer));
+
+        let question = crate::ValidatedAskOperator::try_from(crate::FabroAskOperatorParams {
+            question:        "cards or rows?".to_string(),
+            options:         Vec::new(),
+            context:         None,
+            timeout_seconds: Some(1),
+        })
+        .unwrap();
+        let outcome = backend.ask_operator(&question).await.unwrap();
+        assert_eq!(outcome, crate::OperatorAskOutcome::TimedOut {
+            question_id:     "ask~1".to_string(),
+            timeout_seconds: 1,
+        });
+        closed.assert_calls_async(1).await;
+    }
+
+    /// A backend without the door keeps refusing the tool — the MCP and
+    /// exec surfaces never gain the operator door.
+    #[tokio::test]
+    async fn a_backend_without_the_door_refuses_the_operator_question() {
+        let client = ::fabro_client::Client::new_no_proxy("http://127.0.0.1:1").unwrap();
+        let backend = ClientBackend::new(Arc::new(client));
+        let question = crate::ValidatedAskOperator::try_from(crate::FabroAskOperatorParams {
+            question:        "cards or rows?".to_string(),
+            options:         Vec::new(),
+            context:         None,
+            timeout_seconds: None,
+        })
+        .unwrap();
+        let error = backend.ask_operator(&question).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(crate::FABRO_ASK_OPERATOR_TOOL_NAME),
+            "the refusal names the tool: {error}"
         );
     }
 

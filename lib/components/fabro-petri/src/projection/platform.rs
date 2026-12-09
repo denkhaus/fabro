@@ -6,12 +6,14 @@
 
 use chrono::{DateTime, Utc};
 use fabro_store::platform_records::{
-    PlatformRecord, RunLifecycleKind, RunLifecycleRecord, StoredPlatformRecord,
+    OperatorQuestionAskedRecord, PlatformRecord, RunLifecycleKind, RunLifecycleRecord,
+    StoredPlatformRecord,
 };
 use fabro_types::{
     CheckpointRecord as ViewCheckpoint, Conclusion, FailureCategory, FailureDetail, FailureReason,
-    OrchestrationField, PullRequestCreation, PullRequestCreationStatus, PullRequestLink,
-    PullRequestState, RunApproval, RunApprovalState, RunArtifact, RunControlAction, RunDiff,
+    InterviewOption, InterviewQuestionRecord, OrchestrationField, PendingInterviewRecord,
+    PullRequestCreation, PullRequestCreationStatus, PullRequestLink, PullRequestState,
+    QuestionType, RunApproval, RunApprovalState, RunArtifact, RunControlAction, RunDiff,
     RunFailure, RunProjection, RunSandbox, RunStatus, StageObservation, StageOutcome,
     format_blob_ref,
 };
@@ -60,12 +62,56 @@ impl RunView {
             }
             PlatformRecord::RunCreated(_)
             | PlatformRecord::RunNotice(_)
-            | PlatformRecord::InterviewAnswered(_)
             | PlatformRecord::NotificationSent(_)
             | PlatformRecord::RunPaired(_)
             | PlatformRecord::RunBranchPublished(_)
             | PlatformRecord::RunBranchPushed(_)
             | PlatformRecord::SessionCapability(_) => {}
+            // Who answered a question, beside the answer itself. A gate
+            // question is closed by Petri's own answer record; a
+            // tool-asked operator question (denkhaus/work#2054) has no
+            // Petri record, so this record is what closes it on the
+            // pending surface — the state's `operator_questions` set
+            // tells the two apart.
+            PlatformRecord::InterviewAnswered(record) => {
+                if self
+                    .state
+                    .operator_questions
+                    .remove(record.question.as_str())
+                {
+                    projection.pending_interviews.remove(&record.question);
+                }
+            }
+            // A question a run's agent asked its operator through the
+            // `fabro_ask_operator` tool (denkhaus/work#2054): the record
+            // IS the question's record. It surfaces on the pending
+            // interview surface — the board's dock renders it and the
+            // answer door serves it — WITHOUT the run freezing as
+            // `human_needed`: the asking agent stage is still running,
+            // waiting on the tool result; the question is one fine-detail
+            // fork inside a live turn, not a gate the run waits behind.
+            PlatformRecord::OperatorQuestionAsked(record) => {
+                self.state
+                    .operator_questions
+                    .insert(record.question_id.clone());
+                projection.pending_interviews.insert(
+                    record.question_id.clone(),
+                    PendingInterviewRecord {
+                        question:   operator_question_record(record),
+                        started_at: chrono::DateTime::from_timestamp_millis(
+                            stored.recorded_at.cast_signed(),
+                        )
+                        .unwrap_or_default(),
+                    },
+                );
+            }
+            // The tool's timeout fallback closed an operator question
+            // without an answer: it leaves the pending surface. The run
+            // never froze for it, so there is no status to resume.
+            PlatformRecord::OperatorQuestionClosed(record) => {
+                self.state.operator_questions.remove(&record.question_id);
+                projection.pending_interviews.remove(&record.question_id);
+            }
             PlatformRecord::WorkClaimed(record) => {
                 projection.current_work_item = Some(record.item_key.clone());
             }
@@ -414,6 +460,42 @@ fn fold_lifecycle(
         Kind::CancelRequested => projection.pending_control = Some(RunControlAction::Cancel),
         Kind::PauseRequested => projection.pending_control = Some(RunControlAction::Pause),
         Kind::UnpauseRequested => projection.pending_control = Some(RunControlAction::Unpause),
+    }
+}
+
+/// An operator question as the pending-interview surface shows it: the
+/// same interview record shape a gate question folds into, with a choice
+/// question a `multiple_choice` and a freeform question a `freeform`,
+/// both freeform-answerable (the tool's answer is the chosen key or the
+/// text), no review target, and the asking stage's label or `operator`
+/// as the display stage.
+fn operator_question_record(record: &OperatorQuestionAskedRecord) -> InterviewQuestionRecord {
+    InterviewQuestionRecord {
+        id:              record.question_id.clone(),
+        text:            record.question.clone(),
+        stage:           record
+            .stage
+            .clone()
+            .unwrap_or_else(|| "operator".to_string()),
+        question_type:   if record.options.is_empty() {
+            QuestionType::Freeform
+        } else {
+            QuestionType::MultipleChoice
+        },
+        options:         record
+            .options
+            .iter()
+            .map(|option| InterviewOption {
+                key:         option.key.clone(),
+                label:       option.label.clone(),
+                description: option.description.clone(),
+                preview:     None,
+            })
+            .collect(),
+        allow_freeform:  true,
+        timeout_seconds: Some(record.timeout_seconds as f64),
+        context_display: record.context.clone(),
+        review_target:   None,
     }
 }
 
@@ -930,5 +1012,156 @@ mod tests {
             }
         );
         assert!(view.state.status_refused.is_none());
+    }
+
+    /// A tool-asked operator question (denkhaus/work#2054): asked surfaces
+    /// it on the pending interview surface WITHOUT freezing the run, a
+    /// closed record or an answer record drops it, and a gate question's
+    /// `interview.answered` record does not touch it.
+    #[test]
+    fn operator_questions_surface_and_close_without_freezing_the_run() {
+        use fabro_store::platform_records::{
+            InterviewAnsweredRecord, OperatorQuestionAskedRecord, OperatorQuestionClosedRecord,
+            OperatorQuestionOptionRecord,
+        };
+
+        let mut view = RunView::new();
+        view.fold_platform(
+            &stored(
+                1,
+                PlatformRecord::RunCreated(RunCreatedRecord {
+                    spec:         types_support::test_run_spec(),
+                    title:        None,
+                    parent_id:    None,
+                    retried_from: None,
+                    web_url:      None,
+                }),
+            ),
+            1,
+        );
+        let projection = view.projection().expect("the run projects");
+        let status_before = projection.status;
+        view.fold_platform(
+            &stored(
+                3,
+                PlatformRecord::OperatorQuestionAsked(OperatorQuestionAskedRecord {
+                    question_id:     "ask~1".to_string(),
+                    question:        "compact cards or list rows?".to_string(),
+                    options:         vec![
+                        OperatorQuestionOptionRecord {
+                            key:         "cards".to_string(),
+                            label:       "Compact cards".to_string(),
+                            description: None,
+                        },
+                        OperatorQuestionOptionRecord {
+                            key:         "rows".to_string(),
+                            label:       "List rows".to_string(),
+                            description: None,
+                        },
+                    ],
+                    context:         Some("the fork's background".to_string()),
+                    stage:           None,
+                    timeout_seconds: 600,
+                }),
+            ),
+            3,
+        );
+
+        let projection = view.projection().expect("the run projects");
+        let question = projection
+            .pending_interviews
+            .get("ask~1")
+            .expect("the operator question is pending on the surface");
+        assert_eq!(question.question.id, "ask~1");
+        assert_eq!(question.question.stage, "operator");
+        assert_eq!(
+            question.question.question_type,
+            QuestionType::MultipleChoice
+        );
+        assert_eq!(question.question.options.len(), 2);
+        assert!(question.question.allow_freeform);
+        assert_eq!(
+            question.question.context_display.as_deref(),
+            Some("the fork's background")
+        );
+        // The run is not frozen for the question: an operator question is
+        // a fine-detail fork inside a live agent turn, not a gate the run
+        // waits behind.
+        assert_eq!(projection.status, status_before);
+        assert_ne!(projection.status, RunStatus::HumanNeeded);
+
+        // An answer record for a GATE question does not close the operator
+        // question: the state's operator set tells the two apart.
+        view.fold_platform(
+            &stored(
+                4,
+                PlatformRecord::InterviewAnswered(InterviewAnsweredRecord {
+                    question:  "gate~2".to_string(),
+                    principal: None,
+                    channel:   None,
+                    text:      None,
+                    answer:    None,
+                }),
+            ),
+            4,
+        );
+        assert!(
+            view.projection()
+                .expect("the run projects")
+                .pending_interviews
+                .contains_key("ask~1")
+        );
+
+        // The answer for the operator question itself closes it.
+        view.fold_platform(
+            &stored(
+                5,
+                PlatformRecord::InterviewAnswered(InterviewAnsweredRecord {
+                    question:  "ask~1".to_string(),
+                    principal: None,
+                    channel:   None,
+                    text:      None,
+                    answer:    Some("cards".to_string()),
+                }),
+            ),
+            5,
+        );
+        assert!(
+            !view
+                .projection()
+                .expect("the run projects")
+                .pending_interviews
+                .contains_key("ask~1")
+        );
+
+        // And the timeout fallback's closed record drops it too.
+        view.fold_platform(
+            &stored(
+                6,
+                PlatformRecord::OperatorQuestionAsked(OperatorQuestionAskedRecord {
+                    question_id:     "ask~2".to_string(),
+                    question:        "freeform?".to_string(),
+                    options:         Vec::new(),
+                    context:         None,
+                    stage:           None,
+                    timeout_seconds: 600,
+                }),
+            ),
+            6,
+        );
+        view.fold_platform(
+            &stored(
+                7,
+                PlatformRecord::OperatorQuestionClosed(OperatorQuestionClosedRecord {
+                    question_id: "ask~2".to_string(),
+                    reason:      "timeout".to_string(),
+                }),
+            ),
+            7,
+        );
+        let projection = view.projection().expect("the run projects");
+        assert!(projection.pending_interviews.is_empty());
+        assert_eq!(projection.status, status_before);
+        assert_ne!(projection.status, RunStatus::HumanNeeded);
     }
 }

@@ -28,6 +28,12 @@ import type { CommandLogResponse } from '../models';
 // @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
+import type { OperatorQuestionCloseRequest } from '../models';
+// @ts-ignore
+import type { OperatorQuestionCreateRequest } from '../models';
+// @ts-ignore
+import type { OperatorQuestionCreatedResponse } from '../models';
+// @ts-ignore
 import type { PaginatedRunStageList } from '../models';
 // @ts-ignore
 import type { PaginatedRunStreamList } from '../models';
@@ -195,6 +201,100 @@ export const RunInternalsApiAxiosParamCreator = function (configuration?: Config
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Close an operator question that ended without an answer — the `fabro_ask_operator` timeout fallback — by appending the `operator_question.closed` platform record, so it leaves the pending-question surface and a late operator answer is refused. Idempotent. Worker-token scoped.
+         * @summary Close Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {string} qid Unique identifier of a pending question.
+         * @param {OperatorQuestionCloseRequest} operatorQuestionCloseRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        closeRunOperatorQuestion: async (id: string, qid: string, operatorQuestionCloseRequest: OperatorQuestionCloseRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('closeRunOperatorQuestion', 'id', id)
+            // verify required parameter 'qid' is not null or undefined
+            assertParamExists('closeRunOperatorQuestion', 'qid', qid)
+            // verify required parameter 'operatorQuestionCloseRequest' is not null or undefined
+            assertParamExists('closeRunOperatorQuestion', 'operatorQuestionCloseRequest', operatorQuestionCloseRequest)
+            const localVarPath = `/api/v1/runs/{id}/operator-questions/{qid}/close`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)))
+                .replace(`{${"qid"}}`, encodeURIComponent(String(qid)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(operatorQuestionCloseRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The server-side operator-question door (denkhaus/work#2054) behind the `fabro_ask_operator` run tool: a run\'s worker posts one formulated question and the server appends the `operator_question.asked` platform record that surfaces it on the run\'s pending-question surface — the same surface the board\'s interview dock renders. The operator answers through the ordinary question answer door, and the answer returns to the asking agent as the tool result over the worker control channel.  The door enforces the tool\'s policy frame: the run must hold a live claim on a work item flagged `interactive` (the item-side gating), and the run may ask at most 2 operator questions in total (the budget). Worker-token scoped.
+         * @summary Create Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionCreateRequest} operatorQuestionCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createRunOperatorQuestion: async (id: string, operatorQuestionCreateRequest: OperatorQuestionCreateRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('createRunOperatorQuestion', 'id', id)
+            // verify required parameter 'operatorQuestionCreateRequest' is not null or undefined
+            assertParamExists('createRunOperatorQuestion', 'operatorQuestionCreateRequest', operatorQuestionCreateRequest)
+            const localVarPath = `/api/v1/runs/{id}/operator-questions`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(operatorQuestionCreateRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -1157,6 +1257,35 @@ export const RunInternalsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Close an operator question that ended without an answer — the `fabro_ask_operator` timeout fallback — by appending the `operator_question.closed` platform record, so it leaves the pending-question surface and a late operator answer is refused. Idempotent. Worker-token scoped.
+         * @summary Close Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {string} qid Unique identifier of a pending question.
+         * @param {OperatorQuestionCloseRequest} operatorQuestionCloseRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async closeRunOperatorQuestion(id: string, qid: string, operatorQuestionCloseRequest: OperatorQuestionCloseRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.closeRunOperatorQuestion(id, qid, operatorQuestionCloseRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunInternalsApi.closeRunOperatorQuestion']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The server-side operator-question door (denkhaus/work#2054) behind the `fabro_ask_operator` run tool: a run\'s worker posts one formulated question and the server appends the `operator_question.asked` platform record that surfaces it on the run\'s pending-question surface — the same surface the board\'s interview dock renders. The operator answers through the ordinary question answer door, and the answer returns to the asking agent as the tool result over the worker control channel.  The door enforces the tool\'s policy frame: the run must hold a live claim on a work item flagged `interactive` (the item-side gating), and the run may ask at most 2 operator questions in total (the budget). Worker-token scoped.
+         * @summary Create Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionCreateRequest} operatorQuestionCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createRunOperatorQuestion(id: string, operatorQuestionCreateRequest: OperatorQuestionCreateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OperatorQuestionCreatedResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createRunOperatorQuestion(id, operatorQuestionCreateRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['RunInternalsApi.createRunOperatorQuestion']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Streams a ZIP archive with the latest captured version of each artifact path. Stage order, retry number, and then stage ID determine the latest version, matching the artifacts page. Captures from the graph\'s boundary nodes are excluded, identified by their `start` and `exit` handler type rather than by node name.  The archive streams, so the response status is sent before the first artifact is read. A failure after that point aborts the transfer rather than returning `500`. The ZIP central directory is written last, so a truncated download does not open as a valid archive.
          * @summary Download Run Artifacts
          * @param {string} id Unique run identifier (ULID).
@@ -1481,6 +1610,29 @@ export const RunInternalsApiFactory = function (configuration?: Configuration, b
             return localVarFp.attachRunEvents(id, after, options).then((request) => request(axios, basePath));
         },
         /**
+         * Close an operator question that ended without an answer — the `fabro_ask_operator` timeout fallback — by appending the `operator_question.closed` platform record, so it leaves the pending-question surface and a late operator answer is refused. Idempotent. Worker-token scoped.
+         * @summary Close Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {string} qid Unique identifier of a pending question.
+         * @param {OperatorQuestionCloseRequest} operatorQuestionCloseRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        closeRunOperatorQuestion(id: string, qid: string, operatorQuestionCloseRequest: OperatorQuestionCloseRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.closeRunOperatorQuestion(id, qid, operatorQuestionCloseRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The server-side operator-question door (denkhaus/work#2054) behind the `fabro_ask_operator` run tool: a run\'s worker posts one formulated question and the server appends the `operator_question.asked` platform record that surfaces it on the run\'s pending-question surface — the same surface the board\'s interview dock renders. The operator answers through the ordinary question answer door, and the answer returns to the asking agent as the tool result over the worker control channel.  The door enforces the tool\'s policy frame: the run must hold a live claim on a work item flagged `interactive` (the item-side gating), and the run may ask at most 2 operator questions in total (the budget). Worker-token scoped.
+         * @summary Create Run Operator Question
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionCreateRequest} operatorQuestionCreateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createRunOperatorQuestion(id: string, operatorQuestionCreateRequest: OperatorQuestionCreateRequest, options?: RawAxiosRequestConfig): AxiosPromise<OperatorQuestionCreatedResponse> {
+            return localVarFp.createRunOperatorQuestion(id, operatorQuestionCreateRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Streams a ZIP archive with the latest captured version of each artifact path. Stage order, retry number, and then stage ID determine the latest version, matching the artifacts page. Captures from the graph\'s boundary nodes are excluded, identified by their `start` and `exit` handler type rather than by node name.  The archive streams, so the response status is sent before the first artifact is read. A failure after that point aborts the transfer rather than returning `500`. The ZIP central directory is written last, so a truncated download does not open as a valid archive.
          * @summary Download Run Artifacts
          * @param {string} id Unique run identifier (ULID).
@@ -1743,6 +1895,31 @@ export class RunInternalsApi extends BaseAPI {
      */
     public attachRunEvents(id: string, after?: number, options?: RawAxiosRequestConfig) {
         return RunInternalsApiFp(this.configuration).attachRunEvents(id, after, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Close an operator question that ended without an answer — the `fabro_ask_operator` timeout fallback — by appending the `operator_question.closed` platform record, so it leaves the pending-question surface and a late operator answer is refused. Idempotent. Worker-token scoped.
+     * @summary Close Run Operator Question
+     * @param {string} id Unique run identifier (ULID).
+     * @param {string} qid Unique identifier of a pending question.
+     * @param {OperatorQuestionCloseRequest} operatorQuestionCloseRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public closeRunOperatorQuestion(id: string, qid: string, operatorQuestionCloseRequest: OperatorQuestionCloseRequest, options?: RawAxiosRequestConfig) {
+        return RunInternalsApiFp(this.configuration).closeRunOperatorQuestion(id, qid, operatorQuestionCloseRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The server-side operator-question door (denkhaus/work#2054) behind the `fabro_ask_operator` run tool: a run\'s worker posts one formulated question and the server appends the `operator_question.asked` platform record that surfaces it on the run\'s pending-question surface — the same surface the board\'s interview dock renders. The operator answers through the ordinary question answer door, and the answer returns to the asking agent as the tool result over the worker control channel.  The door enforces the tool\'s policy frame: the run must hold a live claim on a work item flagged `interactive` (the item-side gating), and the run may ask at most 2 operator questions in total (the budget). Worker-token scoped.
+     * @summary Create Run Operator Question
+     * @param {string} id Unique run identifier (ULID).
+     * @param {OperatorQuestionCreateRequest} operatorQuestionCreateRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createRunOperatorQuestion(id: string, operatorQuestionCreateRequest: OperatorQuestionCreateRequest, options?: RawAxiosRequestConfig) {
+        return RunInternalsApiFp(this.configuration).createRunOperatorQuestion(id, operatorQuestionCreateRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

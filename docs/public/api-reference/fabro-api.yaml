@@ -4800,7 +4800,12 @@ paths:
       operationId: submitRunAnswer
       tags: [Human-in-the-Loop]
       summary: Submit Run Answer
-      description: Submits an answer to a pending question. The answer can be freeform text or a selected option key, depending on the question type.
+      description: |
+        Submits an answer to a pending question. The answer can be freeform
+        text or a selected option key, depending on the question type.
+        Operator questions asked through `fabro_ask_operator` answer here
+        too — they surface on the same pending-question surface, and the
+        answer returns to the asking agent as the tool result.
       parameters:
         - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/QuestionId"
@@ -4833,6 +4838,104 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: Question no longer exists or already answered
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/runs/{id}/operator-questions:
+    post:
+      operationId: createRunOperatorQuestion
+      tags: [Run Internals]
+      summary: Create Run Operator Question
+      description: |
+        The server-side operator-question door (denkhaus/work#2054) behind
+        the `fabro_ask_operator` run tool: a run's worker posts one
+        formulated question and the server appends the
+        `operator_question.asked` platform record that surfaces it on the
+        run's pending-question surface — the same surface the board's
+        interview dock renders. The operator answers through the ordinary
+        question answer door, and the answer returns to the asking agent
+        as the tool result over the worker control channel.
+
+        The door enforces the tool's policy frame: the run must hold a
+        live claim on a work item flagged `interactive` (the item-side
+        gating), and the run may ask at most 2 operator questions in
+        total (the budget). Worker-token scoped.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorQuestionCreateRequest"
+      responses:
+        "200":
+          description: The question is on the surface; the id names it.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorQuestionCreatedResponse"
+        "400":
+          description: The question does not validate (bounds, option shape).
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The run's claimed work item is not flagged interactive.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run exhausted its operator-question budget.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/runs/{id}/operator-questions/{qid}/close:
+    post:
+      operationId: closeRunOperatorQuestion
+      tags: [Run Internals]
+      summary: Close Run Operator Question
+      description: |
+        Close an operator question that ended without an answer — the
+        `fabro_ask_operator` timeout fallback — by appending the
+        `operator_question.closed` platform record, so it leaves the
+        pending-question surface and a late operator answer is refused.
+        Idempotent. Worker-token scoped.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - $ref: "#/components/parameters/QuestionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorQuestionCloseRequest"
+      responses:
+        "204":
+          description: The question is closed
+        "400":
+          description: The reason is missing or too long
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -14459,6 +14562,61 @@ components:
         - multi_select
         - freeform
         - confirmation
+
+    OperatorQuestionCreateRequest:
+      description: >
+        One formulated question a run's agent asked its operator through
+        the `fabro_ask_operator` tool (denkhaus/work#2054), as the worker
+        posts it to the operator-question door.
+      type: object
+      required:
+        - question
+        - timeout_seconds
+      properties:
+        question:
+          type: string
+          description: The question for the operator.
+          example: Compact cards or list rows for the results tab?
+        options:
+          type: array
+          description: The question's choices; empty for a freeform question. 2 to 6 items when given, distinct keys.
+          items:
+            $ref: "#/components/schemas/InterviewOption"
+        operator_context:
+          type: ["string", "null"]
+          description: The fork's background the operator needs to decide.
+          example: The item names both renderings as acceptable.
+        stage:
+          type: ["string", "null"]
+          description: The asking stage's label, when the worker names one.
+          example: code@2
+        timeout_seconds:
+          type: integer
+          format: int64
+          description: The wait the tool applies before proceeding on its own judgment (1 to 3600).
+          example: 600
+
+    OperatorQuestionCreatedResponse:
+      description: The operator question as the door accepted it.
+      type: object
+      required:
+        - question_id
+      properties:
+        question_id:
+          type: string
+          description: The question's id on the run's question surface.
+          example: ask~1
+
+    OperatorQuestionCloseRequest:
+      description: Why an operator question ended without an answer.
+      type: object
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          description: The close reason (`timeout`, `abandoned`).
+          example: timeout
 
     SubmitAnswerRequest:
       description: >

@@ -34,6 +34,7 @@ pub use fabro_types::{
 pub use keyed_mutex::{KeyedMutex, KeyedMutexGuard};
 pub use platform_records::{
     MAX_OBSERVATION_TEXT_CHARS, ObservationCategoryTotals, ObservationRecordedRecord,
+    OperatorQuestionAskedRecord, OperatorQuestionClosedRecord, OperatorQuestionOptionRecord,
     PlatformRecord, PlatformRecordHook, PlatformRecordKind, PlatformRecordStore,
     RunBranchPublishOutcome, RunBranchPublishedRecord, SessionCapabilityRecord, StagePosition,
     StoredPlatformRecord, WorkClaimedRecord, WorkReleasedRecord,

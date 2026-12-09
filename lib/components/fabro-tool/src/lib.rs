@@ -49,8 +49,8 @@ pub use ask_operator::{
     FabroAskOperatorOption, FabroAskOperatorParams, MAX_OPERATOR_ASK_TIMEOUT_SECONDS,
     MAX_OPERATOR_CONTEXT_CHARS, MAX_OPERATOR_OPTION_DESCRIPTION_CHARS,
     MAX_OPERATOR_OPTION_KEY_CHARS, MAX_OPERATOR_OPTION_LABEL_CHARS, MAX_OPERATOR_OPTIONS,
-    OPERATOR_ASK_BUDGET_PER_RUN, OperatorAnswer, ValidatedAskOperator, ValidatedOperatorOption,
-    ask_operator, ask_operator_text,
+    OPERATOR_ASK_BUDGET_PER_RUN, OperatorAnswer, OperatorAskOutcome, ValidatedAskOperator,
+    ValidatedOperatorOption, ask_operator, ask_operator_text,
 };
 pub use blob::{
     BlobResult, FabroBlobParams, ValidatedBlob, blob_page, blob_page_text, count_lines,

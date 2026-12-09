@@ -23,6 +23,7 @@ mod llm_sse;
 mod mcp_servers;
 mod models;
 pub(crate) mod observation_triage;
+pub(super) mod operator_questions;
 pub(crate) mod orchestration;
 mod pair;
 mod petri;
@@ -232,6 +233,7 @@ pub(super) fn real_routes() -> Router<Arc<AppState>> {
         .merge(steer::routes())
         .merge(pair::routes())
         .merge(petri::routes())
+        .merge(operator_questions::routes())
         .merge(orchestration::routes())
         .merge(graph::manifest_routes())
         .merge(graph::run_routes())

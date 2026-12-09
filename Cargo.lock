@@ -2947,6 +2947,7 @@ dependencies = [
  "fabro-api",
  "fabro-client",
  "fabro-http",
+ "fabro-interview",
  "fabro-store",
  "fabro-types",
  "fabro-util",
