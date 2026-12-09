@@ -317,17 +317,20 @@ impl RunView {
         // run re-enters)", "Gate deadlock (3 reds or unroutable outcome,
         // needs a human)"); attached only when no richer failure recorded
         // first (the quota park above outranks the label, and a hard
-        // failure already carries the stage's error tail).
+        // failure already carries the stage's error tail). The soft park
+        // (work#1995) carries the SoftStop failure-RECORD reason — the
+        // run status parks, the recorded failure still names the class.
         if failure.is_none() {
             failure = match run_status {
-                RunStatus::Failed {
-                    reason: FailureReason::SoftStop,
+                RunStatus::Blocked {
+                    blocked_reason: fabro_types::BlockedReason::SoftStop,
                 } => Some(RunFailure {
                     reason: FailureReason::SoftStop,
                     detail: FailureDetail::new(
-                        exit_label
-                            .clone()
-                            .unwrap_or_else(|| "soft exit — the next run re-enters".to_string()),
+                        exit_label.clone().unwrap_or_else(|| {
+                            "soft stop — parked for a decision: retry, archive, or fix-forward"
+                                .to_string()
+                        }),
                         FailureCategory::TransientInfra,
                     ),
                 }),

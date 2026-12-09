@@ -36,11 +36,13 @@ digraph Develop {
     ]
 
     start [shape=Mdiamond, label="Start"]
-    // Exit kinds (fabro-b907, ADR-0010): distinct soft exits classify the
-    // terminal event — deadlock -> FailureReason::Deadlock (work preserved:
-    // seeds stay open, commits pushed; a human decides), soft -> SoftStop
-    // (infrastructure hiccup; the next run re-enters). Natural completion
-    // and hard errors stay on the untyped exit.
+    // Exit kinds (fabro-b907, ADR-0010; soft re-shaped by work#1995):
+    // distinct soft exits classify the terminal event — deadlock ->
+    // BlockedReason::Parked (work preserved: seeds stay open, commits
+    // pushed; a human decides), soft -> BlockedReason::SoftStop
+    // (infrastructure hiccup; the run parks blocked(soft_stop) on the
+    // first strike — the claim pins until the operator dispositions).
+    // Natural completion and hard errors stay on the untyped exit.
     exit  [shape=Msquare, label="Exit"]
 
     // Toolchain-placement guard (fabro-2357, the loop-lane pattern of
@@ -643,11 +645,12 @@ digraph Develop {
     // attempts concluded SUCCEEDED, with a pull request requested from
     // that green verdict (PR #769). Routing "Planner failed" through
     // this node makes the soft edge the routing node's sole exit route:
-    // the projection folds the finish `failed(soft_stop)` — red on the
-    // board, the publish and pull-request doors refuse it (run_publish
-    // admits only a Succeeded run), and the next lap re-enters: a
+    // the projection folds the finish `blocked(soft_stop)` (work#1995)
+    // — the blocked column, the publish and pull-request doors refuse
+    // it (run_publish admits only a Succeeded run), the claim pins: a
     // planner failure is the soft-exit class (reviewer/reporter
-    // failures), work preserved, the seed stays open.
+    // failures), work preserved, the seed stays open until a
+    // disposition.
     planner_failed_exit [
         label="Planner failed exit (next run re-enters)",
         shape=parallelogram,
@@ -770,8 +773,9 @@ digraph Develop {
     // routing node's sole exit route (fabro-843d). The label is the
     // terminal fold's reason prose (work#1418): it names the failed
     // stage. SOFT kind, not deadlock: a planner failure preserves work
-    // and the next run re-enters (the reviewer/reporter soft-exit
-    // class), so the run ends `failed(soft_stop)`, not parked.
+    // (the reviewer/reporter soft-exit class) — since work#1995 the run
+    // parks `blocked(soft_stop)`: the claim pins, and a disposition
+    // (retry, archive, fix-forward) is the way out.
     planner_failed_exit -> exit [x.kind="soft", label="Planner failed (next run re-enters)"]
     // Verification-only (fabro-9d26; basis run
     // 01M2N1G834RTCSZNX7EK40G3SE re-verified already-satisfied criteria
@@ -784,7 +788,8 @@ digraph Develop {
     // twice, and the lap took the soft exit — failed(soft_stop), item
     // open, claim released: the treadmill burned a lap per slot and
     // marched the gear breaker (live 2026-12-06: work#1542, #1507,
-    // #1547). A criteria-already-met claim IS the already-landed verdict
+    // #1547; the soft exit itself parks since work#1995). A
+    // criteria-already-met claim IS the already-landed verdict
     // without the referencing commit: the run PARKS needs-human with
     // the claim PINNED and the operator closes the item from the
     // planner's note. The conditional edge outranks the unconditional

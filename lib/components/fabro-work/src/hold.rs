@@ -452,33 +452,36 @@ mod tests {
         );
     }
 
-    /// The soft-stop ending (denkhaus/work#1774's incident, superseded
-    /// for the no-verdict case by denkhaus/work#1620): a run that ends
-    /// `failed / soft_stop` with no pull request is the failed family —
-    /// its claim RELEASES pre-verdict (the reconciler's terminal-run
-    /// arm carries the same rule with the named release reason). A
-    /// `parked` escalation keeps holding (the refused verdict's release
-    /// is the verdict arm's own, pinned above).
+    /// The soft-stop park (work#1995, operator grill 2026-12-06): a soft
+    /// stop parks `blocked(soft_stop)` on the FIRST strike — non-terminal,
+    /// so its claim holds through ordinary uniqueness (RunActive) and the
+    /// claimed item never re-enters the pool while parked. The former
+    /// terminal `failed / soft_stop` ending — the pre-verdict release
+    /// (work#1774's incident, work#1620's rule) — was the
+    /// release-and-reclaim treadmill itself (the live burn: run
+    /// 01M95Q192XN399QK495Y8F28E6 on work#1542): the item freed, the next
+    /// lap re-claimed it, the same wall repeated. No soft_stop arm
+    /// remains in the hold seam — the park rules carry it.
     #[test]
-    fn a_terminal_soft_stop_run_releases_its_claim_pre_verdict() {
-        let soft_stop = RunStatus::Failed {
-            reason: fabro_types::FailureReason::SoftStop,
+    fn a_soft_stop_park_pins_the_claim_through_uniqueness() {
+        let soft_stop = RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::SoftStop,
         };
         let granted = claim(ClaimState::Granted);
         assert_eq!(
             hold_reason(&granted, soft_stop, None),
-            None,
-            "the soft-stop ending releases the granted claim pre-verdict"
+            Some(HoldReason::RunActive),
+            "the soft-stop park holds the granted claim: the item cannot re-claim"
         );
         assert_eq!(
             hold_reason(&claim(ClaimState::Active), soft_stop, None),
-            None,
-            "the soft-stop ending releases the activated claim the same way"
+            Some(HoldReason::RunActive),
+            "the soft-stop park holds the activated claim the same way"
         );
         assert_eq!(
             hold_reason(&granted, soft_stop, Some(OrchestrationVerdict::Parked)),
-            Some(HoldReason::AdjudicationPending),
-            "an open operator escalation still holds the soft-stopped run's claim"
+            Some(HoldReason::RunActive),
+            "an open operator escalation holds the soft-stopped run's claim too"
         );
     }
 

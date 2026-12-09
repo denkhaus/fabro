@@ -41,9 +41,13 @@ pub struct ScheduleBreakerState {
     pub paused_at:         Option<DateTime<Utc>>,
 }
 
-/// Whether a terminal run status counts as a breaker failure. Parked shapes
-/// (`Succeeded{Boundary}` park points, `Failed{SoftStop}`, `Failed{Deadlock}`)
-/// and ordinary failures count; other successes reset the count.
+/// Whether a terminal run status counts as a breaker failure. Parked
+/// shapes (`Succeeded{Boundary}` park points, `Failed{Deadlock}`) and
+/// ordinary failures count; other successes reset the count. Soft stops
+/// never reach here at all (work#1995): a soft stop is the non-terminal
+/// `Blocked { SoftStop }` park, and parks are never counted — the
+/// gear-wedge protection soft-stop storms used to carry through breaker
+/// strikes now rides the engine-side automation health (work#1931).
 /// `HumanNeeded` (#1072) neither counts nor resets: a human decision
 /// request is not a fault, and the automation HEALTH facility owns
 /// stall visibility (denkhaus/work#1931 — the assignment the retired
@@ -116,9 +120,6 @@ fn park_reason_key(status: RunStatus) -> &'static str {
         RunStatus::Failed {
             reason: FailureReason::Deadlock,
         } => "deadlock",
-        RunStatus::Failed {
-            reason: FailureReason::SoftStop,
-        } => "soft_stop",
         RunStatus::Failed {
             reason: FailureReason::ApprovalTimeout,
         } => "approval_timeout",
@@ -197,14 +198,22 @@ mod tests {
         let mut detail = FailureDetail::new("parked", FailureCategory::Deterministic);
         detail.signature = Some(fabro_types::FailureSignature(signature.to_string()));
         RunFailure {
-            reason: fabro_types::FailureReason::SoftStop,
+            reason: fabro_types::FailureReason::TransientInfra,
             detail,
         }
     }
 
-    fn soft_stop() -> RunStatus {
+    fn failed() -> RunStatus {
         RunStatus::Failed {
-            reason: fabro_types::FailureReason::SoftStop,
+            reason: fabro_types::FailureReason::TransientInfra,
+        }
+    }
+
+    /// work#1995: the first-strike soft-stop park — non-terminal, so it
+    /// never reaches the breaker's counting at all.
+    fn soft_stop_park() -> RunStatus {
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::SoftStop,
         }
     }
 
@@ -296,17 +305,30 @@ mod tests {
 
     #[test]
     fn parked_and_failed_statuses_count_as_failures() {
-        assert!(counts_as_breaker_failure(soft_stop()));
+        assert!(counts_as_breaker_failure(failed()));
         assert!(counts_as_breaker_failure(boundary()));
         assert!(counts_as_breaker_failure(RunStatus::Dead));
         assert!(!counts_as_breaker_failure(completed()));
+    }
+
+    /// work#1995: a soft stop parks `blocked(soft_stop)` on the first
+    /// strike — non-terminal, never counted, no breaker strike. The
+    /// gear-wedge protection soft-stop storms carried rides the
+    /// engine-side automation health (work#1931) instead.
+    #[test]
+    fn a_soft_stop_park_never_counts_as_a_breaker_failure() {
+        assert!(!counts_as_breaker_failure(soft_stop_park()));
+        assert!(!counts_as_breaker_failure(RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        }));
+        assert!(!soft_stop_park().is_terminal());
     }
 
     #[test]
     fn signature_uses_failure_detail_signature_verbatim() {
         let failure = signature("api_transient|zai|rate_limited");
         assert_eq!(
-            breaker_signature("conductor", soft_stop(), Some(&failure)),
+            breaker_signature("conductor", failed(), Some(&failure)),
             "api_transient|zai|rate_limited"
         );
     }
@@ -314,8 +336,8 @@ mod tests {
     #[test]
     fn signature_falls_back_to_workflow_and_park_reason() {
         assert_eq!(
-            breaker_signature("conductor", soft_stop(), None),
-            "park|conductor|soft_stop"
+            breaker_signature("conductor", failed(), None),
+            "park|conductor|transient_infra"
         );
         assert_eq!(
             breaker_signature("conductor", boundary(), None),
@@ -323,12 +345,12 @@ mod tests {
         );
         // A present-but-empty detail signature falls back too.
         let empty = RunFailure {
-            reason: fabro_types::FailureReason::SoftStop,
+            reason: fabro_types::FailureReason::TransientInfra,
             detail: FailureDetail::new("parked", FailureCategory::Deterministic),
         };
         assert_eq!(
-            breaker_signature("conductor", soft_stop(), Some(&empty)),
-            "park|conductor|soft_stop"
+            breaker_signature("conductor", failed(), Some(&empty)),
+            "park|conductor|transient_infra"
         );
     }
 }

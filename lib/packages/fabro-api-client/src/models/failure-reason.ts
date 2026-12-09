@@ -15,7 +15,7 @@
 
 
 /**
- * Reason attached to a failed terminal run status.
+ * Reason attached to a failed terminal run status. The soft_stop value is a LEGACY wire shape (work#1995): no producer ends a run failed(soft_stop) anymore — a soft stop parks blocked(soft_stop) on the first strike; the value stays so historical rows and records deserialize.
  */
 
 export const FailureReason = {

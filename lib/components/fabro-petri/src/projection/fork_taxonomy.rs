@@ -7,9 +7,9 @@
 //!   green, but the pull-request publish failed. The remediation text tells the
 //!   operator whether the run branch was pushed (work safe remotely) or not
 //!   (work preserved in checkpoints).
-//! - `Succeeded { Boundary }` and `Failed { Deadlock | SoftStop }` exit kinds
-//!   (fabro-08b4, fabro-b907/ADR-0010) dock here when W3-2 maps the Attractor
-//!   failure tiers onto this seam.
+//! - `Succeeded { Boundary }` and the `Blocked { Parked | SoftStop }` exit
+//!   kinds (fabro-08b4, fabro-b907/ADR-0010; soft re-shaped by work#1995) dock
+//!   here when W3-2 maps the Attractor failure tiers onto this seam.
 //!
 //! Both call sites are one-line seams: `coordinator::conclude` asks for
 //! the success reason, and the fold's `PullRequestFailed` handler
