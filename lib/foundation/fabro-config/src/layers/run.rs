@@ -371,6 +371,8 @@ pub struct RunGrantsLayer {
     pub merge:              Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve_push:       Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_resolve:        Option<bool>,
 }
 
 /// Legacy `[run.meta_branch]` input, accepted and ignored on config load.

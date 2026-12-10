@@ -444,6 +444,9 @@ fn resolve_grants(grants: Option<&RunGrantsLayer>) -> RunGrantsSettings {
         resolve_push:       grants
             .and_then(|grants| grants.resolve_push)
             .unwrap_or(false),
+        run_resolve:        grants
+            .and_then(|grants| grants.run_resolve)
+            .unwrap_or(false),
     }
 }
 

@@ -477,6 +477,7 @@ models/run-question.ts
 models/run-queue-entry.ts
 models/run-queue-list.ts
 models/run-reference.ts
+models/run-resolve-response.ts
 models/run-runnable-source.ts
 models/run-sandbox-failure.ts
 models/run-sandbox-file-map.ts

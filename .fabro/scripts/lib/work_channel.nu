@@ -150,6 +150,16 @@ export def run-merge-argv [srv: string, run_id: string]: nothing -> list<string>
     ['run' 'merge' $run_id '--server' $srv]
 }
 
+# Pure: the argv for one run-resolve call (the run-resolve door,
+# denkhaus/work#2081): settle the target run's resumable park to the
+# terminal verdict its own conclusion recorded. The door grammar is the
+# merge verb's shape — the target positional, --server on the subcommand
+# segment (the run facade's verb-first seating); --json because the
+# sweep reads the resolve record (resolved, status) back.
+export def run-resolve-argv [srv: string, run_id: string]: nothing -> list<string> {
+    ['run' 'resolve' $run_id '--server' $srv '--json']
+}
+
 # Pure: the argv for one observation-list read (a run's facts).
 export def observation-list-argv [srv: string, run_id: string]: nothing -> list<string> {
     ['observation' '--server' $srv 'list' '--run-id' $run_id '--json']
@@ -203,6 +213,15 @@ export def work-comments-argv [srv: string, project: string, work_item: string]:
 # parked-re-entry gate's `updatedAt` freshness half, work#1523).
 export def work-show-argv [srv: string, project: string, work_item: string]: nothing -> list<string> {
     ['work' '--server' $srv 'show' '--project' $project $work_item '--json']
+}
+
+# Pure: the argv for one work-claims read (the claim ledger door,
+# ADR-0032): the project's live claims — the run+item pairs the settle
+# sweep's resolve arm walks (denkhaus/work#2081). The project rides
+# `self`: the server resolves the caller's own target-bound project
+# (the adjudicator's checkout is the line repository).
+export def work-claims-argv [srv: string]: nothing -> list<string> {
+    ['work' '--server' $srv 'claims' '--project' 'self' '--json']
 }
 
 # Pure: the argv for one work-close write (the closing pass's door,

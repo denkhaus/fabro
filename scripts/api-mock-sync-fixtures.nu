@@ -126,15 +126,19 @@ def main [] {
     write ($c5 | path join 'bystander.rs') 'fn other_mock() { json!({"id": 1}) }'
     expect 'distinctive-sibling' (run-lint ($c5 | path join 'base.yaml') ($c5 | path join 'head.yaml') $c5) 1 ['offender.rs' 'alphaParts'] ['bystander']
 
-    # 6. brand-new schema in head -> green advisory skip
+    # 6. brand-new schema in head -> green advisory skip, EVEN when a
+    #    bystander file mentions one of the new schema's property names
+    #    (the work#2081 false-positive shape: RunResolveResponse's
+    #    `terminal_status` collided with the codebase's own status
+    #    vocabulary — a new schema has no prior mock builders to sync)
     let head6 = (spec [
         (schema-block 'WorkItemCloseResponse' [item residualRadius] [item residualRadius overriddenRadius])
         (schema-block 'RunQueueSnapshot' [name depth] [name depth])
     ])
     write ($c6 | path join 'base.yaml') $base_y
     write ($c6 | path join 'head.yaml') $head6
-    write ($c6 | path join 'unrelated.rs') 'fn nothing_here() {}'
-    expect 'new-schema' (run-lint ($c6 | path join 'base.yaml') ($c6 | path join 'head.yaml') $c6) 0 ['SKIPPED'] []
+    write ($c6 | path join 'bystander.rs') 'fn status_vocabulary() { let terminal_status = 1; let depth = 2; }'
+    expect 'new-schema' (run-lint ($c6 | path join 'base.yaml') ($c6 | path join 'head.yaml') $c6) 0 ['SKIPPED' 'new in the head spec'] ['bystander.rs']
 
     # 7. git mode: committed base, dirty worktree spec, default base
     # resolution (run-base origin-missing arm -> HEAD).

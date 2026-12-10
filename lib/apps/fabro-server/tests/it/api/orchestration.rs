@@ -4099,3 +4099,332 @@ async fn a_park_past_the_ttl_returns_to_the_untriaged_page() {
         "the expired park falls off the filing_blocked page: {parked}"
     );
 }
+
+// --- The run-resolve door (denkhaus/work#2081) ---------------------------
+
+/// Seed a run whose projection carries the given status and recorded
+/// conclusion: the resolve door's inputs. The shape mirrors
+/// [`seed_run`] (the writer-side grants read off the same projection
+/// row), with the park and the conclusion the door judges.
+async fn seed_parked_run(
+    store: &Arc<fabro_store::Database>,
+    run_id: RunId,
+    workflow_slug: &str,
+    grants: fabro_types::settings::run::RunGrantsSettings,
+    status: RunStatus,
+    conclusion: Option<fabro_types::Conclusion>,
+) {
+    let mut projection = fabro_types::RunProjection::new(
+        format!("{workflow_slug} run"),
+        fabro_types::RunSpec {
+            run_id,
+            settings: fabro_types::WorkflowSettings::default(),
+            graph: fabro_types::RunGraph::new("test"),
+            graph_source: None,
+            workflow_slug: Some(workflow_slug.to_string()),
+            workflow_version_id: None,
+            target: None,
+            automation: None,
+            source_directory: None,
+            labels: HashMap::new(),
+            provenance: fabro_types::test_support::test_run_provenance(),
+            definition_blob: None,
+            spec_blob: None,
+            git: None,
+            fork_source_ref: None,
+            admission: fabro_types::PetriAdmission::default(),
+        },
+        chrono::Utc::now(),
+    );
+    projection.status = status;
+    projection.conclusion = conclusion;
+    projection.spec.settings.run.grants = grants;
+    let pool = store.run_summary_store().pool();
+    let mut tx = pool.begin().await.expect("seed tx");
+    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, &run_id, &projection)
+        .await
+        .expect("seed run row");
+    let projection_json = serde_json::to_string(&projection).expect("projection json");
+    sqlx::query(
+        "INSERT INTO petri_projection (run_id, projection_json, fold_json, positions_json, \
+         stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+         ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+    )
+    .bind(run_id.to_string())
+    .bind(projection_json)
+    .execute(&mut *tx)
+    .await
+    .expect("seed projection row");
+    tx.commit().await.expect("seed commit");
+}
+
+/// One resolve call as a workflow worker of `writer` against `target`.
+async fn resolve_call(
+    app: &axum::Router,
+    token: &str,
+    target: &RunId,
+) -> axum::http::Response<Body> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(api(&format!("/runs/{target}/resolve")))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("resolve request builds");
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("resolve request runs")
+}
+
+/// The green-conclusion park the happy path settles.
+fn green_conclusion() -> fabro_types::Conclusion {
+    fabro_types::Conclusion::outcome_only(
+        chrono::Utc::now(),
+        fabro_types::StageOutcome::Succeeded,
+        None,
+    )
+}
+
+/// The failed-conclusion park with its recorded failure.
+fn failed_conclusion() -> fabro_types::Conclusion {
+    fabro_types::Conclusion::outcome_only(
+        chrono::Utc::now(),
+        fabro_types::StageOutcome::Failed {
+            retry_requested: false,
+        },
+        Some(fabro_types::RunFailure {
+            reason: fabro_types::FailureReason::WorkflowError,
+            detail: fabro_types::FailureDetail::new(
+                "the planner failed after five attempts",
+                fabro_types::FailureCategory::Deterministic,
+            ),
+        }),
+    )
+}
+
+/// The door settles a closed-item park's decisive case: a resumable
+/// park whose worker concluded, resolved to the terminal verdict its
+/// own recorded conclusion names — succeeded for a green conclusion —
+/// and the fold carries the record (the idempotent re-drive answers
+/// `resolved: false` with the settled status).
+#[tokio::test]
+async fn the_resolve_door_settles_a_green_park_to_succeeded() {
+    let (app, state, store) = orchestration_app();
+    let writer = RunId::new();
+    let target = RunId::new();
+    seed_parked_run(
+        &store,
+        writer,
+        "adjudicator",
+        fabro_server::test_support::test_grants_run_resolver(),
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        None,
+    )
+    .await;
+    seed_parked_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        },
+        Some(green_conclusion()),
+    )
+    .await;
+    let writer_token = state.test_issue_worker_token_with_run_tools(&writer);
+
+    let response = resolve_call(&app, &writer_token, &target).await;
+    let body = response_json(response, StatusCode::OK, "resolver settles the park").await;
+    assert_eq!(body["run_id"].as_str(), Some(target.to_string().as_str()));
+    assert_eq!(body["park_settled"].as_bool(), Some(true));
+    assert_eq!(
+        body["terminal_status"].as_str(),
+        Some("succeeded(completed)")
+    );
+    assert_eq!(body["by_run"].as_str(), Some(writer.to_string().as_str()));
+
+    // The re-drive is idempotent: the run is terminal now, the door
+    // answers 200 without writing — a stage retry after a resolved park
+    // must never see a failure.
+    let response = resolve_call(&app, &writer_token, &target).await;
+    let body = response_json(response, StatusCode::OK, "re-drive stays green").await;
+    assert_eq!(body["park_settled"].as_bool(), Some(false));
+    assert_eq!(
+        body["terminal_status"].as_str(),
+        Some("succeeded(completed)")
+    );
+}
+
+/// A failed conclusion resolves to the recorded failure's reason: the
+/// soft-stop park (the planner-failed shape) settles failed.
+#[tokio::test]
+async fn the_resolve_door_settles_a_failed_conclusion_park() {
+    let (app, state, store) = orchestration_app();
+    let writer = RunId::new();
+    let target = RunId::new();
+    seed_parked_run(
+        &store,
+        writer,
+        "adjudicator",
+        fabro_server::test_support::test_grants_run_resolver(),
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        None,
+    )
+    .await;
+    seed_parked_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::SoftStop,
+        },
+        Some(failed_conclusion()),
+    )
+    .await;
+    let writer_token = state.test_issue_worker_token_with_run_tools(&writer);
+
+    let response = resolve_call(&app, &writer_token, &target).await;
+    let body = response_json(response, StatusCode::OK, "resolver settles the failed park").await;
+    assert_eq!(body["park_settled"].as_bool(), Some(true));
+    assert!(
+        body["terminal_status"]
+            .as_str()
+            .expect("status")
+            .starts_with("failed"),
+        "the recorded failure's reason settles: {body}"
+    );
+}
+
+/// The authorization matrix: a workflow without the `run_resolve` grant
+/// is refused, and a run cannot resolve itself.
+#[tokio::test]
+async fn the_resolve_door_enforces_the_grant_and_the_self_refusal() {
+    let (app, state, store) = orchestration_app();
+    let writer = RunId::new();
+    let target = RunId::new();
+    seed_parked_run(
+        &store,
+        writer,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        None,
+    )
+    .await;
+    seed_parked_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        },
+        Some(green_conclusion()),
+    )
+    .await;
+    let writer_token = state.test_issue_worker_token_with_run_tools(&writer);
+
+    let response = resolve_call(&app, &writer_token, &target).await;
+    let body = response_json(response, StatusCode::FORBIDDEN, "no grant refuses").await;
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .expect("refusal detail")
+            .contains("run_resolve"),
+        "the refusal names the missing declaration: {body}"
+    );
+
+    // A granted run still cannot resolve itself.
+    let resolver = RunId::new();
+    seed_parked_run(
+        &store,
+        resolver,
+        "adjudicator",
+        fabro_server::test_support::test_grants_run_resolver(),
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        },
+        Some(green_conclusion()),
+    )
+    .await;
+    let resolver_token = state.test_issue_worker_token_with_run_tools(&resolver);
+    let response = resolve_call(&app, &resolver_token, &resolver).await;
+    let body = response_json(response, StatusCode::FORBIDDEN, "self-resolve refuses").await;
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .expect("refusal detail")
+            .contains("cannot resolve itself"),
+        "the self refusal teaches the door's scope: {body}"
+    );
+}
+
+/// The shape guards: a live run (an active develop lap, never this
+/// door's to write) and a conclusion-less park are typed refusals.
+#[tokio::test]
+async fn the_resolve_door_refuses_live_and_conclusionless_shapes() {
+    let (app, state, store) = orchestration_app();
+    let writer = RunId::new();
+    let running = RunId::new();
+    let bare_park = RunId::new();
+    seed_parked_run(
+        &store,
+        writer,
+        "adjudicator",
+        fabro_server::test_support::test_grants_run_resolver(),
+        RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        },
+        None,
+    )
+    .await;
+    seed_parked_run(
+        &store,
+        running,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Running,
+        None,
+    )
+    .await;
+    seed_parked_run(
+        &store,
+        bare_park,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        },
+        None,
+    )
+    .await;
+    let writer_token = state.test_issue_worker_token_with_run_tools(&writer);
+
+    let response = resolve_call(&app, &writer_token, &running).await;
+    let body = response_json(response, StatusCode::CONFLICT, "live run refuses").await;
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .expect("refusal detail")
+            .contains("resumable parks"),
+        "the live-shape refusal names the park set: {body}"
+    );
+
+    let response = resolve_call(&app, &writer_token, &bare_park).await;
+    let body = response_json(response, StatusCode::CONFLICT, "bare park refuses").await;
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .expect("refusal detail")
+            .contains("no recorded conclusion"),
+        "the verdict-less refusal never invents a verdict: {body}"
+    );
+}

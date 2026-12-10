@@ -1584,6 +1584,9 @@ pub(crate) enum RunVerb {
     /// Merge a merge-enabled run's pull request server-side (ADR-0039
     /// stage E — the merger's write door)
     Merge(RunMergeArgs),
+    /// Resolve another run's resumable park to its recorded terminal
+    /// verdict (denkhaus/work#2081 — the run-resolve door)
+    Resolve(RunResolveArgs),
     /// Push a conflict resolution onto a merge-enabled run's own branch
     /// (ADR-0047 — the merger's resolve push door)
     PushResolution(RunPushResolutionArgs),
@@ -1600,6 +1603,7 @@ impl RunCommands {
                 Some(RunVerb::Mark(_)) => "run mark",
                 Some(RunVerb::Queue(_)) => "run queue",
                 Some(RunVerb::Merge(_)) => "run merge",
+                Some(RunVerb::Resolve(_)) => "run resolve",
                 Some(RunVerb::PushResolution(_)) => "run push-resolution",
                 Some(RunVerb::SetTitle(_)) => "run set-title",
                 None => "run",
@@ -1648,6 +1652,18 @@ pub(crate) struct RunMergeArgs {
     /// The TARGET run whose pull request merges: the run must carry a
     /// pull request the adjudicator marked merge:enabled — the merger
     /// integrates, it never judges content
+    pub(crate) run_id: String,
+}
+
+#[derive(Args)]
+pub(crate) struct RunResolveArgs {
+    #[command(flatten)]
+    pub(crate) server: ServerTargetArgs,
+
+    /// The TARGET run whose resumable park resolves: a
+    /// blocked(parked)/blocked(soft_stop)/blocked(quota_rate_limit) run
+    /// whose worker concluded — the door settles the terminal verdict the
+    /// run's own conclusion recorded, never invents one
     pub(crate) run_id: String,
 }
 

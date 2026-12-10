@@ -60,24 +60,30 @@ def spec-schemas [doc: record]: nothing -> list<any> {
 # Required-field deltas between base and head schema tables: added
 # fields (head required minus base), removed fields (base minus head —
 # including every field of a schema that vanished from head entirely).
+# A schema that exists ONLY in head is NEW (work#2081's false-positive
+# class: RunResolveResponse's `terminal_status` collided with the
+# codebase's own status vocabulary and flagged six bystander files) —
+# a new schema has no PRIOR mock builders to fall out of sync, so its
+# rows carry new: true and the caller prints an advisory, never a RED.
 def required-deltas [base: list<any>, head: list<any>]: nothing -> list<any> {
     mut rows = []
     for h in $head {
         let b = ($base | where schema == $h.schema)
         let old = ($b | get -o required.0 | default [])
+        let is_new = (($b | is-empty))
         for f in ($h.required | where {|f| $f not-in $old }) {
-            $rows = ($rows | append {schema: $h.schema, field: $f, direction: 'added', props: $h.props})
+            $rows = ($rows | append {schema: $h.schema, field: $f, direction: 'added', new: $is_new, props: $h.props})
         }
         if (($b | is-not-empty)) {
             for f in ($old | where {|f| $f not-in $h.required }) {
-                $rows = ($rows | append {schema: $h.schema, field: $f, direction: 'removed', props: $h.props})
+                $rows = ($rows | append {schema: $h.schema, field: $f, direction: 'removed', new: false, props: $h.props})
             }
         }
     }
     for b in $base {
         if (($head | where schema == $b.schema | is-empty)) {
             for f in $b.required {
-                $rows = ($rows | append {schema: $b.schema, field: $f, direction: 'removed', props: $b.props})
+                $rows = ($rows | append {schema: $b.schema, field: $f, direction: 'removed', new: false, props: $b.props})
             }
         }
     }
@@ -163,8 +169,12 @@ def main [
     }
     mut red = false
     for f in $deltas {
-        let r = (check-delta $f $search_root $glob)
         let head = $"api-mock-sync: [($f.direction)] required field '($f.field)' \(schema ($f.schema)\)"
+        if ($f.direction == 'added' and $f.new) {
+            print $"($head) — SKIPPED: schema is new in the head spec — no prior mock builders to sync"
+            continue
+        }
+        let r = (check-delta $f $search_root $glob)
         if $r.status == 'skip' {
             print $"($head) — SKIPPED: ($r.detail)"
         } else if (($r.offenders | is-not-empty)) {
