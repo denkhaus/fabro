@@ -26,6 +26,26 @@
 #   - [close_radius_open]   -> the radius holds open items; the close
 #                              waits, the next pass retries.
 #   - 200                   -> landed; the item earned its close.
+#
+# FAILURE ISOLATION (denkhaus/work#2122, the starvation family): the
+# door's EXPECTED refusal [close_not_closable] — the item's claim run
+# carries neither closable: enabled nor a close-authorized
+# merge: verified — DEFERS the entry instead of failing the stage. A
+# worklist entry can be verdict-less at the door even though the queue
+# admitted it: the queue decorates the entry off the run's LATEST
+# claim, while the door authorizes off the item's ACTIVE claim (a
+# re-claimed item: an earlier lap's run carries closable=enabled, the
+# newer lap's run — verdict-none, PR open — holds the live claim), and
+# the verified arm's provenance (a writer that does not vouch) is only
+# checkable at the door. One refused close must never fail the stage
+# and starve every closable-enabled close behind it; the entry defers,
+# the sweep continues, the next pass retries. The stage fails only on
+# door-infrastructure errors — an unknown refusal, a transport or
+# parse failure — never on an expected refusal. Ordering (fix
+# direction c) needs no change: the sweep walks the whole worklist
+# page in one pass, so no entry can mask another once the stage stops
+# dying.
+#
 # Any OTHER non-zero exit fails the stage (the standing fact-failure
 # discipline: never absorb a failed write).
 #
@@ -190,6 +210,7 @@ def main [--smoke]: nothing -> nothing {
     mut open_radius = []
     mut already_closed = []
     mut proof_pending = []
+    mut verdict_pending = []
     for entry in $closable {
         let run_id = $entry.run.id
         let work_item = $entry.work_item
@@ -233,15 +254,27 @@ def main [--smoke]: nothing -> nothing {
             $already_closed = ($already_closed | append $work_item)
         } else if ($stderr | str contains '[close_radius_open]') {
             $open_radius = ($open_radius | append $work_item)
+        } else if ($stderr | str contains '[close_not_closable]') {
+            # work#2122: the door's expected refusal — the item's claim
+            # run carries neither closable: enabled nor a vouching
+            # merge: verified (the re-claimed-item shape, or a verified
+            # verdict whose writer does not vouch). The entry DEFERS
+            # and the sweep continues: one refused close never fails
+            # the stage, never starves the closes behind it.
+            $verdict_pending = ($verdict_pending | append $work_item)
+            print ($CALLER + ': verdict pending for ' + $work_item + ' — the door refuses the close, the entry defers (work#2122)')
         } else {
             print -e $"($CALLER): work close failed for ($work_item): ($stderr | str substring 0..300)"
             exit 1
         }
     }
 
-    print $"($CALLER): landed \(($landed | length)\), proof-deferred \(($proof_pending | length)\) \(work#2022\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\)"
+    print $"($CALLER): landed \(($landed | length)\), verdict-deferred \(($verdict_pending | length)\) \(work#2122\), proof-deferred \(($proof_pending | length)\) \(work#2022\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\)"
     let closing = {
         landed: $landed,
+        # work#2122: the entries the door refused for an unsettled
+        # verdict — named, retried by the next pass.
+        verdict_pending: $verdict_pending,
         # work#2022: the outstanding closes-when proofs, named — one
         # {item, proof} record per deferred close.
         proof_pending: $proof_pending,

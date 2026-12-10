@@ -150,7 +150,8 @@ digraph Adjudicator {
     // entry whose run claimed a work item. The close lands the claim server-side (merge-complete,
     // decision 6 — the adjudicator is the only closer); the door's own
     // refusals make the sweep idempotent (no live claim = already
-    // closed; open radius = retry next pass).
+    // closed; open radius or an unsettled verdict = deferred, retried
+    // next pass — work#2122: one refused close never fails the stage).
     closing_pass [
         label="Closing pass: land closable-enabled items",
         shape=parallelogram,
