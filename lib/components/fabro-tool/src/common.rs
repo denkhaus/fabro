@@ -1003,7 +1003,10 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              needs `project` and `itemKey`. Action `filing_blocked` parks the record when your \
              filing write FAILED (rate limited, 4xx): it re-derives `untriaged` after the park \
              TTL and returns to the feed. A blank reason is refused. A later filing overrides a \
-             decision. This door serves runs whose workflow declares the `observation_triage` \
+             decision. The link write is idempotent: an already-linked pair answers \
+             `already_linked` in the reason — idempotent success, the record is already \
+             disposed; advance, never re-issue the link and never re-verify the record. This \
+             door serves runs whose workflow declares the `observation_triage` \
              grant; a decision always wants its reason.",
         ),
         tool_definition::<crate::FabroObservationFeedParams>(

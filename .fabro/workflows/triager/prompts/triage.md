@@ -80,17 +80,20 @@ For ONE packet per response, in order:
      read concludes "already covered by #X", that conclusion writes
      the link_existing decision naming #X — a conclusion that writes
      nothing re-serves the same record every pass forever.
-     **The `already_linked` echo is terminal**: a
-     link_existing write may come back with the door's idempotent
-     echo — the response's reason ends `(already_linked)`, meaning
-     the pair was already linked (a prior pass, a prior lap, an
-     engine retry). That echo is a SUCCESS — the record is disposed;
-     advance to the next packet, never re-verify, never re-read the
-     record to check it, never re-issue the same decision: spend
-     ONE generation on an already-linked record, write one journal
-     line, one triage note per disposed record. Re-deciding a
-     disposed record burns generations on no work — the treadmill
-     this rule closes.
+     **The already_linked echo is terminal**: the link write is
+     idempotent — a link_existing write on an already-linked pair
+     answers "already_linked — idempotent success: the record is
+     already disposed, never re-issue this link" in the reason (the
+     door's decisive marker, verbatim). That echo is a SUCCESS, never
+     a partial write and never an error: the record is disposed and
+     the disposition stands. Spend ONE generation on an
+     already-linked record — conclude the packet with one journal
+     line, one triage note per disposed record and the routing, then
+     advance to the next packet: the next packet is the only move —
+     never re-verify the record, never re-issue the link, never
+     re-decide. A pass that re-issues the write re-serves a disposed
+     record and burns generations on nothing — the treadmill this
+     rule closes.
    - **No filing** — the finding is not worth an item (a one-off
      already explained, a duplicate whose original is filed, context
      the line already knows): `fabro_observation_manage` with `action:

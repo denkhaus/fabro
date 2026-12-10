@@ -261,6 +261,13 @@ fn pins() -> Pins {
             ("actions", "filing_blocked".to_string()),
             ("link_existing", "project and itemKey".to_string()),
             ("reason", "blank reason is refused".to_string()),
+            // work#2121: the idempotent echo is taught as terminal in the
+            // tool's own contract — a rule that lives only in a prompt is
+            // enforced by refusal instead of by instruction.
+            (
+                "already_linked echo",
+                "the record is already disposed".to_string(),
+            ),
         ]),
         (FABRO_OBSERVATION_FEED_TOOL_NAME, vec![
             ("default page", format!("default {DEFAULT_FEED_LIMIT}")),

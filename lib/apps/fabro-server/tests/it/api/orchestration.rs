@@ -3421,6 +3421,48 @@ async fn the_manage_door_decides_reviews_and_links_existing() {
     let body = response_json(response, StatusCode::OK, "triager links existing").await;
     assert_eq!(body["itemKey"], "denkhaus/work#9");
 
+    // work#2121: a re-issued link_existing on the same pair answers the
+    // idempotent `already_linked` echo, and that echo carries the
+    // decisive marker — the record is already disposed, the response
+    // says so verbatim (the prompt quotes the marker as the terminal
+    // success signal; a bare "(already_linked)" suffix taught nothing
+    // and the judgment pass re-decided the record six times).
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(api("/observations/manage"))
+        .header(header::AUTHORIZATION, format!("Bearer {triager_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "runId": recording.to_string(),
+                "seq": linked_seq,
+                "action": "link_existing",
+                "reason": "denkhaus/work#9 carries this finding",
+                "projectId": "fabro",
+                "itemKey": "denkhaus/work#9",
+            }))
+            .expect("re-link body serializes"),
+        ))
+        .expect("re-link request builds");
+    let response = app.clone().oneshot(request).await.expect("re-link runs");
+    let body = response_json(response, StatusCode::OK, "idempotent re-link answers").await;
+    let reason = body["reason"].as_str().expect("reason is a string");
+    assert_eq!(
+        body["action"], "link_existing",
+        "the re-issue stays a link_existing decision — verdicts identical"
+    );
+    assert!(
+        reason.contains(
+            "already_linked — idempotent success: the record is already disposed, \
+             never re-issue this link"
+        ),
+        "the echo names the decisive marker verbatim, got: {reason:?}"
+    );
+    assert!(
+        reason.starts_with("denkhaus/work#9 carries this finding ("),
+        "the stored rationale rides beside the outcome note, got: {reason:?}"
+    );
+
     // A decision for a nonexistent record answers 404 — the door keys
     // on the record's append-only identity.
     let request = Request::builder()
