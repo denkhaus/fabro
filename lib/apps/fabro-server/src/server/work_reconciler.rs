@@ -185,6 +185,10 @@ pub(crate) struct ReconcileReport {
     pub publishes_parked:   usize,
     /// Publish-parked runs the sweep resumed to succeeded this pass.
     pub publishes_resumed:  usize,
+    /// Bench-roundtrip items the sweep closed this pass (denkhaus/work#2023):
+    /// filings of bench-originated runs whose run ended, closed so the
+    /// production forge accumulates no probe debris.
+    pub bench_items_closed: usize,
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
@@ -262,6 +266,9 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
         };
 
         report.outbox_applied += drain_outbox(state, &project, tracker.as_ref()).await;
+
+        report.bench_items_closed +=
+            sweep_bench_filed_items(state, &project, tracker.as_ref()).await;
 
         match state.work_store().active_claims(&project.project_id).await {
             Ok(claims) => {
@@ -731,6 +738,115 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
 /// refused arm. The orphan grace above
 /// stays OUTSIDE the fold by design — a gone run record is not an
 /// acceptance row (the hold seam's module doc carries the same note).
+/// The bench-roundtrip sweep (denkhaus/work#2023): every filing a
+/// bench-originated run left in the registry closes once its run is
+/// terminal — pass or fail, an aborted probe's roundtrip item is
+/// production debris no more. The run's own `bench` label is
+/// re-verified here before any close (the create door records
+/// conservatively when it cannot read the projection), a row whose run
+/// turned out NOT to be bench-originated is dismissed without a close,
+/// and a run whose record is gone is swept as an orphan — the item
+/// stays open with nothing left to wait for. Idempotent and retried
+/// every pass: a tracker failure holds the row for the next one.
+async fn sweep_bench_filed_items(
+    state: &AppState,
+    project: &fabro_work::WorkProject,
+    tracker: &dyn fabro_work::TrackerProvider,
+) -> usize {
+    let rows = match state
+        .work_store()
+        .unswept_run_filed_items(&project.project_id)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                project_id = %project.project_id,
+                error = ?error,
+                "work reconciler: bench filing worklist read failed"
+            );
+            return 0;
+        }
+    };
+    let mut closed = 0;
+    for row in rows {
+        // The run's live state decides: terminal (or gone) bench runs
+        // sweep, live bench runs wait, and a row whose run is verifiably
+        // NOT bench-originated is dismissed — the conservative create
+        // record resolved, never a production item closed.
+        let sweep_now = match super::run_records::projection(state, row.run_id)
+            .await
+            .ok()
+            .flatten()
+        {
+            Some(projection) => match (
+                projection.status.is_terminal(),
+                projection
+                    .spec
+                    .labels
+                    .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
+            ) {
+                (true, _) | (_, false) => true,
+                (false, true) => false,
+            },
+            // No run record answers: the run is gone, the item is
+            // orphaned debris — sweep it now.
+            None => true,
+        };
+        if !sweep_now {
+            continue;
+        }
+        let reason = format!(
+            "bench roundtrip cleanup (denkhaus/work#2023): bench run {} ended",
+            row.run_id
+        );
+        let mut settled = true;
+        match tracker.get(project, &row.item_key).await {
+            Ok(Some(item)) if item.state == "open" => {
+                match tracker.close(project, &row.item_key, &reason).await {
+                    Ok(()) => closed += 1,
+                    Err(error) => {
+                        tracing::warn!(
+                            item_key = %row.item_key,
+                            run_id = %row.run_id,
+                            error = ?error,
+                            "work reconciler: bench roundtrip close failed; retried next pass"
+                        );
+                        settled = false;
+                    }
+                }
+            }
+            // Already closed (the probe's own green close) or gone from
+            // the tracker: nothing to close, the row just settles.
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    item_key = %row.item_key,
+                    run_id = %row.run_id,
+                    error = ?error,
+                    "work reconciler: bench roundtrip item read failed; retried next pass"
+                );
+                settled = false;
+            }
+        }
+        if settled {
+            if let Err(error) = state
+                .work_store()
+                .mark_run_filed_swept(&row.project_id, &row.item_key, &row.run_id, Utc::now())
+                .await
+            {
+                tracing::warn!(
+                    item_key = %row.item_key,
+                    run_id = %row.run_id,
+                    error = ?error,
+                    "work reconciler: bench roundtrip sweep marker write failed"
+                );
+            }
+        }
+    }
+    closed
+}
+
 async fn reconcile_run_state(
     state: &AppState,
     project: &fabro_work::WorkProject,
@@ -1027,10 +1143,32 @@ mod tests {
         claims:                  Mutex<Vec<(String, String)>>,
         cleared:                 Mutex<Vec<(String, String)>>,
         closed:                  Mutex<Vec<String>>,
+        /// Items the tracker serves on `get` (the bench-roundtrip
+        /// sweep's read-back): keyed by item key, all OPEN.
+        served:                  Mutex<Vec<WorkItem>>,
         /// When set, the next project_claim call fails once (retry pin).
         fail_project_claim_once: std::sync::atomic::AtomicBool,
         /// How many label-GC passes the tracker saw.
         gc_runs:                 std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedTracker {
+        /// Serve one item on `get` (the bench-roundtrip sweep's read-back
+        /// fixture) in the given state.
+        async fn serve(&self, item_key: &str, state: &str) {
+            self.served.lock().await.push(WorkItem {
+                item_key:   item_key.to_string(),
+                title:      format!("probe roundtrip {item_key}"),
+                body:       String::new(),
+                state:      state.to_string(),
+                labels:     Vec::new(),
+                priority:   2,
+                url:        String::new(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  None,
+            });
+        }
     }
 
     #[async_trait]
@@ -1046,9 +1184,15 @@ mod tests {
         async fn get(
             &self,
             _project: &WorkProject,
-            _item_key: &str,
+            item_key: &str,
         ) -> anyhow::Result<Option<WorkItem>> {
-            Ok(None)
+            Ok(self
+                .served
+                .lock()
+                .await
+                .iter()
+                .find(|item| item.item_key == item_key)
+                .cloned())
         }
 
         async fn create(
@@ -1182,6 +1326,159 @@ mod tests {
             .await
             .expect("project upserts");
         (state, store)
+    }
+
+    /// Seed one run's committed projection (the reconciler's read side):
+    /// the status and labels are the inputs under test, nothing else.
+    async fn seed_run_row(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        status: fabro_types::RunStatus,
+        labels: std::collections::HashMap<String, String>,
+    ) {
+        let mut projection = fabro_types::RunProjection::new(
+            "bench run".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("test"),
+                graph_source: None,
+                workflow_slug: Some("develop".to_string()),
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels,
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.status = status;
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+    }
+
+    /// THE BENCH-ROUNDTRIP SWEEP (denkhaus/work#2023): a filing of a
+    /// terminal bench run CLOSES (pass or fail — any terminal status), a
+    /// live bench run's filing waits for its run to end, a row whose run
+    /// is verifiably NOT bench-originated is dismissed without a close
+    /// (the create door's conservative record resolved), and an item the
+    /// probe already closed settles without a second close.
+    #[tokio::test]
+    async fn bench_roundtrip_filings_close_when_their_run_ends() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+
+        let ended = fabro_types::RunId::new();
+        let green = fabro_types::RunId::new();
+        let live = fabro_types::RunId::new();
+        let misrecorded = fabro_types::RunId::new();
+        let bench_labels = || {
+            std::collections::HashMap::from([(
+                fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
+                "b-17".to_string(),
+            )])
+        };
+        seed_run_row(
+            &state,
+            ended,
+            fabro_types::RunStatus::Failed {
+                reason: fabro_types::FailureReason::WorkflowError,
+            },
+            bench_labels(),
+        )
+        .await;
+        seed_run_row(
+            &state,
+            green,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            bench_labels(),
+        )
+        .await;
+        seed_run_row(
+            &state,
+            live,
+            fabro_types::RunStatus::Running,
+            bench_labels(),
+        )
+        .await;
+        seed_run_row(
+            &state,
+            misrecorded,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            std::collections::HashMap::new(),
+        )
+        .await;
+
+        // The debris shapes: an open item of an aborted probe, and the
+        // item a GREEN probe closed itself — the sweep must not re-close.
+        tracker.serve("denkhaus/work#2017", "open").await;
+        tracker.serve("denkhaus/work#2013", "closed").await;
+        for (item_key, run_id) in [
+            ("denkhaus/work#2017", ended),
+            ("denkhaus/work#2013", green),
+            ("denkhaus/work#2016", live),
+            ("denkhaus/work#2012", misrecorded),
+        ] {
+            store
+                .record_run_filed_item("fabro", item_key, &run_id)
+                .await
+                .expect("registry record");
+        }
+
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            tracker.closed.lock().await.as_slice(),
+            &["denkhaus/work#2017".to_string()],
+            "only the aborted probe's open debris closed"
+        );
+        assert_eq!(report.bench_items_closed, 1);
+        let unswept = store
+            .unswept_run_filed_items("fabro")
+            .await
+            .expect("unswept read");
+        assert_eq!(
+            unswept
+                .iter()
+                .map(|row| row.item_key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["denkhaus/work#2016"],
+            "the live bench run's filing waits; every ended run's row \
+             settled — closed, already-closed, or dismissed"
+        );
+
+        // The sweep is idempotent: a second pass closes nothing again.
+        let report = run_pass(&state).await;
+        assert_eq!(report.bench_items_closed, 0);
     }
 
     /// The boot-burst remedy (denkhaus/work#1607): the first pass waits
