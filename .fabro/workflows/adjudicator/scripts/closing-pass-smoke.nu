@@ -19,6 +19,14 @@
 # shape with the proof on record closes normally. The pure helpers are
 # unit-pinned beside the drive (bench, deploy-window and live-proof
 # clauses, token join, plain bodies pass through).
+#
+# work#2122 (the starvation family): the refused-entry shape — the
+# worklist's FIRST entry is a re-claimed item whose door refuses the
+# close ([close_not_closable]: an earlier lap's run carries
+# closable=enabled, the newer lap's run — verdict-none, PR open — holds
+# the live claim). The entry DEFERS, the stage SUCCEEDS, and the
+# closable-enabled entry BEHIND it still lands — one refused close
+# never starves the sweep.
 
 const SCRIPTS_DIR = (path self | path dirname)
 
@@ -60,11 +68,19 @@ write-shim-state $state {
         # with the bench pass on record in the answer channel; it
         # closes normally.
         {itemKey: "denkhaus/work#7", title: "The bench-proof landed", body: $BENCH_CLOSES_WHEN, state: "open", labels: []}
+        # work#2122: the re-claimed landing — the item an earlier lap's
+        # run merged (closable=enabled) but a NEWER lap's run re-claimed
+        # (verdict-none, PR open); the door refuses the close.
+        {itemKey: "denkhaus/work#8", title: "The re-claimed landing", body: "the item body", state: "open", labels: []}
     ],
     claims: [],
     nextKey: 9001,
     log: [],
     runs: [
+        # work#2122: the refused entry FIRST — a closable-enabled entry
+        # behind it proves the deferral never starves the sweep.
+        {runId: "01MERGEDOLD00000000000000J", workflowSlug: "develop", status: "succeeded", title: "the earlier lap's merged run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 606}, claimedItem: "denkhaus/work#8", project: "fabro"}
+        {runId: "01RECLAIMED00000000000000K", workflowSlug: "develop", status: "succeeded", title: "the newer lap's re-claimed run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 607}, claimedItem: "denkhaus/work#8", project: "fabro"}
         {runId: "01LANDINGRUN0000000000000A", workflowSlug: "develop", status: "succeeded", title: "the clean landing run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 601}, claimedItem: "denkhaus/work#1", project: "fabro"}
         {runId: "01RADIUSRUN00000000000000B", workflowSlug: "develop", status: "succeeded", title: "the radius waiter run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 602}, claimedItem: "denkhaus/work#2", project: "fabro"}
         {runId: "01CLOSEDRUN00000000000000C", workflowSlug: "develop", status: "succeeded", title: "the already-landed re-entry", pullRequest: {owner: "denkhaus", repo: "fabro", number: 603}, claimedItem: "denkhaus/work#3", project: "fabro"}
@@ -81,6 +97,11 @@ write-shim-state $state {
         {runId: "01PENDINGRUN0000000000000D", field: "closable", verdict: "pending", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01BENCHWAITER00000000000G", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         {runId: "01BENCHLANDED00000000000H", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
+        # work#2122: the earlier lap's verdict — it drives the entry
+        # INTO the closing pass's worklist (the queue decorates off the
+        # run's latest claim), while the door refuses on the ACTIVE
+        # claim run (01RECLAIMED…: verdict-none).
+        {runId: "01MERGEDOLD00000000000000J", field: "closable", verdict: "enabled", byRun: "01PREVMERGER00000000000000F"}
         # work#1968: the blocked review's verdict — written by an
         # adjudicator run (the close door's provenance check).
         {runId: "01VERIFIEDRUN00000000000F", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
@@ -131,13 +152,19 @@ if (do $item "denkhaus/work#6").state != "open" {
 if (do $item "denkhaus/work#7").state != "closed" {
     fail $"the proof-recorded item must land: ($after.items | to json -r)"
 }
+# work#2122: the re-claimed landing stays OPEN — the door refused the
+# close (the active claim run carries no closable verdict), the entry
+# deferred, and the stage still succeeded.
+if (do $item "denkhaus/work#8").state != "open" {
+    fail $"the re-claimed item must defer behind the door's refusal \(work#2122\): ($after.items | to json -r)"
+}
 # work#1450 + work#2022: every closable entry gets exactly one body
 # read (the proof guard), the proof waiter gets a comments read and NO
 # radius read (the proof deferral runs first), and every entry that
 # passes both guards gets one radius pre-check.
 let show_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' show '})
-if ($show_log | length) != 6 {
-    fail $"every closable entry gets one body read: ($show_log | to json -r)"
+if ($show_log | length) != 7 {
+    fail $"every closable entry gets one body read \(work#2122 adds the re-claimed one\): ($show_log | to json -r)"
 }
 let comments_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' comments '})
 if ($comments_log | length) != 2 {
@@ -147,15 +174,26 @@ if (($comments_log | where {|l| ($l.argv | str join ' ') =~ 'work#6'}) | length)
     fail $"the proof waiter's comments read must happen: ($comments_log | to json -r)"
 }
 let radius_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'radius'})
-if ($radius_log | length) != 5 {
-    fail $"only the proof-cleared entries get the radius pre-check read: ($radius_log | to json -r)"
+if ($radius_log | length) != 6 {
+    fail $"only the proof-cleared entries get the radius pre-check read \(work#2122 adds the re-claimed one\): ($radius_log | to json -r)"
 }
 if (($radius_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
     fail $"the radius read must carry the entry's project: ($radius_log | to json -r)"
 }
 let close_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'close'})
-if ($close_log | length) != 4 {
-    fail $"only the proof-cleared, empty-radius entries reach the close door: ($close_log | to json -r)"
+if ($close_log | length) != 5 {
+    fail $"the proof-cleared, empty-radius entries reach the close door — the re-claimed entry TOO \(work#2122: the attempt happens, the door refuses\): ($close_log | to json -r)"
+}
+# work#2122: the refused entry DID reach the door (exactly one attempt
+# — the deferral, not a skip) and sits FIRST in the walk, ahead of the
+# landing entry.
+let reclaimed_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#8'})
+if ($reclaimed_close | length) != 1 {
+    fail $"the re-claimed entry must reach the close door exactly once: ($close_log | to json -r)"
+}
+let first_close = ($close_log | get -o 0 | default {} | get -o argv | default [] | str join ' ')
+if not ($first_close =~ 'work#8') {
+    fail $"the refused entry walks first \(the starvation shape\): ($close_log | to json -r)"
 }
 # The verified close names its arm (the tracker comment is the record).
 let verified_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#5'})
@@ -194,6 +232,11 @@ if not ((($pending | get -o 0 | default {}) | get -o proof | default '') | str c
 }
 if ($closing_rec | get -o radius_open | default ['sentinel']) != [] {
     fail $"the race-fallback list must stay empty here: ($closing_rec | to json -r)"
+}
+# work#2122: the refused entry is named in the envelope — the deferred
+# verdict is the observable the next pass retries.
+if ($closing_rec | get -o verdict_pending | default ['sentinel']) != ["denkhaus/work#8"] {
+    fail $"the envelope must defer the refused entry \(work#2122\): ($closing_rec | to json -r)"
 }
 
 # --- work#2022: the pure helpers, unit-pinned (RED-first at the guard's
@@ -254,7 +297,7 @@ pin-argvs $dead [
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), the refused re-claimed entry defers without failing the stage and the closable-enabled entry behind it lands (work#2122), argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches
