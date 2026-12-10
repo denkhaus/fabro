@@ -80,7 +80,7 @@ For ONE packet per response, in order:
      read concludes "already covered by #X", that conclusion writes
      the link_existing decision naming #X — a conclusion that writes
      nothing re-serves the same record every pass forever.
-     **The `already_linked` echo is terminal (work#2121)**: a
+     **The `already_linked` echo is terminal**: a
      link_existing write may come back with the door's idempotent
      echo — the response's reason ends `(already_linked)`, meaning
      the pair was already linked (a prior pass, a prior lap, an
@@ -126,7 +126,7 @@ reason in a sentence.
   triage decision is not a disposition — the record re-serves.
 - An `already_linked` answer is neither friction nor a re-queue: the
   record is already disposed, the write already succeeded — the next
-  packet is the only move (work#2121).
+  packet is the only move.
 - A record from a failed or parked run is still judged on its content
   — judge the record, not the run (the adjudicator judges runs).
 - A DEFERRED packet is NOT a painpoint (work#1775): it is postponed
