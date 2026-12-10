@@ -437,6 +437,7 @@ _version = 1
 verdict_fields = ["closable"]
 merge = true
 resolve_push = true
+run_resolve = true
 "#,
     )
     .expect("declared grants should resolve")
@@ -444,7 +445,7 @@ resolve_push = true
     let grants = granted.grants;
     assert!(grants.allows_verdict(OrchestrationField::Closable));
     assert!(!grants.allows_verdict(OrchestrationField::Merge));
-    assert!(grants.merge && grants.resolve_push);
+    assert!(grants.merge && grants.resolve_push && grants.run_resolve);
     assert!(!grants.observation_triage && !grants.work_item_close);
 }
 

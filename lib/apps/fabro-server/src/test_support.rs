@@ -460,6 +460,7 @@ pub fn test_grants_verdict_writer() -> RunGrantsSettings {
         work_item_close:    true,
         merge:              false,
         resolve_push:       false,
+        run_resolve:        false,
     }
 }
 
@@ -472,6 +473,16 @@ pub fn test_grants_integrator() -> RunGrantsSettings {
         work_item_close:    false,
         merge:              true,
         resolve_push:       true,
+        run_resolve:        false,
+    }
+}
+
+/// The grants of a test run whose workflow resolves parked runs through
+/// the run-resolve door (denkhaus/work#2081, ADR-0052); no verdict field.
+pub fn test_grants_run_resolver() -> RunGrantsSettings {
+    RunGrantsSettings {
+        run_resolve: true,
+        ..RunGrantsSettings::default()
     }
 }
 
