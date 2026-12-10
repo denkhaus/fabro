@@ -2032,6 +2032,71 @@ fn develop_graph_with_scripted_planner(label: &str) -> String {
     )
 }
 
+/// Guard-chain script references that stay live in a fixture graph
+/// (denkhaus/work#2099). A checked-in-graph fixture neutralizes script
+/// attributes whose referenced scripts do not exist in the fixture
+/// bundle; the convention (docs/internal/testing-strategy.md) is to
+/// neutralize the WHOLE script attribute — from the opening quote to
+/// its closing quote — never a prefix. This lint lists every
+/// `script="…"` value that still references `.fabro/scripts/` (the
+/// guard-chain scripts a fixture bundle never carries), so a
+/// prefix-only or missing neutralization fails HERE, loudly, instead
+/// of as a silent downstream stage failure.
+fn live_guard_script_references(graph: &str) -> Vec<String> {
+    let mut live = Vec::new();
+    let mut rest = graph;
+    while let Some(start) = rest.find("script=\"") {
+        let value_start = start + "script=\"".len();
+        let end = rest[value_start..]
+            .find('"')
+            .expect("every script attribute in the graph closes its quote");
+        let value = &rest[value_start..value_start + end];
+        if value.contains(".fabro/scripts/") {
+            live.push(value.to_string());
+        }
+        rest = &rest[value_start + end + 1..];
+    }
+    live
+}
+
+/// denkhaus/work#2099: checked-in-graph fixtures neutralize WHOLE
+/// script attributes. The actual develop-graph fixture must carry no
+/// live guard-chain script reference, and the historic prefix-only
+/// neutralization (the #911 breakage: replacing the known head of the
+/// env_guard script left the chained tail live) must be flagged by
+/// the lint — the pin that keeps the next guard-chain extension from
+/// breaking the develop-graph tests silently again.
+#[test]
+fn graph_fixtures_neutralize_whole_guard_script_attributes() {
+    let graph = develop_graph_with_scripted_planner("Already landed");
+    let live = live_guard_script_references(&graph);
+    assert!(
+        live.is_empty(),
+        "the checked-in develop graph fixture must neutralize every whole \
+         guard-chain script attribute (work#2099); still live: {live:?}"
+    );
+
+    // The historic breakage, reproduced on a synthetic chained guard: a
+    // prefix replace leaves the chain's tail live inside the attribute.
+    let chained = concat!(
+        "digraph { env_guard [shape=parallelogram, ",
+        "script=\"sh .fabro/scripts/toolchain-guard.sh develop ",
+        "&& sh .fabro/scripts/build-headroom-guard.sh\"] }"
+    );
+    let prefix_bug = chained.replacen(
+        "script=\"sh .fabro/scripts/toolchain-guard.sh develop",
+        "script=\"true",
+        1,
+    );
+    let flagged = live_guard_script_references(&prefix_bug);
+    assert_eq!(
+        flagged,
+        vec!["true && sh .fabro/scripts/build-headroom-guard.sh".to_string()],
+        "the lint must flag a prefix-only neutralization that leaves a \
+         guard-chain tail live (work#2099)"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_checked_in_develop_graph_parks_an_already_landed_finish() {
     let graph = develop_graph_with_scripted_planner("Already landed");
