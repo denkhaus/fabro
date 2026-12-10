@@ -556,6 +556,19 @@ impl RunSummaryStore {
     /// An ARCHIVED run never queues (denkhaus/work#1321): the archive
     /// is the operator's removal from circulation — no gear may sweep,
     /// packet, or park an archived run again.
+    ///
+    /// The `admit` set (denkhaus/work#2115): run ids the caller
+    /// re-admits DESPITE a settled verdict — the merge queue's
+    /// pool-arm. A terminal run whose claim released (the pool fold
+    /// `no_claim_open_item`) while its pull request stayed open is
+    /// anchored by that PR: it re-enters the merge queue so the
+    /// adjudicator can verdict it against the PR it now carries (the
+    /// PR-creation race — a verdict written between
+    /// `pull_request.requested` and `pull_request.created` — starved
+    /// PR #921 outside every door). The caller owns the pool-arm
+    /// predicate (claim state and item folds live in the work store,
+    /// not here); an empty set keeps the queue's plain anti-join
+    /// semantics byte-for-byte.
     pub async fn adjudication_queue(
         &self,
         field: OrchestrationField,
@@ -563,6 +576,7 @@ impl RunSummaryStore {
         workflow: Option<&str>,
         limit: u32,
         now: DateTime<Utc>,
+        admit: &[RunId],
     ) -> Result<Vec<Run>> {
         let settled: Vec<String> = self
             .platform_records()
@@ -630,7 +644,28 @@ impl RunSummaryStore {
                 query.push(")");
             }
         }
-        if !settled.is_empty() {
+        if !settled.is_empty() && !admit.is_empty() {
+            // The settled anti-join, with the pool re-admission arm
+            // (denkhaus/work#2115): an admitted run stays queued even
+            // with a settled verdict — the PR anchors the chain
+            // post-exit, so a verdict written in the PR-creation race
+            // (between `pull_request.requested` and
+            // `pull_request.created`) is re-judged against the PR the
+            // run now carries. An empty settled set needs no arm at all
+            // (nothing excludes anyone), and an empty admit set keeps
+            // the plain NOT IN below byte-for-byte.
+            query.push(" AND (runs.id NOT IN (");
+            let mut separated = query.separated(", ");
+            for run_id in settled {
+                separated.push_bind(run_id);
+            }
+            query.push(") OR runs.id IN (");
+            let mut separated = query.separated(", ");
+            for run_id in admit {
+                separated.push_bind(run_id.to_string());
+            }
+            query.push("))");
+        } else if !settled.is_empty() {
             query.push(" AND runs.id NOT IN (");
             let mut separated = query.separated(", ");
             for run_id in settled {
@@ -1178,13 +1213,10 @@ static TERMINAL_STATUS_LIST_SQL: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// The terminal kinds of [`fabro_types::RunStatusKind`], one source for
-/// every terminal-set SQL fragment in this store.
-const TERMINAL_STATUS_KINDS: [RunStatusKind; 4] = [
-    RunStatusKind::Succeeded,
-    RunStatusKind::Failed,
-    RunStatusKind::HumanNeeded,
-    RunStatusKind::Dead,
-];
+/// every terminal-set SQL fragment in this store — derived from
+/// [`fabro_types::RunStatusKind::TERMINAL_KINDS`]
+/// (denkhaus/work#2115), never a second hand-typed list.
+const TERMINAL_STATUS_KINDS: [RunStatusKind; 4] = fabro_types::RunStatusKind::TERMINAL_KINDS;
 
 /// Status sort rank derived from [`RunStatusKind::board_rank`], so the SQL
 /// order and the board column order share one source. Archived runs rank 8,
@@ -1810,7 +1842,7 @@ mod tests {
 
         let now = dt("2026-11-01T13:00:00Z");
         let merge_queue = store
-            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
             .await
             .expect("the merge queue reads");
         assert_eq!(
@@ -1821,7 +1853,7 @@ mod tests {
 
         // The merge verdict does not free the closable field.
         let closable_queue = store
-            .adjudication_queue(OrchestrationField::Closable, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Closable, None, None, 50, now, &[])
             .await
             .expect("the closable queue reads");
         let mut closable_ids = closable_queue.iter().map(|run| run.id).collect::<Vec<_>>();
@@ -1842,13 +1874,96 @@ mod tests {
             .await
             .unwrap();
         let archived_queue = store
-            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
             .await
             .expect("the queue reads after archiving");
         assert!(
             archived_queue.is_empty(),
             "the archive removes the run from the worklist — the operator's \
              out-of-circulation decision holds for every gear"
+        );
+    }
+
+    /// The pool re-admission arm (denkhaus/work#2115): an admitted run
+    /// id stays in the queue DESPITE its settled verdict — the merge
+    /// queue's answer to the PR-creation race (a verdict written between
+    /// `pull_request.requested` and `pull_request.created` settles the
+    /// run out of the anti-join while its PR is still open). The caller
+    /// owns the pool predicate; an empty admit set keeps the plain
+    /// anti-join. An admitted id that carries NO settled verdict
+    /// changes nothing (it was queued anyway).
+    #[tokio::test]
+    async fn the_admit_set_re_includes_settled_runs_in_the_queue() {
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-10T00:15:00Z");
+        let mut starved = projection(run_id(12, 1), "starved pool run with an open PR", base);
+        starved.status = sample_status(RunStatusKind::Succeeded);
+        starved.spec.workflow_slug = Some("develop".to_string());
+        starved.pull_request = Some(PullRequestLink {
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           921,
+            state:            Some(PullRequestState::Open),
+            merge_commit_sha: None,
+        });
+        let mut pending = projection(
+            run_id(13, 2),
+            "plain unadjudicated run",
+            base + chrono::Duration::seconds(10),
+        );
+        pending.status = sample_status(RunStatusKind::Succeeded);
+        pending.spec.workflow_slug = Some("develop".to_string());
+        write(&store, &starved).await;
+        write(&store, &pending).await;
+        // The refusal that settled the starved run out of the queue —
+        // written in the PR-creation race (the PR #921 shape).
+        store
+            .platform_records()
+            .append(
+                &starved.spec.run_id,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Refused,
+                    by_run:  None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let now = dt("2026-12-10T00:30:00Z");
+        let plain = store
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
+            .await
+            .expect("the plain anti-join reads");
+        assert_eq!(
+            plain.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![pending.spec.run_id],
+            "the settled starved run is outside the plain anti-join"
+        );
+
+        let readmitted = store
+            .adjudication_queue(
+                OrchestrationField::Merge,
+                None,
+                Some("develop"),
+                50,
+                now,
+                std::slice::from_ref(&starved.spec.run_id),
+            )
+            .await
+            .expect("the re-admitting read works");
+        let mut ids = readmitted.iter().map(|run| run.id).collect::<Vec<_>>();
+        ids.sort();
+        let mut want = vec![pending.spec.run_id, starved.spec.run_id];
+        want.sort();
+        assert_eq!(
+            ids, want,
+            "the admitted pool run queues beside the pending one — the PR anchors it"
         );
     }
 
@@ -2047,7 +2162,7 @@ mod tests {
 
         let now = dt("2026-11-02T13:00:00Z");
         let queue = store
-            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
             .await
             .expect("the unfiltered queue reads");
         assert_eq!(
@@ -2058,7 +2173,14 @@ mod tests {
         );
 
         let develop_queue = store
-            .adjudication_queue(OrchestrationField::Merge, None, Some("develop"), 50, now)
+            .adjudication_queue(
+                OrchestrationField::Merge,
+                None,
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
             .await
             .expect("the filtered queue reads");
         assert_eq!(
@@ -2152,6 +2274,7 @@ mod tests {
                 Some("develop"),
                 50,
                 now,
+                &[],
             )
             .await
             .expect("the merger worklist reads");
@@ -2200,6 +2323,7 @@ mod tests {
                 Some("develop"),
                 50,
                 now,
+                &[],
             )
             .await
             .expect("the re-read works");
@@ -2304,6 +2428,7 @@ mod tests {
                 None,
                 50,
                 now,
+                &[],
             )
             .await
             .expect("the merger worklist reads");
@@ -2317,7 +2442,7 @@ mod tests {
         // PR-less merge-enabled runs too — the invariant is the queue's,
         // not the requirement's — while the parked run stays queued.
         let closable_queue = store
-            .adjudication_queue(OrchestrationField::Closable, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Closable, None, None, 50, now, &[])
             .await
             .expect("the closable queue reads");
         let mut closable_ids = closable_queue.iter().map(|run| run.id).collect::<Vec<_>>();
@@ -2351,7 +2476,7 @@ mod tests {
         // merge-enabled runs are settled on merge (they left that queue
         // already), the parked one stays.
         let merge_queue = store
-            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now)
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
             .await
             .expect("the merge queue reads");
         assert_eq!(

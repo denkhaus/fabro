@@ -3106,6 +3106,171 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
     );
 }
 
+/// The merge queue's pool re-admission arm (denkhaus/work#2115): a
+/// terminal develop run with NO live claim (the pool fold
+/// `no_claim_open_item`), an open item, and an OPEN pull request
+/// appears in the merge queue DESPITE its settled refusal — the
+/// PR-creation race shape (run 01M9EBHM…/PR #921: the fast path
+/// refused the run between `pull_request.requested` and
+/// `pull_request.created`, the refusal released the claim, and the PR
+/// starved outside every door). The re-admitted entry reaches the
+/// verdict door, the enabled verdict hands it to the merger's
+/// worklist, and the merge queue then drops it (no re-mark churn while
+/// the merger owns it).
+#[tokio::test]
+async fn the_merge_queue_re_admits_pool_runs_with_an_open_pull_request() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let starved = RunId::new();
+    let control = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        starved,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        control,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    seed_work_project(&state).await;
+    // The starved run's claim: granted, then RELEASED (the run-exit
+    // claim release after the refusal — the pool fold's input). The
+    // control run keeps its live claim (the plain anti-join shape).
+    let starved_claim = seed_claim(&state, &starved, "denkhaus/work#9").await;
+    seed_claim(&state, &control, "denkhaus/work#8").await;
+    let work_store =
+        fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+    work_store
+        .release(
+            &starved_claim,
+            "merge refused: the adjudicator rejected the run",
+        )
+        .await
+        .expect("the starved run's claim releases");
+    // The PR anchor: open, never merged (the race's other half).
+    attach_pull_request(&store, &starved, 921).await;
+
+    let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+    // The refusal written in the PR-creation race settles the starved
+    // run out of the plain anti-join.
+    let response = mark_call(
+        &app,
+        &token,
+        &starved,
+        json!({"field": "merge", "verdict": "refused"}),
+    )
+    .await;
+    response_json(response, StatusCode::OK, "seed the race's refusal").await;
+
+    let read_queue = |query: &str| {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&format!("/runs/queue?{query}")))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("queue request builds");
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.expect("queue request runs");
+            response_json(response, StatusCode::OK, "queue read").await
+        }
+    };
+    let entry_of = |body: &Value, run: &RunId| {
+        body["data"]
+            .as_array()
+            .expect("queue entries")
+            .iter()
+            .find(|entry| entry["run"]["id"].as_str() == Some(run.to_string().as_str()))
+            .cloned()
+            .unwrap_or_else(|| panic!("run {run} is not queued: {body}"))
+    };
+
+    // The pool re-admission: the starved run queues despite the settled
+    // refusal, decorated with the pool fold and the item it carried.
+    let merge_queue = read_queue("field=merge&workflow=develop").await;
+    let starved_entry = entry_of(&merge_queue, &starved);
+    assert_eq!(
+        starved_entry["acceptance"].as_str(),
+        Some("no_claim_open_item"),
+        "the pool run carries the pool fold: {starved_entry}"
+    );
+    assert_eq!(
+        starved_entry["work_item"].as_str(),
+        Some("denkhaus/work#9"),
+        "the released claim still names the run's item: {starved_entry}"
+    );
+    assert_eq!(
+        starved_entry["verdict"].as_str(),
+        Some("refused"),
+        "the race's refusal stays visible on the re-admitted entry: {starved_entry}"
+    );
+    // The control run (live claim, no verdict) queues through the plain
+    // anti-join beside it.
+    assert!(
+        merge_queue["data"]
+            .as_array()
+            .expect("queue entries")
+            .iter()
+            .any(|entry| entry["run"]["id"].as_str() == Some(control.to_string().as_str())),
+        "the ordinary pending run stays queued: {merge_queue}"
+    );
+
+    // The verdict door still serves the re-admitted run: the fast path
+    // (or its agent pass) marks it against the PR it now carries.
+    let response = mark_call(
+        &app,
+        &token,
+        &starved,
+        json!({"field": "merge", "verdict": "enabled"}),
+    )
+    .await;
+    response_json(response, StatusCode::OK, "mark the re-admitted run").await;
+
+    // The merger's worklist (closable anti-join restricted to
+    // merge=enabled) now holds the starved run — the PR the merger
+    // merges.
+    let merger_queue = read_queue("field=closable&requires=merge=enabled").await;
+    let merger_ids = merger_queue["data"]
+        .as_array()
+        .expect("queue entries")
+        .iter()
+        .map(|entry| entry["run"]["id"].as_str().expect("run id").to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        merger_ids.contains(&starved.to_string()),
+        "the enabled pool run reaches the merger's worklist: {merger_ids:?}"
+    );
+
+    // The enabled verdict ends the re-admission (the merger owns the
+    // run now — no re-mark churn on every lap).
+    let after = read_queue("field=merge&workflow=develop").await;
+    let after_ids = after["data"]
+        .as_array()
+        .expect("queue entries")
+        .iter()
+        .map(|entry| entry["run"]["id"].as_str().expect("run id").to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        !after_ids.contains(&starved.to_string()),
+        "the enabled verdict leaves the merge queue to the merger: {after_ids:?}"
+    );
+}
+
 /// The manage door (ADR-0044): the triage decision's keyed home. A
 /// develop worker is refused (the allowlist keys on the triager
 /// workflow), the triager worker and user principals write `no_filing`

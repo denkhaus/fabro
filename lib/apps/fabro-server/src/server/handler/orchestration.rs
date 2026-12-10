@@ -802,6 +802,43 @@ async fn list_queue(
     // one page must never read as complete (the fast path would sweep
     // only the first page and route "Queue empty" beside a full
     // backlog).
+    //
+    // The verdict maps are read BEFORE the queue build: the merge
+    // field's plain sweep read computes its pool re-admission set
+    // (denkhaus/work#2115) from the same maps the entry decoration
+    // reuses below — one read pair serves both.
+    let (merge_verdicts, closable_verdicts) =
+        match super::super::acceptance::verdict_maps(&state).await {
+            Ok(maps) => maps,
+            Err(err) => {
+                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    .into_response();
+            }
+        };
+    // The pool re-admission arm (denkhaus/work#2115): the merge queue
+    // admits pool runs (`no_claim_open_item`) that carry an open pull
+    // request — the PR anchors the chain post-exit. Only the plain
+    // anti-join read (no settled-verdict filter, no other-field
+    // requirement): the merger's worklist and the closing pass keep
+    // their own joins untouched.
+    let pool_readmission_ids =
+        if field == OrchestrationField::Merge && query.verdict.is_none() && requirement.is_none() {
+            match super::super::acceptance::pool_readmission(
+                &state,
+                query.workflow.as_deref(),
+                (&merge_verdicts, &closable_verdicts),
+            )
+            .await
+            {
+                Ok(ids) => ids,
+                Err(err) => {
+                    return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                        .into_response();
+                }
+            }
+        } else {
+            Vec::new()
+        };
     let fetched = match query.verdict {
         // The settled-verdict read (stage E): the closing pass's
         // worklist — exactly the runs settled on the named verdict.
@@ -828,6 +865,7 @@ async fn list_queue(
                     query.workflow.as_deref(),
                     QUEUE_PAGE_LIMIT + 1,
                     Utc::now(),
+                    &pool_readmission_ids,
                 )
                 .await
         }
@@ -849,17 +887,8 @@ async fn list_queue(
 
     // The verdict map names the parked runs: the queue holds pending and
     // parked entries, and only the parked ones re-entered by escalation.
-    // ONE read pair serves both the entry verdicts and the acceptance
-    // folds below — the store folds all records per field, so a second
-    // read would scan the same rows twice.
-    let (merge_verdicts, closable_verdicts) =
-        match super::super::acceptance::verdict_maps(&state).await {
-            Ok(maps) => maps,
-            Err(err) => {
-                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                    .into_response();
-            }
-        };
+    // (The maps themselves were read before the queue build — the pool
+    // re-admission walk and the entry decoration share the one pair.)
     let verdicts = match field {
         OrchestrationField::Merge => &merge_verdicts,
         OrchestrationField::Closable => &closable_verdicts,
