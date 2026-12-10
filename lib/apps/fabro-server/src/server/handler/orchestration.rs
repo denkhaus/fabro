@@ -627,7 +627,13 @@ async fn manage_observation(
         super::observation_triage::rederive_and_materialize(&state, &run_id, seq).await;
         let outcome_note = match outcome {
             fabro_work::LinkOutcome::Linked => "linked",
-            fabro_work::LinkOutcome::AlreadyLinked => "already_linked",
+            // work#2121: the echo is decisive, not an error-ish aside —
+            // the prompt quotes this marker verbatim as the terminal
+            // success signal, so the re-deciding loop dies at the read.
+            fabro_work::LinkOutcome::AlreadyLinked => {
+                "already_linked — idempotent success: the record is already \
+                 disposed, never re-issue this link"
+            }
         };
         info!(
             run_id = %run_id,

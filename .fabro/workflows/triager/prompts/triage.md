@@ -80,6 +80,17 @@ For ONE packet per response, in order:
      read concludes "already covered by #X", that conclusion writes
      the link_existing decision naming #X — a conclusion that writes
      nothing re-serves the same record every pass forever.
+     **The already_linked echo is terminal**: the link write is
+     idempotent — a link_existing write on an already-linked pair
+     answers "already_linked — idempotent success: the record is
+     already disposed, never re-issue this link" in the reason (the
+     door's decisive marker, verbatim). That echo is a SUCCESS, never
+     a partial write and never an error: the record is disposed and
+     the disposition stands. Spend ONE generation on such a record —
+     conclude the packet with your triage note and the routing, then
+     advance: never re-verify the record, never re-issue the link,
+     never re-decide. A pass that re-issues the write re-serves a
+     disposed record and burns generations on nothing.
    - **No filing** — the finding is not worth an item (a one-off
      already explained, a duplicate whose original is filed, context
      the line already knows): `fabro_observation_manage` with `action:

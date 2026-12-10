@@ -142,6 +142,13 @@ const SMOKES = [
     # the graph-contract routing labels, the per-category pass title —
     # through the shim.
     '.fabro/workflows/triager/scripts/sweep-smoke.nu'
+    # The triager prompt's already_linked contract pin (denkhaus/work#2121,
+    # loop-load family): the manage door's idempotent echo is taught as
+    # TERMINAL in the triage prompt — the rule named, the door's decisive
+    # marker quoted verbatim, ONE generation per echoed record, advance
+    # without re-verify — plus the parity arm holding the prompt's marker
+    # to the door's actual response string.
+    '.fabro/workflows/triager/scripts/triage-contract-smoke.nu'
     # close-claim battery RETIRED 2026-10-26 (cutover stage 5,
     # denkhaus/work#988): close-claim-check guarded commit subjects
     # claiming a seeds close the file tracker never saw; the tracker is
