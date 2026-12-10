@@ -498,13 +498,16 @@ mod tests {
     /// The soft-stop park (work#1995, operator grill 2026-12-06): a soft
     /// stop parks `blocked(soft_stop)` on the FIRST strike — non-terminal,
     /// so its claim holds through ordinary uniqueness (RunActive) and the
-    /// claimed item never re-enters the pool while parked. The former
+    /// claimed item stays out of the pool while parked. The former
     /// terminal `failed / soft_stop` ending — the pre-verdict release
     /// (work#1774's incident, work#1620's rule) — was the
     /// release-and-reclaim treadmill itself (the live burn: run
     /// 01M95Q192XN399QK495Y8F28E6 on work#1542): the item freed, the next
     /// lap re-claimed it, the same wall repeated. No soft_stop arm
-    /// remains in the hold seam — the park rules carry it.
+    /// remains in the hold seam — the reconciler's soft-stop park door
+    /// (work#2091) releases the parked claim instead, so the pin here
+    /// spans only the gap between the park and the reconciler's next
+    /// pass, never a human's manual release.
     #[test]
     fn a_soft_stop_park_pins_the_claim_through_uniqueness() {
         let soft_stop = RunStatus::Blocked {
