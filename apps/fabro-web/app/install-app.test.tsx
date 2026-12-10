@@ -1216,9 +1216,13 @@ describe("InstallApp", () => {
   });
 
   // Regression pin for denkhaus/work#1516: the session fetch settles LATER
-  // than the pre-fix waitFor budget (1000ms), which under cold-install load
-  // produced a spurious red. The deterministic waitFor must absorb a slow
-  // settle instead of expiring before the SWR -> dispatch -> render chain.
+  // than the initial mount render, which under cold-install load produced a
+  // spurious red. The settle is driven by an explicit deferred promise, NOT
+  // a wall-clock timer: a real setTimeout (the pre-#833 shape, and the
+  // 2026-12-09 gate red under "bun test --parallel" starvation) stretches by
+  // load-dependent amounts and can outlive the 5s budget plus bun's per-test
+  // timeout; the deferred settles deterministically mid-poll while waitFor
+  // is already polling, which is the exact condition the fix must absorb.
   test("still shows the LLM review summary when the session fetch settles slowly", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
@@ -1232,28 +1236,15 @@ describe("InstallApp", () => {
       originalConsoleError(...args);
     }) as typeof console.error;
     try {
+      let resolveSession!: (response: Response) => void;
+      const sessionSettles = new Promise<Response>((resolve) => {
+        resolveSession = resolve;
+      });
       const fetchMock = mock((input: RequestInfo | URL) => {
         expect(String(input)).toBe("/install/session");
-        // 1500ms: deliberately above the pre-fix 1000ms waitFor budget and
-        // far below the current one, pinning the flake class exactly.
-        return new Promise<Response>((resolve) => {
-          setTimeout(() => {
-            resolve(
-              new Response(
-                JSON.stringify({
-                  completed_steps: ["server", "object_store", "sandbox", "github"],
-                  llm: null,
-                  server: { canonical_url: "https://fabro.example.com" },
-                  object_store: { provider: "local" },
-                  sandbox: { provider: "docker" },
-                  github: { strategy: "token", username: "octocat" },
-                  prefill: INSTALL_PREFILL,
-                }),
-                { status: 200, headers: { "Content-Type": "application/json" } },
-              ),
-            );
-          }, 1500);
-        });
+        // Pending until the test resolves it: the settle lands after mount,
+        // without a load-sensitive wall-clock timer.
+        return sessionSettles;
       });
       useInstallFetchMock(fetchMock as typeof fetch);
 
@@ -1271,6 +1262,32 @@ describe("InstallApp", () => {
           </MemoryRouter>,
         );
       });
+
+      // The fetch is still pending: the loading state is what waitFor polls
+      // against while the SWR chain is unsettled.
+      await waitFor(() => {
+        expect(renderTreeText(renderer!.toJSON())).toContain("Connecting to install session…");
+      });
+
+      // The settle lands mid-poll: resolveSession is called OUTSIDE act, so
+      // the SWR -> dispatch -> render chain completes asynchronously across
+      // the poll cycles (the first post-settle assertion attempt still sees
+      // the loading state and fails — waitFor must keep polling, which is
+      // the absorption this pin protects).
+      resolveSession(
+        new Response(
+          JSON.stringify({
+            completed_steps: ["server", "object_store", "sandbox", "github"],
+            llm: null,
+            server: { canonical_url: "https://fabro.example.com" },
+            object_store: { provider: "local" },
+            sandbox: { provider: "docker" },
+            github: { strategy: "token", username: "octocat" },
+            prefill: INSTALL_PREFILL,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
 
       await waitFor(() => {
         const text = renderTreeText(renderer!.toJSON());

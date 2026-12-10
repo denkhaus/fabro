@@ -1064,8 +1064,12 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              (a blank lane is refused). One live claim per item and per run — two runs never get \
              the same item. A named item whose open Blocked-By edge stands is refused \
              (claim_blocked_by_open names the blockers). Returns outcome granted (claim + item), \
-             already_held (this run's live claim), or empty. Release a misrouted or stale-basis \
-             claim with fabro_work_release and call again. Omit project to use this run's project.",
+             already_held (this run's live claim), empty, or blocked — lane backpressure: the \
+             blocking claim, its run, and the blocking PR's merge state; a `merged` state means \
+             the pull request is recorded merged and the serving stack lags the repo's land arm, \
+             so route or park instead of spinning claim laps (work#2082). Release a misrouted or \
+             stale-basis claim with fabro_work_release and call again. Omit project to use this \
+             run's project.",
         ),
         tool_definition::<crate::FabroWorkShowParams>(
             FABRO_WORK_SHOW_TOOL_NAME,

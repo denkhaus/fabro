@@ -282,6 +282,7 @@ fn pins() -> Pins {
             ("lane", "lane is required".to_string()),
             ("exclusivity", "live claim per item and per run".to_string()),
             ("project", "project to use this run's project".to_string()),
+            ("backpressure", "the blocking PR's merge state".to_string()),
         ]),
         (FABRO_WORK_SHOW_TOOL_NAME, vec![
             ("item key", "blank itemKey is refused".to_string()),

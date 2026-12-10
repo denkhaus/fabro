@@ -558,30 +558,37 @@ pub(in crate::server::handler) async fn claim_next(
     // open run PRs are drained. Cap 0 = refuse while ANY claim of the lane
     // awaits merge; the scheduler cannot fire a second overlapping run past
     // the grant even when it forgets the guard.
-    let awaiting_merge = state
+    let lane_claims = state
         .work_store()
         .active_claims_of_lane(&project.project_id, &request.lane)
         .await
-        .map_err(store_error)?
-        .into_iter()
+        .map_err(store_error)?;
+    let awaiting_merge = lane_claims
+        .iter()
         .filter(|claim| claim.state == ClaimState::AwaitingMerge)
         .count();
     if awaiting_merge > usize::try_from(project.backpressure_open_pr_cap.max(0)).unwrap_or(0) {
-        let blocking = state
-            .work_store()
-            .active_claims_of_lane(&project.project_id, &request.lane)
-            .await
-            .map_err(store_error)?
+        let blocking = lane_claims
             .into_iter()
             .find(|claim| claim.state == ClaimState::AwaitingMerge);
+        // The deploy-lag signal (denkhaus/work#2082): a blocked lane whose
+        // blocking claim's PR is already RECORDED merged is a serving stack
+        // lagging the repo's land arm, not work in flight — the response
+        // names the state so the planner routes instead of spinning laps.
+        // No projection reads no claim: the state stays absent (unobserved).
+        let blocking_pr_state = match blocking.as_ref() {
+            Some(claim) => acceptance::claim_pr_state(&state, claim).await,
+            None => None,
+        };
         let blocking_item = match blocking.as_ref() {
             Some(claim) => tracker.get(project, &claim.item_key).await.ok().flatten(),
             None => None,
         };
         return Ok(Json(WorkClaimNextResponse {
-            outcome: WorkClaimNextOutcome::Blocked,
-            claim:   blocking.map(api_claim).transpose()?,
-            item:    blocking_item.map(api_item),
+            outcome:  WorkClaimNextOutcome::Blocked,
+            claim:    blocking.map(api_claim).transpose()?,
+            item:     blocking_item.map(api_item),
+            pr_state: blocking_pr_state,
         })
         .into_response());
     }
@@ -752,9 +759,10 @@ pub(in crate::server::handler) async fn claim_next(
                 )
                 .await;
                 return Ok(Json(WorkClaimNextResponse {
-                    outcome: WorkClaimNextOutcome::Granted,
-                    claim:   Some(api_claim(claim)?),
-                    item:    Some(api_item(item)),
+                    outcome:  WorkClaimNextOutcome::Granted,
+                    claim:    Some(api_claim(claim)?),
+                    item:     Some(api_item(item)),
+                    pr_state: None,
                 })
                 .into_response());
             }
@@ -766,9 +774,10 @@ pub(in crate::server::handler) async fn claim_next(
                     .flatten()
                     .or(Some(item));
                 return Ok(Json(WorkClaimNextResponse {
-                    outcome: WorkClaimNextOutcome::AlreadyHeld,
-                    claim:   Some(api_claim(claim)?),
-                    item:    held_item.map(api_item),
+                    outcome:  WorkClaimNextOutcome::AlreadyHeld,
+                    claim:    Some(api_claim(claim)?),
+                    item:     held_item.map(api_item),
+                    pr_state: None,
                 })
                 .into_response());
             }
@@ -787,17 +796,19 @@ pub(in crate::server::handler) async fn claim_next(
     {
         let held_item = tracker.get(project, &claim.item_key).await.ok().flatten();
         return Ok(Json(WorkClaimNextResponse {
-            outcome: WorkClaimNextOutcome::AlreadyHeld,
-            claim:   Some(api_claim(claim)?),
-            item:    held_item.map(api_item),
+            outcome:  WorkClaimNextOutcome::AlreadyHeld,
+            claim:    Some(api_claim(claim)?),
+            item:     held_item.map(api_item),
+            pr_state: None,
         })
         .into_response());
     }
 
     Ok(Json(WorkClaimNextResponse {
-        outcome: WorkClaimNextOutcome::Empty,
-        claim:   None,
-        item:    None,
+        outcome:  WorkClaimNextOutcome::Empty,
+        claim:    None,
+        item:     None,
+        pr_state: None,
     })
     .into_response())
 }
@@ -1732,6 +1743,125 @@ mod resolve_self_tests {
             .await
             .unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Seed the run's stored petri projection with a pull request link the
+    /// platform observed MERGED — the shape `claim_pr_state` folds (no run
+    /// row: the projection table is the read the signal makes).
+    async fn seed_merged_pr_projection(state: &Arc<crate::server::AppState>, run_id: RunId) {
+        let mut projection = fabro_types::RunProjection::new(
+            "backpressure fixture".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("test"),
+                graph_source: None,
+                workflow_slug: Some("develop".to_string()),
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels: std::collections::HashMap::new(),
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.pull_request = Some(fabro_types::PullRequestLink {
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           898,
+            state:            Some(fabro_types::PullRequestState::Merged),
+            merge_commit_sha: None,
+        });
+        let projection_json = serde_json::to_string(&projection).unwrap();
+        let pool = state.stores.run_summaries.pool();
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    /// The deploy-lag signal (denkhaus/work#2082): a lane backpressure
+    /// block names the blocking claim's run and, once the platform
+    /// observed the blocking pull request merged, the merged state — the
+    /// 2026-12-09 wedge's blocking claim sat in awaiting_merge for ~20
+    /// minutes while its PR was already merged, and the planner had no
+    /// way to see it, so it spun laps.
+    #[tokio::test]
+    async fn a_backpressure_block_names_a_merged_blocking_pr() {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(Arc::new(OneItemTracker) as Arc<dyn TrackerProvider>)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+
+        let git_target = || {
+            RunTarget::Git(GitRunTarget {
+                repo:   "denkhaus/fabro".to_string(),
+                branch: "denkhaus".to_string(),
+                tag:    None,
+                sha:    None,
+            })
+        };
+
+        let first_run = create_run_with_target(&state, git_target()).await;
+        let first = claim_next_for_run(&state, first_run).await;
+        assert_eq!(first["outcome"], "granted");
+        let claim_id = first["claim"]["claimId"]
+            .as_str()
+            .expect("the granted claim id")
+            .to_string();
+        let pr_url = "https://github.com/denkhaus/fabro/pull/898";
+        state
+            .work_store()
+            .await_merge(&claim_id, pr_url)
+            .await
+            .unwrap();
+
+        // Before any observed merge, the block carries the claim (with its
+        // run) and no PR state — unobserved is not merged.
+        let second_run = create_run_with_target(&state, git_target()).await;
+        let blocked = claim_next_for_run(&state, second_run).await;
+        assert_eq!(blocked["outcome"], "blocked");
+        assert_eq!(
+            blocked["claim"]["runId"],
+            first_run.to_string(),
+            "the block names the blocking claim's run: {blocked}"
+        );
+        assert_eq!(
+            blocked["prState"],
+            serde_json::Value::Null,
+            "no observed state yet: {blocked}"
+        );
+
+        // The projection records the merge: the block says so.
+        seed_merged_pr_projection(&state, first_run).await;
+        let blocked_again = claim_next_for_run(&state, second_run).await;
+        assert_eq!(blocked_again["outcome"], "blocked");
+        assert_eq!(
+            blocked_again["prState"], "merged",
+            "the deploy-lag signal names the merged state: {blocked_again}"
+        );
+        assert_eq!(
+            blocked_again["claim"]["prUrl"], pr_url,
+            "the blocking claim still carries its pull request: {blocked_again}"
+        );
     }
 
     /// The durable stale-basis skip (denkhaus/work#1377): a released

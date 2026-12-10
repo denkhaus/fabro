@@ -384,14 +384,21 @@ fn resolve_project(project: Option<&str>) -> Result<String, ToolError> {
 
 /// The grant outcome as the tool reports it. `granted` carries the claim
 /// and the item; `already_held` carries the run's live claim; `empty`
-/// means the lane has no free item.
+/// means the lane has no free item; `blocked` (lane backpressure) carries
+/// the blocking claim and its PR merge state when the platform observed
+/// one (denkhaus/work#2082).
 #[derive(Debug, Serialize)]
 pub struct WorkNextResult {
-    pub outcome: String,
+    pub outcome:  String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim:   Option<WorkClaim>,
+    pub claim:    Option<WorkClaim>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item:    Option<WorkItem>,
+    pub item:     Option<WorkItem>,
+    /// The blocking claim's PR merge state — present only on the
+    /// backpressure-blocked outcome; `merged` means the PR is recorded
+    /// merged and the serving stack lags the repo's land arm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<fabro_types::PullRequestState>,
 }
 
 /// Resolve the target run (or the session's own when absent) and claim.
@@ -413,9 +420,10 @@ pub async fn work_next(
         .await
         .map_err(|err| ToolError::from_anyhow(&err))?;
     Ok(WorkNextResult {
-        outcome: response.outcome.to_string(),
-        claim:   response.claim,
-        item:    response.item,
+        outcome:  response.outcome.to_string(),
+        claim:    response.claim,
+        item:     response.item,
+        pr_state: response.pr_state,
     })
 }
 
@@ -635,10 +643,24 @@ pub fn work_next_text(result: &WorkNextResult) -> String {
         },
         "empty" => "no free work item in this lane".to_string(),
         "blocked" => match &result.claim {
-            Some(claim) => format!(
-                "lane backpressure: claim {} on {} still awaits its merge",
-                claim.claim_id, claim.item_key
-            ),
+            Some(claim) => {
+                // The deploy-lag signal (denkhaus/work#2082): the blocked
+                // text names the blocking claim's RUN (the records used to
+                // reconstruct it by hand) and, when the platform observed
+                // the blocking PR merged, says so — the planner routes or
+                // parks instead of spinning laps against a fixed defect.
+                let mut text = format!(
+                    "lane backpressure: claim {} on {} (run {}) still awaits its merge",
+                    claim.claim_id, claim.item_key, claim.run_id
+                );
+                if result.pr_state == Some(fabro_types::PullRequestState::Merged) {
+                    text.push_str(
+                        " — but its PR is recorded MERGED: the serving stack lags the \
+                         repo's land arm; route or park, do not spin claim laps",
+                    );
+                }
+                text
+            }
             None => "lane backpressure: an open run PR blocks this lane".to_string(),
         },
         other => format!("work claim outcome: {other}"),
@@ -839,6 +861,7 @@ mod tests {
                 created_at: None,
                 closed_at:  None,
                 locked:     None,
+                fetched_at: None,
                 blocked_by: Vec::new(),
                 blocks:     Vec::new(),
                 fetched_at: None,
@@ -1327,8 +1350,8 @@ mod tests {
     #[test]
     fn the_text_renderers_name_the_essentials() {
         let granted = WorkNextResult {
-            outcome: "granted".to_string(),
-            claim:   Some(WorkClaim {
+            outcome:  "granted".to_string(),
+            claim:    Some(WorkClaim {
                 claim_id:       uuid::Uuid::nil(),
                 granted_at:     chrono::Utc::now(),
                 item_key:       "denkhaus/work#1".to_string(),
@@ -1341,18 +1364,63 @@ mod tests {
                 state:          WorkClaimState::Granted,
                 updated_at:     chrono::Utc::now(),
             }),
-            item:    None,
+            item:     None,
+            pr_state: None,
         };
         let text = work_next_text(&granted);
         assert!(text.contains("denkhaus/work#1"));
         assert!(text.contains("granted".to_string().as_str()) || text.contains("claimed"));
 
         let empty = WorkNextResult {
-            outcome: "empty".to_string(),
-            claim:   None,
-            item:    None,
+            outcome:  "empty".to_string(),
+            claim:    None,
+            item:     None,
+            pr_state: None,
         };
         assert!(work_next_text(&empty).contains("no free work item"));
+    }
+
+    /// The backpressure block names the blocking claim's RUN and, when the
+    /// platform observed the blocking PR merged, says so (denkhaus/work#2082)
+    /// — the deploy-lag signal that lets a planner route instead of spinning
+    /// claim laps.
+    #[test]
+    fn a_backpressure_block_names_the_run_and_the_merged_pr_state() {
+        let blocked = |pr_state| WorkNextResult {
+            outcome: "blocked".to_string(),
+            claim: Some(WorkClaim {
+                claim_id:       uuid::Uuid::nil(),
+                granted_at:     chrono::Utc::now(),
+                item_key:       "denkhaus/work#2022".to_string(),
+                lane:           "develop".to_string(),
+                pr_url:         Some("https://github.com/denkhaus/fabro/pull/898".to_string()),
+                project_id:     "fabro".to_string(),
+                release_reason: None,
+                released_at:    None,
+                run_id:         "01M9DFC2KT8PQ30MH5XM387MS5".to_string(),
+                state:          WorkClaimState::AwaitingMerge,
+                updated_at:     chrono::Utc::now(),
+            }),
+            item: None,
+            pr_state,
+        };
+
+        let merged = work_next_text(&blocked(Some(fabro_types::PullRequestState::Merged)));
+        assert!(
+            merged.contains("01M9DFC2KT8PQ30MH5XM387MS5"),
+            "the blocked text names the blocking claim's run: {merged}"
+        );
+        assert!(
+            merged.contains("recorded MERGED"),
+            "a merged blocking PR is named as merged: {merged}"
+        );
+
+        // The unobserved and open states never claim a merge.
+        let unobserved = work_next_text(&blocked(None));
+        assert!(unobserved.contains("(run 01M9DFC2KT8PQ30MH5XM387MS5)"));
+        assert!(!unobserved.contains("MERGED"));
+        let open = work_next_text(&blocked(Some(fabro_types::PullRequestState::Open)));
+        assert!(!open.contains("MERGED"));
     }
 
     #[test]
@@ -1369,6 +1437,7 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            fetched_at: None,
             blocked_by: Vec::new(),
             blocks:     Vec::new(),
             fetched_at: None,
@@ -1400,6 +1469,7 @@ mod tests {
             created_at: None,
             closed_at:  None,
             locked:     None,
+            fetched_at: None,
             blocked_by: Vec::new(),
             blocks:     Vec::new(),
             fetched_at: None,
