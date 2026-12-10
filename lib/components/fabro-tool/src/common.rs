@@ -1000,7 +1000,10 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              (runId, seq) identity: `runId` is the full run id. Action `no_filing` with a durable \
              reason means no work item is warranted — the record then reads `reviewed` in the \
              feed, never `untriaged`. Action `link_existing` writes the covering item's link and \
-             needs `project` and `itemKey`. Action `filing_blocked` parks the record when your \
+             needs `project` and `itemKey`; it is idempotent — an already-linked pair writes no \
+             second row and answers the marker `already_linked` in the reason: that echo is \
+             a SUCCESS (the record is disposed), advance to the next record, never \
+             re-verify. Action `filing_blocked` parks the record when your \
              filing write FAILED (rate limited, 4xx): it re-derives `untriaged` after the park \
              TTL and returns to the feed. A blank reason is refused. A later filing overrides a \
              decision. The link write is idempotent: an already-linked pair answers \

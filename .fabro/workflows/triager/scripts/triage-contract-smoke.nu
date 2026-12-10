@@ -26,6 +26,10 @@ const PROMPT = ($SCRIPTS_DIR | path join '../prompts/triage.md')
 # for an already-linked pair (work#2121's fix direction b — the marker
 # the prompt quotes verbatim).
 const DOOR = ($SCRIPTS_DIR | path join '../../../../lib/apps/fabro-server/src/server/handler/orchestration.rs')
+# The manage tool's own description (the triage agent reads the
+# teaching at call time, not only in the prompt — the belt-and-
+# suspenders arm the run 01M9GSSWGBMGCZ0QPNJEKN3Z09 added).
+const TOOL_COMMON = ($SCRIPTS_DIR | path join '../../../../lib/components/fabro-tool/src/common.rs')
 const MARKER = 'already_linked — idempotent success: the record is already disposed, never re-issue this link'
 
 # One needle per contract arm: {needle: the prompt's own wording, why:
@@ -85,6 +89,17 @@ def main []: nothing -> nothing {
         | collapse)
     if not ($door | str contains $MARKER) {
         print -e 'triage-contract-smoke: the manage door no longer returns the decisive marker the prompt quotes'
+        $failed = true
+    }
+    # Tool-description arm: the manage tool's description carries the
+    # same teaching at call time — the marker echo is a SUCCESS, the
+    # record disposed, never a re-verify cue. Same backslash-continuation
+    # unwrap as the door's Rust source.
+    let tool = (open --raw $TOOL_COMMON
+        | str replace --all --regex '\\\n\s*' ''
+        | collapse)
+    if not ($tool | str contains 'answers the marker `already_linked` in the reason') {
+        print -e 'triage-contract-smoke: the manage tool description lost its marker teaching (fabro-tool common.rs)'
         $failed = true
     }
     if $failed {
