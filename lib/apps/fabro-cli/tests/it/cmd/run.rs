@@ -129,6 +129,7 @@ fn help() {
       mark             Mark one orchestration field of another run (ADR-0039 stage D)
       queue            List the orchestration queue: terminal runs without a verdict on the field (ADR-0039 stage D)
       merge            Merge a merge-enabled run's pull request server-side (ADR-0039 stage E — the merger's write door)
+      resolve          Resolve another run's resumable park to its recorded terminal verdict (denkhaus/work#2081 — the run-resolve door)
       push-resolution  Push a conflict resolution onto a merge-enabled run's own branch (ADR-0047 — the merger's resolve push door)
       set-title        Set a run's title — the CLI twin of the fabro_run_set_title agent tool (fabro-9711/ADR-0030); defaults to THIS run through the engine-bound FABRO_RUN_ID
       help             Print this message or the help of the given subcommand(s)

@@ -29,6 +29,7 @@ pub(crate) mod push_resolution;
 pub(crate) mod queue;
 mod remote_workflow;
 mod resolution;
+pub(crate) mod resolve;
 pub(crate) mod resume;
 pub(crate) mod retry;
 pub(crate) mod rewind;
@@ -55,6 +56,9 @@ pub(crate) async fn dispatch(
         RunCommands::Run(args) => match args.verb {
             Some(RunVerb::Mark(mark_args)) => mark::mark_command(&mark_args, base_ctx).await,
             Some(RunVerb::Merge(merge_args)) => merge::merge_command(&merge_args, base_ctx).await,
+            Some(RunVerb::Resolve(resolve_args)) => {
+                resolve::resolve_command(&resolve_args, base_ctx).await
+            }
             Some(RunVerb::PushResolution(push_args)) => {
                 push_resolution::push_resolution_command(&push_args, base_ctx).await
             }

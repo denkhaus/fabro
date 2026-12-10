@@ -53,6 +53,21 @@
 # empty" routes the sweep-only lap (the fast path sent a parked-only
 # queue — zero packets; the closing pass continues, the reconcile has
 # no packets note to read).
+#
+# The resolve arm (work#2081, the adjudicator self-help follow-up to
+# work#2072): the queue-invisible parks — a develop lap that concluded
+# blocked(parked)/blocked(soft_stop) while claiming an item — wait for
+# a restart or an operator resume; the adjudicator could write the
+# verdict but no door made the RUN terminal. The arm walks the CLAIM
+# LEDGER (the only surface that names a non-terminal park: the claim it
+# pins), and for every claim whose item CLOSED drives the run-resolve
+# door (the `run_resolve` grant, [run.grants]): the park settles to the
+# terminal verdict its own recorded conclusion named, no worker
+# spawned. The GUARD: an OPEN item never resolves (ADR-0057 — a human
+# still decides); the door itself refuses every non-park shape (a live
+# lap on a closed item is a typed skip, never a write). The
+# work#1953 sweep's queue parks drive the same door after their
+# merge=refused mark — idempotent on terminal targets.
 # Fact-failure discipline: a failed door read or a missing stdin record
 # fails the stage (exit 1, the engine retries); a note without a
 # parseable run id settles nothing (fail-open per note).
@@ -60,7 +75,7 @@
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv,
     observation-feed-argv, observation-manage-argv, run-mark-argv,
-    work-show-argv, emit-envelope
+    run-resolve-argv, work-claims-argv, work-show-argv, emit-envelope
 ]
 
 const CALLER = 'adjudicator-settle'
@@ -73,6 +88,20 @@ const ULID_RE = '^[0-9A-HJKMNP-TV-Z]{26}$'
 # sweep's settlement notes ride the `verdict:` head: the same lap-dedupe
 # surface, no second registry.
 const SETTLING_HEADS = ['verdict:' 'parked-fork:']
+
+# The note head that marks a park THIS lap resolved through the
+# run-resolve door (work#2081): the resolve arm's lap dedupe and the
+# operator's record. Deliberately NOT a settling head — a resolved park
+# was never a packet (parks are queue-invisible); the note settles
+# nothing, it records.
+const RESOLVED_HEAD = 'park-resolved:'
+
+# The run-resolve door's typed skip codes (work#2081): a refusal
+# carrying one of these is the door JUDGING the target — not a park, a
+# live engine process, a park with no recorded verdict — never a
+# transport failure. The sweep skips those runs; every other failure is
+# the stage's (exit 1, the engine retries).
+const RESOLVE_SKIP_CODES = ['resolve_not_a_park' 'resolve_engine_running' 'resolve_no_recorded_verdict']
 
 # The settle disposition's no_filing reason (work#1953): one wording,
 # plain concatenation (the note names item keys and per-criterion
@@ -165,6 +194,114 @@ def settle-record [run_id: string, seq: int, reason: string]: nothing -> nothing
     }
 }
 
+# The run ids THIS lap's notes already resolved through the door: the
+# resolve arm's lap dedupe (the same walk `settled-ids` reads, its own
+# head).
+def resolved-ids [observations: list<any>]: nothing -> list<string> {
+    $observations
+    | where {|o| ($o.category? == 'note')}
+    | each {|o| ($o.text | str trim)}
+    | where {|t| ($t | str starts-with $RESOLVED_HEAD)}
+    | each {|t| (first-ulid $t)}
+    | where {|id| $id != null}
+    | uniq
+}
+
+# The project's live claims through the ledger door (work#2081): the
+# run+item pairs the resolve arm walks — the claim is the only surface
+# that names a NON-TERMINAL park (parks are queue-invisible; the claim
+# they pin is not). HARD on transport failure: a failed read fails the
+# stage (the engine retries).
+def read-claims []: nothing -> list<any> {
+    let srv = (server $CALLER)
+    let res = (cli $CALLER (work-claims-argv $srv))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): work claims read failed: ($res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    let shape = ($parsed | describe)
+    # A JSON array of claim records parses as a list (or a table, nu's
+    # name for a list of records) — never a scalar or a record.
+    if not (($shape | str starts-with "list") or ($shape | str starts-with "table")) {
+        print -e $"($CALLER): work claims stdout is not the claim list"
+        exit 1
+    }
+    $parsed
+}
+
+# One run-resolve drive (work#2081): settle the target's resumable park
+# to the terminal verdict its own conclusion recorded. The door's typed
+# refusals (a live run, a conclusion-less park, a running engine
+# process) are the door JUDGING the target — a skip, never a stage
+# failure; every other failure is HARD (the engine retries the sweep,
+# and the door is idempotent). Returns the resolved run id, null on a
+# skip.
+def resolve-park [run_id: string]: nothing -> any {
+    let srv = (server $CALLER)
+    let res = (cli $CALLER (run-resolve-argv $srv $run_id))
+    if $res.exit_code != 0 {
+        let err = ($res.stderr | str trim)
+        # A typed refusal is the door JUDGING the target (a live run, a
+        # conclusion-less park, a running engine process) — a skip. A
+        # 404 (a claim whose run record is gone, reconciler territory)
+        # skips alike: the ledger read names it, the run's own
+        # resolution is nothing this sweep can drive. One token list,
+        # case-folded — no boolean operators (nu 0.117 deprecates them
+        # in expression position).
+        let skip_tokens = ($RESOLVE_SKIP_CODES | append 'not found')
+        let skippable = ($skip_tokens | any {|token| ($err | str lowercase | str contains $token)})
+        if $skippable {
+            return null
+        }
+        print -e $"($CALLER): run resolve failed for ($run_id): ($err | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    if not ($parsed | describe | str starts-with "record") {
+        print -e $"($CALLER): run resolve stdout is not the resolve record for ($run_id)"
+        exit 1
+    }
+    if ($parsed | get -o park_settled | default false) {
+        $run_id
+    } else {
+        null
+    }
+}
+
+# The resolve arm (work#2081): every live claim whose item CLOSED names
+# a settled park candidate — the operator's close IS the answer, the
+# same condition the stale-park sweep judges. The GUARD: an OPEN item
+# never resolves (the question may be live, ADR-0057 — a human still
+# decides); the door itself refuses every non-park shape, so an active
+# lap or an ordinary terminal run on a closed item is a typed skip, not
+# a write. Returns the resolved run ids (the operator's note lands per
+# resolution — plain concatenation, retry-safe: the door is idempotent
+# and the note is the lap dedupe).
+def resolve-settled-parks [resolved: list<string>]: nothing -> list<string> {
+    mut resolved_now = []
+    for claim in (read-claims) {
+        let run_id = ($claim | get -o runId | default '')
+        let item = ($claim | get -o itemKey | default '')
+        if ($run_id | is-empty) or ($item | is-empty) { continue }
+        if ($run_id in $resolved) or ($run_id in $resolved_now) { continue }
+        let state = (read-item-state 'self' $item)
+        if $state != 'closed' { continue }
+        let done = (resolve-park $run_id)
+        if $done == null { continue }
+        let note = ($RESOLVED_HEAD + ' ' + $run_id + ' — the claimed item ' + $item + ' is closed; the park settled to its recorded terminal verdict (work#2081)')
+        let srv = (server $CALLER)
+        let res = (cli $CALLER (observation-record-argv $srv 'note' $note))
+        if $res.exit_code != 0 {
+            print -e $"($CALLER): resolution note failed for ($run_id): ($res.stderr | str trim | str substring 0..240)"
+            exit 1
+        }
+        print ($CALLER + ': resolved park ' + $run_id + ' — item ' + $item + ' closed')
+        $resolved_now = ($resolved_now | append $run_id)
+    }
+    $resolved_now
+}
+
 # The stale-park sweep (work#1953): every parked entry the record's
 # sweep surface names, with the context-dependent decision per run (see
 # the header). Returns the swept run ids — the packet filter drops
@@ -190,6 +327,13 @@ def sweep-parks [parked_sweep: list<any>, settled: list<string>]: nothing -> lis
             print -e $"($CALLER): run mark failed for ($run_id) \(refused\): ($mark.stderr | str trim | str substring 0..240)"
             exit 1
         }
+        # The run resolves too (work#2081): the sweep does not stop at
+        # the verdict — a target that still stands in a park settles to
+        # its recorded terminal verdict through the door. A terminal
+        # target (the queue's parks) answers idempotently; a typed
+        # refusal is the door judging the shape — a skip, never a stage
+        # failure.
+        let _ = (resolve-park $run_id)
         # The shape arm: the already-landed park's records settle
         # no_filing along (the run produced nothing — deletable
         # immediately); the real-question park's records ride the
@@ -239,10 +383,19 @@ def main [--smoke]: nothing -> nothing {
         print -e $"($CALLER): stdin is not the adjudication record: ($raw | str substring 0..120)"
         exit 1
     }
-    let settled = (settled-ids (read-own-notes $own_run))
+    let observations = (read-own-notes $own_run)
+    let settled = (settled-ids $observations)
     # The stale-park sweep first (work#1953): its settlements drop
     # packets beside the lap's own notes.
     let swept = (sweep-parks ($record | get -o parked_sweep | default []) $settled)
+    # The resolve arm (work#2081): the claims-ledger walk that reaches
+    # the queue-invisible parks — a settled park (item closed) resolves
+    # to its recorded terminal verdict without restart or operator
+    # action. Routing is untouched: a resolved park was never a packet.
+    let resolved_now = (resolve-settled-parks (resolved-ids $observations))
+    if ($resolved_now | is-not-empty) {
+        print $"($CALLER): resolved \(($resolved_now | length)\) settled park\(s\) \(work#2081\)"
+    }
     let packets = ($record | get -o packets | default [])
     let had_packets = (not ($packets | is-empty))
     let drop = ($settled | append $swept)
