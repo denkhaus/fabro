@@ -455,6 +455,16 @@ pub(in crate::server::handler) async fn create_work_item(
         })
         .await
         .map_err(tracker_failed)?;
+    // The bench-roundtrip registry (denkhaus/work#2023): an item a
+    // bench-originated run files lands in the sweep's worklist, so the
+    // work reconciler closes it when the run ends — pass or fail, an
+    // aborted probe's roundtrip item is no longer production debris.
+    // Production (unlabeled) runs never file a row; the registry write
+    // is local SQLite and best-effort (a failed write logs, the create
+    // itself stands — the probe's own close still owns the green path).
+    if let super::WorkCaller::RunWorker { run_id, .. } = &caller {
+        record_bench_filing(&state, &project.project_id, &item.item_key, run_id).await;
+    }
     // The link half (ADR-0044): the create door is the worker's only
     // link write — the rows land beside the tracker create, idempotently
     // (an already-linked pair stays one link; dedupe at the link). A
@@ -499,6 +509,44 @@ pub(in crate::server::handler) async fn create_work_item(
         .await;
     }
     Ok((StatusCode::CREATED, Json(api_item(item))).into_response())
+}
+
+/// Record a worker-filed item in the bench-roundtrip registry when its
+/// run is bench-originated (denkhaus/work#2023): the run's `bench=<id>`
+/// label at create is the origin signal (work#1538). A projection read
+/// failure records CONSERVATIVELY — the reconciler's sweep re-verifies
+/// the label before it closes anything, so a wrongly recorded
+/// production item is never closed, while a missed bench item would be
+/// exactly the debris this registry exists to sweep.
+async fn record_bench_filing(
+    state: &Arc<AppState>,
+    project_id: &str,
+    item_key: &str,
+    run_id: &RunId,
+) {
+    let bench_origin = match state.load_run_projection(run_id).await {
+        Ok(projection) => projection
+            .spec
+            .labels
+            .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
+        Err(_) => true,
+    };
+    if !bench_origin {
+        return;
+    }
+    if let Err(error) = state
+        .work_store()
+        .record_run_filed_item(project_id, item_key, run_id)
+        .await
+    {
+        tracing::error!(
+            error = ?error,
+            project_id,
+            item_key,
+            run_id = %run_id,
+            "bench roundtrip registry write failed; the sweep misses this filing"
+        );
+    }
 }
 
 pub(in crate::server::handler) async fn close_work_item(
