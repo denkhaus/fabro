@@ -77,6 +77,7 @@ fn listed_into_port(item: ListedPullRequest) -> ForgePullRequest {
         url:         item.html_url,
         labels:      item.labels,
         head_branch: item.head_branch,
+        body:        item.body,
     }
 }
 

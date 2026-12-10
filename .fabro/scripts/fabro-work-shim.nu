@@ -21,7 +21,7 @@
 #
 # State shape (camelCase, mirroring the CLI's OpenAPI wire form):
 #   {items: [{itemKey,title,body,state,labels}],
-#    claims: [{claimId,itemKey,runId,lane,state}],
+#    claims: [{claimId,itemKey,runId,lane,state,projectId?}],
 #    nextKey: <int>,
 #    log: [{argv,flags,stdin}],
 #    runs?: [{runId,workflowSlug,status,title?,pullRequest?,claimedItem?,
@@ -32,7 +32,8 @@
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
 #    commentsFail?: ["<itemKey>"...] (the comments door fails for these keys — work#1854),
 #    radius?: {"<itemKey>": [{itemKey,title,state}...]}}
-#    pullRequests?: [{id,title,state,url,labels,headBranch?,conflicted?,failed?}],
+#    pullRequests?: [{id,title,state,url,labels,headBranch?,body?,
+#                     conflicted?,failed?}],
 #    sessionMerges?: [{id,at}]}
 #
 # The label door (ADR-0040's session half, work#1205; the conflict
@@ -413,7 +414,7 @@ def main [
                     and (($label | is-empty) or ($pr.labels | any {|l| $l == $label})))
             })
             let data = ($hits | each {|pr|
-                {id: $pr.id, title: $pr.title, state: $pr.state, url: $pr.url, labels: $pr.labels, head_branch: ($pr | get -o headBranch | default null)}
+                {id: $pr.id, title: $pr.title, state: $pr.state, url: $pr.url, labels: $pr.labels, head_branch: ($pr | get -o headBranch | default null), body: ($pr | get -o body | default null)}
             })
             {data: $data} | to json --raw | print
         }
