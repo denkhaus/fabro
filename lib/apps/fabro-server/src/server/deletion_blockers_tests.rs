@@ -630,6 +630,90 @@ async fn the_gatherer_counts_a_live_claim() {
     );
 }
 
+/// The restart pin (denkhaus/work#2130): a recorded blocked/parked run
+/// survives the server-restart re-derivation untouched — the status,
+/// the claim hold and the deletion blockers are all unchanged, and no
+/// lifecycle record is written — so a deploy's container recreate
+/// cannot re-fold the park to a terminal verdict and silently un-pin
+/// the item the park holds.
+#[tokio::test]
+async fn a_recorded_park_survives_the_server_restart_re_derivation() {
+    let state = test_app_state_with_isolated_storage();
+    seed_project(&state).await;
+    let run_id = seed_run(&state, |projection| {
+        // The fold's committed output: the run parks at
+        // `blocked(parked)`, its worker concluded (work#2012's terminal
+        // record carried the park's status).
+        projection.status = RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        };
+    })
+    .await;
+    let claim_id = seed_claim(&state, &run_id, ITEM).await;
+
+    // Before the restart: the park pins the item — not deletable.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        vec![DeletionBlocker::RunActive, DeletionBlocker::LiveClaim],
+        "the parked run stands under its blockers before the restart"
+    );
+
+    // The restart re-derivation — what the deploy's recreate runs.
+    let reconciled = super::reconcile_incomplete_runs_on_startup(&state)
+        .await
+        .expect("the restart reconciles");
+    assert_eq!(
+        reconciled, 0,
+        "a recorded park is neither resumed nor failed at restart"
+    );
+
+    // The park held: the status is unchanged …
+    let summary = state
+        .stores
+        .run_summaries
+        .get(&run_id, Utc::now())
+        .await
+        .expect("the summary row reads")
+        .expect("the run row exists");
+    assert_eq!(
+        summary.lifecycle.status,
+        RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::Parked,
+        },
+        "the recorded park status survives the restart"
+    );
+    // … no lifecycle record was written …
+    let records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read(&run_id)
+        .await
+        .expect("the records list");
+    assert!(
+        records.is_empty(),
+        "the restart wrote no record: {records:?}"
+    );
+    // … the claim still holds the item …
+    let claim = state
+        .work_store()
+        .claim(&claim_id)
+        .await
+        .expect("the claim reads")
+        .expect("the claim exists");
+    assert_eq!(claim.state, fabro_work::ClaimState::Granted);
+    // … and the deletion blockers are exactly what they were.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        vec![DeletionBlocker::RunActive, DeletionBlocker::LiveClaim],
+        "an operator UI cleanup after a deploy still cannot delete the parked run"
+    );
+}
+
 /// Backdates a materialized view row's `fetched_at_ms` directly on the
 /// shared pool — the mirror's own write is the fact the trust mark
 /// reads, so the fixture moves that fact.

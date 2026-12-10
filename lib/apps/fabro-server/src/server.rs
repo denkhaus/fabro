@@ -3440,6 +3440,21 @@ pub(crate) async fn reconcile_incomplete_runs_on_startup(
     let mut reconciled = 0usize;
 
     for summary in summaries {
+        // A recorded park is a STORE property (denkhaus/work#2130): the
+        // park's worker has finished and the park record holds the run
+        // for a disposition, pinning its work-item claim. The restart
+        // re-derivation reads the recorded status and keeps it —
+        // resuming a worker would flip the park back to runnable and
+        // re-fold it to a terminal verdict, silently un-pinning the
+        // item (the 2026-12-10 deploy recreate).
+        if summary.lifecycle.status.is_finished_park() {
+            info!(
+                run_id = %summary.id,
+                status = %summary.lifecycle.status,
+                "a recorded park holds across the restart; the run is left untouched"
+            );
+            continue;
+        }
         let Some(run_state) = run_records::projection(state, summary.id).await? else {
             continue;
         };

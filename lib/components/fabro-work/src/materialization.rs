@@ -646,6 +646,32 @@ impl MaterializedTracker {
         Self { forge, views }
     }
 
+    /// One FORCED mirror refresh (denkhaus/work#2130): read the item
+    /// from the forge and put the row, whatever the view already holds.
+    /// The reconciler calls this for a linked item whose row the
+    /// deletion verdict reads as stale, so the verdict's stale flag
+    /// clears within one pass instead of waiting for the next mirror
+    /// refresh. The row's own reads stay cache-first (ADR-0050): this
+    /// door is the deliberate exception, proportional to staleness —
+    /// a fresh row costs the arm nothing. An item the forge no longer
+    /// has answers `Ok(())` and leaves the row standing: an absent
+    /// row would read as an unknown, and the conservative side of a
+    /// deletion verdict prefers the last observed state.
+    pub async fn refresh(&self, project: &WorkProject, item_key: &str) -> anyhow::Result<()> {
+        let item = self
+            .forge
+            .get(project, item_key)
+            .await
+            .with_context(|| format!("refreshing the mirror of {item_key}"))?;
+        if let Some(item) = item {
+            self.views
+                .put(&project.project_id, &item)
+                .await
+                .with_context(|| format!("materializing the refreshed {item_key}"))?;
+        }
+        Ok(())
+    }
+
     /// Read one item through the view (ADR-0050): a cached row serves
     /// without any forge call — the quota saver — and a miss loads on
     /// demand, materializing what the forge answers. A miss whose load

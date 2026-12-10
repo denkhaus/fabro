@@ -155,6 +155,26 @@ impl RunStatus {
         })
     }
 
+    /// Whether the run is a park whose WORKER HAS FINISHED
+    /// (denkhaus/work#2130): the run stands in the blocked column only
+    /// because a park record holds it there — a deadlock or escalation
+    /// exit (`Parked`), a soft stop (`SoftStop`), or an owner's retry
+    /// intent over a terminal verdict (`OwnerPending`). A server
+    /// restart must read the recorded status and keep it: re-deriving
+    /// one of these runs (resuming a worker, or failing it as
+    /// incomplete) un-parks it and silently releases the work-item
+    /// claim the park was pinning. A quota park is NOT this shape —
+    /// that run's worker is in flight waiting for the provider window —
+    /// and neither is an active block (`HumanInputRequired`).
+    #[must_use]
+    pub fn is_finished_park(self) -> bool {
+        matches!(self, Self::Blocked {
+            blocked_reason: BlockedReason::Parked
+                | BlockedReason::SoftStop
+                | BlockedReason::OwnerPending,
+        })
+    }
+
     /// The status the run's terminal lifecycle record carries for an
     /// engine verdict (denkhaus/work#2012). The engine reports the run it
     /// executed; the projection fold may have reclassified that very
@@ -944,6 +964,47 @@ mod tests {
             }),
             "the resolve door settles a soft-stop park to its recorded verdict"
         );
+    }
+
+    /// denkhaus/work#2130: the finished-park set — the parks whose
+    /// worker has CONCLUDED, so a server restart reads the recorded
+    /// status and keeps it. The quota park and the active blocks are
+    /// deliberately outside it: their workers are in flight.
+    #[test]
+    fn the_finished_park_set_covers_the_parks_whose_worker_concluded() {
+        let finished = [
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::Parked,
+            },
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::SoftStop,
+            },
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::OwnerPending,
+            },
+        ];
+        for status in finished {
+            assert!(status.is_finished_park(), "{status} is a finished park");
+        }
+        let in_flight = [
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::QuotaRateLimit,
+            },
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::HumanInputRequired,
+            },
+            RunStatus::Running,
+            RunStatus::Paused { prior_block: None },
+            RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            },
+        ];
+        for status in in_flight {
+            assert!(
+                !status.is_finished_park(),
+                "{status} is not a finished park"
+            );
+        }
     }
 
     #[test]
