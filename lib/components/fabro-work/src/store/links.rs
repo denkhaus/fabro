@@ -119,6 +119,25 @@ ORDER BY item_key, seq
         rows.iter().map(link_from_row).collect()
     }
 
+    /// The project's DISTINCT linked item keys (denkhaus/work#2130):
+    /// the reconciler's stale-mirror refresh set — every item a run's
+    /// deletion verdict can read through a link, deduplicated at the
+    /// link edge. Ordered deterministically.
+    pub async fn distinct_linked_items(&self, project_id: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            r"
+SELECT DISTINCT item_key
+FROM work_observation_links
+WHERE project_id = ?
+ORDER BY item_key
+",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(item_key,)| item_key).collect())
+    }
+
     /// The live claims (granted, active or awaiting merge) on any of the
     /// given items, one read (ADR-0057): the delete door asks which of a
     /// run's DIRECTLY linked items are being worked, by any run. Pairs

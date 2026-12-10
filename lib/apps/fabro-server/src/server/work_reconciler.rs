@@ -33,6 +33,11 @@
 //!   holds the only land path.
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
+//! - **Stale-mirror refresh** (denkhaus/work#2130): the project's linked items
+//!   whose materialized view rows passed the deletion door's freshness
+//!   threshold are re-read from the forge, so a run's deletion verdict clears
+//!   its stale flag within one pass — not at the next (at most hourly) mirror
+//!   refresh.
 //!
 //! The DB stays the authority: every tracker write here is idempotent, and a
 //! failed pass retries on the next tick.
@@ -185,6 +190,10 @@ pub(crate) struct ReconcileReport {
     pub publishes_parked:   usize,
     /// Publish-parked runs the sweep resumed to succeeded this pass.
     pub publishes_resumed:  usize,
+    /// Stale linked-item mirror rows this pass refreshed through the
+    /// forge (denkhaus/work#2130): the deletion verdict's stale flag
+    /// clears within one pass instead of the next mirror refresh.
+    pub mirror_refreshed:   usize,
     /// Bench-roundtrip items the sweep closed this pass (denkhaus/work#2023):
     /// filings of bench-originated runs whose run ended, closed so the
     /// production forge accumulates no probe debris.
@@ -501,8 +510,104 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
         }
 
         collect_labels(state, &project, tracker.as_ref(), &mut report).await;
+        refresh_stale_linked_items(state, &project, &mut report).await;
     }
     report
+}
+
+/// How many stale linked-item mirror rows one pass refreshes at most
+/// (denkhaus/work#2130): the arm is proportional to staleness — a fresh
+/// row costs nothing — but a restart after a long mirror drought must
+/// not spend the whole forge budget on one pass.
+const STALE_MIRROR_BATCH: usize = 64;
+
+/// The stale-mirror arm (denkhaus/work#2130): the deletion verdict
+/// reads a linked item through the materialized view and marks the
+/// verdict stale when the row's fetch age passed the door's freshness
+/// threshold. Before this arm the row waited for the next mirror
+/// refresh (at most hourly) — a deploy recreate served a stale echo
+/// for the better part of an hour. Every pass now refreshes the
+/// project's stale linked rows through the forge (bounded by
+/// [`STALE_MIRROR_BATCH`], fail-open: a failed refresh retries next
+/// pass), so the stale flag clears within one reconciler pass.
+async fn refresh_stale_linked_items(
+    state: &AppState,
+    project: &fabro_work::WorkProject,
+    report: &mut ReconcileReport,
+) {
+    let items = match state
+        .work_store()
+        .distinct_linked_items(&project.project_id)
+        .await
+    {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(
+                project = %project.project_id,
+                error = ?error,
+                "work reconciler: linked item read failed; the mirror refresh holds this pass"
+            );
+            return;
+        }
+    };
+    if items.is_empty() {
+        return;
+    }
+    let tracker = match state.materialized_work_tracker(project).await {
+        Ok(tracker) => tracker,
+        Err(error) => {
+            tracing::warn!(
+                project = %project.project_id,
+                error = ?error,
+                "work reconciler: tracker unavailable for the mirror refresh"
+            );
+            return;
+        }
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    let mut refreshed = 0;
+    for item_key in items {
+        if refreshed >= STALE_MIRROR_BATCH {
+            break;
+        }
+        let stale = match state
+            .stores
+            .work_item_views
+            .get(&project.project_id, &item_key)
+            .await
+        {
+            Ok(Some(row)) => super::handler::deletion::linked_state_stale(
+                Some(row.fetched_at.timestamp_millis()),
+                now_ms,
+            ),
+            // No row at all: an honest absence, not a stale one — the
+            // deletion verdict's own rule. Leave it to the read path's
+            // on-demand materialization.
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(
+                    project = %project.project_id,
+                    item = %item_key,
+                    error = ?error,
+                    "work reconciler: mirror row read failed"
+                );
+                continue;
+            }
+        };
+        if !stale {
+            continue;
+        }
+        match tracker.refresh(project, &item_key).await {
+            Ok(()) => refreshed += 1,
+            Err(error) => tracing::warn!(
+                project = %project.project_id,
+                item = %item_key,
+                error = ?error,
+                "work reconciler: stale mirror refresh failed; retried next pass"
+            ),
+        }
+    }
+    report.mirror_refreshed += refreshed;
 }
 
 /// Label GC per project (denkhaus/work#1857): the collection runs when a
@@ -1150,13 +1255,18 @@ mod tests {
         fail_project_claim_once: std::sync::atomic::AtomicBool,
         /// How many label-GC passes the tracker saw.
         gc_runs:                 std::sync::atomic::AtomicUsize,
+        /// Items the forge serves on `get` (the mirror-refresh arm's
+        /// replies, denkhaus/work#2130).
+        served_items:            Mutex<Vec<WorkItem>>,
+        /// The item keys `get` was asked for.
+        gets:                    Mutex<Vec<String>>,
     }
 
     impl ScriptedTracker {
         /// Serve one item on `get` (the bench-roundtrip sweep's read-back
         /// fixture) in the given state.
         async fn serve(&self, item_key: &str, state: &str) {
-            self.served.lock().await.push(WorkItem {
+            self.served_items.lock().await.push(WorkItem {
                 item_key:   item_key.to_string(),
                 title:      format!("probe roundtrip {item_key}"),
                 body:       String::new(),
@@ -1186,13 +1296,9 @@ mod tests {
             _project: &WorkProject,
             item_key: &str,
         ) -> anyhow::Result<Option<WorkItem>> {
-            Ok(self
-                .served
-                .lock()
-                .await
-                .iter()
-                .find(|item| item.item_key == item_key)
-                .cloned())
+            self.gets.lock().await.push(item_key.to_string());
+            let items = self.served_items.lock().await;
+            Ok(items.iter().find(|item| item.item_key == item_key).cloned())
         }
 
         async fn create(
@@ -2354,6 +2460,120 @@ mod tests {
             marked.label_projected_at.is_some(),
             "the drain's completion wrote the marker"
         );
+    }
+
+    /// denkhaus/work#2130: the stale-mirror arm. A linked item's view
+    /// row past the deletion door's freshness threshold is re-read from
+    /// the forge within ONE pass, so the run's deletion verdict clears
+    /// its stale flag at the first reconciler pass after a restart —
+    /// not at the next (at most hourly) mirror refresh. A fresh row
+    /// costs the next pass nothing.
+    #[tokio::test]
+    async fn a_stale_linked_item_row_refreshes_within_one_pass() {
+        let item = "denkhaus/work#2130";
+        let tracker = Arc::new(ScriptedTracker::default());
+        tracker.served_items.lock().await.push(WorkItem {
+            item_key:   item.to_string(),
+            title:      "the linked item".to_string(),
+            body:       String::new(),
+            state:      "closed".to_string(),
+            labels:     Vec::new(),
+            priority:   0,
+            url:        format!("https://github.com/denkhaus/work/issues/{item}"),
+            updated_at: None,
+            created_at: None,
+            closed_at:  Some(Utc::now()),
+        });
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        seed_projection(&state, run_id, "stale mirror run", None).await;
+        let seq = state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      "seeded observation".to_string(),
+                        execution: 0,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("the observation record appends")
+            .seq;
+        store
+            .link_observation("fabro", item, &run_id, seq)
+            .await
+            .expect("the link seeds");
+        state
+            .stores
+            .work_item_views
+            .put("fabro", &WorkItem {
+                item_key:   item.to_string(),
+                title:      "the linked item".to_string(),
+                body:       String::new(),
+                state:      "closed".to_string(),
+                labels:     Vec::new(),
+                priority:   0,
+                url:        format!("https://github.com/denkhaus/work/issues/{item}"),
+                updated_at: None,
+                created_at: None,
+                closed_at:  Some(Utc::now()),
+            })
+            .await
+            .expect("the view row seeds");
+        // The row's fetch age passes the deletion door's threshold: the
+        // mirror's own write is the fact the trust mark reads, so the
+        // fixture moves that fact.
+        let stale = Utc::now().timestamp_millis()
+            - crate::server::handler::deletion::LINKED_ITEM_STATE_STALE_AFTER_MS
+            - 60_000;
+        sqlx::query(
+            "UPDATE work_item_views SET fetched_at_ms = ? WHERE project_id = ? AND item_key = ?",
+        )
+        .bind(stale)
+        .bind("fabro")
+        .bind(item)
+        .execute(&state.db_pool)
+        .await
+        .expect("backdate the view row");
+
+        let facts = crate::server::handler::deletion::deletion_facts_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run");
+        assert!(
+            facts.state_stale,
+            "the backdated row marks the verdict stale before the pass"
+        );
+
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.mirror_refreshed, 1,
+            "the stale row refreshed within one pass"
+        );
+        assert_eq!(
+            tracker.gets.lock().await.as_slice(),
+            [item.to_string()],
+            "the forge read exactly the stale item"
+        );
+
+        let facts = crate::server::handler::deletion::deletion_facts_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run");
+        assert!(
+            !facts.state_stale,
+            "the refreshed row clears the stale flag within one pass"
+        );
+
+        // A fresh row costs the next pass nothing.
+        let report = run_pass(&state).await;
+        assert_eq!(report.mirror_refreshed, 0, "a fresh row is not re-read");
+        assert_eq!(tracker.gets.lock().await.len(), 1, "no second forge read");
     }
 
     /// A claim WITHOUT a marker (the row was never projected, or the
