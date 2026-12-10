@@ -93,7 +93,8 @@ async fn a_close_without_a_reason_is_refused_at_the_boundary() {
 
 #[tokio::test]
 async fn project_crud_and_the_claim_lifecycle() {
-    let app = app();
+    let state = test_app_state();
+    let app = build_test_router(state.clone());
     put_project(&app).await;
 
     let response = app
@@ -178,6 +179,50 @@ async fn project_crud_and_the_claim_lifecycle() {
     let released = response_json(response, StatusCode::OK, "release claim").await;
     assert_eq!(released["state"], "released");
     assert_eq!(released["releaseReason"], "planner skipped");
+
+    // The prior claim released while its run's pull request still
+    // awaits the merge verdict: the chain lock (denkhaus/work#2100,
+    // ADR-0039 decision 5) refuses the re-grant — no second claim
+    // while adjudication and merge are pending.
+    let response = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/projects/fabro/claims",
+            &grant_body("denkhaus/work#1", RUN_B),
+        ))
+        .await
+        .expect("work-item test step should succeed");
+    let chain_locked = response_json(response, StatusCode::CONFLICT, "chain-locked re-grant").await;
+    assert_eq!(
+        chain_locked["errors"][0]["code"],
+        "claim_prior_awaits_verdict"
+    );
+    assert!(
+        chain_locked["errors"][0]["detail"]
+            .as_str()
+            .expect("the error detail")
+            .contains("work#2100"),
+        "the refusal names the chain lock: {}",
+        chain_locked["errors"][0]["detail"]
+    );
+
+    // The adjudicator's refusal settles the chain: the re-grant frees.
+    state
+        .test_platform_records()
+        .append(
+            &RUN_A.parse::<fabro_types::RunId>().expect("run id parses"),
+            &fabro_store::platform_records::PlatformRecord::RunOrchestration(
+                fabro_store::platform_records::RunOrchestrationRecord {
+                    field:   fabro_types::OrchestrationField::Merge,
+                    verdict: fabro_types::OrchestrationVerdict::Refused,
+                    by_run:  None,
+                },
+            ),
+            None,
+        )
+        .await
+        .expect("verdict seed");
 
     let response = app
         .clone()

@@ -5605,7 +5605,14 @@ paths:
       operationId: getSandboxFile
       tags: [Human-in-the-Loop]
       summary: Download Sandbox File
-      description: Downloads a file from the run's sandbox environment.
+      description: >
+        Downloads a file from the run's sandbox environment. The door is
+        operator-facing and deliberately UNBOUNDED (work#2039): a
+        download is a human's explicit act, so the whole file transfers
+        however large it is. The agent-side read cap lives on
+        /sandbox/tool-file because an agent reads autonomously; this
+        door intentionally carries no such cap (the transfer still lands
+        in a server temp file before the response).
       parameters:
         - $ref: "#/components/parameters/RunId"
         - in: query
@@ -5743,7 +5750,10 @@ paths:
         `fabro_run_file` data plane. Read-only and bounded — the read
         refuses instead of truncating when the file exceeds the size
         cap or is not UTF-8 text, and sensitive paths
-        (run_files_security denylist) are refused outright.
+        (run_files_security denylist) are refused outright. The cap is
+        this door's alone because an agent reads autonomously; the
+        operator download door /sandbox/file is deliberately unbounded
+        (work#2039).
       parameters:
         - $ref: "#/components/parameters/RunId"
         - in: query

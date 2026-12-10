@@ -188,14 +188,26 @@ fn git_toplevel(path: &Path) -> Option<PathBuf> {
 /// entries are relative to the workspace root and carry no ownership
 /// (fork, denkhaus/work#2032: the sandbox user that extracts them owns
 /// what it extracted, `.git` included).
+///
+/// Fork (denkhaus/work#2043): the staging workspace is bounded and
+/// self-cleaning — the slot serializes parallel packs (a released burst
+/// once exhausted `/tmp` and killed every colliding lap with ENOSPC),
+/// the sweep clears residue a killed process left, and the cleanup guard
+/// removes the staging directory on every exit.
 fn pack_clone(toplevel: &Path) -> Result<(Vec<u8>, String, usize), String> {
+    let _slot = crate::fork_checkout_slots::acquire();
+    for swept in crate::fork_checkout_slots::sweep_stale(&env::temp_dir()) {
+        tracing::warn!(
+            path = %swept.display(),
+            "checkout: swept a stale checkout staging workspace (dead owner)"
+        );
+    }
     let staging = env::temp_dir().join(format!("petri-checkout-{}-{}", process::id(), unique()));
     let clone = staging.join("clone");
+    let _cleanup = crate::fork_checkout_slots::StagingCleanup::new(staging.clone());
     fs::create_dir_all(&staging)
         .map_err(|e| format!("could not create {}: {e}", staging.display()))?;
-    let result = clone_and_pack(toplevel, &clone);
-    let _ = fs::remove_dir_all(&staging);
-    result
+    clone_and_pack(toplevel, &clone)
 }
 
 fn clone_and_pack(toplevel: &Path, clone: &Path) -> Result<(Vec<u8>, String, usize), String> {

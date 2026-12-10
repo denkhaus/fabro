@@ -769,6 +769,15 @@ fn push_unique(values: &mut Vec<String>, value: String) {
     }
 }
 
+/// The UI download door: `GET /api/v1/runs/{id}/sandbox/file` — one raw
+/// file transfer out of the named run's sandbox for the browser. The
+/// door is operator-facing (user principal only) and deliberately
+/// UNBOUNDED (work#2039): unlike the tool-read door
+/// (`/sandbox/tool-file`), whose read cap exists because an agent reads
+/// autonomously, a download here is a human's explicit act, so the whole
+/// file transfers however large it is. The transfer lands in a server
+/// temp file before the response; that cost is accepted, not capped.
+/// The git fallback arm (`fallback_file`) carries the same policy.
 async fn get_sandbox_file(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -825,8 +834,9 @@ async fn get_sandbox_file(
     }
 }
 
-/// The git fallback's file read for the browser door: the same bounded
-/// download over the fallback's worktree (denkhaus/work#1933).
+/// The git fallback's file read for the browser door: the same
+/// deliberately unbounded operator download (the work#2039 policy)
+/// over the fallback's worktree (denkhaus/work#1933).
 async fn fallback_file(
     fallback: &run_files_fallback::GitFallback,
     params: &SandboxFileParams,
@@ -921,7 +931,9 @@ async fn list_sandbox_tool_files(
 /// and non-UTF-8 content each answer the teaching 400. A file over the
 /// cap is refused BEFORE the sandbox transfer (work#1697): the size
 /// probe runs on the driver's stat facet, so a multi-GB file never
-/// crosses the wire for a refusal.
+/// crosses the wire for a refusal. The cap stops at this door: the
+/// operator download door (`/sandbox/file`) is deliberately unbounded
+/// (work#2039) — an explicit human download transfers the whole file.
 async fn get_sandbox_tool_file(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
