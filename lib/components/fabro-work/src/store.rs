@@ -19,6 +19,7 @@
 
 mod claims;
 mod edges;
+mod filed;
 mod links;
 mod outbox;
 mod projects;
@@ -32,6 +33,7 @@ pub use claims::{
 };
 pub use edges::{AddEdgeOutcome, WorkItemEdge};
 use fabro_types::RunId;
+pub use filed::RunFiledItem;
 pub use links::{LinkOutcome, ObservationDecision, ObservationLink};
 pub use outbox::{ProjectionMarker, WorkOutboxEntry};
 pub use projects::{ProjectDeletion, WorkProject};

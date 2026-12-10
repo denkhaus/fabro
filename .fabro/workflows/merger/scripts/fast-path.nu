@@ -31,9 +31,17 @@
 # request is the identity, the head branch the work surface — and
 # re-enters every pass until the resolve pass lands a resolution (the
 # PR list is the anti-join: a merged pull request no longer lists).
+#
+# THE SESSION CLOSE CHAIN (denkhaus/work#1957, the stale-open item
+# class): a session pull request that merges green closes the work
+# items its goal/PR-body name through the `Work <owner/repo#n>:` goal
+# convention — the same mark+close treatment the run arm's landings
+# get (the claim run is marked closable=enabled, the close door lands
+# the claim merge-complete). Convention-scoped: never guessed links;
+# a merged pull request naming no convention item skips LOUDLY.
 
 use ../../../scripts/lib/work_channel.nu [
-    server, run-merge-argv, cli, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
+    server, run-merge-argv, cli, read-queue-hard, mark-run-hard, work-close-argv, work-claims-argv, emit-envelope, title-own-run
 ]
 
 const CALLER = 'merger-fast-path'
@@ -101,6 +109,103 @@ export def origin-repo [url: string]: nothing -> any {
     }
 }
 
+# Pure (denkhaus/work#1957): the work-item keys a session pull
+# request's title and body name through the goal convention
+# `Work <owner/repo#n>:` — the same parse the targeted-build goal
+# uses. Convention-scoped by design: a bare `#n`, a `work#n` without
+# the `Work ` head, or a link in any other shape NEVER closes (never
+# guessed links). A bare `work#n` gains the tracker's owner.
+export def goal-named-items [title: string, body: string]: nothing -> list<string> {
+    let text = ($title + "\n" + $body)
+    $text
+    | parse -r '\bWork\s+(?P<key>(?:[A-Za-z0-9_.\-]+/)?work#\d+)\s*:'
+    | get -o key
+    | default []
+    | uniq
+    | each {|key| if ($key | str contains '/') { $key } else { $"denkhaus/($key)" } }
+}
+
+# The project's live claims through the ledger door (work#1957): the
+# item->claim-run join the session close chain walks. HARD on transport
+# AND parse failure — the join feeds the mark half, and a silent empty
+# would strand every goal-named close.
+def read-claims-hard [srv: string]: nothing -> list<any> {
+    let res = (cli $CALLER (work-claims-argv $srv))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): work claims read failed: ($res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    let shape = ($parsed | describe)
+    # A JSON array of claim records parses as a list (or a table, nu's
+    # name for a list of records) — never a scalar or a record.
+    if not (($shape | str starts-with "list") or ($shape | str starts-with "table")) {
+        print -e $"($CALLER): work claims stdout is not the claim list"
+        exit 1
+    }
+    $parsed
+}
+
+# The session arm's close chain (denkhaus/work#1957, the stale-open
+# item class): a merged session pull request's goal-named items get the
+# mark+close treatment — the item's live claim run is marked
+# closable=enabled (the mark half, the run arm's precedent), then the
+# close door lands the claim merge-complete (the close half). The
+# parse is convention-scoped; a merged pull request naming no
+# convention item skips LOUDLY, an item with no live claim skips
+# loudly (the door lands nothing without one), and the door's typed
+# refusals defer like the closing pass's — only an unknown refusal is
+# a HARD failure (the standing fact-failure discipline). Returns the
+# day's buckets for the lap summary.
+def session-close [srv: string, pr: record, claims: list<any>]: nothing -> record {
+    mut closed = []
+    mut deferred = []
+    mut skipped = []
+    let items = (goal-named-items ($pr | get -o title | default '') ($pr | get -o body | default ''))
+    if ($items | is-empty) {
+        print $"($CALLER): session pull request #($pr.id) names no goal-convention item — the close chain leaves it \(work#1957\)"
+        return {closed: $closed, deferred: $deferred, skipped: $skipped}
+    }
+    for item in $items {
+        let matches = ($claims | where {|c| ($c | get -o itemKey | default '') == $item})
+        let claim = (if ($matches | is-empty) { null } else { $matches | last })
+        if $claim == null {
+            print $"($CALLER): session close skips ($item) — no live claim, the door lands nothing without one \(work#1957\)"
+            $skipped = ($skipped | append {pr: $pr.id, item: $item})
+            continue
+        }
+        let run_id = ($claim | get -o runId)
+        # The claim record carries its project (the real door always
+        # does); the fallback covers a fixture claim without one.
+        let project = ($claim | get -o projectId | default 'fabro')
+        # The mark half: the claim run's closable verdict flips enabled —
+        # the door's own authorization, and the closing pass's idempotent
+        # retry surface (a later re-read answers already-closed).
+        mark-run-hard $CALLER $FIELD $run_id 'enabled' ('session landing #' + $pr.id + ' — the goal-named item earned merge-complete (work#1957)')
+        # The close half: the door lands the claim merge-complete.
+        let reason = ('landed via session merge #' + $pr.id + ' (work#1957)')
+        let res = (cli $CALLER (work-close-argv $srv $project $item $reason))
+        let stderr = ($res.stderr | str trim)
+        if $res.exit_code == 0 {
+            print $"($CALLER): session close landed ($item) \(merge #($pr.id)\)"
+            $closed = ($closed | append {pr: $pr.id, item: $item})
+        } else if ($stderr | str contains '[close_no_live_claim]') {
+            print $"($CALLER): session close: ($item) already closed — done"
+            $closed = ($closed | append {pr: $pr.id, item: $item})
+        } else if ($stderr | str contains '[close_radius_open]') {
+            print $"($CALLER): session close defers ($item) — the closure radius is open, the next pass retries"
+            $deferred = ($deferred | append {pr: $pr.id, item: $item})
+        } else if ($stderr | str contains '[close_not_closable]') {
+            print $"($CALLER): session close defers ($item) — the door refuses the close, the entry defers \(work#2122 shape\)"
+            $deferred = ($deferred | append {pr: $pr.id, item: $item})
+        } else {
+            print -e $"($CALLER): session close failed for ($item): ($stderr | str substring 0..300)"
+            exit 1
+        }
+    }
+    {closed: $closed, deferred: $deferred, skipped: $skipped}
+}
+
 # The label arm (ADR-0040's session half, work#1205): open pull requests
 # of the checkout's repository carrying the merge:enabled label — session
 # work integrating through the same door the run sweep uses. Run pull
@@ -138,10 +243,20 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
     }
     print $"($CALLER): label arm: ($prs | length) session pull request\(s\) admitted"
 
+    # work#1957: the claims read feeds the session close chain — ONE
+    # read, only when a listed pull request names a goal-convention
+    # item (a listing without the convention never pays it).
+    let claims = (if ($prs | any {|pr| (goal-named-items ($pr | get -o title | default '') ($pr | get -o body | default '')) | is-not-empty}) {
+        read-claims-hard $srv
+    } else { [] })
+
     mut merged = []
     mut red = []
     mut conflicts = []
     mut failed = []
+    mut closed = []
+    mut close_deferred = []
+    mut close_skipped = []
     for pr in $prs {
         let merge_res = (cli $CALLER ['pr' 'merge-by-id' $pr.id '--server' $srv '--repo' $repo '--method' 'merge' '--json'])
         if $merge_res.exit_code != 0 {
@@ -163,11 +278,18 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
         let smoke_verdict = (if $smoke { 'green' } else { smoke-merged-tree })
         if $smoke_verdict == 'green' {
             $merged = ($merged | append $pr.id)
+            # work#1957: a green session landing closes the goal-named
+            # items AT the merge (mark + close); a red smoke never
+            # closes — the operator reverts, the item stays open.
+            let outcome = (session-close $srv $pr $claims)
+            $closed = ($closed | append $outcome.closed)
+            $close_deferred = ($close_deferred | append $outcome.deferred)
+            $close_skipped = ($close_skipped | append $outcome.skipped)
         } else {
             $red = ($red | append $pr.id)
         }
     }
-    {listed: ($prs | length), merged: $merged, red_smoke: $red, conflicts: $conflicts, failed: $failed}
+    {listed: ($prs | length), merged: $merged, red_smoke: $red, conflicts: $conflicts, failed: $failed, closed: ($closed | flatten), close_deferred: ($close_deferred | flatten), close_skipped: ($close_skipped | flatten)}
 }
 
 def main [--smoke]: nothing -> nothing {
@@ -243,11 +365,15 @@ def main [--smoke]: nothing -> nothing {
     let conflict_ids = ($session_conflicts | get -o pull_request | default [] | each {|id| $"#($id)" } | str join ", ")
     let conflict_summary = (if ($session_conflicts | is-empty) { "" } else { $"; conflicting session PRs packeted for the resolve pass: ($conflict_ids)" })
     let failed_summary = (if ($session_failed | is-empty) { "" } else { $"; \(($session_failed | length)\) session PR merge\(s\) FAILED the door: ($session_failed | each {|id| $"#($id)" } | str join ", ")" })
+    # work#1957: the session close chain's own numbers — the goal-named
+    # items closed at the merges, the deferred and skipped ones named
+    # by count (the per-item lines above carry the detail).
+    let close_summary = $"; closed \(($label.closed | length)\) goal-named item\(s\) at the merges \(($label.close_deferred | length)\) deferred, \(($label.close_skipped | length)\) skipped\) \(work#1957\)"
 
     # The pass title (#1159 follow-through): the sweep shape lands on
     # the board tile. Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke; parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
-    print $"($CALLER): merged \(($merged_enabled | length)\) runs with green smoke; session arm merged \(($label.merged | length)\) of \(($label.listed)\) \(($label.red_smoke | length)\) red\)($conflict_summary)($failed_summary); parked \(($smoke_parked | length)\) on red smoke and \(($malformed_parked | length)\) malformed; \(($packets | length)\) packet\(s\) for the agent pass"
+    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke + closed \(($label.closed | length)\) goal-named items; parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
+    print $"($CALLER): merged \(($merged_enabled | length)\) runs with green smoke; session arm merged \(($label.merged | length)\) of \(($label.listed)\) \(($label.red_smoke | length)\) red\)($conflict_summary)($failed_summary)($close_summary); parked \(($smoke_parked | length)\) on red smoke and \(($malformed_parked | length)\) malformed; \(($packets | length)\) packet\(s\) for the agent pass"
     let integration = {
         packets: $packets,
         merged_enabled: $merged_enabled,

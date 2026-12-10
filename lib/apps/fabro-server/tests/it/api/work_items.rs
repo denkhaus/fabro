@@ -1601,6 +1601,109 @@ mod next_item {
         assert_eq!(body["outcome"], "granted");
     }
 
+    /// The bench-roundtrip registry (denkhaus/work#2023): a worker create
+    /// from a BENCH-labeled run records its filing for the reconciler's
+    /// sweep; a plain (unlabeled) production run files nothing into the
+    /// registry — the create's own capability is unchanged either way.
+    #[tokio::test]
+    async fn a_worker_filing_from_a_bench_run_lands_in_the_roundtrip_registry() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target, test_store_bundle,
+        };
+
+        let tracker = FakeTracker::with_items(vec![]);
+        // The store bundle is created HERE (not inside the builder) so the
+        // fixture can stamp the bench label into the run summary store's
+        // own database — the view tables live there, not on the platform
+        // records pool (see the projector's two-pool wiring).
+        let (store, artifact_store) = test_store_bundle();
+        let state = TestAppStateBuilder::new()
+            .store_bundle(Arc::clone(&store), artifact_store)
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        let bench_run = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let plain_run = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        // The bench-origin signal (work#1538): the workbench sets the
+        // `bench=<id>` label at create; the fixture stamps it onto the
+        // committed projection the door reads.
+        stamp_bench_label(&store, &bench_run, "b-42").await;
+
+        for run_id in [&bench_run, &plain_run] {
+            let token = state.test_issue_worker_token_with_run_tools(run_id);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(api("/projects/fabro/work-items"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "title": "Probe roundtrip item",
+                                "body": "the probe roundtrip spec",
+                                "labels": ["prio:p2", "type:task"]
+                            }))
+                            .expect("fixture serializes"),
+                        ))
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(
+                response.status(),
+                StatusCode::CREATED,
+                "the worker create itself is unchanged: {run_id}"
+            );
+        }
+
+        let work = fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+        let unswept = work
+            .unswept_run_filed_items("fabro")
+            .await
+            .expect("registry read");
+        assert_eq!(
+            unswept
+                .iter()
+                .map(|row| (row.item_key.as_str(), row.run_id))
+                .collect::<Vec<_>>(),
+            vec![("denkhaus/work#1", bench_run)],
+            "only the bench run's filing is registered for the sweep"
+        );
+    }
+
+    /// Stamp the bench-origin label onto a run's committed projection
+    /// (the fixture form of the workbench's create-time label). The view
+    /// tables live on the run summary store's own database — the pool the
+    /// projector's committed projection writes to.
+    async fn stamp_bench_label(
+        store: &Arc<fabro_store::Database>,
+        run_id: &fabro_types::RunId,
+        bench_id: &str,
+    ) {
+        let pool = store.run_summary_store().pool();
+        let json: Option<String> =
+            sqlx::query_scalar("SELECT projection_json FROM petri_projection WHERE run_id = ?")
+                .bind(run_id.to_string())
+                .fetch_optional(&pool)
+                .await
+                .expect("the projection read runs")
+                .flatten();
+        let json = json.expect("the run's projection row exists after the create settled");
+        let mut projection: serde_json::Value =
+            serde_json::from_str(&json).expect("projection json parses");
+        projection["spec"]["labels"] = serde_json::json!({ "bench": bench_id });
+        sqlx::query("UPDATE petri_projection SET projection_json = ? WHERE run_id = ?")
+            .bind(serde_json::to_string(&projection).expect("projection re-serializes"))
+            .bind(run_id.to_string())
+            .execute(&pool)
+            .await
+            .expect("projection label stamp");
+    }
+
     #[tokio::test]
     async fn updating_an_item_edits_title_and_body_in_place() {
         let tracker = FakeTracker::with_items(vec![item(1, 1)]);

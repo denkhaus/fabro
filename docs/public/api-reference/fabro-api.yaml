@@ -18779,6 +18779,14 @@ components:
             merger's conflict packet hands it to the resolve pass
             (denkhaus/work#1869).
           example: fix/1869-merger-session-conflict-packets
+        body:
+          type: string
+          description: >-
+            The pull request's body, when the listing could name it.
+            The merger's session arm parses the goal convention
+            (`Work <owner/repo#n>: ...`) from title and body to close
+            the named work items at the merge (denkhaus/work#1957).
+          example: "Work denkhaus/work#1957: the session landing"
 
     MergeRepositoryPullRequestRequest:
       description: >-
@@ -23314,8 +23322,11 @@ components:
           description: >-
             The linked item on `link_existing`; null on the
             decision-only actions (`no_filing`, `filing_blocked`). An
-            already-linked pair reports `already_linked` in the reason,
-            never a second row.
+            already-linked pair reports `already_linked` in the reason —
+            an idempotent success carrying the decisive marker "the
+            record is already disposed, never re-issue this link" (the
+            triager prompt quotes it verbatim as the terminal success
+            signal), never a second row.
 
     WorkItemCloseRequest:
       description: >-

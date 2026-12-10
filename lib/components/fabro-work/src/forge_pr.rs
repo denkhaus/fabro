@@ -43,6 +43,12 @@ pub struct ForgePullRequest {
     /// resolve pass, which materializes the branch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_branch: Option<String>,
+    /// The pull request's body, when the listing could name it
+    /// (denkhaus/work#1957: the merger's session arm parses the goal
+    /// convention `Work <owner/repo#n>:` from title and body to close
+    /// the named work items at the merge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body:        Option<String>,
 }
 
 /// One pull request as the forge details it — the resolve push door's

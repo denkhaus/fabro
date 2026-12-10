@@ -28,7 +28,7 @@ export interface ObservationManageResponse {
      */
     'byRun': string | null;
     /**
-     * The linked item on `link_existing`; null on the decision-only actions (`no_filing`, `filing_blocked`). An already-linked pair reports `already_linked` in the reason, never a second row.
+     * The linked item on `link_existing`; null on the decision-only actions (`no_filing`, `filing_blocked`). An already-linked pair reports `already_linked` in the reason — an idempotent success carrying the decisive marker \"the record is already disposed, never re-issue this link\" (the triager prompt quotes it verbatim as the terminal success signal), never a second row.
      */
     'itemKey'?: string | null;
 }

@@ -34,7 +34,14 @@ const ALLOWED = [
         workflow: 'merger'
         verdict_fields: ['closable']
         observation_triage: false
-        work_item_close: false
+        # work#1957 (the stale-open item class, 2026-12-05): the
+        # session arm closes the goal-named work items of the session
+        # pull requests it merges — the mark+close treatment the run
+        # arm's landings get, extended to session landings. The close
+        # still rides the door's own authorization (the item's claim
+        # run marked closable: enabled first); the adjudicator's
+        # closing pass keeps the queue-driven closes.
+        work_item_close: true
         merge: true
         resolve_push: true
         run_resolve: false
