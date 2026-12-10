@@ -936,6 +936,16 @@ impl AppState {
         &self.stores.automations
     }
 
+    /// Test-support accessor for the platform record store (the `it`
+    /// integration tests' verdict seeding, denkhaus/work#2100): the
+    /// claim doors' consumers need run-scoped auth the plain test
+    /// router cannot mint, so the test seeds the adjudicator's verdict
+    /// directly. Behind the test-support feature only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_platform_records(&self) -> fabro_store::PlatformRecordStore {
+        self.stores.run_summaries.platform_records()
+    }
+
     pub(crate) fn work_store(&self) -> &Arc<WorkStore> {
         &self.stores.work
     }

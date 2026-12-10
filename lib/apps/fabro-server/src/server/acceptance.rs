@@ -13,12 +13,19 @@
 //! per-surface re-derivation. Verdict maps are read once per batch
 //! (`latest_verdicts_by_run`, one indexed SELECT per field over the
 //! materialized latest-verdict table — work#1621) and shared across
-//! the batch's claims; a single claim resolves its own reads.
+//! a single claim resolves its own reads. The pool re-admission walk
+//! (denkhaus/work#2115) also lives here: the fold's own answer read
+//! backwards — which runs sit in the pool (`no_claim_open_item`) with a
+//! pull request still anchoring the chain.
 
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use fabro_types::{OrchestrationField, OrchestrationVerdict, PullRequestState, RunId};
+use chrono::Utc;
+use fabro_store::{RunSummaryListQuery, RunSummarySort, RunSummaryVisibility};
+use fabro_types::{
+    OrchestrationField, OrchestrationVerdict, PullRequestState, RunId, RunStatusKind,
+};
 use fabro_work::{AcceptanceState, ClaimFold, WorkClaim};
 
 use super::AppState;
@@ -218,4 +225,95 @@ pub(crate) async fn live_claim_fold(
     let claim_verdicts = verdicts_from_maps(&claim.run_id, verdicts.0, verdicts.1);
     let fold = claim_fold_with(claim, claim_verdicts, projection);
     Ok(fabro_work::acceptance_fold(open, &[fold]))
+}
+
+/// How many pool re-admission candidates one walk inspects
+/// (denkhaus/work#2115): terminal runs with an OPEN pull request, newest
+/// first.
+/// The lane backpressure caps open PRs in practice; the bound is the
+/// walk's safety, never a correctness limit — a candidate past the
+/// bound joins the NEXT read (newest-first keeps the set stable).
+const POOL_READMISSION_CANDIDATE_LIMIT: u32 = 100;
+
+/// The merge queue's pool re-admission walk (denkhaus/work#2115): the
+/// runs the merge queue must list DESPITE a settled verdict — terminal,
+/// unarchived, carrying an OPEN pull request, whose item folds to
+/// [`AcceptanceState::NoClaimOpenItem`] (no live claim anywhere on the
+/// item, nothing landed), and whose latest `merge` verdict is not
+/// `enabled` (an enabled verdict already reached the merger's
+/// worklist). The PR anchors the chain post-exit: the run-exit claim
+/// release (the pool fold) pulled the run out of the claim chain, but
+/// the open PR still carries unlanded work — without re-admission a
+/// verdict written in the PR-creation race (between
+/// `pull_request.requested` and `pull_request.created`) starves the PR
+/// outside every door (the PR #921 shape: refusal at 00:16:21Z, PR
+/// created 00:17:07Z). The adjudicator re-verdicts against the PR the
+/// run now carries; refused stays the releaser (the walk never touches
+/// claims) and the merger's `closable` queue is untouched (a
+/// re-admitted run enters only through the merge field's plain read).
+pub(crate) async fn pool_readmission(
+    state: &AppState,
+    workflow: Option<&str>,
+    verdicts: (
+        &HashMap<RunId, OrchestrationVerdict>,
+        &HashMap<RunId, OrchestrationVerdict>,
+    ),
+) -> Result<Vec<RunId>> {
+    let candidates = state
+        .stores
+        .run_summaries
+        .list(
+            &RunSummaryListQuery {
+                visibility: RunSummaryVisibility::Selected {
+                    statuses: RunStatusKind::TERMINAL_KINDS.to_vec(),
+                    archived: false,
+                },
+                pull_request_state: Some(PullRequestState::Open),
+                sort: RunSummarySort::CreatedAt,
+                limit: POOL_READMISSION_CANDIDATE_LIMIT,
+                ..RunSummaryListQuery::default()
+            },
+            Utc::now(),
+        )
+        .await
+        .context("listing terminal runs with an open pull request")?;
+    let candidates: Vec<_> = candidates
+        .data
+        .into_iter()
+        .filter(|run| run.workflow.slug.as_deref() == workflow)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<RunId> = candidates.iter().map(|run| run.id).collect();
+    let claim_by_run: HashMap<RunId, WorkClaim> = state
+        .work_store()
+        .latest_claims_of_runs(&ids)
+        .await
+        .context("reading the candidates' latest claims")?
+        .into_iter()
+        .map(|claim| (claim.run_id, claim))
+        .collect();
+    let mut admitted = Vec::new();
+    for run in candidates {
+        let Some(claim) = claim_by_run.get(&run.id) else {
+            // Never claimed: no item chain to re-anchor.
+            continue;
+        };
+        if claim.state.holds_item() {
+            // A live claim keeps the run in the queue through the plain
+            // anti-join — the walk only re-admits pool runs.
+            continue;
+        }
+        if verdicts.0.get(&run.id).copied() == Some(OrchestrationVerdict::Enabled) {
+            // The enabled verdict already handed the run to the merger;
+            // re-admitting it would re-mark it every lap.
+            continue;
+        }
+        let fold = item_fold(state, &claim.project_id, &claim.item_key, verdicts).await?;
+        if fold == AcceptanceState::NoClaimOpenItem {
+            admitted.push(run.id);
+        }
+    }
+    Ok(admitted)
 }

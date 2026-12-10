@@ -213,7 +213,8 @@ fn inspect_resolves_selector_via_server_endpoint() {
                 "observation_triage": false,
                 "work_item_close": false,
                 "merge": false,
-                "resolve_push": false
+                "resolve_push": false,
+                "run_resolve": false
               }
             },
             "schedule": {

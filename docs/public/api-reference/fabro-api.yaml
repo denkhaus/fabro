@@ -4690,6 +4690,85 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/runs/{id}/resolve:
+    post:
+      operationId: resolveParkedRun
+      tags: [Runs]
+      summary: Resolve a Parked Run to Its Recorded Terminal Verdict
+      description: |
+        The run-resolve door (denkhaus/work#2081, following work#2072):
+        a workflow run settles ANOTHER run's resumable park (a
+        `blocked(parked)`, `blocked(soft_stop)`, or
+        `blocked(quota_rate_limit)` run whose worker has concluded) to
+        the terminal verdict the target's own recorded conclusion names
+        — `succeeded` for a green conclusion, `failed` with the recorded
+        failure's reason — without spawning a worker. This is the
+        resume-equivalent verdict (a resumed concluded park terminates
+        with nothing pending), delegated to the workflow whose sweep can
+        prove the park settled. Authorization mirrors the verdict door:
+        the caller's worker token names the WRITER run, the writer's
+        workflow must declare the `run_resolve` grant (`[run.grants]`,
+        ADR-0052), and a run cannot resolve itself (403, code
+        `resolve_self`). The door's own guards: the target's status must
+        be a resumable park (409, `resolve_not_a_park` — live, terminal,
+        and decision-request runs are never this door's to write; a
+        target that is already terminal answers 200 with
+        `park_settled: false`, the idempotent re-drive), no engine process
+        may be running for the target (409, `resolve_engine_running`),
+        and a park with no recorded conclusion (409,
+        `resolve_no_recorded_verdict`) never resolves — the door never
+        invents a verdict. The terminal lifecycle record the door appends
+        carries the source `run_resolve` and a reason naming the writer
+        run, the door's audit trail. The sweep-side guard
+        (only parks whose work item closed resolve; open-item parks stay
+        untouched, ADR-0057 semantics) lives with the declaring
+        workflow's scripts — the engine knows no workflow by name.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: The park settled (or the target was already terminal — the idempotent re-drive)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResolveResponse"
+        "403":
+          description: Not a workflow run, no `run_resolve` grant, or a self-resolve
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The target is not a resumable park, an engine process is running, or the park holds no recorded terminal verdict
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Recording the resolution failed
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/runs/{id}/observations:
     get:
       operationId: listRunObservations
@@ -5605,7 +5684,14 @@ paths:
       operationId: getSandboxFile
       tags: [Human-in-the-Loop]
       summary: Download Sandbox File
-      description: Downloads a file from the run's sandbox environment.
+      description: >
+        Downloads a file from the run's sandbox environment. The door is
+        operator-facing and deliberately UNBOUNDED (work#2039): a
+        download is a human's explicit act, so the whole file transfers
+        however large it is. The agent-side read cap lives on
+        /sandbox/tool-file because an agent reads autonomously; this
+        door intentionally carries no such cap (the transfer still lands
+        in a server temp file before the response).
       parameters:
         - $ref: "#/components/parameters/RunId"
         - in: query
@@ -5743,7 +5829,10 @@ paths:
         `fabro_run_file` data plane. Read-only and bounded — the read
         refuses instead of truncating when the file exceeds the size
         cap or is not UTF-8 text, and sensitive paths
-        (run_files_security denylist) are refused outright.
+        (run_files_security denylist) are refused outright. The cap is
+        this door's alone because an agent reads autonomously; the
+        operator download door /sandbox/file is deliberately unbounded
+        (work#2039).
       parameters:
         - $ref: "#/components/parameters/RunId"
         - in: query
@@ -11522,6 +11611,36 @@ components:
         pull_request:
           type: string
           description: The merged pull request's HTML URL.
+
+    RunResolveResponse:
+      description: |
+        The run-resolve door's result (denkhaus/work#2081): the target's
+        resumable park settled to the terminal verdict its own recorded
+        conclusion named — or the target was already terminal (the
+        idempotent re-drive answers 200 without writing).
+      type: object
+      required:
+        - run_id
+        - park_settled
+        - terminal_status
+        - by_run
+      properties:
+        run_id:
+          type: string
+          description: The resolved run's id (the target).
+        park_settled:
+          type: boolean
+          description: True when this call settled a resumable park;
+            false when the target was already terminal.
+        terminal_status:
+          type: string
+          description: The target's terminal status after the call —
+            the recorded verdict the park settled to (or the verdict the
+            target already held).
+        by_run:
+          type: string
+          description: The workflow run that resolved the target (the
+            caller's own run).
 
     RunPushResolutionRequest:
       type: object

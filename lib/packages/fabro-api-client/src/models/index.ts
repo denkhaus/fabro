@@ -445,6 +445,7 @@ export * from './run-question';
 export * from './run-queue-entry';
 export * from './run-queue-list';
 export * from './run-reference';
+export * from './run-resolve-response';
 export * from './run-runnable-source';
 export * from './run-sandbox';
 export * from './run-sandbox-failure';

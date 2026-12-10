@@ -2318,6 +2318,24 @@ impl Client {
         Ok(response.into_inner().data)
     }
 
+    /// The run-resolve door (denkhaus/work#2081): settle another run's
+    /// resumable park to the terminal verdict its own recorded conclusion
+    /// named. The server enforces the `run_resolve` grant (ADR-0052), the
+    /// park shape, and the no-live-process guard; a terminal target
+    /// answers idempotently (`park_settled: false`).
+    pub async fn resolve_parked_run(&self, run_id: &RunId) -> Result<types::RunResolveResponse> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .resolve_parked_run()
+                    .id(run_id.to_string())
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// One configured work-item project. The host CLI needs the row itself
     /// to compose short item selectors and to translate lanes into the
     /// project's lane labels before a create.

@@ -68,6 +68,15 @@ fabro_tools = true
 verdict_fields = ["merge"]
 observation_triage = true
 work_item_close = true
+# The run-resolve door (denkhaus/work#2081): the settle stage's
+# stale-park sweep resolves a settled park's RUN — a resumable park
+# (blocked(parked)/blocked(soft_stop)/blocked(quota_rate_limit), its
+# worker concluded) whose work item CLOSED — to the terminal verdict
+# the run's own conclusion recorded, without a restart, an operator
+# resume, or board cosmetics. The sweep-side guard (open-item parks
+# stay untouched, ADR-0057) lives in settle.nu; the door itself refuses
+# every non-park shape and every grantless caller.
+run_resolve = true
 
 [run.model]
 provider = "zai"

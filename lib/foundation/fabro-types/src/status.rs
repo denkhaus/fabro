@@ -53,6 +53,16 @@ impl RunStatusKind {
         Self::Paused,
     ];
 
+    /// The terminal status kinds (denkhaus/work#2115): the exact
+    /// complement of [`RunStatusKind::IN_FLIGHT_KINDS`] minus `removing`
+    /// (a run being deleted never comes back). One slice for every
+    /// terminal-set consumer — the store's queue SQL derives its list
+    /// from here, and the queue's pool re-admission walk lists terminal
+    /// candidates off it — pinned beside the in-flight slice so the two
+    /// cannot drift from the taxonomy.
+    pub const TERMINAL_KINDS: [Self; 4] =
+        [Self::Succeeded, Self::Failed, Self::HumanNeeded, Self::Dead];
+
     /// Whether the run's status kind is still in flight
     /// ([`RunStatusKind::IN_FLIGHT_KINDS`]).
     #[must_use]
@@ -309,6 +319,19 @@ impl RunStatus {
                 Self::Succeeded { .. }
             )
         ) {
+            return true;
+        }
+        // The resolve door's channel (denkhaus/work#2081): a resumable
+        // park whose worker concluded may settle to the terminal verdict
+        // the run's own conclusion recorded — the run-resolve door is a
+        // DELIBERATE park-crossing writer beside the publish resume, and
+        // a green recorded conclusion over a soft-stop or quota park
+        // (shapes the channel above never covered) reaches `Succeeded`
+        // only through it. The door derives the verdict from the
+        // recorded conclusion (never invents one), refuses every
+        // non-park shape, and the work#2012 guard
+        // [`RunStatus::terminal_record_status`] is unchanged.
+        if self.is_resumable_park() && matches!(to, Self::Succeeded { .. }) {
             return true;
         }
         // A resumable park is never "terminated" (fabro-2c4a, re-learned
@@ -727,6 +750,58 @@ mod tests {
         }
     }
 
+    /// denkhaus/work#2115: the terminal slice covers EXACTLY the kinds
+    /// whose status is terminal — and is the exact complement of the
+    /// in-flight slice (removing belongs to neither: a run being deleted
+    /// never comes back). Consumers derive terminal sets from here, so
+    /// the slice and the taxonomy cannot drift apart.
+    #[test]
+    fn terminal_slice_covers_exactly_the_terminal_statuses() {
+        for kind in super::RunStatusKind::VARIANTS {
+            let status = match kind {
+                super::RunStatusKind::Submitted => RunStatus::Submitted,
+                super::RunStatusKind::Pending => RunStatus::Pending {
+                    reason: PendingReason::ApprovalRequired,
+                },
+                super::RunStatusKind::Runnable => RunStatus::Runnable,
+                super::RunStatusKind::Starting => RunStatus::Starting,
+                super::RunStatusKind::Running => RunStatus::Running,
+                super::RunStatusKind::Blocked => RunStatus::Blocked {
+                    blocked_reason: BlockedReason::HumanInputRequired,
+                },
+                super::RunStatusKind::Paused => RunStatus::Paused { prior_block: None },
+                super::RunStatusKind::Removing => RunStatus::Removing,
+                super::RunStatusKind::Succeeded => RunStatus::Succeeded {
+                    reason: SuccessReason::Completed,
+                },
+                super::RunStatusKind::HumanNeeded => RunStatus::HumanNeeded,
+                super::RunStatusKind::Failed => RunStatus::Failed {
+                    reason: FailureReason::WorkflowError,
+                },
+                super::RunStatusKind::Dead => RunStatus::Dead,
+            };
+            let in_slice = super::RunStatusKind::TERMINAL_KINDS.contains(kind);
+            assert_eq!(
+                in_slice,
+                status.is_terminal(),
+                "kind {kind}: in-terminal-slice={in_slice} terminal={}",
+                status.is_terminal()
+            );
+            // Every kind is exactly one of in-flight, terminal, or
+            // removing — the three sets partition the taxonomy.
+            let flags = [
+                super::RunStatusKind::IN_FLIGHT_KINDS.contains(kind),
+                in_slice,
+                *kind == super::RunStatusKind::Removing,
+            ];
+            assert_eq!(
+                flags.iter().filter(|flag| **flag).count(),
+                1,
+                "kind {kind}: in-flight/terminal/removing must partition the taxonomy, got {flags:?}"
+            );
+        }
+    }
+
     #[test]
     fn active_states_reach_human_needed_and_it_is_frozen() {
         let running = RunStatus::Running;
@@ -858,6 +933,16 @@ mod tests {
                 reason: FailureReason::Terminated,
             }),
             "the worker-exit race never clobbers the park (fabro-2c4a)"
+        );
+        // The resolve door's channel (work#2081): a soft-stop park whose
+        // recorded conclusion was green settles to succeeded through the
+        // run-resolve door — the resume-equivalent verdict, without
+        // spawning a worker.
+        assert!(
+            soft_park.can_transition_to(RunStatus::Succeeded {
+                reason: SuccessReason::Completed,
+            }),
+            "the resolve door settles a soft-stop park to its recorded verdict"
         );
     }
 

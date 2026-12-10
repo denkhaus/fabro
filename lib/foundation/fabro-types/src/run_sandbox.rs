@@ -6,6 +6,11 @@ use crate::SandboxProviderKind;
 
 /// The byte ceiling of ONE supervisor read from a run's sandbox: the
 /// `fabro_run_file` door refuses a larger file instead of truncating it.
+/// The ceiling governs the AGENT read doors only (the run tool read,
+/// the supervisor tool-file door, the artifact/blob reads): the
+/// operator-facing download door (`GET /runs/{id}/sandbox/file`) is
+/// deliberately NOT bound by it — a human's explicit download transfers
+/// the whole file (work#2039).
 pub const RUN_FILE_READ_MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
