@@ -93,6 +93,7 @@ fn label_listing_mock(github: &MockServer) {
     let issue = |number: u64| {
         json!({
             "number": number, "title": "session work", "state": "open",
+            "body": format!("Work denkhaus/work#1957: session landing #{number}"),
             "html_url": format!("https://github.com/denkhaus/fabro/pull/{number}"),
             "labels": [{"name": "merge:enabled"}],
             "pull_request": {"url": format!("https://api.github.com/repos/denkhaus/fabro/pulls/{number}")}
@@ -113,9 +114,12 @@ fn label_listing_mock(github: &MockServer) {
     });
 }
 
-/// The listing names the head branch (the conflict packet's `branch`).
+/// The listing names the head branch (the conflict packet's `branch`)
+/// and the body (denkhaus/work#1957: the merger's session arm parses
+/// the goal convention from title and body to close the named work
+/// items at the merge).
 #[tokio::test]
-async fn the_label_listing_names_the_head_branch() {
+async fn the_label_listing_names_the_head_branch_and_body() {
     let github = MockServer::start();
     let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
     let merger = RunId::new();
@@ -143,6 +147,10 @@ async fn the_label_listing_names_the_head_branch() {
     assert_eq!(
         body["data"][0]["head_branch"], "fix/1869-session-branch",
         "the listing carries the head branch: {body}"
+    );
+    assert_eq!(
+        body["data"][0]["body"], "Work denkhaus/work#1957: session landing #777",
+        "the listing carries the body the session arm parses: {body}"
     );
 }
 

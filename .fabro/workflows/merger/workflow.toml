@@ -52,13 +52,18 @@ label = "merge:enabled"
 fabro_tools = true
 
 # The engine doors this workflow's runs may use (ADR-0052): it writes the
-# `closable` verdict, merges through the merge door, and pushes conflict
-# resolutions through the resolve push door. The project's grant lint
-# (scripts/lint-workflow-grants.nu) holds the allow-list of this block.
+# `closable` verdict, merges through the merge door, pushes conflict
+# resolutions through the resolve push door, and closes the work items
+# its session arm's merged session pull requests name by the goal
+# convention (denkhaus/work#1957: the stale-open item class — a
+# session-PR landing closes its goal-named item at the merge, the same
+# mark+close treatment the run arm's landings get). The project's grant
+# lint (scripts/lint-workflow-grants.nu) holds the allow-list of this block.
 [run.grants]
 verdict_fields = ["closable"]
 merge = true
 resolve_push = true
+work_item_close = true
 
 [run.model]
 provider = "zai"

@@ -37,8 +37,13 @@ write-shim-state $state {
     items: [
         {itemKey: "denkhaus/work#1", title: "The clean landing", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#2", title: "The conflicted landing", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#9", title: "The session-landed stale-open item", body: "the item body", state: "open", labels: []}
     ],
-    claims: [],
+    claims: [
+        # work#1957: the goal-named item's live claim — the lap that
+        # picked it and parked (the stale-open class specimen).
+        {claimId: "c9", itemKey: "denkhaus/work#9", runId: "01SESSIONLAP000000000000009", lane: "develop", state: "granted", projectId: "fabro"}
+    ],
     nextKey: 9001,
     log: [],
     runs: [
@@ -49,6 +54,10 @@ write-shim-state $state {
         {runId: "01SMOKERUN0000000000000000E", workflowSlug: "smoke", status: "succeeded", title: "another workflow's run", claimedItem: null, project: null}
         {runId: "01PENDINGRUN000000000000000F", workflowSlug: "develop", status: "succeeded", title: "the never-adjudicated run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 604}, claimedItem: null, project: null}
         {runId: "01REFUSEDRUN0000000000000010", workflowSlug: "develop", status: "failed", title: "the content-refused run", claimedItem: null, project: null}
+        # work#1957: the parked lap that claimed the session-landed item
+        # — its claim is live (the run end is claim-blind), no merge
+        # mark (the merger worklist never picks it up).
+        {runId: "01SESSIONLAP000000000000009", workflowSlug: "develop", status: "succeeded", title: "the stale-open item's parked lap", claimedItem: "denkhaus/work#9", project: "fabro"}
     ],
     marks: [
         # The adjudicator enabled every worklist run's merge (the
@@ -67,11 +76,14 @@ write-shim-state $state {
     merges: [],
     # The label arm's worklist (denkhaus/work#1869): one clean session
     # pull request, one the door declines with the typed conflict
-    # signal, one the door fails outright.
+    # signal, one the door fails outright — and (work#1957) one clean
+    # merge whose body names a goal-convention work item and one clean
+    # merge without the convention (the loud-skip arm).
     pullRequests: [
-        {id: "801", title: "the clean session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/801", labels: ["merge:enabled"], headBranch: "fix/801-clean"}
+        {id: "801", title: "the clean session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/801", labels: ["merge:enabled"], headBranch: "fix/801-clean", body: "Work denkhaus/work#9: the session landing that names its item"}
         {id: "802", title: "the conflicting session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/802", labels: ["merge:enabled"], headBranch: "fix/802-session-branch", conflicted: true}
         {id: "803", title: "the failed session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/803", labels: ["merge:enabled"], headBranch: "fix/803-failed", failed: true}
+        {id: "804", title: "the convention-less session PR", state: "open", url: "https://github.com/denkhaus/fabro/pull/804", labels: ["merge:enabled"], headBranch: "fix/804-no-convention", body: "a body that names no item the close chain may guess"}
     ],
     sessionMerges: [],
 }
@@ -90,8 +102,14 @@ if ("01CLEANRUN0000000000000000A" in ($merges | get -o runId | default [])) == f
 }
 let closable_marks = ($after.marks | where {|m| $m.field == "closable" and $m.byRun == $MERGER_RUN})
 let enabled = ($closable_marks | where {|m| $m.verdict == "enabled"})
-if ($enabled | length) != 1 or $enabled.0.runId != "01CLEANRUN0000000000000000A" {
-    fail $"the clean run must be the only enabled mark: ($closable_marks | to json -r)"
+if ($enabled | length) != 2 {
+    fail $"the clean run and the session close's claim run must be the enabled marks: ($closable_marks | to json -r)"
+}
+if ("01CLEANRUN0000000000000000A" not-in ($enabled | get runId)) {
+    fail $"the clean run must be marked closable=enabled: ($closable_marks | to json -r)"
+}
+if ("01SESSIONLAP000000000000009" not-in ($enabled | get runId)) {
+    fail $"the session close chain must mark the goal-named item's claim run closable=enabled \(work#1957\): ($closable_marks | to json -r)"
 }
 
 # The conflicted run: NO merge, NO mark — a packet for the agent pass.
@@ -161,8 +179,8 @@ if $session_packet.branch != "fix/802-session-branch" {
     fail $"the session packet names the head branch the resolve pass materializes: ($session_packet | to json -r)"
 }
 let session_merges = ($after | get -o sessionMerges | default [] | get -o id | default [])
-if ("801" not-in $session_merges) {
-    fail $"the clean session PR must merge through the label door: ($session_merges | to json -r)"
+if ("801" not-in $session_merges) or ("804" not-in $session_merges) {
+    fail $"both clean session PRs must merge through the label door: ($session_merges | to json -r)"
 }
 for refused in ["802" "803"] {
     if ($refused in $session_merges) {
@@ -170,7 +188,7 @@ for refused in ["802" "803"] {
     }
 }
 let summary = ($sweep.stdout | lines | compact | where {|l| $l | str contains "session arm merged"} | get -o 0 | default "")
-if not ($summary | str contains "merged (1) of (3) (0) red") {
+if not ($summary | str contains "merged (2) of (4) (0) red") {
     fail $"the lap summary counts the session arm by its own numbers: ($summary)"
 }
 if not ($summary | str contains "conflicting session PRs packeted for the resolve pass: #802") {
@@ -182,6 +200,39 @@ if not ($summary | str contains "FAILED the door: #803") {
 let label_arm = ($integration | get -o label_arm | default {})
 if (($label_arm | get -o conflicts | default []) | length) != 1 or (($label_arm | get -o failed | default []) | length) != 1 {
     fail $"the integration record carries the label arm's conflicts and failures: ($label_arm | to json -r)"
+}
+
+# --- The session close chain (denkhaus/work#1957): the goal-named item
+# of a green session landing CLOSES at the merge — its live claim run
+# is marked closable=enabled (the mark half, pinned above), the close
+# door lands the claim merge-complete (the item is closed), and a
+# convention-less merge leaves its item OPEN with a loud skip line.
+let item9 = ($after.items | where {|it| $it.itemKey == "denkhaus/work#9"} | get -o 0 | default null)
+if ($item9 | get -o state | default '') != 'closed' {
+    fail $"the goal-named item must close at the session merge \(work#1957\): ($item9 | to json -r)"
+}
+let item1 = ($after.items | where {|it| $it.itemKey == "denkhaus/work#1"} | get -o 0 | default null)
+if ($item1 | get -o state | default '') != 'open' {
+    fail $"the run arm's item stays the closing pass's own: ($item1 | to json -r)"
+}
+let session_closed = ($label_arm | get -o closed | default [])
+if ($session_closed | length) != 1 or (($session_closed | get -o 0 | default {}) | get -o item | default '') != 'denkhaus/work#9' {
+    fail $"the label arm's record names the closed goal-named item: ($session_closed | to json -r)"
+}
+if not ($summary | str contains "closed (1) goal-named item") {
+    fail $"the lap summary counts the session close chain's landed close: ($summary)"
+}
+let skip_line = ($sweep.stdout | lines | compact | where {|l| $l | str contains "#804 names no goal-convention item"} | get -o 0 | default "")
+if ($skip_line | is-empty) {
+    fail $"a convention-less session merge must skip loudly \(work#1957\): ($sweep.stdout | str substring 0..300)"
+}
+# The close argv landed through the door with the session reason.
+let close_log = ($after.log | where {|e| $e.argv | any {|a| $a == 'close'} } | get -o 0 | default null)
+if $close_log == null {
+    fail "the session close chain must drive the work close door"
+}
+if (($close_log.flags | get -o reason | default '') | str contains '#801') == false {
+    fail $"the close reason names the session pull request: ($close_log | to json -r)"
 }
 
 # --- The resolve prompt's union rule (denkhaus/work#1880): the session
@@ -221,6 +272,11 @@ do {
     pin-argvs $dead [
         [run queue --field closable --requires merge=enabled --workflow develop --json --server $dead]
         [run merge "01M5844J1FDD" --server $dead]
+        # work#1957: the session close chain's two new outbound argvs —
+        # the claims join and the close door — parse against the real
+        # parser too.
+        [work --server $dead claims --project self --json]
+        [work --server $dead close --project fabro "denkhaus/work#9" --reason "landed via session merge #801 (work#1957)"]
     ]
 }
 
@@ -240,9 +296,27 @@ expect-repo "git@github.com:denkhaus/fabro.git" "denkhaus/fabro"
 expect-repo "https://github.com/denkhaus/fabro" "denkhaus/fabro"
 expect-repo "not-a-remote" null
 
+# --- The goal-convention parse (work#1957): convention-scoped — only
+# the `Work <owner/repo#n>:` shape closes, never a guessed link (a
+# bare #n, a bare work#n, a mention without the Work head).
+use fast-path.nu goal-named-items
+def expect-items [title: string, body: string, want: list<string>]: nothing -> nothing {
+    let got = (goal-named-items $title $body)
+    if $got != $want {
+        print -e $"smoke: FAIL — goal-named-items gave ($got | to json -r), wanted ($want | to json -r)"
+        exit 1
+    }
+}
+expect-items "Work denkhaus/work#1476: fix the thing" "" ["denkhaus/work#1476"]
+expect-items "" "Work work#1453: the session goal" ["denkhaus/work#1453"]
+expect-items "Work denkhaus/work#1: a" "Work denkhaus/work#2: b" ["denkhaus/work#1" "denkhaus/work#2"]
+expect-items "mentions #1453 and bare work#9" "" []
+expect-items "no convention here" "see denkhaus/work#9 (a bare link, no Work head)" []
+expect-items "worked on denkhaus/work#9 yesterday" "" []
+
 rm -f $state
 end-fail-gate
-print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880)"
+print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880), session close chain closes the goal-named item at the merge (#1957)"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
