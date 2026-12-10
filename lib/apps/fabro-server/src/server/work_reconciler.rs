@@ -21,14 +21,16 @@
 //!   writes stay proportional to claim transitions, never to time (the per-pass
 //!   sweep was the standing tracker-quota consumer, denkhaus/work#1838).
 //! - **tracker-independent orphans**: a claim whose run record is gone releases
-//!   after the grace window; a claim whose run is terminal moves to
-//!   `awaiting_merge` (PR open) or releases (no PR — the failed family
-//!   pre-verdict, denkhaus/work#1620, otherwise the verdict arms) — run status
-//!   is the truth, wall-clock age is not (no 6-hour timer). An `awaiting_merge`
-//!   claim whose integration evidence is recorded (the `closable` verdict, an
-//!   observed-merged PR) LANDS (denkhaus/work#2071): a merged PR can no longer
-//!   pin the lane while a closing pass that never runs holds the only land
-//!   path.
+//!   after the grace window; a `blocked(soft_stop)` park's claim releases on
+//!   the next pass (denkhaus/work#2091: "next run re-enters" is true by
+//!   construction, the park record stays for the human); a claim whose run is
+//!   terminal moves to `awaiting_merge` (PR open) or releases (no PR — the
+//!   failed family pre-verdict, denkhaus/work#1620, otherwise the verdict arms)
+//!   — run status is the truth, wall-clock age is not (no 6-hour timer). An
+//!   `awaiting_merge` claim whose integration evidence is recorded (the
+//!   `closable` verdict, an observed-merged PR) LANDS (denkhaus/work#2071): a
+//!   merged PR can no longer pin the lane while a closing pass that never runs
+//!   holds the only land path.
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
 //!
@@ -711,9 +713,12 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
 
 /// Run-status truth for a live claim: terminal runs move to
 /// `awaiting_merge` (PR) or release (no PR); a missing run releases after
-/// the grace window. The no-PR decision reads the acceptance fold
-/// ([`fabro_work::acceptance_fold`], denkhaus/work#1555): the refused
-/// arm (`merge_refused`) releases, and `closed_unlanded` — an item the
+/// the grace window. The soft-stop park door (denkhaus/work#2091) sits
+/// before the terminal check: a `blocked(soft_stop)` park's claim
+/// releases back to the queue so the next lap can grant it — the park
+/// record stays for the human disposition. The no-PR decision reads the
+/// acceptance fold ([`fabro_work::acceptance_fold`], denkhaus/work#1555): the
+/// refused arm (`merge_refused`) releases, and `closed_unlanded` — an item the
 /// tracker closed while this claim still holds — releases as the stuck
 /// window's healing. Every other fold state holds, and the claim-hold
 /// seam ([`fabro_work::hold_reason`], denkhaus/work#1457) names WHY
@@ -753,6 +758,32 @@ async fn reconcile_run_state(
         }
         return;
     };
+    // The soft-stop park door (denkhaus/work#2091): a run parked
+    // `blocked(soft_stop)` on the first strike (work#1995) is
+    // NON-terminal, so without this arm its claim pins through ordinary
+    // uniqueness while nothing re-enters it — the adjudication queue is
+    // terminal-only (work#2072) and the run end is claim-blind
+    // (work#1774), so the park detail's "next run re-enters" had no
+    // door and the item stalled until a manual `fabro work release`.
+    // The RECONCILER owns the door: the parked run's claim releases
+    // back to the queue (the park record stays for the human
+    // disposition — retry, archive, or fix-forward); the claim is never
+    // the casualty. A parked run carrying a pull request keeps its
+    // claim — the terminal arms and the merge ladder own that shape.
+    if projection.pull_request.is_none()
+        && matches!(projection.status, fabro_types::RunStatus::Blocked {
+            blocked_reason: fabro_types::BlockedReason::SoftStop,
+        })
+    {
+        release_verdict(
+            state,
+            claim,
+            "run parked soft_stop: freeing the item for the next lap",
+            report,
+        )
+        .await;
+        return;
+    }
     if !projection.status.is_terminal() {
         return;
     }
@@ -1347,20 +1378,20 @@ mod tests {
         );
     }
 
-    /// The soft-stop park (work#1995, operator grill 2026-12-06): a run
-    /// that soft-stops parks `blocked(soft_stop)` — NON-terminal — and
-    /// its claim stays GRANTED through the reconciler's passes (the
-    /// park rules, work#1908 lineage: no separate soft_stop release
-    /// branch remains). The pre-work#1995 shape — the terminal
-    /// `failed / soft_stop` ending releasing pre-verdict (work#1620's
-    /// rule, work#1774's incident) — was the release-and-reclaim
-    /// treadmill itself (the live burn: run
-    /// 01M95Q192XN399QK495Y8F28E6 on work#1542): the item freed, the
-    /// next lap re-claimed it, the same wall repeated. The claim yields
-    /// only to a disposition (the retry door's fresh lap, the refused
-    /// verdict, the item close).
+    /// The soft-stop park door (denkhaus/work#2091, superseding
+    /// work#1995's pin): a run that soft-stops parks
+    /// `blocked(soft_stop)` — NON-terminal — and since #893 the park
+    /// detail reads "next run re-enters", but no door existed: the queue
+    /// is terminal-only (work#2072) and the run end is claim-blind
+    /// (work#1774), so the pinned claim stalled the item until a manual
+    /// `fabro work release` (the 2026-12-09 heartbeat: two parked runs,
+    /// both holding claims). The reconciler owns the door: the parked
+    /// run's claim RELEASES with the named reason on the next pass, and
+    /// the NEXT LAP can grant the item — the park record stays for the
+    /// human disposition (the treadmill concern of work#1995 is the
+    /// accepted trade: the human decision is the park, not the claim).
     #[tokio::test]
-    async fn a_soft_stop_park_pins_its_claim_through_the_reconciler() {
+    async fn a_soft_stop_park_releases_its_claim_for_the_next_lap() {
         let tracker = Arc::new(ScriptedTracker::default());
         let (state, store) = state_with(Arc::clone(&tracker)).await;
         let soft_stop_run = fabro_types::RunId::new();
@@ -1436,8 +1467,8 @@ mod tests {
         .expect("projection row seed");
         tx.commit().await.expect("seed commit");
 
-        // Two passes: the park pin is stable — neither pass releases,
-        // the claim stays granted until a disposition.
+        // One pass releases the parked run's claim; the second proves
+        // the release is terminal (no re-grant loop of its own).
         let _ = run_pass(&state).await;
         let _ = run_pass(&state).await;
 
@@ -1446,17 +1477,34 @@ mod tests {
                 .active_claim_for_run(&soft_stop_run)
                 .await
                 .expect("claim read")
-                .is_some(),
-            "the soft-stop park keeps holding its live claim (work#1995: the item does not re-enter the pool)"
+                .is_none(),
+            "the soft-stop park no longer holds a live claim (work#2091: the claim is never the casualty)"
         );
         let released = store
             .released_claims_of_run(&soft_stop_run)
             .await
             .expect("released claims read");
-        assert_eq!(
-            released.len(),
-            0,
-            "no release across two reconciler passes: the treadmill is structurally gone"
+        assert!(
+            released.iter().any(|claim| claim.release_reason.as_deref()
+                == Some("run parked soft_stop: freeing the item for the next lap")),
+            "the soft-stop release carries the named reason"
+        );
+
+        // The closes-when pin (work#2091): the parked lap's item is
+        // grantable by the NEXT LAP without manual release.
+        let next_lap_run = fabro_types::RunId::new();
+        let regrant = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key:   format!("denkhaus/work/{soft_stop_run}"),
+                run_id:     next_lap_run,
+                lane:       "loop".to_string(),
+            })
+            .await
+            .expect("regrant");
+        assert!(
+            matches!(regrant, fabro_work::GrantOutcome::Granted(_)),
+            "the next lap grants the parked item's key without manual release"
         );
     }
 
