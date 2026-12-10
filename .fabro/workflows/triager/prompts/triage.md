@@ -86,11 +86,14 @@ For ONE packet per response, in order:
      already disposed, never re-issue this link" in the reason (the
      door's decisive marker, verbatim). That echo is a SUCCESS, never
      a partial write and never an error: the record is disposed and
-     the disposition stands. Spend ONE generation on such a record —
-     conclude the packet with your triage note and the routing, then
-     advance: never re-verify the record, never re-issue the link,
-     never re-decide. A pass that re-issues the write re-serves a
-     disposed record and burns generations on nothing.
+     the disposition stands. Spend ONE generation on an
+     already-linked record — conclude the packet with one journal
+     line, one triage note per disposed record and the routing, then
+     advance to the next packet: the next packet is the only move —
+     never re-verify the record, never re-issue the link, never
+     re-decide. A pass that re-issues the write re-serves a disposed
+     record and burns generations on nothing — the treadmill this
+     rule closes.
    - **No filing** — the finding is not worth an item (a one-off
      already explained, a duplicate whose original is filed, context
      the line already knows): `fabro_observation_manage` with `action:
@@ -124,6 +127,9 @@ reason in a sentence.
   response, never absorb it and move on.
 - **Never conclude without a write.** A disposition that writes no
   triage decision is not a disposition — the record re-serves.
+- An `already_linked` answer is neither friction nor a re-queue: the
+  record is already disposed, the write already succeeded — the next
+  packet is the only move.
 - A record from a failed or parked run is still judged on its content
   — judge the record, not the run (the adjudicator judges runs).
 - A DEFERRED packet is NOT a painpoint (work#1775): it is postponed

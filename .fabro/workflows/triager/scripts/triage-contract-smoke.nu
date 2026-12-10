@@ -50,6 +50,14 @@ def contract-arms []: nothing -> list<any> {
             needle: 'never re-verify the record',
             why: 'the advance arm: no re-decide, no re-issue'
         }
+        {
+            needle: 'one triage note per disposed record',
+            why: 'the journal arm: one note, one journal line'
+        }
+        {
+            needle: 'the next packet is the only move',
+            why: 'the discipline arm: an already_linked answer is not a re-queue'
+        }
     ]
 }
 

@@ -294,6 +294,33 @@ Keep fixtures user-facing:
 
 Do not turn fixtures into prebuilt run directories.
 
+#### Neutralizing scripts in checked-in-graph fixtures
+
+A test fixture that executes a checked-in graph (for example
+`lib/components/fabro-petri/tests/projection.rs`'s
+`develop_graph_with_scripted_planner` over
+`.fabro/workflows/develop/workflow.fabro`) must neutralize every script
+attribute whose referenced scripts the fixture bundle does not carry —
+the graph's guard chain (`sh .fabro/scripts/…`) never exists in a
+fixture bundle.
+
+Neutralize the WHOLE script attribute: a span replace from the
+attribute's opening quote to its closing quote. Never replace only a
+known PREFIX of the script. Guard scripts are chains (`a && b`); a
+prefix replace leaves the tail live, the stage fails at run time, and
+a catch-all edge can downgrade live tests to Failed with no signal
+pointing back at the fixture (denkhaus/work#2099, observed when #911
+chained `build-headroom-guard.sh` onto `toolchain-guard.sh`).
+
+Pin the coverage: assert the neutralized fixture graph carries no live
+reference to the guard-chain script directory. The pin lives next to
+the fixture (`live_guard_script_references` +
+`graph_fixtures_neutralize_whole_guard_script_attributes` in
+`projection.rs`) and fails when a fixture's neutralization no longer
+covers the full script it targets — including when the graph grows a
+new guard-chain script the fixture never neutralized.
+
+
 ## Determinism rules
 
 Tests should be stable on any developer machine.

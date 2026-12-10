@@ -281,6 +281,29 @@ def main [
                 print -e $"item ($key) has no live claim — there is nothing to land [close_no_live_claim]"
                 exit 1
             }
+            # The verdict door (work#2122): the real door authorizes off
+            # the item's ACTIVE claim run — the LAST run claiming the
+            # item models it (the runs array is recency order) — while
+            # the queue decorates an entry off the run's LATEST claim.
+            # A re-claimed item (an earlier lap's run carries
+            # closable=enabled, the newer lap's run — verdict-none —
+            # holds the live claim) refuses with the door's own code:
+            # neither closable:enabled on the claim run, nor a merge
+            # verdict a close-authorized writer vouched (the shim's
+            # provenance: the mark's writer run must be named).
+            let claiming = ($logged | get -o runs | default [] | where {|r| ($r | get -o claimedItem | default '') == $key})
+            let active = ($claiming | last)
+            if ($claiming | length) > 0 {
+                let marks = ($logged | get -o marks | default [])
+                let closable = (last-or-null ($marks | where {|m| $m.runId == $active.runId and $m.field == "closable"}))
+                let merge = (last-or-null ($marks | where {|m| $m.runId == $active.runId and $m.field == "merge"}))
+                let vouched = ($merge != null) and ($merge.verdict == "verified") and (($merge | get -o byRun | default '') != '')
+                let authorized = (($closable != null) and ($closable.verdict == "enabled")) or $vouched
+                if not $authorized {
+                    print -e $"item ($key) waits for closable: enabled on its run, or for a merge: verified verdict a work_item_close workflow wrote [close_not_closable]"
+                    exit 1
+                }
+            }
             let radius = ($logged | get -o radius | default {} | get -o $key | default [])
             if not ($radius | is-empty) {
                 print -e $"item ($key) has an open closure radius [close_radius_open]"
