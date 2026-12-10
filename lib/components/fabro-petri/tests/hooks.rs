@@ -136,6 +136,8 @@ struct Harness {
     blobs:            Arc<MemoryBlobs>,
     /// The `[run.artifacts] include` patterns the hooks collect under.
     artifacts:        Vec<String>,
+    /// The test-gate directory, when a test drives the checkpoint gates.
+    gates:            Option<PathBuf>,
     /// The run's stage envelopes, when a test drives the checkpoint
     /// guard: parsed from the workflow's `x.*` attributes.
     envelopes:        Option<Arc<StageEnvelopes>>,
@@ -158,6 +160,7 @@ impl Harness {
             records:          Arc::new(MemoryPlatformRecords::new()),
             blobs:            Arc::new(MemoryBlobs::new()),
             artifacts:        Vec::new(),
+            gates:            None,
             envelopes:        None,
             hook_write_roots: Vec::new(),
             author:           GitAuthor::default(),
@@ -172,7 +175,7 @@ impl Harness {
             artifacts:        self.artifacts.clone(),
             envelopes:        None,
             hook_write_roots: self.hook_write_roots.clone(),
-            test_gates:       None,
+            test_gates:       self.gates.clone(),
         };
         if let Some(envelopes) = &self.envelopes {
             spec = spec.with_envelopes(Arc::clone(envelopes));
@@ -1011,6 +1014,138 @@ async fn a_failed_stage_is_committed_and_its_route_sees_the_files() {
         "the route ran on the committed files"
     );
     assert_eq!(harness.checkpoints().len(), 4);
+}
+
+/// A stage that fails after its work was committed leaves its change
+/// pullable (denkhaus/work#2093): the failed firing's checkpoint record —
+/// diff summary AND patch blob — is written at the failure itself, not
+/// only from the firing's completed transition. The isolation: the
+/// transition's `record` test gate is HELD, so the transition's own
+/// record write never runs while the assertions are made; the record and
+/// its blob must already be pullable for the failed stage's commit — the
+/// failed-after-commit class where the run branch carried the work but
+/// `fabro_run_diffs` held no patch behind the stat map's [diff-covered]
+/// line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_stage_that_committed_leaves_a_pullable_diff_record() {
+    let mut harness = Harness::new();
+    harness.gates = Some(harness.run_dir.parent().expect("the run dir").join("gates"));
+    fs::create_dir_all(harness.gates.as_ref().expect("the gates dir"))
+        .await
+        .expect("the gates directory is created");
+    let hold = harness
+        .gates
+        .as_ref()
+        .expect("the gates dir")
+        .join("record.work.hold");
+    fs::write(&hold, "held")
+        .await
+        .expect("the hold file is written");
+
+    let workflow = workflow(
+        "  work [shape=parallelogram, script=\"echo partial > out.txt; exit 1\"]",
+        "  start -> work -> exit",
+    );
+    // No explicit failure edge: the firing fails on its own terms and the
+    // run continues around it — the shape the field runs hit. The run
+    // blocks at the held transition gate, so it runs as a spawned task
+    // that gives the harness back when it ends.
+    let poll_records = Arc::clone(&harness.records);
+    let poll_blobs = Arc::clone(&harness.blobs);
+    let poll_run_id = harness.run_id;
+    let gates_dir = harness.gates.clone().expect("the gates dir");
+    let running = tokio::spawn(async move {
+        let outcome = harness.run(&workflow, SETTINGS).await;
+        (harness, outcome)
+    });
+
+    // The failed stage's record lands without the transition: its commit
+    // exists on the run branch and its checkpoint record pages. While the
+    // gate is held the only checkpoint records are `start` (a root commit,
+    // no diff) and `work` — the one with a patch blob is the failed
+    // stage's.
+    support::wait_until("the failed stage's checkpoint record", || {
+        poll_records
+            .records(&poll_run_id)
+            .into_iter()
+            .any(|stored| {
+                matches!(&stored.record, PlatformRecord::Checkpoint(record)
+                if record.git_commit_sha.is_some() && record.patch_blob.is_some())
+            })
+    })
+    .await;
+    let work_sha = poll_records
+        .records(&poll_run_id)
+        .into_iter()
+        .filter_map(|stored| match stored.record {
+            PlatformRecord::Checkpoint(record) => Some(record),
+            _ => None,
+        })
+        .find(|record| record.patch_blob.is_some())
+        .expect("the failed stage's record is the one with a blob")
+        .git_commit_sha
+        .expect("the record names the commit");
+    let work_record = poll_records
+        .records(&poll_run_id)
+        .into_iter()
+        .filter_map(|stored| match stored.record {
+            PlatformRecord::Checkpoint(record) => Some(record),
+            _ => None,
+        })
+        .find(|record| record.git_commit_sha.as_deref() == Some(work_sha.as_str()))
+        .expect("the failed stage's checkpoint record exists");
+    let summary = work_record.diff_summary.expect("the failed stage's diff");
+    assert_eq!(
+        (summary.files_changed, summary.additions, summary.deletions),
+        (1, 1, 0),
+        "the record names the commit's own change"
+    );
+    let blob = work_record
+        .patch_blob
+        .expect("the failed stage's patch is a blob");
+    let patch = poll_blobs
+        .read(&blob)
+        .await
+        .expect("the blob reads")
+        .expect("the blob exists");
+    let patch = String::from_utf8_lossy(&patch);
+    assert!(patch.contains("+partial"), "{patch}");
+
+    // Release the gate and let the run finish: the transition's record
+    // dedupes on the operation identity — one record, no second write.
+    let release = gates_dir.join("record.work.release");
+    fs::write(&release, "released")
+        .await
+        .expect("the release file is written");
+    let (harness, outcome) = running.await.expect("the run task joins");
+    assert_eq!(outcome.status, RunStatus::Success, "{outcome:?}");
+    let inspection = harness.inspection().await;
+    assert_eq!(stages(&inspection), vec![
+        ("start".to_string(), "success".to_string()),
+        ("work".to_string(), "failure".to_string()),
+        ("exit".to_string(), "success".to_string()),
+    ]);
+
+    // The failed stage's work is on the run branch, and its record is the
+    // one asserted above — not a second write the transition made.
+    let workspace = harness.workspace().await;
+    let path = harness.workspace_path(&workspace);
+    let commits = commits(&path).await;
+    let run_id = harness.run_id.to_string();
+    assert_eq!(commits[1].1, format!("fabro({run_id}): work (failure)"));
+    assert_eq!(commits[1].0, work_sha);
+    let records = harness.records.records(&harness.run_id);
+    let work_records = records
+        .iter()
+        .filter(|stored| {
+            matches!(&stored.record, PlatformRecord::Checkpoint(record)
+            if record.git_commit_sha.as_deref() == Some(commits[1].0.as_str()))
+        })
+        .count();
+    assert_eq!(
+        work_records, 1,
+        "the transition's record write deduped on the key"
+    );
 }
 
 /// A checkpoint commit that fails is fatal: the stage's outcome is recorded

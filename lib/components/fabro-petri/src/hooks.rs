@@ -13,10 +13,18 @@
 //! - `prepare_result`: the checkpoint commit, before the `StepFinished` record
 //!   is appended, so a durable finish implies a durable snapshot. A stage that
 //!   failed on its own terms is committed like a successful one; only a
-//!   cancelled attempt is not. Files outside the stage's `fs_write` envelope
-//!   are QUARANTINED, not fatal (ADR-0051): the commit excludes them, a
-//!   `run.notice` names them for the reviewer, and the stage succeeds. A failed
-//!   commit is fatal to the run: the outcome becomes a failure of class
+//!   cancelled attempt is not. An attempt whose outcome is a failure or a
+//!   timeout ALSO records its checkpoint platform record right here
+//!   (denkhaus/work#2093): the commit exists but a completed firing's
+//!   transition is the only place the record (with its diff blob) was written,
+//!   so an attempt that fails after committing — a retried failed attempt
+//!   inside one firing, or a firing that never completes a transition — left a
+//!   commit on the run branch no `fabro_run_diffs` entry could page. `record`
+//!   is keyed on the operation identity, so the transition of the firing that
+//!   later completes writes nothing twice. Files outside the stage's `fs_write`
+//!   envelope are QUARANTINED, not fatal (ADR-0051): the commit excludes them,
+//!   a `run.notice` names them for the reviewer, and the stage succeeds. A
+//!   failed commit is fatal to the run: the outcome becomes a failure of class
 //!   `checkpoint_failed`, the run is cancelled through the coordinator handle,
 //!   and `transition` refuses the firing's routes, so no route is taken. The
 //!   commit that creates the run branch also records where it started: the
@@ -1364,6 +1372,16 @@ fn is_checkpoint_failure(status: &Status) -> bool {
     matches!(status, Status::Failure(info) if info.class.as_str() == CHECKPOINT_FAILED_CLASS)
 }
 
+/// Whether an attempt's outcome leaves committed work behind with no
+/// completed firing yet (denkhaus/work#2093): a failure or a timeout
+/// snapshots its work like a successful one, and only the firing's
+/// completed transition would otherwise write the checkpoint record —
+/// which a retried failed attempt never gets. Cancelled attempts commit
+/// nothing; success and skip are the transition's to record.
+fn failure_after_commit(status: &Status) -> bool {
+    matches!(status, Status::Failure(_) | Status::TimedOut)
+}
+
 #[async_trait::async_trait]
 impl ExecutionHooks for FabroHooks {
     async fn before_attempt(
@@ -1397,7 +1415,33 @@ impl ExecutionHooks for FabroHooks {
             .snapshot(context, scope, key, &node, &effective, origin)
             .await
         {
-            Ok(Some(note)) => prepared.notes.push(note),
+            Ok(Some(note)) => {
+                prepared.notes.push(note);
+                // denkhaus/work#2093: a failure or timeout leaves committed
+                // work behind with no completed firing yet — a retried
+                // failed attempt never reaches a transition of its own, and
+                // a firing that ends without one left the commit blobless
+                // (the failed-after-commit class). Record the checkpoint
+                // now, diff and patch blob included, so every commit on the
+                // run branch is pullable through `fabro_run_diffs`; the
+                // firing's later transition dedupes on the key. No test
+                // gate here: `record.<node>` is the transition's hold
+                // point, and holding it must not also hold this record —
+                // the record is the earlier, unconditional fact.
+                if failure_after_commit(&effective) {
+                    if let Err(problem) = self.record(context, scope, key).await {
+                        warn!(
+                            run_id = %self.run_id,
+                            node,
+                            execution = key.execution,
+                            firing = key.firing,
+                            attempt = key.attempt,
+                            error = %problem,
+                            "the failed attempt's checkpoint record was not written"
+                        );
+                    }
+                }
+            }
             Ok(None) => {}
             Err(error) => {
                 let message = error.render();
