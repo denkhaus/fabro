@@ -322,8 +322,12 @@ def phase-commit [tofu_dir: string]: nothing -> nothing {
         return
     }
     let msg = ('/tmp/opencode/tofu-pin-' + (date now | format date '%Y%m%d-%H%M%S') + '.txt')
+    # Assemble the subject before the list: inside a list literal the `+`
+    # and `$tag` became separate elements and the subject read
+    # "tofu pin: the live image is : + <tag>" (work#2152).
+    let subject = 'tofu pin: the live image is :' + $tag
     let body = ([
-        'tofu pin: the live image is :' + $tag
+        $subject
         ''
         'The sandbox-plugin sha rode the same edit (recomputed from the'
         'new image over ssh, never assumed).'
