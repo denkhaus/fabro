@@ -327,6 +327,7 @@ pub trait FabroToolBackend: Send + Sync {
         _title: &str,
         _body: &str,
         _labels: Vec<String>,
+        _lane: Option<&str>,
         _observations: Vec<fabro_types::ObservationRef>,
     ) -> anyhow::Result<types::WorkItem> {
         Err(work_tool_unavailable_error(FABRO_WORK_CREATE_TOOL_NAME))
@@ -1122,6 +1123,15 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  entry of the prio:/type: family contradicting the parameters is refused. \
                  Optional `observations` carries the observation records it files from (each \
                  a full run id in `runId` plus its `seq`; a malformed runId is refused). \
+                 Optional `lane` is the lane NAME as the project declares it: the server \
+                 resolves it to the lane label and refuses an unknown lane, naming the \
+                 declared ones; a blank value, or a raw labels entry of the lane: family \
+                 contradicting it, is refused. OMIT `lane` to file into NO lane — the \
+                 human-triage backlog, which no agent lane claims. Choose the lane by the \
+                 fix surface, never by where the finding was recorded: a follow-on whose \
+                 fix lands outside this repository, or that waits on a deploy or a live \
+                 observation, is filed WITHOUT a lane — no lane's run can land it, and a \
+                 laned item costs that lane's run one claim-and-release lap per encounter. \
                  Files immediately; claims nothing. Omit `project` to use this run's project.",
                 WORK_ITEM_PRIORITY_MAX,
             ),

@@ -420,6 +420,17 @@ pub(in crate::server::handler) async fn get_work_item_runs(
     Ok(Json(WorkItemRunsList { runs }).into_response())
 }
 
+/// The declared lanes of a project, sorted, for an unknown-lane refusal
+/// (the create door's `lane` and the lane-move door share the text).
+fn declared_lanes(project: &WorkProject) -> String {
+    if project.lane_labels.is_empty() {
+        return "none declared".to_string();
+    }
+    let mut lanes: Vec<&str> = project.lane_labels.keys().map(String::as_str).collect();
+    lanes.sort_unstable();
+    lanes.join(", ")
+}
+
 pub(in crate::server::handler) async fn create_work_item(
     auth: RequiredRunManagementActor,
     RequestAuth(auth_slot): RequestAuth,
@@ -441,6 +452,34 @@ pub(in crate::server::handler) async fn create_work_item(
     let project = caller.project();
     let tracker = tracker_for(&state, project).await?;
     let mut labels = vec![project.project_label.clone()];
+    // The lane choice (denkhaus/work#2154): a present `lane` is a NAME
+    // the project declares, resolved to its label server-side — the
+    // posture of the lane-move door. An unknown lane is refused, naming
+    // the declared lanes, so a typo never files into a lane no gear
+    // serves. An absent `lane` adds nothing: the item lands in NO lane
+    // (the human-triage backlog) unless the caller's raw labels carry
+    // one. One lane per item: a raw lane: family entry contradicting
+    // the parameter is refused (the identical label dedups below).
+    if let Some(lane) = request.lane.as_deref() {
+        let Some(lane_label) = project.lane_labels.get(lane.trim()).cloned() else {
+            return Err(ApiError::bad_request(format!(
+                "work project {} declares no lane {lane:?} (declared lanes: {})",
+                project.project_id,
+                declared_lanes(project)
+            )));
+        };
+        if let Some(raw) = request
+            .labels
+            .iter()
+            .find(|label| label.starts_with("lane:") && **label != lane_label)
+        {
+            return Err(ApiError::bad_request(format!(
+                "conflicting lane labels: labels entry '{raw}' contradicts lane '{lane}' \
+                 (drop the raw label or align it)"
+            )));
+        }
+        labels.push(lane_label);
+    }
     labels.extend(request.labels);
     labels.sort();
     labels.dedup();
@@ -766,20 +805,15 @@ pub(in crate::server::handler) async fn lane_work_item(
     }
     let project = resolve_project(&state, &auth.0, &project_id).await?;
     // Same validation posture as `--lane` on create (the CLI's
-    // `lane_label`): an unknown lane is refused, naming the declared
-    // lanes, so a typo never silently unlans the item.
+    // `lane_label`, and the create door's `lane` parameter): an unknown
+    // lane is refused, naming the declared lanes, so a typo never
+    // silently unlans the item.
     if let Some(lane) = request.lane.as_deref() {
         if !project.lane_labels.contains_key(lane) {
-            let declared = if project.lane_labels.is_empty() {
-                "none declared".to_string()
-            } else {
-                let mut lanes: Vec<&str> = project.lane_labels.keys().map(String::as_str).collect();
-                lanes.sort_unstable();
-                lanes.join(", ")
-            };
             return Err(ApiError::bad_request(format!(
-                "work project {} declares no lane {lane:?} (declared lanes: {declared})",
-                project.project_id
+                "work project {} declares no lane {lane:?} (declared lanes: {})",
+                project.project_id,
+                declared_lanes(&project)
             )));
         }
     }

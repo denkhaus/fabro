@@ -28,6 +28,10 @@ export interface WorkItemCreateRequest {
      */
     'labels'?: Array<string>;
     /**
+     * The lane to file the item into, as a lane NAME declared in the project\'s laneLabels; the server adds that lane\'s label to the item. An unknown lane is refused with 400, naming the declared lanes. A raw `labels` entry of the lane: family contradicting `lane` is refused with 400. Omit it to file an item into NO lane — the human-triage backlog, which no agent lane claims (denkhaus/work#2154).
+     */
+    'lane'?: string;
+    /**
      * Observation records this item files from (ADR-0044: filing IS linking). The server writes the work-item links in the same request — idempotent, dedupe at the link. Optional: an item may be filed without observations.
      */
     'observations'?: Array<ObservationRef>;

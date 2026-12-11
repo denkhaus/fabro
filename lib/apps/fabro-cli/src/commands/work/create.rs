@@ -60,7 +60,7 @@ pub(super) async fn create_command(args: &WorkCreateArgs, ctx: &CommandContext) 
     }
 
     let item = client
-        .create_work_item(&args.project, title, &body, labels, observations)
+        .create_work_item(&args.project, title, &body, labels, None, observations)
         .await?;
 
     let printer = ctx.printer();

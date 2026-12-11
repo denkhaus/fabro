@@ -1363,6 +1363,117 @@ mod next_item {
         );
     }
 
+    /// The lane choice on the create door (denkhaus/work#2154): an
+    /// explicit `lane` is a declared lane NAME the server resolves to
+    /// the lane's label — the tool passes the name and never derives the
+    /// label itself.
+    #[tokio::test]
+    async fn a_create_with_an_explicit_lane_carries_that_lanes_label() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let created = json_request(
+            app,
+            Method::POST,
+            "/projects/fabro/work-items",
+            &json!({
+                "title": "A laned filing",
+                "body": "the spec",
+                "lane": "loop",
+                "labels": ["deferred", "prio:p2", "type:task"]
+            }),
+        )
+        .await;
+        let labels = created["labels"].as_array().expect("the label list");
+        assert!(
+            labels.contains(&json!("lane:loop")),
+            "the explicit lane lands as the declared label: {labels:?}"
+        );
+        assert!(labels.contains(&json!("project:fabro")));
+        assert!(labels.contains(&json!("deferred")));
+    }
+
+    /// The default is unchanged (denkhaus/work#2154): a create without
+    /// `lane` adds NO lane label — the item lands in no lane, exactly as
+    /// every pre-existing filing did.
+    #[tokio::test]
+    async fn a_create_without_a_lane_adds_no_lane_label() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let created = json_request(
+            app,
+            Method::POST,
+            "/projects/fabro/work-items",
+            &json!({
+                "title": "An unlaned filing",
+                "body": "the spec",
+                "labels": ["deferred", "prio:p2", "type:task"]
+            }),
+        )
+        .await;
+        assert_eq!(created["itemKey"], "denkhaus/work#1");
+        let labels = created["labels"].as_array().expect("the label list");
+        assert!(
+            !labels.iter().any(|label| {
+                label
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("lane:"))
+            }),
+            "no lane label is invented: {labels:?}"
+        );
+    }
+
+    /// An unknown lane is refused 400 naming the declared lanes, and a
+    /// raw lane: family entry contradicting `lane` is refused 400 — both
+    /// BEFORE the tracker: no item row exists after either refusal.
+    #[tokio::test]
+    async fn an_unknown_or_contradicted_lane_is_refused_before_the_tracker() {
+        let tracker = FakeTracker::with_items(vec![]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+        let filing = json!({"title": "Refused lane", "body": "the spec", "labels": ["prio:p2", "type:task"]});
+
+        // `develop` is not declared by this project's fixture.
+        let mut body = filing.clone();
+        body["lane"] = json!("develop");
+        let value = response_json(
+            post_create(&app, &body).await,
+            StatusCode::BAD_REQUEST,
+            "an unknown lane is refused",
+        )
+        .await;
+        let detail = value["errors"][0]["detail"].as_str().expect("the detail");
+        assert!(
+            detail.contains("develop"),
+            "the refusal names the lane: {detail}"
+        );
+        assert!(
+            detail.contains("loop"),
+            "the refusal names the declared lanes: {detail}"
+        );
+
+        let mut body = filing;
+        body["lane"] = json!("loop");
+        body["labels"] = json!(["lane:develop", "prio:p2", "type:task"]);
+        let value = response_json(
+            post_create(&app, &body).await,
+            StatusCode::BAD_REQUEST,
+            "a contradicting raw lane label is refused",
+        )
+        .await;
+        let detail = value["errors"][0]["detail"].as_str().expect("the detail");
+        assert!(
+            detail.contains("lane:develop"),
+            "the refusal names the raw label: {detail}"
+        );
+
+        let items = tracker
+            .items
+            .lock()
+            .expect("work-item test step should succeed");
+        assert!(items.is_empty(), "the tracker stayed untouched: {items:?}");
+    }
+
     /// The mandatory filing labels (work#2026): a create carrying one
     /// `prio:pN` and one `type:<t>` label passes — the shape the CLI
     /// (`--priority`/`--type` derive the labels) and the engine tool

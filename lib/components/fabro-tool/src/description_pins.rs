@@ -369,6 +369,38 @@ fn pins() -> Pins {
                 "family conflict",
                 "contradicting the parameters is refused".to_string(),
             ),
+            (
+                "lane choice",
+                "Optional lane is the lane NAME as the project declares it".to_string(),
+            ),
+            (
+                "unknown lane",
+                "refuses an unknown lane, naming the declared ones".to_string(),
+            ),
+            (
+                "no lane",
+                "OMIT lane to file into NO lane — the human-triage backlog, which no \
+                 agent lane claims"
+                    .to_string(),
+            ),
+            (
+                "surface decides",
+                "Choose the lane by the fix surface, never by where the finding was \
+                 recorded"
+                    .to_string(),
+            ),
+            (
+                "outside this repository",
+                "fix lands outside this repository".to_string(),
+            ),
+            (
+                "deploy-conditioned",
+                "waits on a deploy or a live observation".to_string(),
+            ),
+            (
+                "misroute cost",
+                "one claim-and-release lap per encounter".to_string(),
+            ),
         ]),
         (FABRO_WORK_CLOSE_TOOL_NAME, vec![(
             "reason",

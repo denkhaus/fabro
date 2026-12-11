@@ -36,6 +36,10 @@ in the journal, never silently work around it.
   develop line claims lane `develop` — the tracker label is
   `lane:develop` (ADR-0032's lane labels; the old @fabro assignee has
   no lane equivalent, unlaned items are the human-triage backlog).
+  An item whose fix surface is outside this repository, or that waits
+  on a deploy or a live observation, belongs UNLANED with the `ops`
+  topic label — the operator's queue, served by no gear: never record
+  or file it as `lane:develop` (denkhaus/work#2154).
 - Quality gate: `just qualitygate` — a `qualitygate` recipe in the project
   justfile. The workflow stays agnostic about what the gate checks.
 - Rust toolchain pin (fmt/clippy run on the pinned nightly; tests run

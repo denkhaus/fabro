@@ -2800,17 +2800,20 @@ impl Client {
         Ok(response.into_inner())
     }
 
-    /// File a work item in the project's tracker.
     /// File a work item (ADR-0032) — and, when observation references
     /// ride the call, link the item to them in the same request
     /// (ADR-0044: filing IS linking; the server writes the link rows
-    /// beside the tracker create, idempotently).
+    /// beside the tracker create, idempotently). `lane` is the NAME of
+    /// a lane the project declares (denkhaus/work#2154): the server
+    /// resolves it to the lane label and refuses an unknown one; `None`
+    /// files the item into no lane unless `labels` carries one.
     pub async fn create_work_item(
         &self,
         project_id: &str,
         title: &str,
         body: &str,
         labels: Vec<String>,
+        lane: Option<&str>,
         observations: Vec<types::ObservationRef>,
     ) -> Result<types::WorkItem> {
         let response = self
@@ -2821,6 +2824,7 @@ impl Client {
                     .body(types::WorkItemCreateRequest {
                         body: body.to_string(),
                         labels,
+                        lane: lane.map(str::to_string),
                         title: title.to_string(),
                         observations,
                     })
