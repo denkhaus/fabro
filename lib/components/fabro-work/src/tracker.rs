@@ -255,6 +255,22 @@ pub trait TrackerProvider: Send + Sync {
         anyhow::bail!("this tracker provider does not support lane assignment")
     }
 
+    /// Set an item's priority after creation (denkhaus/work#1414):
+    /// the door carries the 0-4 validation the create door's
+    /// `priority` parameter enforces, so changing a priority never
+    /// requires raw tracker-label surgery. `priority` is the 0-4
+    /// digit; providers swap the `prio:pN` label family (exactly one
+    /// stays on the item) and return the updated item.
+    async fn set_priority(
+        &self,
+        project: &crate::WorkProject,
+        item_key: &str,
+        priority: u8,
+    ) -> anyhow::Result<WorkItem> {
+        let _ = (project, item_key, priority);
+        anyhow::bail!("this tracker provider does not support priority assignment")
+    }
+
     async fn close(
         &self,
         project: &crate::WorkProject,

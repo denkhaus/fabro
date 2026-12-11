@@ -62,6 +62,8 @@ import type { WorkItemListResponse } from '../models';
 // @ts-ignore
 import type { WorkItemLockRequest } from '../models';
 // @ts-ignore
+import type { WorkItemPriorityRequest } from '../models';
+// @ts-ignore
 import type { WorkItemRefreshRequest } from '../models';
 // @ts-ignore
 import type { WorkItemRefreshResponse } from '../models';
@@ -877,6 +879,51 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
+         * @summary Set a work item\'s priority (0-4)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemPriorityRequest} workItemPriorityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        priorityWorkItem: async (projectId: string, workItemPriorityRequest: WorkItemPriorityRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('priorityWorkItem', 'projectId', projectId)
+            // verify required parameter 'workItemPriorityRequest' is not null or undefined
+            assertParamExists('priorityWorkItem', 'workItemPriorityRequest', workItemPriorityRequest)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/priority`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(workItemPriorityRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1615,6 +1662,20 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
+         * @summary Set a work item\'s priority (0-4)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemPriorityRequest} workItemPriorityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async priorityWorkItem(projectId: string, workItemPriorityRequest: WorkItemPriorityRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.priorityWorkItem(projectId, workItemPriorityRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.priorityWorkItem']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -1967,6 +2028,17 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.lockWorkItem(projectId, workItemLockRequest, options).then((request) => request(axios, basePath));
         },
         /**
+         * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
+         * @summary Set a work item\'s priority (0-4)
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemPriorityRequest} workItemPriorityRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        priorityWorkItem(projectId: string, workItemPriorityRequest: WorkItemPriorityRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkItem> {
+            return localVarFp.priorityWorkItem(projectId, workItemPriorityRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
@@ -2298,6 +2370,18 @@ export class WorkItemsApi extends BaseAPI {
      */
     public lockWorkItem(projectId: string, workItemLockRequest: WorkItemLockRequest, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).lockWorkItem(projectId, workItemLockRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
+     * @summary Set a work item\'s priority (0-4)
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {WorkItemPriorityRequest} workItemPriorityRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public priorityWorkItem(projectId: string, workItemPriorityRequest: WorkItemPriorityRequest, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).priorityWorkItem(projectId, workItemPriorityRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -9159,6 +9159,64 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/projects/{projectId}/work-items/priority:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    post:
+      operationId: priorityWorkItem
+      tags: [Work Items]
+      summary: Set a work item's priority (0-4)
+      description: >-
+        The priority-move door (denkhaus/work#1414): swaps the item's
+        `prio:p0`-`prio:p4` label for the requested priority, carrying the
+        0-4 validation the create door enforces — a priority change after
+        creation no longer requires raw tracker-label surgery. User-only
+        (the lane-move posture): a run worker principal is refused, so the
+        run tools never carry priority assignment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemPriorityRequest"
+      responses:
+        "200":
+          description: Work item with its priority moved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Malformed request body or priority outside 0-4
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Caller is not a user (run workers may not move priorities)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{projectId}/work-items/lock:
     parameters:
       - $ref: "#/components/parameters/WorkProjectId"
@@ -23571,6 +23629,24 @@ components:
           description: >-
             Lane name as declared in the project's laneLabels; omitted or
             `null` clears the item's lane.
+
+    WorkItemPriorityRequest:
+      description: >-
+        Set a work item's priority (denkhaus/work#1414): the 0-4 range the
+        create door's `priority` carries, applied after creation as a
+        `prio:pN` label swap.
+      type: object
+      required:
+        - itemKey
+        - priority
+      properties:
+        itemKey:
+          type: string
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 4
+          description: The item's new priority (0 = highest).
 
     WorkItemLockRequest:
       description: >-

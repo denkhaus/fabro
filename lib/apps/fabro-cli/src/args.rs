@@ -1999,6 +1999,7 @@ impl Commands {
                 WorkCommand::Close(_) => "work close",
                 WorkCommand::Update(_) => "work update",
                 WorkCommand::Lane(_) => "work lane",
+                WorkCommand::Priority(_) => "work priority",
                 WorkCommand::Lock(_) => "work lock",
                 WorkCommand::Unlock(_) => "work unlock",
                 WorkCommand::Block(_) => "work block",
@@ -2728,6 +2729,8 @@ pub(crate) enum WorkCommand {
     Update(WorkUpdateArgs),
     /// Assign a work item to a lane, or clear its lane (`--lane none`)
     Lane(WorkLaneArgs),
+    /// Set a work item's priority (0-4, 0 is the highest)
+    Priority(WorkPriorityArgs),
     /// Place the operator lock on a work item (blocks claiming; the
     /// lane stays untouched)
     Lock(WorkLockArgs),
@@ -2977,6 +2980,18 @@ pub(crate) struct WorkLaneArgs {
     /// lanes), or `none` to clear the item's lane
     #[arg(long)]
     pub(crate) lane:     String,
+}
+
+#[derive(Args)]
+pub(crate) struct WorkPriorityArgs {
+    /// Work project id
+    #[arg(long)]
+    pub(crate) project:  String,
+    /// Item key (`owner/repo#12`), bare number, or legacy id (`fabro-d5f0`)
+    pub(crate) selector: String,
+    /// New priority (0-4, 0 is the highest)
+    #[arg(long)]
+    pub(crate) priority: u8,
 }
 
 /// The lock door's shared args (denkhaus/work#1420): `lock` and

@@ -1095,6 +1095,17 @@ impl TrackerProvider for MaterializedTracker {
         Ok(item)
     }
 
+    async fn set_priority(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+        priority: u8,
+    ) -> anyhow::Result<WorkItem> {
+        let item = self.forge.set_priority(project, item_key, priority).await?;
+        self.materialize_write(project, &item).await?;
+        Ok(item)
+    }
+
     async fn close(
         &self,
         project: &WorkProject,

@@ -614,6 +614,29 @@ mod next_item {
             Ok(entry.clone())
         }
 
+        /// Mirrors the GitHub adapter: the `prio:p*` family comes off,
+        /// then the new one goes on — a move never leaves two
+        /// priorities on one item.
+        async fn set_priority(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+            priority: u8,
+        ) -> anyhow::Result<WorkItem> {
+            let mut items = self
+                .items
+                .lock()
+                .expect("work-item test step should succeed");
+            let entry = items
+                .iter_mut()
+                .find(|item| item.item_key == item_key)
+                .ok_or_else(|| anyhow::anyhow!("work item {item_key} not found"))?;
+            entry.labels.retain(|label| !label.starts_with("prio:p"));
+            entry.labels.push(format!("prio:p{priority}"));
+            entry.priority = i64::from(priority);
+            Ok(entry.clone())
+        }
+
         async fn close(
             &self,
             _project: &WorkProject,
@@ -1943,6 +1966,101 @@ mod next_item {
                         serde_json::to_vec(&json!({
                             "itemKey": "denkhaus/work#1",
                             "lane": "loop"
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn priority_moves_swap_the_priority_label() {
+        let tracker = FakeTracker::with_items(vec![item(1, 1)]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let moved = json_request(
+            app.clone(),
+            Method::POST,
+            "/projects/fabro/work-items/priority",
+            &json!({"itemKey": "denkhaus/work#1", "priority": 3}),
+        )
+        .await;
+        assert_eq!(moved["itemKey"], "denkhaus/work#1");
+        assert_eq!(moved["priority"], 3);
+        assert_eq!(
+            moved["labels"],
+            json!(["project:fabro", "prio:p3"]),
+            "the new priority label lands beside the project label"
+        );
+
+        // A second move is a swap, not an accumulate: exactly one
+        // `prio:pN` label stays on the item.
+        let swapped = json_request(
+            app.clone(),
+            Method::POST,
+            "/projects/fabro/work-items/priority",
+            &json!({"itemKey": "denkhaus/work#1", "priority": 0}),
+        )
+        .await;
+        assert_eq!(
+            swapped["labels"],
+            json!(["project:fabro", "prio:p0"]),
+            "the priority move replaces the old priority label"
+        );
+
+        // A priority outside 0-4 is refused before the tracker is
+        // touched — the range the create door enforces.
+        for bad in [-1, 5] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(api("/projects/fabro/work-items/priority"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({"itemKey": "denkhaus/work#1", "priority": bad}))
+                        .expect("work-item test step should succeed"),
+                ))
+                .expect("work-item test step should succeed");
+            let response = app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("work-item test step should succeed");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn priority_moves_refuse_run_workers() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target,
+        };
+
+        let tracker = FakeTracker::with_items(vec![item(1, 1)]);
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        // The lane-move posture (work#1065): even the run-tools
+        // capability must not move priorities — the priority door is
+        // the human surface (work#1414).
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        let refused = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/priority"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {tools}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#1",
+                            "priority": 2
                         }))
                         .expect("fixture serializes"),
                     ))

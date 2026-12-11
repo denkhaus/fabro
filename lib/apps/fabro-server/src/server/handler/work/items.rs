@@ -14,8 +14,8 @@ use chrono::Utc;
 use fabro_api::types::{
     WorkItem as ApiWorkItem, WorkItemBlockRequest, WorkItemCloseRequest, WorkItemCloseResponse,
     WorkItemCreateRequest, WorkItemEdge as ApiWorkItemEdge, WorkItemEdgeListResponse,
-    WorkItemLaneRequest, WorkItemListResponse, WorkItemLockRequest, WorkItemRefreshRequest,
-    WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest,
+    WorkItemLaneRequest, WorkItemListResponse, WorkItemLockRequest, WorkItemPriorityRequest,
+    WorkItemRefreshRequest, WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest,
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
 use fabro_types::{RunId, SortDirection};
@@ -820,6 +820,46 @@ pub(in crate::server::handler) async fn lane_work_item(
     let tracker = tracker_for(&state, &project).await?;
     let item = tracker
         .set_lane(&project, &request.item_key, request.lane.as_deref())
+        .await
+        .map_err(tracker_failed)?;
+    Ok(Json(api_item(item)).into_response())
+}
+
+/// The priority move is a USER operation (denkhaus/work#1414), the
+/// lane-move posture: a worker principal is refused before any store
+/// or tracker call, so the run tools never carry priority assignment.
+/// The 0-4 range is the same validation the create door's `priority`
+/// parameter enforces — a priority change after creation no longer
+/// requires raw tracker-label surgery that bypasses it.
+pub(in crate::server::handler) async fn priority_work_item(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkItemPriorityRequest>,
+) -> Result<Response, ApiError> {
+    if let fabro_types::Principal::Worker { run_id } = &auth.0 {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "priority assignment is a user operation — run {run_id} may not move priorities"
+            ),
+        ));
+    }
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
+    // The 0-4 range the create door enforces: refuse outside it before
+    // the tracker is touched, so the `prio:pN` label family stays
+    // well-formed (a `prio:p12` would rank nowhere in the queues).
+    if !(0..=4).contains(&request.priority) {
+        return Err(ApiError::bad_request(format!(
+            "priority must be 0-4 (0 is the highest), got {}",
+            request.priority
+        )));
+    }
+    let tracker = tracker_for(&state, &project).await?;
+    let priority = u8::try_from(request.priority)
+        .expect("the range gate above refused every priority outside 0-4");
+    let item = tracker
+        .set_priority(&project, &request.item_key, priority)
         .await
         .map_err(tracker_failed)?;
     Ok(Json(api_item(item)).into_response())

@@ -2944,6 +2944,30 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// Set a work item's priority (0-4), swapping its `prio:pN` label
+    /// (denkhaus/work#1414) — user-only, the lane-move posture.
+    pub async fn priority_work_item(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        priority: u8,
+    ) -> Result<types::WorkItem> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .priority_work_item()
+                    .project_id(project_id.to_string())
+                    .body(types::WorkItemPriorityRequest {
+                        item_key: item_key.to_string(),
+                        priority: i64::from(priority),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// Place the operator lock on a work item (denkhaus/work#1420): a
     /// locked item is not grantable by the claim pool or the grant door;
     /// the lane stays untouched.

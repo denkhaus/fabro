@@ -28,8 +28,9 @@ use fabro_types::RunId;
 use fabro_work::{TrackerProvider, WorkClaim, WorkItem, WorkProject};
 pub(super) use items::{
     block_work_item, close_work_item, create_work_item, get_work_item, get_work_item_runs,
-    lane_work_item, list_work_item_edges, list_work_items, lock_work_item, refresh_work_item_view,
-    retrieve_work_item, unblock_work_item, unlock_work_item, update_work_item,
+    lane_work_item, list_work_item_edges, list_work_items, lock_work_item, priority_work_item,
+    refresh_work_item_view, retrieve_work_item, unblock_work_item, unlock_work_item,
+    update_work_item,
 };
 pub(super) use projects::{delete_project, list_projects, retrieve_project, upsert_project};
 pub(super) use radius::{
