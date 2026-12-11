@@ -9,7 +9,9 @@ use std::sync::Arc;
 use axum::body::Body;
 use chrono::Utc;
 use fabro_store::platform_records::ObservationState;
-use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
+use fabro_types::{
+    DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem, PullRequestState, RunId, RunStatus,
+};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -257,13 +259,34 @@ async fn batch_delete(app: &axum::Router, run_id: &RunId, force: bool) -> Value 
     serde_json::from_slice(&bytes).expect("batch json")
 }
 
+/// The refusal's meta carries each blocker as its wire detail
+/// (work#2120): {code, meaning} (and `open_linked_items`' items); the
+/// codes are what these assertions compare.
 fn blockers(body: &Value) -> Vec<String> {
     body["errors"][0]["meta"]["deletion_blockers"]
         .as_array()
         .expect("the refusal names its blockers in meta.deletion_blockers")
         .iter()
-        .map(|code| code.as_str().expect("a code").to_string())
+        .map(|detail| {
+            let code = detail["code"].as_str().expect("a code");
+            assert!(
+                detail["meaning"]
+                    .as_str()
+                    .is_some_and(|meaning| !meaning.is_empty()),
+                "every blocker carries its server-rendered meaning"
+            );
+            code.to_string()
+        })
         .collect()
+}
+
+/// One open linked item as the facts now carry it (work#2120): the
+/// concrete evidence behind the open_linked_items blocker.
+fn open_item(item_key: &str) -> fabro_types::DeletionBlockerItem {
+    fabro_types::DeletionBlockerItem {
+        item_key:   item_key.to_string(),
+        item_state: "open".to_string(),
+    }
 }
 
 //
@@ -318,7 +341,7 @@ fn each_of_the_ten_blockers_is_named_alone() {
     ]);
 
     let open = DeletionFacts {
-        open_linked_items: 1,
+        open_linked_items: vec![open_item("denkhaus/work#1")],
         ..DeletionFacts::settled()
     };
     assert_eq!(evaluate_deletion_blockers(&open), vec![
@@ -374,7 +397,7 @@ fn the_state_stale_mark_never_moves_the_verdict() {
 
     let mut blocked = DeletionFacts {
         run_active: true,
-        open_linked_items: 2,
+        open_linked_items: vec![open_item("denkhaus/work#1"), open_item("denkhaus/work#2")],
         pull_request: PullRequestFact::Observed(PullRequestState::Open),
         ..DeletionFacts::settled()
     };
@@ -524,7 +547,7 @@ fn the_blockers_are_reported_in_a_fixed_order() {
             ObservationState::Untriaged,
             ObservationState::FilingBlocked,
         ],
-        open_linked_items:            1,
+        open_linked_items:            vec![open_item(ITEM)],
         in_progress_linked_items:     1,
         open_current_work_item:       true,
         pull_request:                 PullRequestFact::Observed(PullRequestState::Open),
@@ -611,7 +634,9 @@ async fn the_gatherer_reads_the_triage_state_from_the_materialized_state() {
         deletion_blockers_of(&state, &run_id)
             .await
             .expect("the gatherer reads the run"),
-        vec![DeletionBlocker::UntriagedObservations]
+        vec![DeletionBlockerDetail::of(
+            DeletionBlocker::UntriagedObservations
+        )]
     );
 }
 
@@ -626,7 +651,7 @@ async fn the_gatherer_counts_a_live_claim() {
         deletion_blockers_of(&state, &run_id)
             .await
             .expect("the gatherer reads the run"),
-        vec![DeletionBlocker::LiveClaim]
+        vec![DeletionBlockerDetail::of(DeletionBlocker::LiveClaim)]
     );
 }
 
@@ -656,7 +681,10 @@ async fn a_recorded_park_survives_the_server_restart_re_derivation() {
         deletion_blockers_of(&state, &run_id)
             .await
             .expect("the gatherer reads the run"),
-        vec![DeletionBlocker::RunActive, DeletionBlocker::LiveClaim],
+        vec![
+            DeletionBlockerDetail::of(DeletionBlocker::RunActive),
+            DeletionBlockerDetail::of(DeletionBlocker::LiveClaim),
+        ],
         "the parked run stands under its blockers before the restart"
     );
 
@@ -709,7 +737,10 @@ async fn a_recorded_park_survives_the_server_restart_re_derivation() {
         deletion_blockers_of(&state, &run_id)
             .await
             .expect("the gatherer reads the run"),
-        vec![DeletionBlocker::RunActive, DeletionBlocker::LiveClaim],
+        vec![
+            DeletionBlockerDetail::of(DeletionBlocker::RunActive),
+            DeletionBlockerDetail::of(DeletionBlocker::LiveClaim),
+        ],
         "an operator UI cleanup after a deploy still cannot delete the parked run"
     );
 }
@@ -817,12 +848,19 @@ async fn assert_every_door_refuses(
     state: &Arc<AppState>,
     run_id: &RunId,
     expected: DeletionBlocker,
+    expected_items: Vec<DeletionBlockerItem>,
 ) {
+    // The wire detail (work#2120): open_linked_items is the one code
+    // that names its concrete items; every other code carries none.
+    let expected_detail = DeletionBlockerDetail {
+        blocking_items: (!expected_items.is_empty()).then_some(expected_items),
+        ..DeletionBlockerDetail::of(expected)
+    };
     assert_eq!(
         deletion_blockers_of(state, run_id)
             .await
             .expect("the gatherer reads the run"),
-        vec![expected],
+        vec![expected_detail.clone()],
         "the gatherer names the blocker"
     );
     let router = app(state);
@@ -842,7 +880,7 @@ async fn assert_every_door_refuses(
         assert_eq!(item["error"]["code"], "run_not_deletable", "{item}");
         assert_eq!(
             item["error"]["meta"]["deletion_blockers"],
-            json!([expected.to_string()]),
+            json!([expected_detail.clone()]),
             "force={force}: {item}"
         );
     }
@@ -879,7 +917,7 @@ async fn an_active_run_is_refused_as_run_active_on_every_door() {
         projection.status = RunStatus::Running;
     })
     .await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::RunActive).await;
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::RunActive, Vec::new()).await;
 }
 
 #[tokio::test]
@@ -889,7 +927,7 @@ async fn a_human_needed_run_is_refused_on_every_door() {
         projection.status = RunStatus::HumanNeeded;
     })
     .await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::HumanNeeded).await;
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::HumanNeeded, Vec::new()).await;
 }
 
 #[tokio::test]
@@ -898,7 +936,7 @@ async fn a_live_claim_refuses_the_delete_on_every_door() {
     seed_project(&state).await;
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::LiveClaim).await;
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::LiveClaim, Vec::new()).await;
 }
 
 /// work#2055: the sweep's exact shape — a SUCCEEDED run whose summary
@@ -932,7 +970,13 @@ async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
         Some(ITEM),
         "the seeded row carries the current_work_item association"
     );
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::OpenCurrentWorkItem).await;
+    assert_every_door_refuses(
+        &state,
+        &run_id,
+        DeletionBlocker::OpenCurrentWorkItem,
+        Vec::new(),
+    )
+    .await;
 }
 
 /// The control arm of work#2055: a current work item the materialized
@@ -963,7 +1007,13 @@ async fn an_untriaged_observation_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     let run_id = seed_run(&state, |_| {}).await;
     seed_observation(&state, &run_id).await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::UntriagedObservations).await;
+    assert_every_door_refuses(
+        &state,
+        &run_id,
+        DeletionBlocker::UntriagedObservations,
+        Vec::new(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -987,7 +1037,7 @@ async fn a_filing_blocked_observation_refuses_the_delete_on_every_door() {
         )
         .await
         .expect("materialize filing_blocked");
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::FilingBlocked).await;
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::FilingBlocked, Vec::new()).await;
 }
 
 #[tokio::test]
@@ -999,7 +1049,14 @@ async fn an_open_linked_item_refuses_the_delete_on_every_door() {
     seed_open_item(&state, ITEM).await;
     seed_link(&state, &run_id, seq, ITEM).await;
     settle_record(&state, &run_id, seq).await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::OpenLinkedItems).await;
+    // The refusal names the item with the state the view carries.
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::OpenLinkedItems, vec![
+        DeletionBlockerItem {
+            item_key:   ITEM.to_string(),
+            item_state: "open".to_string(),
+        },
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -1022,7 +1079,13 @@ async fn an_in_progress_linked_item_refuses_the_delete_on_every_door() {
         })
         .await
         .expect("another run works the item");
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::InProgressLinkedItems).await;
+    assert_every_door_refuses(
+        &state,
+        &run_id,
+        DeletionBlocker::InProgressLinkedItems,
+        Vec::new(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1038,7 +1101,7 @@ async fn an_open_pull_request_refuses_the_delete_on_every_door() {
         });
     })
     .await;
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::PrOpen).await;
+    assert_every_door_refuses(&state, &run_id, DeletionBlocker::PrOpen, Vec::new()).await;
 }
 
 #[tokio::test]
@@ -1062,7 +1125,13 @@ async fn a_published_branch_without_a_pull_request_refuses_on_every_door() {
         )
         .await
         .expect("seed publish record");
-    assert_every_door_refuses(&state, &run_id, DeletionBlocker::PublishWithoutPr).await;
+    assert_every_door_refuses(
+        &state,
+        &run_id,
+        DeletionBlocker::PublishWithoutPr,
+        Vec::new(),
+    )
+    .await;
 }
 
 //
@@ -1309,17 +1378,41 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         .await
         .expect("the page derivation reads");
 
-    let expected: Vec<(RunId, Vec<DeletionBlocker>)> = vec![
-        (active, vec![DeletionBlocker::RunActive]),
-        (human, vec![DeletionBlocker::HumanNeeded]),
-        (claim_run, vec![DeletionBlocker::LiveClaim]),
-        (untriaged, vec![DeletionBlocker::UntriagedObservations]),
-        (blocked, vec![DeletionBlocker::FilingBlocked]),
-        (open, vec![DeletionBlocker::OpenLinkedItems]),
-        (working, vec![DeletionBlocker::InProgressLinkedItems]),
-        (current, vec![DeletionBlocker::OpenCurrentWorkItem]),
-        (pr, vec![DeletionBlocker::PrOpen]),
-        (published, vec![DeletionBlocker::PublishWithoutPr]),
+    let expected: Vec<(RunId, Vec<DeletionBlockerDetail>)> = vec![
+        (active, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::RunActive,
+        )]),
+        (human, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::HumanNeeded,
+        )]),
+        (claim_run, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::LiveClaim,
+        )]),
+        (untriaged, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::UntriagedObservations,
+        )]),
+        (blocked, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::FilingBlocked,
+        )]),
+        // The one code with structured evidence (work#2120): the open
+        // item's key and the state the page gatherer read.
+        (open, vec![DeletionBlockerDetail {
+            blocking_items: Some(vec![DeletionBlockerItem {
+                item_key:   "denkhaus/work#61".to_string(),
+                item_state: "open".to_string(),
+            }]),
+            ..DeletionBlockerDetail::of(DeletionBlocker::OpenLinkedItems)
+        }]),
+        (working, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::InProgressLinkedItems,
+        )]),
+        (current, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::OpenCurrentWorkItem,
+        )]),
+        (pr, vec![DeletionBlockerDetail::of(DeletionBlocker::PrOpen)]),
+        (published, vec![DeletionBlockerDetail::of(
+            DeletionBlocker::PublishWithoutPr,
+        )]),
         (settled, Vec::new()),
     ];
     for (run_id, codes) in expected {
@@ -1370,7 +1463,9 @@ async fn a_failed_pull_request_creation_blocks_through_the_row() {
         .expect("the page derivation reads");
     assert_eq!(
         page.blockers.get(&run_id),
-        Some(&vec![DeletionBlocker::PublishWithoutPr]),
+        Some(&vec![DeletionBlockerDetail::of(
+            DeletionBlocker::PublishWithoutPr
+        )]),
         "a failed creation without a pull request blocks through the row"
     );
 }
@@ -1429,8 +1524,10 @@ async fn the_run_list_carries_the_deletion_indicator() {
     );
     assert_eq!(
         blocked_row["deletion_blockers"],
-        json!(["untriaged_observations"]),
-        "the blocked row names its codes"
+        json!([DeletionBlockerDetail::of(
+            DeletionBlocker::UntriagedObservations
+        )]),
+        "the blocked row names its blocker with its meaning"
     );
 }
 
@@ -1447,7 +1544,13 @@ async fn the_run_detail_carries_the_deletion_indicator() {
     let app = app(&state);
     for (run_id, deletable, codes) in [
         (&settled, true, json!([])),
-        (&blocked, false, json!(["untriaged_observations"])),
+        (
+            &blocked,
+            false,
+            json!([DeletionBlockerDetail::of(
+                DeletionBlocker::UntriagedObservations
+            )]),
+        ),
     ] {
         let request = axum::http::Request::builder()
             .method("GET")
@@ -1468,7 +1571,7 @@ async fn the_run_detail_carries_the_deletion_indicator() {
         );
         assert_eq!(
             body["deletion_blockers"], codes,
-            "the detail carries the codes like the list"
+            "the detail carries the blockers like the list"
         );
     }
 }

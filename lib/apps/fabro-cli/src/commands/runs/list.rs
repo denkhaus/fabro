@@ -5,7 +5,7 @@ use chrono::Utc;
 use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Color, Style, Table};
 use fabro_client::Client;
-use fabro_types::{DeletionBlocker, RunId, RunStatus};
+use fabro_types::{DeletionBlockerDetail, RunId, RunStatus};
 use fabro_util::terminal::Styles;
 use fabro_util::text::strip_goal_decoration;
 
@@ -411,7 +411,7 @@ const DELETE_WARNING_COLOR: Color = Color::Yellow;
 /// row first.
 fn deletion_cell(
     deletable: Option<bool>,
-    blockers: Option<&[DeletionBlocker]>,
+    blockers: Option<&[DeletionBlockerDetail]>,
     state_stale: bool,
     use_color: bool,
 ) -> CellStruct {
@@ -430,7 +430,7 @@ fn deletion_cell(
 /// unit-testable.
 fn deletion_indicator(
     deletable: Option<bool>,
-    blockers: Option<&[DeletionBlocker]>,
+    blockers: Option<&[DeletionBlockerDetail]>,
     state_stale: bool,
 ) -> (String, Option<Color>) {
     let mark = |text: &str| {
@@ -476,12 +476,16 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use fabro_types::DeletionBlocker;
+
     use super::*;
 
     #[test]
     fn deletion_indicator_names_the_three_states() {
-        let blockers =
-            &[DeletionBlocker::RunActive, DeletionBlocker::PrOpen] as &[DeletionBlocker];
+        let blockers = &[
+            DeletionBlockerDetail::of(DeletionBlocker::RunActive),
+            DeletionBlockerDetail::of(DeletionBlocker::PrOpen),
+        ] as &[DeletionBlockerDetail];
 
         let (text, color) = deletion_indicator(Some(true), Some(&[]), false);
         assert_eq!(text, "deletable");
@@ -513,7 +517,8 @@ mod tests {
 
     #[test]
     fn the_stale_mark_suffixes_an_evaluated_verdict_only() {
-        let blockers = &[DeletionBlocker::PrOpen] as &[DeletionBlocker];
+        let blockers =
+            &[DeletionBlockerDetail::of(DeletionBlocker::PrOpen)] as &[DeletionBlockerDetail];
 
         let (text, _) = deletion_indicator(Some(true), Some(&[]), true);
         assert_eq!(text, "deletable~");

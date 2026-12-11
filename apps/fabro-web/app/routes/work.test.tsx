@@ -275,7 +275,7 @@ describe("WorkItemDetail", () => {
       renderDetail({ ...ITEM, itemKey: "denkhaus/work#14" }),
     );
     const text = textFromNode(renderer.toJSON());
-    expect(text).toContain("Linked runs");
+    expect(text).toContain("Claiming runs");
     // The badges keep the door's order (newest first): the ERS20 badge
     // renders before the ERS1Z badge.
     const badgeIds = [
@@ -296,16 +296,16 @@ describe("WorkItemDetail", () => {
     expect(badges[0].title).toBe("The collector run");
   });
 
-  // denkhaus/work#1536, demand 3: an item with no linked runs renders
-  // the quiet empty note, not a missing section.
-  test("renders the quiet no-linked-runs note for an unlinked item", async () => {
+  // denkhaus/work#1536, demand 3 (renamed work#2120): an item no run
+  // claimed renders the quiet empty note, not a missing section.
+  test("renders the quiet no-claiming-runs note for an unclaimed item", async () => {
     currentRuns = [];
     const renderer = await flushDetail(
       renderDetail({ ...ITEM, itemKey: "denkhaus/work#15" }),
     );
     const text = textFromNode(renderer.toJSON());
-    expect(text).toContain("Linked runs");
-    expect(text).toContain("no linked runs");
+    expect(text).toContain("Claiming runs");
+    expect(text).toContain("no claiming runs");
     expect(runBadges(renderer.toJSON())).toEqual([]);
   });
 

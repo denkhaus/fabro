@@ -56,6 +56,56 @@ pub enum DeletionBlocker {
     PublishWithoutPr,
 }
 
+/// One item behind the `open_linked_items` blocker (denkhaus/work#2120):
+/// the concrete evidence the code names on the wire — the item key and
+/// the state the evaluator read (the materialized view's state, or
+/// `open` for an item the view never saw: unknown counts open, the
+/// evaluator's conservative reading, so the state the blocker asserts
+/// is always the state serialized).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletionBlockerItem {
+    /// The blocking item's provider-stable key (e.g. `denkhaus/work#12`).
+    pub item_key:   String,
+    /// The item's state as the evaluator read it — the shared
+    /// observation-link vocabulary (open, in_progress, merged, closed).
+    pub item_state: String,
+}
+
+/// One deletion blocker as the wire carries it (denkhaus/work#2120):
+/// the code, its server-rendered human meaning, and — for
+/// `open_linked_items` only — the concrete items behind the code. Every
+/// other code stays code + meaning: no structured detail for codes
+/// without a demonstrated ambiguity. The run summary's
+/// `deletion_blockers` and the delete refusal's
+/// `meta.deletion_blockers` carry these in the evaluator's fixed order;
+/// the web keeps no client-side meaning map, it renders this field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletionBlockerDetail {
+    /// The blocker's fixed code (ADR-0057).
+    pub code:           DeletionBlocker,
+    /// The code's human meaning — [`DeletionBlocker::meaning()`]
+    /// serialized (work#2120): the one rendering every surface shares,
+    /// so the web's hand-led map is gone, not drifted.
+    pub meaning:        String,
+    /// The concrete blocking items: present on `open_linked_items`
+    /// only, never on any other code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_items: Option<Vec<DeletionBlockerItem>>,
+}
+
+impl DeletionBlockerDetail {
+    /// The detail of a code with no structured evidence: the code and
+    /// its meaning, no items.
+    #[must_use]
+    pub fn of(code: DeletionBlocker) -> Self {
+        Self {
+            meaning: code.meaning().to_owned(),
+            blocking_items: None,
+            code,
+        }
+    }
+}
+
 impl DeletionBlocker {
     /// The code's human meaning: the one display-facing rendering every
     /// CLI surface shares (work#1935). This table is the canonical
@@ -86,7 +136,7 @@ impl DeletionBlocker {
 
 #[cfg(test)]
 mod tests {
-    use super::DeletionBlocker;
+    use super::{DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem};
 
     /// The wire names each code exactly as the design record spells it
     /// (denkhaus/work#1842): strum's Display and serde's serialization
@@ -202,5 +252,53 @@ mod tests {
             assert_eq!(code.meaning(), meaning, "the pinned rendering of the code");
             assert!(!code.meaning().is_empty());
         }
+    }
+
+    /// The wire detail (work#2120): every code serializes as
+    /// `{code, meaning}`; only `open_linked_items` carries the concrete
+    /// items, and they ride an `items` field that is ABSENT on every
+    /// other code — the refusal meta and the run summary field parse
+    /// this exact shape.
+    #[test]
+    fn detail_serializes_code_meaning_and_open_linked_items_only() {
+        for code in <DeletionBlocker as strum::VariantArray>::VARIANTS {
+            let detail = DeletionBlockerDetail::of(*code);
+            assert_eq!(detail.meaning, code.meaning());
+            assert!(
+                detail.blocking_items.is_none(),
+                "no code but open_linked_items names blocking items"
+            );
+            let value = serde_json::to_value(&detail).unwrap();
+            assert_eq!(value["code"], code.to_string());
+            assert_eq!(value["meaning"], code.meaning());
+            assert!(
+                value.get("blocking_items").is_none(),
+                "the blocking_items field is absent on non-evidence codes"
+            );
+            assert_eq!(
+                serde_json::from_value::<DeletionBlockerDetail>(value).unwrap(),
+                detail
+            );
+        }
+        let open = DeletionBlockerDetail {
+            blocking_items: Some(vec![DeletionBlockerItem {
+                item_key:   "denkhaus/work#12".to_string(),
+                item_state: "open".to_string(),
+            }]),
+            ..DeletionBlockerDetail::of(DeletionBlocker::OpenLinkedItems)
+        };
+        let value = serde_json::to_value(&open).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "code": "open_linked_items",
+                "meaning": "A directly linked item is open.",
+                "blocking_items": [{ "item_key": "denkhaus/work#12", "item_state": "open" }]
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeletionBlockerDetail>(value).unwrap(),
+            open
+        );
     }
 }

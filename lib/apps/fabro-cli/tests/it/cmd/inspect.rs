@@ -434,12 +434,18 @@ fn inspect_json_omits_run_dir() {
 }
 
 /// A summary the server decorated with the deletion indicator
-/// (ADR-0057): `runs inspect` names the active blocker codes with
-/// their human meanings (work#1935).
+/// (ADR-0057): `runs inspect` names the active blockers as their wire
+/// details (work#2120) — code + meaning, straight off the wire.
 fn summary_with_indicator(run_id: &str, status: &serde_json::Value) -> serde_json::Value {
     let mut summary = remote_run_summary(run_id, status);
     summary["deletable"] = serde_json::json!(false);
-    summary["deletion_blockers"] = serde_json::json!(["run_active", "pr_open"]);
+    summary["deletion_blockers"] = serde_json::json!([
+        {"code": "run_active", "meaning": "The run is not terminal."},
+        {
+            "code": "pr_open",
+            "meaning": "The run's pull request is open, or its state is unknown."
+        }
+    ]);
     summary
 }
 

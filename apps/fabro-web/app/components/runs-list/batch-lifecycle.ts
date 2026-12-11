@@ -5,6 +5,7 @@ import type {
 
 import { plural } from "../../lib/plural";
 import {
+  type DeletionBlockerDetail,
   deletionRefusalBlockers,
   describeDeletionBlockers,
 } from "../../lib/deletion-blockers";
@@ -53,8 +54,8 @@ export function summarizeBatchDeleteRuns(
 ): BatchLifecycleToast {
   const { requested, succeeded, failed } = response.summary;
   const blocked = (response.results ?? []).filter((item) => item.outcome === "conflict");
-  const codes = blockedDeleteBlockerCodes(blocked);
-  if (blocked.length === 0 || codes.length === 0) {
+  const details = blockedDeleteBlockers(blocked);
+  if (blocked.length === 0 || details.length === 0) {
     return summarizeBatchLifecycleAction("Delete", response.summary);
   }
   const stem = succeeded === 0
@@ -63,19 +64,20 @@ export function summarizeBatchDeleteRuns(
   const errored = failed - blocked.length;
   const erroredTail = errored > 0 ? ` ${errored} failed.` : "";
   return {
-    message: `${stem}. ${blocked.length} blocked — ${describeDeletionBlockers(codes).join("; ")}.${erroredTail}`,
+    message: `${stem}. ${blocked.length} blocked — ${describeDeletionBlockers(details).join("; ")}.${erroredTail}`,
     tone:    "error",
   };
 }
 
-/** The deduplicated blocker codes behind a batch's refused items, in
- * first-seen order. */
-function blockedDeleteBlockerCodes(blocked: BatchDeleteRunsResult[]): string[] {
-  const seen = new Set<string>();
+/** The deduplicated blocker details behind a batch's refused items, in
+ * first-seen order — the first refusal's evidence (the
+ * `open_linked_items` items) stands for every run naming the code. */
+function blockedDeleteBlockers(blocked: BatchDeleteRunsResult[]): DeletionBlockerDetail[] {
+  const seen = new Map<string, DeletionBlockerDetail>();
   for (const item of blocked) {
-    for (const code of deletionRefusalBlockers(item.error) ?? []) {
-      seen.add(code);
+    for (const detail of deletionRefusalBlockers(item.error) ?? []) {
+      if (!seen.has(detail.code)) seen.set(detail.code, detail);
     }
   }
-  return [...seen];
+  return [...seen.values()];
 }

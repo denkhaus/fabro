@@ -325,13 +325,15 @@ export default function WorkItemsView() {
 }
 
 /**
- * The linked-runs panel (denkhaus/work#1536): the runs that claimed
- * this item as link badges — one badge per run id, each linking to the
- * run's detail view, ordered newest first (the door's own order; the
- * whole claim history, released claims included). An item no run ever
- * claimed renders the quiet "no linked runs" note, never a missing
- * section; a door failure degrades to the same quiet note so the
- * panel never blocks the item read.
+ * The claiming-runs panel (denkhaus/work#1536, renamed work#2120 — it
+ * reads the CLAIM ledger, so "linked" was a concept mislabel against
+ * the glossary): the runs that claimed this item as link badges — one
+ * badge per run id, each linking to the run's detail view, ordered
+ * newest first (the door's own order; the whole claim history,
+ * released claims included). An item no run ever claimed renders the
+ * quiet "no claiming runs" note, never a missing section; a door
+ * failure degrades to the same quiet note so the panel never blocks
+ * the item read.
  */
 function LinkedRunsPanel({ itemKey }: { itemKey: string }) {
   const { data, error } = useSWR(
@@ -339,7 +341,7 @@ function LinkedRunsPanel({ itemKey }: { itemKey: string }) {
     async () => (await workItemsApi.getWorkItemRuns(itemKey, "fabro")).data.runs,
   );
   // While the door answers, no panel yet — it appears with its badges
-  // (or its quiet note), never a premature "no linked runs".
+  // (or its quiet note), never a premature "no claiming runs".
   if (!data && !error) {
     return null;
   }
@@ -347,13 +349,13 @@ function LinkedRunsPanel({ itemKey }: { itemKey: string }) {
   return (
     <div className="rounded-md border border-line bg-panel/60 px-4 py-3">
       <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-muted">
-        Linked runs
+        Claiming runs
       </h2>
       {runs.length === 0 ? (
         // The empty state AND the degraded state share one quiet note:
         // neither a missing section nor an error banner on the panel.
         <p className="text-xs text-fg-muted">
-          {error ? "linked runs unavailable" : "no linked runs"}
+          {error ? "claiming runs unavailable" : "no claiming runs"}
         </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">

@@ -85,7 +85,7 @@ pub use catalog_api::{Model, ModelControls, ModelCosts, ModelFeatures, ModelLimi
 pub use checkpoint::Checkpoint;
 pub use command_output::{CommandOutputStream, CommandTermination};
 pub use conclusion::{Conclusion, StageSummary};
-pub use deletion::DeletionBlocker;
+pub use deletion::{DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem};
 pub use dense::{ServerSettings, UserSettings, WorkflowSettings};
 pub use diff::{DiffStats, DiffSummary, RunDiff};
 pub use engine::{PetriAdmission, PetriGraphRef};

@@ -4,7 +4,6 @@ import { MemoryRouter } from "react-router";
 
 import {
   RunSummaryPanelView,
-  durableWorkItemOf,
   type RunSummaryPanelViewProps,
 } from "./run-summary-panel";
 import { TEST_PRINCIPAL, makeUsage } from "../lib/test-fixtures";
@@ -212,7 +211,6 @@ describe("RunSummaryPanelView", () => {
             sandboxLoading={false}
             artifactsCount={null}
             artifactsLoading={false}
-            durableWorkItem={null}
           />
         </MemoryRouter>,
       );
@@ -246,7 +244,6 @@ describe("RunSummaryPanelView", () => {
             sandboxLoading={false}
             artifactsCount={null}
             artifactsLoading={false}
-            durableWorkItem={null}
           />
         </MemoryRouter>,
       );
@@ -261,11 +258,13 @@ describe("RunSummaryPanelView", () => {
     expect(instanceText(cellAfterLabel(tree, "Work item"))).toBe(EMPTY_VALUE);
   });
 
-  // The durable association (denkhaus/work#2058): the live claim ended
-  // at the exit (the run-end-claim-blind design, work#1774/1958), but
-  // the run's observation link chain still names the item — the cell
-  // renders the key from that chain instead of blanking.
-  test("renders the observation-derived association when the live claim is absent (work#2058)", () => {
+  // The claim echo (work#2120: cell = possession chain, card =
+  // evidence links): the live claim ended at the exit (the
+  // run-end-claim-blind design, work#1774/1958) and the fold cleared
+  // the summary's field, but the claimed seed id still names the item —
+  // the cell renders that echo instead of blanking; the observation
+  // links render in the linked-work-items card, never here.
+  test("renders the claim echo when the live claim is absent (work#2120)", () => {
     let tree: TestRenderer.ReactTestRenderer | undefined;
     act(() => {
       tree = TestRenderer.create(
@@ -278,7 +277,6 @@ describe("RunSummaryPanelView", () => {
             sandboxLoading={false}
             artifactsCount={null}
             artifactsLoading={false}
-            durableWorkItem={{ itemKey: "denkhaus/work#1682", state: "open", stale: false }}
           />
         </MemoryRouter>,
       );
@@ -287,36 +285,18 @@ describe("RunSummaryPanelView", () => {
     const link = cell.find((node) => node.type === "a");
     expect(link.props.href).toBe("/work/item?key=denkhaus%2Fwork%231682");
     expect(instanceText(link)).toBe("denkhaus/work#1682");
-    // The item's live tracker state colors the link (open amber) — the
-    // same shared vocabulary, never a claim-colored fake.
-    expect(link.props.className).toContain("text-amber");
+    // The claim's echo carries no live state to paint — the neutral
+    // color, never a state-colored fake.
+    expect(link.props.className).not.toContain("text-amber");
     expect(instanceText(cell)).toContain("(claim ended)");
   });
 
-  test("the durable association alone carries no ended-claim note", () => {
-    // A run whose observation chain links an item it never claimed:
-    // nothing ended, nothing to note.
-    let tree: TestRenderer.ReactTestRenderer | undefined;
-    act(() => {
-      tree = TestRenderer.create(
-        <MemoryRouter>
-          <RunSummaryPanelView
-            run={makeRun()}
-            runLoading={false}
-            sandboxState={null}
-            sandboxResources={null}
-            sandboxLoading={false}
-            artifactsCount={null}
-            artifactsLoading={false}
-            durableWorkItem={{ itemKey: "denkhaus/work#42", state: null, stale: false }}
-          />
-        </MemoryRouter>,
-      );
-    });
-    expect(instanceText(cellAfterLabel(tree!, "Work item"))).not.toContain("(claim ended)");
+  test("a seed id that is not a work-item key stays the empty cell (no link invented)", () => {
+    const tree = render({ run: makeRun({ claimed_seed_id: "fabro-9711" }) });
+    expect(instanceText(cellAfterLabel(tree, "Work item"))).toBe(EMPTY_VALUE);
   });
 
-  test("the claim-backed work item wins over the durable association (work#2058)", () => {
+  test("the claim-backed work item wins over the echo (work#2058)", () => {
     let tree: TestRenderer.ReactTestRenderer | undefined;
     act(() => {
       tree = TestRenderer.create(
@@ -329,7 +309,6 @@ describe("RunSummaryPanelView", () => {
             sandboxLoading={false}
             artifactsCount={null}
             artifactsLoading={false}
-            durableWorkItem={{ itemKey: "denkhaus/work#1682", state: "open", stale: false }}
           />
         </MemoryRouter>,
       );
@@ -337,32 +316,6 @@ describe("RunSummaryPanelView", () => {
     const link = cellAfterLabel(tree!, "Work item").find((node) => node.type === "a");
     expect(link.props.href).toBe("/work/item?key=owner%2Frepo%23123");
     expect(instanceText(cellAfterLabel(tree!, "Work item"))).not.toContain("(claim ended)");
-  });
-
-  test("durableWorkItemOf picks the highest-seq linked record's last link", () => {
-    const observation = (seq: number, keys: string[]) => ({
-      seq,
-      linked_work_items: keys.map((item_key) => ({ item_key, item_state: "open" })),
-    });
-    expect(durableWorkItemOf(undefined)).toBeNull();
-    expect(durableWorkItemOf([])).toBeNull();
-    expect(durableWorkItemOf([{ seq: 1, linked_work_items: [] }])).toBeNull();
-    // The latest linked record wins over an earlier one.
-    const latest = durableWorkItemOf([observation(22, ["denkhaus/work#1682"]), observation(30, ["denkhaus/work#1700"])]);
-    expect(latest?.itemKey).toBe("denkhaus/work#1700");
-    // Within one record, the most recently written link.
-    const within = durableWorkItemOf([observation(22, ["denkhaus/work#1682", "denkhaus/work#1601"])]);
-    expect(within?.itemKey).toBe("denkhaus/work#1601");
-    // The resolved state rides along; an unresolved one reads null.
-    const resolved = durableWorkItemOf([
-      { seq: 22, linked_work_items: [{ item_key: "denkhaus/work#1682", item_state: "open", item_state_stale: false }] },
-    ]);
-    expect(resolved).toEqual({ itemKey: "denkhaus/work#1682", state: "open", stale: false });
-    expect(
-      durableWorkItemOf([
-        { seq: 22, linked_work_items: [{ item_key: "denkhaus/work#1682", item_state: null, item_state_stale: true }] },
-      ]),
-    ).toEqual({ itemKey: "denkhaus/work#1682", state: null, stale: true });
   });
 
   test("renders Retried from link when present", () => {
@@ -454,15 +407,25 @@ describe("RunSummaryPanelView", () => {
     expect(instanceText(cellAfterLabel(tree, "Deletion"))).toBe("Deletable");
   });
 
-  test("a blocked run shows the reasons in plain text", () => {
+  test("a blocked run shows the reasons in plain text, open_linked_items with its items", () => {
     const tree = render({
       run: makeRun({
         deletable:          false,
-        deletion_blockers:  ["open_linked_items", "in_progress_linked_items"],
+        deletion_blockers:  [
+          {
+            code:    "open_linked_items",
+            meaning: "A directly linked item is open.",
+            blocking_items:   [{ item_key: "denkhaus/work#5", item_state: "open" }],
+          },
+          {
+            code:    "in_progress_linked_items",
+            meaning: "A directly linked item is being worked.",
+          },
+        ],
       }),
     });
     expect(instanceText(cellAfterLabel(tree, "Deletion"))).toBe(
-      "Not deletable — a linked work item is still open; a linked work item is in progress.",
+      "Not deletable — a directly linked item is open (denkhaus/work#5 is open); a directly linked item is being worked.",
     );
   });
 

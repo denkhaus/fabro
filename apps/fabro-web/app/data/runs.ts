@@ -1,6 +1,7 @@
 import { formatDurationMs } from "../lib/format";
 import {
   BoardColumn,
+  type DeletionBlocker,
   type Principal,
   type Run,
   type RunControlAction,
@@ -58,7 +59,7 @@ export interface RunItem {
    * fail-open display contract: render nothing extra, never fake data;
    * the delete door stays the fail-closed authority. */
   deletable?: boolean;
-  deletionBlockers?: string[];
+  deletionBlockers?: DeletionBlocker[] | null;
   title: string;
   workflow: string;
   column?: BoardColumn;

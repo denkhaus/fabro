@@ -662,7 +662,9 @@ async fn delete_active_run_is_refused_and_force_does_not_bypass() {
         );
         assert_eq!(
             body["errors"][0]["meta"]["deletion_blockers"],
-            json!(["run_active"]),
+            json!([fabro_types::DeletionBlockerDetail::of(
+                fabro_types::DeletionBlocker::RunActive,
+            )]),
             "{query}: {body}"
         );
         assert_eq!(body["errors"][0]["meta"]["deletable"], false, "{query}");

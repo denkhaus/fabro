@@ -9,11 +9,12 @@ use fabro_api::types::{
 };
 use fabro_types::status::{RunStatus, SuccessReason};
 use fabro_types::{
-    AskFabro, AskFabroUnavailableReason, AutomationRef, DeletionBlocker, DiffSummary,
-    PullRequestLink, RepositoryProvider, RepositoryRef, ResolvedAutomationGitWorkflowSource, Run,
-    RunApproval, RunApprovalState, RunCurrentWorkItemLiveState, RunCurrentWorkItemState, RunId,
-    RunLifecycle, RunLinks, RunObservationCategoryCounts, RunObservationCounts, RunOrigin,
-    RunRunnableSource, RunSize, RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
+    AskFabro, AskFabroUnavailableReason, AutomationRef, DeletionBlocker, DeletionBlockerDetail,
+    DeletionBlockerItem, DiffSummary, PullRequestLink, RepositoryProvider, RepositoryRef,
+    ResolvedAutomationGitWorkflowSource, Run, RunApproval, RunApprovalState,
+    RunCurrentWorkItemLiveState, RunCurrentWorkItemState, RunId, RunLifecycle, RunLinks,
+    RunObservationCategoryCounts, RunObservationCounts, RunOrigin, RunRunnableSource, RunSize,
+    RunTimestamps, RunTiming, WorkflowRef, fixtures, test_support,
 };
 use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
 use serde_json::json;
@@ -178,7 +179,7 @@ fn run_summary_json_matches_openapi_shape() {
         // The deletion indicator (ADR-0057): decorated here, absent when
         // the read was not decorated (the absence test below).
         deletable: Some(false),
-        deletion_blockers: Some(vec![DeletionBlocker::PrOpen]),
+        deletion_blockers: Some(vec![DeletionBlockerDetail::of(DeletionBlocker::PrOpen)]),
         // The trust mark rides an evaluated verdict (ADR-0057): fresh
         // here, absent beside an unevaluated indicator (below).
         deletion_state_stale: Some(false),
@@ -306,7 +307,9 @@ fn run_summary_json_matches_openapi_shape() {
                 "merge_commit_sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
             },
             "deletable": false,
-            "deletion_blockers": ["pr_open"],
+            "deletion_blockers": [
+                {"code": "pr_open", "meaning": DeletionBlocker::PrOpen.meaning()}
+            ],
             "deletion_state_stale": false,
             "pull_request_creation_failed": false,
             "current_question": null,
@@ -403,12 +406,14 @@ fn run_summary_deserializes_when_optional_fields_are_absent() {
 }
 
 /// The wire `DeletionBlocker` schema is the shared product type
-/// (AGENTS.md API type ownership): one enum for the summary field and
-/// the delete refusal's `meta.deletion_blockers`, and the JSON spelling
-/// of every code matches the schema's enum values (ADR-0057).
+/// (AGENTS.md API type ownership, work#2120): one detail object for the
+/// summary field and the delete refusal's `meta.deletion_blockers` —
+/// code + meaning (+ `items` on `open_linked_items` only), and the
+/// JSON spelling of every code matches the schema's enum values
+/// (ADR-0057).
 #[test]
 fn deletion_blocker_reuses_domain_type_and_matches_openapi_enum() {
-    assert_same_type::<fabro_api::types::DeletionBlocker, DeletionBlocker>();
+    assert_same_type::<fabro_api::types::DeletionBlocker, DeletionBlockerDetail>();
 
     let schema_enum = [
         ("run_active", DeletionBlocker::RunActive),
@@ -432,12 +437,41 @@ fn deletion_blocker_reuses_domain_type_and_matches_openapi_enum() {
         ("publish_without_pr", DeletionBlocker::PublishWithoutPr),
     ];
     for (wire, variant) in schema_enum {
-        assert_eq!(serde_json::to_value(variant).unwrap(), json!(wire));
+        // The detail carries the code as the schema's enum value.
         assert_eq!(
-            serde_json::from_value::<DeletionBlocker>(json!(wire)).unwrap(),
-            variant
+            serde_json::to_value(DeletionBlockerDetail::of(variant)).unwrap(),
+            json!({
+                "code": wire,
+                "meaning": variant.meaning(),
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeletionBlockerDetail>(json!({
+                "code": wire,
+                "meaning": variant.meaning(),
+            }))
+            .unwrap(),
+            DeletionBlockerDetail::of(variant)
         );
     }
+    // open_linked_items is the one code with structured evidence: the
+    // items ride an `items` field that is absent on every other code.
+    assert_eq!(
+        serde_json::to_value(DeletionBlockerDetail {
+            code:           DeletionBlocker::OpenLinkedItems,
+            meaning:        DeletionBlocker::OpenLinkedItems.meaning().to_string(),
+            blocking_items: Some(vec![DeletionBlockerItem {
+                item_key:   "denkhaus/work#12".to_string(),
+                item_state: "open".to_string(),
+            }]),
+        })
+        .unwrap(),
+        json!({
+            "code": "open_linked_items",
+            "meaning": "A directly linked item is open.",
+            "blocking_items": [{"item_key": "denkhaus/work#12", "item_state": "open"}]
+        })
+    );
 }
 
 #[test]

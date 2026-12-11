@@ -1,109 +1,159 @@
 import type { ErrorResponseEntry } from "@qltysh/fabro-api-client";
 
 /**
- * The nine deletion blocker codes (ADR-0057, denkhaus/work#1842). The
- * delete door refuses a blocked run with `409`, code
- * `run_not_deletable`, and lists the active codes in the error entry's
- * `meta.deletion_blockers` — the same codes ride the batch delete's
- * per-item `error` entries. The web surface never dumps the raw
- * envelope: every code renders through its human meaning here, so the
- * list badge, the detail reasons, and the taught refusal all speak the
- * same vocabulary.
+ * The deletion blocker vocabulary (ADR-0057, denkhaus/work#2120): every
+ * blocker the door names rides the wire as its detail — the code, its
+ * SERVER-RENDERED meaning, and for `open_linked_items` the concrete
+ * items behind the code. The web keeps no client-side meaning map: the
+ * meanings here come off the wire, so a new server code (the
+ * `open_current_work_item` drift, the map's missing 10th row) renders
+ * its server text instead of "another reason blocks it". The delete
+ * door refuses a blocked run with `409`, code `run_not_deletable`, and
+ * lists the details in the error entry's `meta.deletion_blockers` —
+ * the same details ride the batch delete's per-item `error` entries
+ * and the run summary's `deletion_blockers`. The web surface never
+ * dumps the raw envelope: every detail renders through its meaning,
+ * so the list badge, the detail reasons, and the taught refusal all
+ * speak the same vocabulary.
  */
-export type DeletionBlockerCode =
-  | "run_active"
-  | "human_needed"
-  | "live_claim"
-  | "untriaged_observations"
-  | "filing_blocked"
-  | "open_linked_items"
-  | "in_progress_linked_items"
-  | "pr_open"
-  | "publish_without_pr";
 
-export const DELETION_BLOCKER_CODES = [
-  "run_active",
-  "human_needed",
-  "live_claim",
-  "untriaged_observations",
-  "filing_blocked",
-  "open_linked_items",
-  "in_progress_linked_items",
-  "pr_open",
-  "publish_without_pr",
-] as const satisfies readonly DeletionBlockerCode[];
+/** One item behind the `open_linked_items` blocker (work#2120): the
+ * concrete evidence the code names — the item key and the state the
+ * evaluator read. */
+export interface DeletionBlockerItem {
+  item_key: string;
+  item_state?: string | null;
+}
 
-/**
- * The human meaning of each code (the #1842 design record). Phrased as
- * clauses that compose after a "can't be deleted yet —" stem, and read
- * as plain-text reasons on the run detail.
- */
-export const DELETION_BLOCKER_MEANINGS: Record<DeletionBlockerCode, string> = {
-  run_active:                 "the run is still active",
-  human_needed:               "it waits for a human answer",
-  live_claim:                 "it holds a live work-item claim",
-  untriaged_observations:     "it has untriaged observations",
-  filing_blocked:             "an observation's filing is blocked",
-  open_linked_items:          "a linked work item is still open",
-  in_progress_linked_items:   "a linked work item is in progress",
-  pr_open:                    "its pull request is open",
-  publish_without_pr:         "it published a branch without a pull request",
-};
+/** One deletion blocker as the wire carries it: the code, its
+ * server-rendered meaning, and — for `open_linked_items` only — the
+ * concrete items behind the code. `meaning` may be empty only for a
+ * legacy string entry an older server sent; the describe fallback
+ * keeps such a code visible, never dropped. */
+export interface DeletionBlockerDetail {
+  code: string;
+  meaning?: string | null;
+  blocking_items?: readonly DeletionBlockerItem[] | null;
+}
 
 /** The delete door's machine-readable refusal code. */
 export const RUN_NOT_DELETABLE_CODE = "run_not_deletable";
 
-export function isDeletionBlockerCode(value: unknown): value is DeletionBlockerCode {
-  return typeof value === "string"
-    && (DELETION_BLOCKER_CODES as readonly string[]).includes(value);
+/** The blocker detail the wire shape implies for a bare code (a legacy
+ * string entry): visible, meaning unknown until the server answers
+ * with the detail shape. */
+function legacyDetail(code: string): DeletionBlockerDetail {
+  return { code, meaning: null, blocking_items: null };
+}
+
+function parseDetail(entry: unknown): DeletionBlockerDetail | null {
+  if (typeof entry === "string") return legacyDetail(entry);
+  if (entry == null || typeof entry !== "object") return null;
+  const record = entry as Record<string, unknown>;
+  const code = record.code;
+  if (typeof code !== "string" || code.length === 0) return null;
+  const meaning = record.meaning;
+  const blockingItems = record.blocking_items;
+  return {
+    code,
+    meaning: typeof meaning === "string" ? meaning : null,
+    blocking_items: Array.isArray(blockingItems)
+      ? blockingItems.filter(
+          (item): item is DeletionBlockerItem =>
+            item != null && typeof item === "object"
+              && typeof (item as Record<string, unknown>).item_key === "string",
+        )
+      : null,
+  };
 }
 
 /**
- * The blocker codes carried by an error entry's `meta` bag, in server
- * order. Strings only; anything else the server might put in `meta` is
- * ignored. A newer server may name a code this client doesn't know —
- * unknown codes pass through so no reason is silently dropped.
+ * The blocker details carried by an error entry's `meta` bag, in server
+ * order. The wire carries `{code, meaning, items?}` objects
+ * (work#2120); a legacy string entry from an older server parses as a
+ * bare code so no reason is silently dropped. Anything else the server
+ * might put in `meta` is ignored.
  */
-export function deletionBlockerCodesFromMeta(
+export function deletionBlockersFromMeta(
   meta: ErrorResponseEntry["meta"] | undefined,
-): string[] {
+): DeletionBlockerDetail[] {
   if (meta == null || typeof meta !== "object") return [];
   const raw = (meta as Record<string, unknown>).deletion_blockers;
   if (!Array.isArray(raw)) return [];
-  return raw.filter((code): code is string => typeof code === "string");
+  return raw
+    .map(parseDetail)
+    .filter((detail): detail is DeletionBlockerDetail => detail !== null);
 }
 
 /**
- * The blocker codes behind a delete refusal, or null when the error is
- * not one. A refusal with no readable codes returns an empty list — the
- * caller then speaks of the refusal without naming reasons.
+ * The blocker details behind a delete refusal, or null when the error
+ * is not one. A refusal with no readable details returns an empty list
+ * — the caller then speaks of the refusal without naming reasons.
  */
 export function deletionRefusalBlockers(
   error: Pick<ErrorResponseEntry, "code" | "meta"> | undefined | null,
-): string[] | null {
+): DeletionBlockerDetail[] | null {
   if (error == null || error.code !== RUN_NOT_DELETABLE_CODE) return null;
-  return deletionBlockerCodesFromMeta(error.meta);
+  return deletionBlockersFromMeta(error.meta);
 }
 
-/** One code as a taught clause; unknown codes stay visible, not dropped. */
-export function describeDeletionBlocker(code: string): string {
-  return isDeletionBlockerCode(code)
-    ? DELETION_BLOCKER_MEANINGS[code]
-    : `another reason blocks it (${code})`;
+/** One server-rendered meaning as a taught clause: the sentence minus
+ * its trailing period, first letter lowercased — the server's meanings
+ * are display sentences ("A directly linked item is open."), and the
+ * toast and badge titles compose them after an em dash or semicolon. */
+function meaningClause(meaning: string): string {
+  const clause = meaning.trim().replace(/\.$/, "");
+  return clause.length > 0
+    ? clause.charAt(0).toLowerCase() + clause.slice(1)
+    : clause;
 }
 
-export function describeDeletionBlockers(codes: readonly string[]): string[] {
-  return codes.map(describeDeletionBlocker);
+/** One blocker as a taught clause: the server-rendered meaning, the
+ * `open_linked_items` items named behind it; an unknown code stays
+ * visible, not dropped. */
+export function describeDeletionBlocker(detail: DeletionBlockerDetail): string {
+  const meaning = detail.meaning?.trim();
+  if (meaning != null && meaning.length > 0) {
+    return detail.code === "open_linked_items" && (detail.blocking_items?.length ?? 0) > 0
+      ? `${meaningClause(meaning)} (${describeDeletionBlockerItems(detail)})`
+      : meaningClause(meaning);
+  }
+  return `another reason blocks it (${detail.code})`;
+}
+
+/** One item state as it reads in a taught clause: the display
+ * vocabulary's spelling (in_progress reads "in progress"), the raw
+ * state for anything the map has not met. */
+const ITEM_STATE_LABEL: Record<string, string> = {
+  open: "open",
+  in_progress: "in progress",
+  merged: "merged",
+  closed: "closed",
+};
+
+/** The concrete items behind an `open_linked_items` blocker: each named
+ * with its key and the state the evaluator read — the refusal's
+ * evidence (work#2120), so the operator can verify the blocker without
+ * the API doors. */
+function describeDeletionBlockerItems(detail: DeletionBlockerDetail): string {
+  return (detail.blocking_items ?? [])
+    .map((item) => `${item.item_key} is ${ITEM_STATE_LABEL[item.item_state ?? ""] ?? item.item_state ?? "open"}`)
+    .join(", ");
+}
+
+export function describeDeletionBlockers(
+  details: readonly DeletionBlockerDetail[],
+): string[] {
+  return details.map(describeDeletionBlocker);
 }
 
 /**
  * The taught refusal for a blocked run: the reasons in plain text,
- * never a raw dump of the envelope. An empty code list (a refusal whose
- * meta carried nothing readable) speaks of the refusal without naming
- * reasons.
+ * never a raw dump of the envelope. An empty detail list (a refusal
+ * whose meta carried nothing readable) speaks of the refusal without
+ * naming reasons.
  */
-export function deletionRefusalMessage(codes: string[]): string {
-  if (codes.length === 0) return "This run can't be deleted right now.";
-  return `This run can't be deleted yet — ${describeDeletionBlockers(codes).join("; ")}.`;
+export function deletionRefusalMessage(details: readonly DeletionBlockerDetail[]): string {
+  if (details.length === 0) return "This run can't be deleted right now.";
+  return `This run can't be deleted yet — ${describeDeletionBlockers(details).join("; ")}.`;
 }
-

@@ -301,11 +301,11 @@ describe("RunsListView deletable column sort (work#1950)", () => {
   // deletable, 4 unevaluated, 5 blocked.
   const mixedSet = [
     run("unevaluated-a"),
-    run("blocked-a", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["pr_open"] }),
+    run("blocked-a", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }] }),
     run("unevaluated-b"),
     run("deletable-a", "qlty/fabro", "succeeded", { deletable: true, deletion_blockers: [] }),
     run("unevaluated-c"),
-    run("blocked-b", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["run_active"] }),
+    run("blocked-b", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: [{ code: "run_active", meaning: "The run is not terminal." }] }),
   ];
 
   test("no state (natural) keeps the server-delivered order untouched", () => {
@@ -342,9 +342,9 @@ describe("RunsListView deletable column sort (work#1950)", () => {
     // Twelve runs with a blocked run at each end: under blocked-first the
     // second page must not hide the blocked run that naturally sits last.
     const wideSet = [
-      run("blocked-first", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["pr_open"] }),
+      run("blocked-first", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }] }),
       ...Array.from({ length: 10 }, (_, i) => run(`middle-${i}`)),
-      run("blocked-last", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: ["run_active"] }),
+      run("blocked-last", "qlty/fabro", "succeeded", { deletable: false, deletion_blockers: [{ code: "run_active", meaning: "The run is not terminal." }] }),
     ];
     const renderer = renderList(baseProps(wideSet, { deletableSort: "blocked", pageSize: 10 }));
     expect(rowIdsOf(renderer)).toEqual([
