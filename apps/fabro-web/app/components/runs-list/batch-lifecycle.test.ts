@@ -12,6 +12,17 @@ const summary = (
   failed: number,
 ): BatchRunLifecycleSummary => ({ requested, succeeded, failed });
 
+/** The wire's blocker detail (work#2120): code + meaning — the
+ * meaning spelled out per code as the server sends it. */
+const wire = {
+  run_active:              "The run is not terminal.",
+  live_claim:              "The run holds a claim in state granted or active.",
+  open_linked_items:       "A directly linked item is open.",
+  in_progress_linked_items: "A directly linked item is being worked.",
+  pr_open:                 "The run's pull request is open, or its state is unknown.",
+  untriaged_observations:  "A record's derived triage state is `untriaged`.",
+} as Record<string, string>;
+
 const conflict = (id: string, codes: string[]): BatchDeleteRunsResult => ({
   run_id:  id,
   ok:      false,
@@ -21,7 +32,13 @@ const conflict = (id: string, codes: string[]): BatchDeleteRunsResult => ({
     title:  "Conflict",
     detail: `run ${id} is not deletable: ${codes.join(", ")}`,
     code:   "run_not_deletable",
-    meta:   { deletable: false, deletion_blockers: codes },
+    meta:   {
+      deletable: false,
+      deletion_blockers: codes.map((code) => ({
+        code,
+        meaning: wire[code] ?? `unknown code ${code}`,
+      })),
+    },
   },
 });
 
@@ -64,7 +81,7 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
     });
     expect(toast.tone).toBe("error");
     expect(toast.message).toBe(
-      "Couldn't delete 2 runs. 2 blocked — a linked work item is still open; its pull request is open.",
+      "Couldn't delete 2 runs. 2 blocked — a directly linked item is open; the run's pull request is open, or its state is unknown.",
     );
   });
 
@@ -74,7 +91,7 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
       results: [deleted("a"), conflict("b", ["run_active"]), conflict("c", ["run_active"])],
     });
     expect(toast.message).toBe(
-      "Deleted 1 of 3 runs. 2 blocked — the run is still active.",
+      "Deleted 1 of 3 runs. 2 blocked — the run is not terminal.",
     );
   });
 
@@ -90,7 +107,7 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
       results: [conflict("a", ["live_claim"]), conflict("b", ["live_claim"]), errored],
     });
     expect(toast.message).toBe(
-      "Couldn't delete 3 runs. 2 blocked — it holds a live work-item claim. 1 failed.",
+      "Couldn't delete 3 runs. 2 blocked — the run holds a claim in state granted or active. 1 failed.",
     );
   });
 

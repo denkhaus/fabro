@@ -30,7 +30,9 @@ use axum::http::StatusCode;
 use fabro_store::platform_records::{
     ObservationState, PlatformRecord, PlatformRecordKind, RunBranchPublishOutcome,
 };
-use fabro_types::{DeletionBlocker, PullRequestState, RunId, RunStatus};
+use fabro_types::{
+    DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem, PullRequestState, RunId, RunStatus,
+};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -89,9 +91,12 @@ pub(in crate::server) struct DeletionFacts {
     /// Every observation record's materialized triage state
     /// ([`ObservationState`], work#1385).
     pub(in crate::server) observations:                 Vec<ObservationState>,
-    /// The number of DISTINCT directly linked items that are open and
-    /// not worked.
-    pub(in crate::server) open_linked_items:            usize,
+    /// The DISTINCT directly linked items that are open and not worked
+    /// (work#2120): the concrete evidence behind the
+    /// [`DeletionBlocker::OpenLinkedItems`] code — each with the state
+    /// the evaluator read (the view's state, or `open` for an item the
+    /// view never saw: unknown counts open).
+    pub(in crate::server) open_linked_items:            Vec<DeletionBlockerItem>,
     /// The number of DISTINCT directly linked items that are worked by
     /// a live claim (any run's).
     pub(in crate::server) in_progress_linked_items:     usize,
@@ -212,7 +217,7 @@ pub(in crate::server) fn evaluate_deletion_blockers(facts: &DeletionFacts) -> Ve
     {
         blockers.push(DeletionBlocker::FilingBlocked);
     }
-    if facts.open_linked_items > 0 {
+    if !facts.open_linked_items.is_empty() {
         blockers.push(DeletionBlocker::OpenLinkedItems);
     }
     if facts.in_progress_linked_items > 0 {
@@ -238,6 +243,32 @@ pub(in crate::server) fn evaluate_deletion_blockers(facts: &DeletionFacts) -> Ve
     blockers
 }
 
+/// The blockers as the wire carries them (work#2120): every code with
+/// its server-rendered meaning, and `open_linked_items` with the
+/// concrete items behind the code — the run summary's
+/// `deletion_blockers` and the delete refusal's meta serialize this
+/// list, so the web renders meanings and evidence without a
+/// client-side map. The order is the evaluator's.
+#[must_use]
+pub(in crate::server) fn deletion_blocker_details(
+    facts: &DeletionFacts,
+) -> Vec<DeletionBlockerDetail> {
+    evaluate_deletion_blockers(facts)
+        .into_iter()
+        .map(|code| {
+            // The one code with structured evidence (design decision 3,
+            // work#2120): only open_linked_items names its items.
+            let blocking_items =
+                (code == DeletionBlocker::OpenLinkedItems).then(|| facts.open_linked_items.clone());
+            DeletionBlockerDetail {
+                meaning: code.meaning().to_owned(),
+                blocking_items,
+                code,
+            }
+        })
+        .collect()
+}
+
 /// Gather a run's deletion facts from the stores and evaluate them.
 /// The delete doors call this; the indicator (denkhaus/work#1842) can
 /// call it for a page of runs through [`deletion_facts_of`] instead.
@@ -245,8 +276,8 @@ pub(in crate::server) fn evaluate_deletion_blockers(facts: &DeletionFacts) -> Ve
 pub(in crate::server) async fn deletion_blockers_of(
     state: &AppState,
     run_id: &RunId,
-) -> Result<Vec<DeletionBlocker>, ApiError> {
-    let blockers = evaluate_deletion_blockers(&deletion_facts_of(state, run_id).await?);
+) -> Result<Vec<DeletionBlockerDetail>, ApiError> {
+    let blockers = deletion_blocker_details(&deletion_facts_of(state, run_id).await?);
     Ok(blockers)
 }
 
@@ -374,7 +405,7 @@ pub(in crate::server) async fn deletion_facts_of(
         .into_iter()
         .map(|claim| (claim.project_id, claim.item_key))
         .collect();
-    let mut open_linked_items = 0;
+    let mut open_linked_items: Vec<DeletionBlockerItem> = Vec::new();
     let mut in_progress_linked_items = 0;
     let mut state_stale = false;
     for item in &distinct {
@@ -398,7 +429,17 @@ pub(in crate::server) async fn deletion_facts_of(
             state_stale = true;
         }
         if !closed {
-            open_linked_items += 1;
+            // The concrete evidence behind the blocker (work#2120): the
+            // state as the evaluator read it — the view's state, or
+            // `open` for an item the view never saw (unknown counts
+            // open, so the state the blocker asserts is the state
+            // serialized).
+            open_linked_items.push(DeletionBlockerItem {
+                item_key:   item.1.clone(),
+                item_state: view
+                    .as_ref()
+                    .map_or_else(|| "open".to_string(), |view| view.item.state.clone()),
+            });
         }
     }
 
@@ -841,9 +882,11 @@ pub(in crate::server) async fn delete_run_chain_state(
 /// derived triage states the observation counts read, so one derivation
 /// feeds both and the list cannot disagree with itself.
 pub(in crate::server) struct PageDeletion {
-    /// Per run, the blockers in [`DeletionBlocker`]'s fixed order;
-    /// empty for a deletable run. Every run passed in has an entry.
-    pub(in crate::server) blockers:      BTreeMap<RunId, Vec<DeletionBlocker>>,
+    /// Per run, the blockers in [`DeletionBlocker`]'s fixed order — each
+    /// as its wire detail (code, meaning, and `open_linked_items`'
+    /// concrete items, work#2120); empty for a deletable run. Every run
+    /// passed in has an entry.
+    pub(in crate::server) blockers:      BTreeMap<RunId, Vec<DeletionBlockerDetail>>,
     /// Per run, per observation record, the record's derived triage
     /// state (the same states the evaluator read).
     pub(in crate::server) triage_states: BTreeMap<RunId, BTreeMap<u64, ObservationState>>,
@@ -1046,7 +1089,7 @@ pub(in crate::server) async fn page_deletion(
             .collect();
         distinct_items.sort();
         distinct_items.dedup();
-        let mut open_linked_items = 0usize;
+        let mut open_linked_items: Vec<DeletionBlockerItem> = Vec::new();
         let mut in_progress_linked_items = 0usize;
         let mut run_state_stale = false;
         for item in &distinct_items {
@@ -1060,7 +1103,14 @@ pub(in crate::server) async fn page_deletion(
                 run_state_stale = true;
             }
             if !closed {
-                open_linked_items += 1;
+                // The concrete evidence behind the blocker (work#2120):
+                // the state as the evaluator read it — the view's
+                // state, or `open` for an item the view never saw.
+                open_linked_items.push(DeletionBlockerItem {
+                    item_key:   item.1.clone(),
+                    item_state: view
+                        .map_or_else(|| "open".to_string(), |view| view.item.state.clone()),
+                });
             }
         }
 
@@ -1110,7 +1160,7 @@ pub(in crate::server) async fn page_deletion(
             pull_request_creation_failed: run.pull_request_creation_failed,
             state_stale: run_state_stale,
         };
-        blockers.insert(run_id, evaluate_deletion_blockers(&facts));
+        blockers.insert(run_id, deletion_blocker_details(&facts));
         state_stale.insert(run_id, facts.state_stale);
     }
 
@@ -1122,21 +1172,21 @@ pub(in crate::server) async fn page_deletion(
 }
 
 /// Build the refusal: a 409 whose entry carries `run_not_deletable` and
-/// the codes in `meta.deletion_blockers`.
+/// the blockers in `meta.deletion_blockers` — each as its wire detail
+/// (code, meaning, and `open_linked_items`' concrete items, work#2120),
+/// so the refusal toast names the blocking items and renders the
+/// server's meanings.
 pub(in crate::server) fn not_deletable_error(
     run_id: &RunId,
-    blockers: &[DeletionBlocker],
+    blockers: &[DeletionBlockerDetail],
 ) -> ApiError {
-    let codes: Vec<serde_json::Value> = blockers
-        .iter()
-        .map(|blocker| serde_json::Value::String(blocker.to_string()))
-        .collect();
+    let details = serde_json::to_value(blockers).unwrap_or(serde_json::Value::Array(Vec::new()));
     let detail = format!(
         "run {} is not deletable: {}",
         run_id,
         blockers
             .iter()
-            .map(ToString::to_string)
+            .map(|blocker| blocker.code.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -1146,10 +1196,7 @@ pub(in crate::server) fn not_deletable_error(
         RUN_NOT_DELETABLE_CODE,
         serde_json::Map::from_iter([
             ("deletable".to_string(), serde_json::Value::Bool(false)),
-            (
-                "deletion_blockers".to_string(),
-                serde_json::Value::Array(codes),
-            ),
+            ("deletion_blockers".to_string(), details),
         ]),
     )
 }

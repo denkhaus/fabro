@@ -4,6 +4,7 @@ import { ApiError } from "../lib/api-client";
 import { useRun, useRunGraph, useRunGraphSource, useRunStages } from "../lib/queries";
 import { FloatingTooltip } from "../components/floating-tooltip";
 import { PlatformRecordsPanel } from "../components/platform-records-panel";
+import { LinkedWorkItemsCard } from "../components/linked-work-items-card";
 import { RunSummaryPanel } from "../components/run-summary-panel";
 import { RunVerdict } from "../components/run-verdict";
 import { StagePopover } from "../components/stage-popover";
@@ -155,6 +156,9 @@ export default function RunOverview() {
         <div className="shrink-0 space-y-4">
           <RunSummaryPanel runId={id!} />
           <RunVerdict runId={id!} />
+          {/* The linked work items card (work#2120): the observation-link
+              evidence set beside the summary's claim-echo cell. */}
+          <LinkedWorkItemsCard runId={id!} />
           <PlatformRecordsPanel runId={id!} />
         </div>
         {graphSvg === undefined && graphQuery.isLoading ? (

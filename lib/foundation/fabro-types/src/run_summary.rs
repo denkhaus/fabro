@@ -5,7 +5,7 @@ use lithos_llm::types::{Cost, Usage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeletionBlocker, DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal,
+    DeletionBlockerDetail, DiffSummary, GitRunTarget, InterviewQuestionRecord, Principal,
     PullRequestLink, RepositoryRef, RunControlAction, RunId, RunSandbox, RunStatus, RunTiming,
     WorkflowVersionId,
 };
@@ -140,12 +140,14 @@ pub struct Run {
     /// re-checks every blocker at delete time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletable: Option<bool>,
-    /// The codes of the deletion blockers standing on the run
-    /// ([`DeletionBlocker`], ADR-0057), in the evaluator's fixed order.
-    /// Empty when [`Run::deletable`] is true; absent beside it when the
-    /// indicator was not evaluated.
+    /// The deletion blockers standing on the run (ADR-0057,
+    /// work#2120), in the evaluator's fixed order: each as its wire
+    /// detail — the code, its server-rendered meaning, and for
+    /// `open_linked_items` the concrete blocking items. Empty when
+    /// [`Run::deletable`] is true; absent beside it when the indicator
+    /// was not evaluated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deletion_blockers: Option<Vec<DeletionBlocker>>,
+    pub deletion_blockers: Option<Vec<DeletionBlockerDetail>>,
     /// Whether the deletion verdict above rests on potentially stale
     /// state (ADR-0057 trust layer): a directly linked item's
     /// materialized view row was last fetched before the evaluator's

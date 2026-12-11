@@ -128,7 +128,7 @@ export interface Run {
      */
     'deletable'?: boolean | null;
     /**
-     * The codes of the deletion blockers standing on the run (ADR-0057), in the evaluator\'s fixed order. Empty when `deletable` is true; absent beside it when the indicator was not evaluated.
+     * The deletion blockers standing on the run (ADR-0057, denkhaus/work#2120), in the evaluator\'s fixed order: each as its wire detail — the code, its server-rendered meaning, and for `open_linked_items` the concrete blocking items. Empty when `deletable` is true; absent beside it when the indicator was not evaluated.
      */
     'deletion_blockers'?: Array<DeletionBlocker> | null;
     /**

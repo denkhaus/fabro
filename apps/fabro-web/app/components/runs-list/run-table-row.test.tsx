@@ -376,7 +376,13 @@ describe("RunTableRow deletion column", () => {
 
   test("a blocked run carries the count chip under Deletion", () => {
     const cells = renderCells(
-      row({ deletable: false, deletionBlockers: ["pr_open", "live_claim"] }),
+      row({
+        deletable: false,
+        deletionBlockers: [
+          { code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." },
+          { code: "live_claim", meaning: "The run holds a claim in state granted or active." },
+        ],
+      }),
     );
     expect(cells[2]).toContain("Delete blocked · 2");
     expect(cells[2]).not.toContain("Deletable");

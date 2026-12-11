@@ -17982,9 +17982,12 @@ components:
         deletion_blockers:
           type: ["array", "null"]
           description: |
-            The codes of the deletion blockers standing on the run (ADR-0057),
-            in the evaluator's fixed order. Empty when `deletable` is true;
-            absent beside it when the indicator was not evaluated.
+            The deletion blockers standing on the run (ADR-0057,
+            denkhaus/work#2120), in the evaluator's fixed order: each as its
+            wire detail — the code, its server-rendered meaning, and for
+            `open_linked_items` the concrete blocking items. Empty when
+            `deletable` is true; absent beside it when the indicator was not
+            evaluated.
           items:
             $ref: "#/components/schemas/DeletionBlocker"
         deletion_state_stale:
@@ -18163,23 +18166,63 @@ components:
 
     DeletionBlocker:
       description: |
-        One fixed reason a run may not be deleted (ADR-0057,
-        denkhaus/work#1842). A run is **deletable** when no blocker stands on
-        it. The codes ride the run summary's `deletion_blockers` and the
-        delete refusal's `meta.deletion_blockers` alike; the order the summary
-        names them is the evaluator's declaration order.
-      type: string
-      enum:
-        - run_active
-        - human_needed
-        - live_claim
-        - untriaged_observations
-        - filing_blocked
-        - open_linked_items
-        - in_progress_linked_items
-        - open_current_work_item
-        - pr_open
-        - publish_without_pr
+        One deletion blocker as the wire carries it (ADR-0057,
+        denkhaus/work#1842, denkhaus/work#2120): the code, its
+        server-rendered human meaning, and — for `open_linked_items`
+        only — the concrete items behind the code. A run is **deletable**
+        when no blocker stands on it. The blockers ride the run summary's
+        `deletion_blockers` and the delete refusal's
+        `meta.deletion_blockers` alike; the order the summary names them
+        is the evaluator's declaration order. Every code carries its
+        meaning on the wire — the web renders this field and keeps no
+        client-side meaning map.
+      type: object
+      required: [code, meaning]
+      properties:
+        code:
+          type: string
+          enum:
+            - run_active
+            - human_needed
+            - live_claim
+            - untriaged_observations
+            - filing_blocked
+            - open_linked_items
+            - in_progress_linked_items
+            - open_current_work_item
+            - pr_open
+            - publish_without_pr
+          description: The blocker's fixed code (ADR-0057).
+        meaning:
+          type: string
+          description: >-
+            The code's human meaning, server-rendered: the one
+            display-facing rendering every surface shares.
+        blocking_items:
+          type: array
+          description: >-
+            The concrete blocking items, present on `open_linked_items`
+            only (never on any other code): the directly linked items
+            whose not-closed state stands behind the code, each with the
+            state the evaluator read.
+          items:
+            $ref: "#/components/schemas/DeletionBlockerItem"
+
+    DeletionBlockerItem:
+      type: object
+      required: [item_key, item_state]
+      properties:
+        item_key:
+          type: string
+          description: The blocking item's provider-stable key (e.g. `denkhaus/work#12`).
+        item_state:
+          type: string
+          enum: [open, in_progress, merged, closed]
+          description: >-
+            The item's state as the evaluator read it — the materialized
+            view's state, or `open` for an item the view never saw
+            (unknown counts open, the conservative reading, so the state
+            the blocker asserts is the state serialized).
 
     RunCurrentWorkItemState:
       description: |

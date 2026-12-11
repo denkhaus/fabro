@@ -1174,7 +1174,16 @@ describe("runs board column menu: Remove all (work#1664)", () => {
             title:  "Conflict",
             detail: "run blocked-1 is not deletable: open_linked_items, pr_open",
             code:   "run_not_deletable",
-            meta:   { deletable: false, deletion_blockers: ["open_linked_items", "pr_open"] },
+            meta:   {
+              deletable: false,
+              deletion_blockers: [
+                { code: "open_linked_items", meaning: "A directly linked item is open." },
+                {
+                  code:    "pr_open",
+                  meaning: "The run's pull request is open, or its state is unknown.",
+                },
+              ],
+            },
           },
         },
         { run_id: "gone-1", ok: true, outcome: "deleted" },
@@ -1190,7 +1199,7 @@ describe("runs board column menu: Remove all (work#1664)", () => {
 
     const json = JSON.stringify(renderer.toJSON());
     expect(json).toContain(
-      "Deleted 1 of 2 runs. 1 blocked — a linked work item is still open; its pull request is open.",
+      "Deleted 1 of 2 runs. 1 blocked — a directly linked item is open; the run's pull request is open, or its state is unknown.",
     );
     // The raw envelope never reaches the surface.
     expect(json).not.toContain("run_not_deletable");

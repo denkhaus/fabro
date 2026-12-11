@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use fabro_types::{DeletionBlocker, Run, RunId, RunStatus};
+use fabro_types::{DeletionBlockerDetail, Run, RunId, RunStatus};
 
 use crate::server_client::{RunListing, UndecodableRunRow};
 
@@ -109,9 +109,10 @@ impl ServerRunInfo {
     }
 
     /// The deletion blockers standing on the run, in the evaluator's
-    /// fixed order; empty when the run is deletable, `None` when the
-    /// indicator was not evaluated.
-    pub(crate) fn deletion_blockers(&self) -> Option<&[DeletionBlocker]> {
+    /// fixed order — each as its wire detail (code, meaning, and
+    /// `open_linked_items`' concrete items, work#2120); empty when the
+    /// run is deletable, `None` when the indicator was not evaluated.
+    pub(crate) fn deletion_blockers(&self) -> Option<&[DeletionBlockerDetail]> {
         self.run.deletion_blockers.as_deref()
     }
 

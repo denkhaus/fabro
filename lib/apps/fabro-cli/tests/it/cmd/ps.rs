@@ -976,7 +976,20 @@ fn summary_with_indicator(
         }
     }
     match blockers {
-        Some(codes) => summary["deletion_blockers"] = serde_json::json!(codes),
+        // The wire carries each blocker as its detail (work#2120): the
+        // code with its server-rendered meaning.
+        Some(codes) => {
+            summary["deletion_blockers"] = serde_json::Value::Array(
+                codes
+                    .iter()
+                    .map(|code| {
+                        let blocker: fabro_types::DeletionBlocker =
+                            code.parse().expect("a known blocker code");
+                        serde_json::json!({"code": code, "meaning": blocker.meaning()})
+                    })
+                    .collect(),
+            );
+        }
         None => {
             summary["deletion_blockers"] = serde_json::Value::Null;
         }
@@ -1046,8 +1059,14 @@ fn ps_json_carries_the_deletion_indicator_fields() {
     assert_eq!(blocked_row["deletable"], false);
     assert_eq!(
         blocked_row["deletion_blockers"],
-        serde_json::json!(["run_active", "pr_open"]),
-        "the blocked row carries its blocker codes in the projection"
+        serde_json::json!([
+            {"code": "run_active", "meaning": "The run is not terminal."},
+            {
+                "code": "pr_open",
+                "meaning": "The run's pull request is open, or its state is unknown."
+            }
+        ]),
+        "the blocked row carries its blockers as wire details in the projection"
     );
     let deletable_row = by_goal("Deletable goal");
     assert_eq!(deletable_row["deletable"], true);

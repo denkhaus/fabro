@@ -80,8 +80,8 @@ fn assert_deletion_safety(facts: &DeletionFacts) {
             .contains(&ObservationState::FilingBlocked),
         "deletable with a filing-blocked observation: {facts:?}"
     );
-    assert_eq!(
-        facts.open_linked_items, 0,
+    assert!(
+        facts.open_linked_items.is_empty(),
         "deletable with an open linked item: {facts:?}"
     );
     assert_eq!(
@@ -125,7 +125,7 @@ fn pre_fix_evaluate_deletion_blockers(facts: &DeletionFacts) -> Vec<DeletionBloc
     {
         blockers.push(DeletionBlocker::FilingBlocked);
     }
-    if facts.open_linked_items > 0 {
+    if !facts.open_linked_items.is_empty() {
         blockers.push(DeletionBlocker::OpenLinkedItems);
     }
     if facts.in_progress_linked_items > 0 {
@@ -172,14 +172,24 @@ fn deletion_safety_invariant_holds_over_every_fact_shape() {
                         for pull_request_creation_failed in [false, true] {
                             for pull_request in PULL_REQUEST_FACTS {
                                 for observations in &observation_sets {
-                                    for open_linked_items in [0usize, 1] {
+                                    for open_linked_count in [0usize, 1] {
+                                        let open_linked_items: Vec<
+                                            fabro_types::DeletionBlockerItem,
+                                        > = (open_linked_count == 0).then(Vec::new).unwrap_or_else(
+                                            || {
+                                                vec![fabro_types::DeletionBlockerItem {
+                                                    item_key:   "denkhaus/work#1".to_string(),
+                                                    item_state: "open".to_string(),
+                                                }]
+                                            },
+                                        );
                                         for in_progress_linked_items in [0usize, 1] {
                                             let facts = DeletionFacts {
                                                 run_active,
                                                 human_needed,
                                                 live_claim,
                                                 observations: observations.clone(),
-                                                open_linked_items,
+                                                open_linked_items: open_linked_items.clone(),
                                                 in_progress_linked_items,
                                                 open_current_work_item,
                                                 pull_request,

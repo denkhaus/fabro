@@ -1,4 +1,4 @@
-import { describeDeletionBlockers } from "../lib/deletion-blockers";
+import { describeDeletionBlockers, type DeletionBlockerDetail } from "../lib/deletion-blockers";
 
 /**
  * The deletion indicator (denkhaus/work#1842, ADR-0057; the runs-list
@@ -19,7 +19,7 @@ export function DeletionBadge({
   blockers,
 }: {
   deletable?: boolean | null;
-  blockers?: readonly string[] | null;
+  blockers?: readonly DeletionBlockerDetail[] | null;
 }) {
   if (deletable == null) return null;
   if (deletable) {
@@ -55,7 +55,7 @@ export function DeletionIndicatorValue({
   blockers,
 }: {
   deletable: boolean;
-  blockers?: readonly string[] | null;
+  blockers?: readonly DeletionBlockerDetail[] | null;
 }) {
   if (deletable) {
     return <span className="text-sm text-mint">Deletable</span>;

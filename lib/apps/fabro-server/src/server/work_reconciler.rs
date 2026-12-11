@@ -1248,9 +1248,6 @@ mod tests {
         claims:                  Mutex<Vec<(String, String)>>,
         cleared:                 Mutex<Vec<(String, String)>>,
         closed:                  Mutex<Vec<String>>,
-        /// Items the tracker serves on `get` (the bench-roundtrip
-        /// sweep's read-back): keyed by item key, all OPEN.
-        served:                  Mutex<Vec<WorkItem>>,
         /// When set, the next project_claim call fails once (retry pin).
         fail_project_claim_once: std::sync::atomic::AtomicBool,
         /// How many label-GC passes the tracker saw.

@@ -13,12 +13,29 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { DeletionBlockerItem } from './deletion-blocker-item';
 
 /**
- * One fixed reason a run may not be deleted (ADR-0057, denkhaus/work#1842). A run is **deletable** when no blocker stands on it. The codes ride the run summary\'s `deletion_blockers` and the delete refusal\'s `meta.deletion_blockers` alike; the order the summary names them is the evaluator\'s declaration order.
+ * One deletion blocker as the wire carries it (ADR-0057, denkhaus/work#1842, denkhaus/work#2120): the code, its server-rendered human meaning, and — for `open_linked_items` only — the concrete items behind the code. A run is **deletable** when no blocker stands on it. The blockers ride the run summary\'s `deletion_blockers` and the delete refusal\'s `meta.deletion_blockers` alike; the order the summary names them is the evaluator\'s declaration order. Every code carries its meaning on the wire — the web renders this field and keeps no client-side meaning map.
  */
+export interface DeletionBlocker {
+    /**
+     * The blocker\'s fixed code (ADR-0057).
+     */
+    'code': DeletionBlockerCodeEnum;
+    /**
+     * The code\'s human meaning, server-rendered: the one display-facing rendering every surface shares.
+     */
+    'meaning': string;
+    /**
+     * The concrete blocking items, present on `open_linked_items` only (never on any other code): the directly linked items whose not-closed state stands behind the code, each with the state the evaluator read.
+     */
+    'blocking_items'?: Array<DeletionBlockerItem>;
+}
 
-export const DeletionBlocker = {
+export const DeletionBlockerCodeEnum = {
     RUN_ACTIVE: 'run_active',
     HUMAN_NEEDED: 'human_needed',
     LIVE_CLAIM: 'live_claim',
@@ -31,4 +48,4 @@ export const DeletionBlocker = {
     PUBLISH_WITHOUT_PR: 'publish_without_pr'
 } as const;
 
-export type DeletionBlocker = typeof DeletionBlocker[keyof typeof DeletionBlocker];
+export type DeletionBlockerCodeEnum = typeof DeletionBlockerCodeEnum[keyof typeof DeletionBlockerCodeEnum];

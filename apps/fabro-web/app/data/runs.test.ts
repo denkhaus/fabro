@@ -120,10 +120,19 @@ describe("mapRunListItem", () => {
   // display contract (render nothing, never fake data).
   test("carries the derivation fields through to the item", () => {
     const item = mapRunListItem(
-      makeRun({ deletable: false, deletion_blockers: ["pr_open", "run_active"] }),
+      makeRun({
+        deletable: false,
+        deletion_blockers: [
+          { code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." },
+          { code: "run_active", meaning: "The run is not terminal." },
+        ],
+      }),
     );
     expect(item.deletable).toBe(false);
-    expect(item.deletionBlockers).toEqual(["pr_open", "run_active"]);
+    expect(item.deletionBlockers).toEqual([
+      { code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." },
+      { code: "run_active", meaning: "The run is not terminal." },
+    ]);
   });
 
   test("maps absent and null derivation fields to undefined", () => {

@@ -1,12 +1,5 @@
 import type { ReactNode } from "react";
-import type {
-  ObservationWorkItemLink,
-  Principal,
-  Run,
-  RunObservation,
-  SandboxResources,
-  SandboxState,
-} from "@qltysh/fabro-api-client";
+import type { Principal, Run, SandboxResources, SandboxState } from "@qltysh/fabro-api-client";
 import { Link } from "react-router";
 
 import {
@@ -15,7 +8,7 @@ import {
   formatUsdMicros,
 } from "../lib/format";
 import { principalDisplay } from "../lib/principal-display";
-import { useRun, useRunArtifacts, useRunObservations, useRunSandboxDetails } from "../lib/queries";
+import { useRun, useRunArtifacts, useRunSandboxDetails } from "../lib/queries";
 import {
   SANDBOX_LIFECYCLE_DISPLAY,
   sandboxIsReady,
@@ -24,7 +17,7 @@ import {
 import { SANDBOX_STATE_DISPLAY } from "../lib/sandbox-state";
 import { DeletionIndicatorValue } from "./deletion-indicator";
 import { Tooltip } from "./ui";
-import { WorkItemLink } from "./work-item-link";
+import { WorkItemLink, isWorkItemKey } from "./work-item-link";
 
 const LABEL_CLASS =
   "text-[10px] font-medium uppercase tracking-[0.08em] text-fg-muted";
@@ -65,49 +58,6 @@ function CreatedByValue({ actor }: { actor: Principal }) {
   );
 }
 
-/**
- * A work-item association that survives the claim (denkhaus/work#2058):
- * the served summary's `current_work_item` is claim-backed and the fold
- * clears it at the release (the designed run-end-claim-blind behavior,
- * work#1774/1958) — but the run's observation links stay, and with them
- * the item key and the item's live tracker state.
- */
-export interface DurableWorkItem {
-  itemKey: string;
-  /** The linked item's live state at read time — the same four-state
-   * vocabulary every work-item link surface colors by. */
-  state: string | null;
-  /** True when the null state is a degradation, not a verdict. */
-  stale: boolean;
-}
-
-/**
- * The durable association from the run's observation link chain: the
- * edge of the highest-seq linked record wins (within one record the
- * last link — the most recently written). Undefined observations and
- * linkless chains answer null — the fallback stays silent, never
- * invents an association.
- */
-export function durableWorkItemOf(
-  observations: ReadonlyArray<RunObservation> | undefined,
-): DurableWorkItem | null {
-  let best: { seq: number; link: ObservationWorkItemLink } | null = null;
-  for (const observation of observations ?? []) {
-    const links = observation.linked_work_items ?? [];
-    const link = links[links.length - 1];
-    if (link == null) continue;
-    if (best == null || observation.seq >= best.seq) {
-      best = { seq: observation.seq, link };
-    }
-  }
-  if (best == null) return null;
-  return {
-    itemKey: best.link.item_key,
-    state: best.link.item_state ?? null,
-    stale: best.link.item_state_stale ?? false,
-  };
-}
-
 export interface RunSummaryPanelViewProps {
   run:                Run | null;
   runLoading:         boolean;
@@ -116,11 +66,6 @@ export interface RunSummaryPanelViewProps {
   sandboxLoading:     boolean;
   artifactsCount:     number | null;
   artifactsLoading:   boolean;
-  /** The durable work-item association from the run's observation link
-   * chain (denkhaus/work#2058): fills the Work-item cell when the live
-   * claim is gone (released at the exit, the run-end-claim-blind
-   * design). Null when the chain carries no link. */
-  durableWorkItem:    DurableWorkItem | null;
 }
 
 function SandboxValue({
@@ -178,7 +123,6 @@ export function RunSummaryPanelView({
   sandboxLoading,
   artifactsCount,
   artifactsLoading,
-  durableWorkItem,
 }: RunSummaryPanelViewProps) {
   const diff = run?.diff ?? null;
   const cost = formatUsdMicros(run?.usage.cost?.usd_micros);
@@ -207,26 +151,24 @@ export function RunSummaryPanelView({
               stale={run.current_work_item_state?.state_stale}
               className="font-mono text-sm hover:underline"
             />
-          ) : durableWorkItem ? (
-            // The durable association (denkhaus/work#2058): the live
-            // claim ended, the observation link chain still names the
-            // item — the key renders as the same state-colored link,
-            // the muted note says why no claim rides it.
+          ) : run?.claimed_seed_id != null && isWorkItemKey(run.claimed_seed_id) ? (
+            // The claim echo (the cell's own semantics, work#2120: cell
+            // = possession chain, card = evidence links): the live claim
+            // ended and the fold cleared the summary's field, but the
+            // claimed seed id still names the item — the neutral link
+            // with the muted note. The observation links render in the
+            // linked-work-items card beside this panel, not here.
             <span className="inline-flex items-baseline gap-2">
               <WorkItemLink
-                itemKey={durableWorkItem.itemKey}
-                state={durableWorkItem.state}
-                stale={durableWorkItem.stale}
+                itemKey={run.claimed_seed_id}
                 className="font-mono text-sm hover:underline"
               />
-              {run?.claimed_seed_id != null && (
-                <span
-                  className="text-xs text-fg-muted"
-                  title="The run's live claim ended — the association comes from the run's observation records."
-                >
-                  (claim ended)
-                </span>
-              )}
+              <span
+                className="text-xs text-fg-muted"
+                title="The run's live claim ended — the association is the claim's echo, not an observation link."
+              >
+                (claim ended)
+              </span>
             </span>
           ) : (
             <EmptyValue />
@@ -317,11 +259,6 @@ export function RunSummaryPanel({ runId }: { runId: string }) {
     sandboxIsReady(runQuery.data?.sandbox) ? runId : undefined,
   );
   const artifactsQuery = useRunArtifacts(runId);
-  // The observation link chain (denkhaus/work#2058): the durable
-  // association source for the Work-item cell — one extra door read
-  // beside the summary's own queries, shared SWR cache with the
-  // run's observations tab.
-  const observationsQuery = useRunObservations(runId);
   const sandboxReady = sandboxIsReady(runQuery.data?.sandbox);
 
   return (
@@ -333,7 +270,6 @@ export function RunSummaryPanel({ runId }: { runId: string }) {
       sandboxLoading={sandboxReady && sandboxQuery.isLoading && !sandboxQuery.data}
       artifactsCount={artifactsQuery.data?.data.length ?? null}
       artifactsLoading={artifactsQuery.isLoading && !artifactsQuery.data}
-      durableWorkItem={durableWorkItemOf(observationsQuery.data?.observations)}
     />
   );
 }

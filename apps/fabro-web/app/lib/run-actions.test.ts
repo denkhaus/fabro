@@ -533,10 +533,21 @@ describe("run lifecycle actions", () => {
           title:  "Conflict",
           detail: "run run-1 is not deletable: run_active, pr_open",
           code:   "run_not_deletable",
-          meta:   { deletable: false, deletion_blockers: ["run_active", "pr_open"] },
+          meta:   {
+            deletable: false,
+            deletion_blockers: [
+              { code: "run_active", meaning: "The run is not terminal." },
+              {
+                code:    "pr_open",
+                meaning: "The run's pull request is open, or its state is unknown.",
+              },
+            ],
+          },
         }],
       }),
-    ).toBe("This run can't be deleted yet — the run is still active; its pull request is open.");
+    ).toBe(
+      "This run can't be deleted yet — the run is not terminal; the run's pull request is open, or its state is unknown.",
+    );
   });
 
   test("deleteErrorMessage stays taught when a refusal carries no codes", () => {
@@ -577,14 +588,22 @@ describe("run lifecycle actions", () => {
           title:  "Conflict",
           detail: "run run-1 is not deletable: untriaged_observations",
           code:   "run_not_deletable",
-          meta:   { deletable: false, deletion_blockers: ["untriaged_observations"] },
+          meta:   {
+            deletable: false,
+            deletion_blockers: [
+              {
+                code:    "untriaged_observations",
+                meaning: "A record's derived triage state is `untriaged`.",
+              },
+            ],
+          },
         }],
       },
     });
 
     const error = await expectLifecycleError(deleteRun("run-1"));
     expect(deleteErrorMessage(error)).toBe(
-      "This run can't be deleted yet — it has untriaged observations.",
+      "This run can't be deleted yet — a record's derived triage state is `untriaged`.",
     );
   });
 
