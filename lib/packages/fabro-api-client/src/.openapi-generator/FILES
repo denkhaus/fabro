@@ -687,6 +687,7 @@ models/work-item-edge.ts
 models/work-item-lane-request.ts
 models/work-item-list-response.ts
 models/work-item-lock-request.ts
+models/work-item-priority-request.ts
 models/work-item-radius-response.ts
 models/work-item-refresh-request.ts
 models/work-item-refresh-response.ts

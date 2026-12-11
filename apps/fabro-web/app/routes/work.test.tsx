@@ -21,6 +21,11 @@ let listSorts: Array<unknown> = [];
 // Every direction the list call received (null = none).
 let listDirections: Array<unknown> = [];
 
+// The editor doors (denkhaus/work#1414): the lane and priority moves
+// the detail page's dropdowns fire, captured for the wiring assertions.
+const laneMoves: Array<{ projectId: string; request: { itemKey: string; lane?: string | null } }> = [];
+const priorityMoves: Array<{ projectId: string; request: { itemKey: string; priority: number } }> = [];
+
 // Partial-mock (the run-observations test's pattern): spread the REAL
 // module so every export stays available to later files in the same
 // run; override only the detail read and the list read.
@@ -29,6 +34,17 @@ mock.module("../lib/api-client", () => ({
   ...realApiClient,
   workItemsApi: {
     ...realApiClient.workItemsApi,
+    laneWorkItem: async (projectId: string, request: { itemKey: string; lane?: string | null }) => {
+      laneMoves.push({ projectId, request });
+      return { data: currentItem };
+    },
+    priorityWorkItem: async (
+      projectId: string,
+      request: { itemKey: string; priority: number },
+    ) => {
+      priorityMoves.push({ projectId, request });
+      return { data: currentItem };
+    },
     getWorkItem: async (itemKey: string, _project: string) => ({
       data:
         currentItem && currentItem.itemKey === itemKey
@@ -66,7 +82,9 @@ mock.module("../lib/api-client", () => ({
         },
       };
     },
-    retrieveWorkProject: async () => ({ data: { trackerRepo: "denkhaus/work" } }),
+    retrieveWorkProject: async () => ({
+      data: { trackerRepo: "denkhaus/work", laneLabels: { loop: "lane:loop", develop: "lane:develop" } },
+    }),
   },
 }));
 
@@ -245,6 +263,58 @@ describe("WorkItemDetail", () => {
     expect(text).toContain("denkhaus/work#12");
     expect(text).toContain("Persist-time inlining lands the text inline.");
     expect(text).toContain("prio:p1");
+  });
+
+  // denkhaus/work#1414: the detail page carries the editor row — the
+  // lane dropdown over the project's declared lanes plus an explicit
+  // "none", and the priority dropdown over p0-p4, both wired to their
+  // doors.
+  test("renders the lane and priority dropdowns wired to their doors", async () => {
+    laneMoves.length = 0;
+    priorityMoves.length = 0;
+    const renderer = await flushDetail(
+      renderDetail({ ...ITEM, itemKey: "denkhaus/work#18", labels: ["project:fabro", "lane:loop", "prio:p1"], priority: 1 }),
+    );
+
+    // The lane select offers "none" plus every declared lane, and
+    // shows the item's own lane; the priority select offers p0-p4 and
+    // shows the item's own priority.
+    const laneSelect = renderer.root.findByProps({ "aria-label": "Item lane" });
+    const laneOptions = laneSelect
+      .findAllByType("option")
+      .map((option) => option.props.value);
+    expect(laneOptions).toEqual(["", "develop", "loop"]);
+    expect(laneSelect.props.value).toBe("loop");
+    const prioritySelect = renderer.root.findByProps({ "aria-label": "Item priority" });
+    const priorityOptions = prioritySelect
+      .findAllByType("option")
+      .map((option) => option.props.value);
+    expect(priorityOptions).toEqual(["0", "1", "2", "3", "4"]);
+    expect(prioritySelect.props.value).toBe("1");
+
+    // The moves travel as door calls with the item key: the lane move
+    // carries the chosen lane, the priority move the chosen digit.
+    await TestRenderer.act(async () => {
+      laneSelect.props.onChange({ target: { value: "develop" } });
+    });
+    await TestRenderer.act(async () => {
+      prioritySelect.props.onChange({ target: { value: "3" } });
+    });
+    expect(laneMoves).toEqual([
+      { projectId: "fabro", request: { itemKey: "denkhaus/work#18", lane: "develop" } },
+    ]);
+    expect(priorityMoves).toEqual([
+      { projectId: "fabro", request: { itemKey: "denkhaus/work#18", priority: 3 } },
+    ]);
+
+    // "none" clears the lane: the request carries a null lane.
+    await TestRenderer.act(async () => {
+      laneSelect.props.onChange({ target: { value: "" } });
+    });
+    expect(laneMoves[1]).toEqual({
+      projectId: "fabro",
+      request: { itemKey: "denkhaus/work#18", lane: null },
+    });
   });
 
   test("renders the not-found state when no item answers the key", async () => {

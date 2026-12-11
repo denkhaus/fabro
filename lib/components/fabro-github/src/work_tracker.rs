@@ -804,6 +804,46 @@ impl TrackerProvider for GitHubTracker {
             .ok_or_else(|| anyhow::anyhow!("GitHub did not return an issue"))
     }
 
+    /// The priority swap (denkhaus/work#1414): the label family is
+    /// `prio:p0`-`prio:p4`, so every `prio:p*` label the item carries
+    /// comes off, then the new one goes on — exactly like the lane
+    /// move, a priority move must never leave two priorities on one
+    /// item (the queues would rank it twice). The 0-4 validation is
+    /// the caller's door (the server handler); this write trusts it.
+    async fn set_priority(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+        priority: u8,
+    ) -> anyhow::Result<WorkItem> {
+        let number = Self::issue_number(item_key)?;
+        let value = self.list_issue_json(project, number).await?;
+        let item = self
+            .json_item(&value)
+            .filter(|item| {
+                item.labels
+                    .iter()
+                    .any(|label| label == &project.project_label)
+            })
+            .ok_or_else(|| anyhow::anyhow!("work item {item_key} not found"))?;
+        let is_priority_label = |label: &str| {
+            label
+                .strip_prefix("prio:p")
+                .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+        };
+        for label in &item.labels {
+            if is_priority_label(label) {
+                self.remove_label_from_issue(number, label).await?;
+            }
+        }
+        let label = format!("prio:p{priority}");
+        self.ensure_label(&label).await?;
+        self.add_label(number, &label).await?;
+        let value = self.list_issue_json(project, number).await?;
+        self.json_item(&value)
+            .ok_or_else(|| anyhow::anyhow!("GitHub did not return an issue"))
+    }
+
     async fn close(
         &self,
         _project: &WorkProject,
