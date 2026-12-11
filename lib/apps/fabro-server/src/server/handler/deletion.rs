@@ -142,6 +142,29 @@ pub(in crate::server) fn linked_state_stale(fetched_at_ms: Option<i64>, now_ms: 
     })
 }
 
+/// One linked item's blocker classification (work#2120, ADR-0050): the
+/// concrete evidence behind the `open_linked_items` blocker — the
+/// state as the evaluator read it, `open` for an item the view never
+/// saw (unknown counts open, so the state the blocker asserts is the
+/// state serialized). Returns whether the item's view state was stale
+/// and the item row to record when it stays open (a known-closed item
+/// answers None); the caller owns the in-progress claim branch and the
+/// accumulation.
+#[must_use]
+fn classify_linked_item(
+    item_key: &str,
+    view: Option<&fabro_work::MaterializedItem>,
+    now_ms: i64,
+) -> (bool, Option<DeletionBlockerItem>) {
+    let closed = view.is_some_and(|view| view.item.state == "closed");
+    let stale = linked_state_stale(view.map(|view| view.fetched_at.timestamp_millis()), now_ms);
+    let row = (!closed).then(|| DeletionBlockerItem {
+        item_key:   item_key.to_string(),
+        item_state: view.map_or_else(|| "open".to_string(), |view| view.item.state.clone()),
+    });
+    (stale, row)
+}
+
 /// One observation record's state as the delete door and the
 /// indicator's page gatherer both read it: the MATERIALIZED state when
 /// the read model has a row for the record, otherwise the write doors'
@@ -419,27 +442,13 @@ pub(in crate::server) async fn deletion_facts_of(
             .get(&item.0, &item.1)
             .await
             .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
-        let closed = view
-            .as_ref()
-            .is_some_and(|view| view.item.state == "closed");
-        if linked_state_stale(
-            view.as_ref().map(|view| view.fetched_at.timestamp_millis()),
-            chrono::Utc::now().timestamp_millis(),
-        ) {
+        let (stale, row) =
+            classify_linked_item(&item.1, view.as_ref(), chrono::Utc::now().timestamp_millis());
+        if stale {
             state_stale = true;
         }
-        if !closed {
-            // The concrete evidence behind the blocker (work#2120): the
-            // state as the evaluator read it — the view's state, or
-            // `open` for an item the view never saw (unknown counts
-            // open, so the state the blocker asserts is the state
-            // serialized).
-            open_linked_items.push(DeletionBlockerItem {
-                item_key:   item.1.clone(),
-                item_state: view
-                    .as_ref()
-                    .map_or_else(|| "open".to_string(), |view| view.item.state.clone()),
-            });
+        if let Some(row) = row {
+            open_linked_items.push(row);
         }
     }
 
@@ -1098,19 +1107,12 @@ pub(in crate::server) async fn page_deletion(
                 continue;
             }
             let view = views.get(item);
-            let closed = view.is_some_and(|view| view.item.state == "closed");
-            if linked_state_stale(view.map(|view| view.fetched_at.timestamp_millis()), now_ms) {
+            let (stale, row) = classify_linked_item(&item.1, view, now_ms);
+            if stale {
                 run_state_stale = true;
             }
-            if !closed {
-                // The concrete evidence behind the blocker (work#2120):
-                // the state as the evaluator read it — the view's
-                // state, or `open` for an item the view never saw.
-                open_linked_items.push(DeletionBlockerItem {
-                    item_key:   item.1.clone(),
-                    item_state: view
-                        .map_or_else(|| "open".to_string(), |view| view.item.state.clone()),
-                });
+            if let Some(row) = row {
+                open_linked_items.push(row);
             }
         }
 
