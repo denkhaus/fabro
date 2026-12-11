@@ -189,8 +189,11 @@ let show_log = ($after | get -o log | default [] | where {|l| ($l.argv | str joi
 if ($show_log | length) != 5 {
     fail $"only admitted entries get the body read \(work#2144 filters #3 and #8 out first\): ($show_log | to json -r)"
 }
-# work#2144: the live-claims read is ONE batched read per project.
-let claims_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' claims '})
+# work#2144: the live-claims read is ONE batched read per project. The
+# shim logs the argv WITHOUT its flags (`work claims` — the subcommand
+# is the string's tail), so the match is the bare subcommand token, not
+# the space-delimited shape the positionaled doors use.
+let claims_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'claims'})
 if ($claims_log | length) != 1 {
     fail $"the pass reads the live claims once per project \(work#2144\): ($claims_log | to json -r)"
 }

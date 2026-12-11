@@ -216,7 +216,12 @@ def read-claims-hard [srv: string, project: string]: nothing -> list<any> {
         exit 1
     }
     let parsed = (try { $res.stdout | from json } catch { null })
-    if ($parsed | describe | str starts-with "list") {
+    # The shape guard: `from json` turns a JSON array of same-shaped
+    # objects into a nushell TABLE (heterogeneous or empty arrays stay a
+    # list), so both spellings are the one valid answer — anything else
+    # (a record envelope, plain text) is not the claims read.
+    let shape = ($parsed | describe)
+    if ($shape | str starts-with "list") or ($shape | str starts-with "table") {
         $parsed
     } else {
         print -e $"($CALLER): work claims returned no list for project ($project) — the admission pre-check cannot read blind"
