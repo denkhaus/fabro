@@ -459,24 +459,67 @@ fn compare_release_versions(target: &Version, current: &Version) -> std::cmp::Or
 /// One asset attached to a release (GitHub releases JSON `assets[].name`),
 /// kept so the door can resolve the version-prefixed asset names fork
 /// releases attach (work#1465).
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 struct AssetSummary {
     name: String,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 struct ReleaseSummary {
-    tag_name: String,
+    tag_name:     String,
+    /// Publish time (RFC 3339); orders builds that share a version
+    /// (work#2152: two builds of one fork number).
     #[serde(default)]
-    draft:    bool,
+    published_at: Option<String>,
+    #[serde(default)]
+    draft:        bool,
     /// Assets attached to the release; empty for payloads that omit them.
     #[serde(default)]
-    assets:   Vec<AssetSummary>,
+    assets:       Vec<AssetSummary>,
+}
+
+/// The build identifier in a fork release tag (`a08b4c3111e7` in
+/// `0.362.0-fork.42-a08b4c3111e7`): the git sha12 the release was built
+/// from, and the sha the release binary embeds as `FABRO_GIT_SHA`. Absent
+/// on the plain workspace version.
+fn fork_sha(v: &Version) -> Option<&str> {
+    if !is_fork_version(v) {
+        return None;
+    }
+    // Semver splits the pre-release on dots only, so the tag reads as the
+    // identifiers `fork` and `53-<sha>`: the sha is what follows the fork
+    // number's digits inside the second identifier.
+    let revision = v.pre.split('.').nth(1)?;
+    let sha = revision.trim_start_matches(|c: char| c.is_ascii_digit());
+    sha.strip_prefix('-').filter(|sha| !sha.is_empty())
+}
+
+/// Compare a candidate release against the running build (work#2152).
+///
+/// [`compare_release_versions`] orders by base version and fork number and
+/// reads equal fork numbers as the same version, so two builds of one fork
+/// number (`fork.53` built from two different commits) compared `Equal` and
+/// `fabro upgrade` answered "already on version". This wrapper breaks that
+/// tie with the build sha: a tag whose sha differs from `running_sha` (the
+/// running binary's `FABRO_GIT_SHA`) is a different build and orders
+/// `Greater`; the release's own sha, a sha-less tag, or an unknown running
+/// sha keep `Equal`.
+fn compare_build(target: &Version, current: &Version, running_sha: &str) -> std::cmp::Ordering {
+    let ordering = compare_release_versions(target, current);
+    if ordering != std::cmp::Ordering::Equal || running_sha.is_empty() {
+        return ordering;
+    }
+    match fork_sha(target) {
+        Some(tag_sha) if !tag_sha.eq_ignore_ascii_case(running_sha) => std::cmp::Ordering::Greater,
+        _ => ordering,
+    }
 }
 
 /// Pick the `tag_name` with the highest semver from `releases`, skipping
 /// drafts and entries whose `tag_name` does not parse as semver. Returns
-/// `None` if no candidate remains (caller may fall back to stable-latest).
+/// `published_at` breaks a tie between builds that share a version.
+/// Returns `None` if no candidate remains (caller may fall back to
+/// stable-latest).
 fn pick_latest_tag(releases: &[ReleaseSummary]) -> Option<String> {
     releases
         .iter()
@@ -484,7 +527,7 @@ fn pick_latest_tag(releases: &[ReleaseSummary]) -> Option<String> {
         .filter_map(|r| {
             parse_version_from_tag(&r.tag_name)
                 .ok()
-                .map(|v| (v, &r.tag_name))
+                .map(|v| ((v, r.published_at.as_deref().unwrap_or("")), &r.tag_name))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, tag)| tag.clone())
@@ -499,37 +542,86 @@ fn pick_latest_tag(releases: &[ReleaseSummary]) -> Option<String> {
 /// `-<triple>.tar.gz`, so a suffix match resolves the exact asset for
 /// either flavor without knowing the version up front. The checksum is the
 /// exact `<tarball>.sha256` sibling asset and is optional: releases may
-/// ship without one (work#1465).
-fn resolve_asset_names(
-    tag: &str,
-    assets: &[AssetSummary],
-    triple: &str,
-) -> Result<(String, Option<String>)> {
+/// ship without one (work#1465). When the release attaches no tarball for
+/// a Linux glibc host triple, the musl tarball of the same release stands
+/// in (work#2152: fork releases attach only the static build); the
+/// checksum stays the sibling of the tarball actually chosen.
+#[derive(Debug)]
+struct ResolvedAsset {
+    tarball:           String,
+    checksum:          Option<String>,
+    /// The triple the chosen tarball was built for; names the extracted
+    /// directory (`fabro-<triple>`).
+    triple:            String,
+    /// True when the host triple had no tarball and the musl stand-in
+    /// was chosen.
+    fell_back_to_musl: bool,
+}
+
+impl ResolvedAsset {
+    fn new(tarball: String, names: &[&str], triple: &str, fell_back_to_musl: bool) -> Self {
+        let checksum_name = format!("{tarball}.sha256");
+        let checksum = names
+            .iter()
+            .any(|name| *name == checksum_name)
+            .then_some(checksum_name);
+        Self {
+            tarball,
+            checksum,
+            triple: triple.to_string(),
+            fell_back_to_musl,
+        }
+    }
+}
+
+fn resolve_asset_names(tag: &str, assets: &[AssetSummary], triple: &str) -> Result<ResolvedAsset> {
+    let names: Vec<&str> = assets.iter().map(|asset| asset.name.as_str()).collect();
+    let host = pick_tarball(tag, &names, triple);
+    match (host, musl_fallback_triple(&names, triple)) {
+        (Ok(tarball), _) => Ok(ResolvedAsset::new(tarball, &names, triple, false)),
+        (Err(_), Some(fallback_triple)) => {
+            let tarball = pick_tarball(tag, &names, fallback_triple)?;
+            Ok(ResolvedAsset::new(tarball, &names, fallback_triple, true))
+        }
+        (Err(err), None) => Err(err),
+    }
+}
+
+/// The one tarball attached for `triple`, as a suffix match (see
+/// [`resolve_asset_names`]).
+fn pick_tarball(tag: &str, names: &[&str], triple: &str) -> Result<String> {
     let tarball_suffix = format!("-{triple}.tar.gz");
-    let candidates: Vec<&str> = assets
+    let candidates: Vec<&str> = names
         .iter()
-        .map(|asset| asset.name.as_str())
+        .copied()
         .filter(|name| name.ends_with(&tarball_suffix))
         .collect();
-    let tarball = match candidates.as_slice() {
+    match candidates.as_slice() {
         [] => bail!(
-            "release {tag} carries no tarball asset for {triple} (attached assets: {:?})",
-            assets
-                .iter()
-                .map(|asset| asset.name.as_str())
-                .collect::<Vec<_>>()
+            "release {tag} carries no tarball asset for {triple} (attached assets: {names:?})"
         ),
-        [only] => (*only).to_string(),
+        [only] => Ok((*only).to_string()),
         [..] => {
             bail!("release {tag} carries multiple tarball candidates for {triple}: {candidates:?}")
         }
+    }
+}
+
+/// The static stand-in for a Linux glibc host triple (work#2152): fork
+/// releases attach only the musl tarball, and a static binary runs on a
+/// glibc host. `None` when the host asset must exist (non-Linux, a musl
+/// host, or the release attaches no musl tarball either).
+fn musl_fallback_triple<'a>(names: &[&str], triple: &'a str) -> Option<&'a str> {
+    let fallback = match triple {
+        "x86_64-unknown-linux-gnu" => "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-gnu" => "aarch64-unknown-linux-musl",
+        _ => return None,
     };
-    let checksum_name = format!("{tarball}.sha256");
-    let checksum = assets
+    let suffix = format!("-{fallback}.tar.gz");
+    names
         .iter()
-        .any(|asset| asset.name == checksum_name)
-        .then_some(checksum_name);
-    Ok((tarball, checksum))
+        .any(|name| name.ends_with(&suffix))
+        .then_some(fallback)
 }
 
 // ── SHA256 verification ────────────────────────────────────────────────────
@@ -652,7 +744,7 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
 
     // Downgrade protection (fork-aware, work#1465)
     let mixed = is_fork_version(&target) != is_fork_version(&current);
-    let ordering = compare_release_versions(&target, &current);
+    let ordering = compare_build(&target, &current, env!("FABRO_GIT_SHA"));
     if ordering == std::cmp::Ordering::Less && mixed {
         fabro_util::printerr!(
             printer,
@@ -704,7 +796,15 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
         None => backend.fetch_release_by_tag(&tag).await?.assets,
     };
     let triple = detect_target()?;
-    let (tarball_name, checksum_name) = resolve_asset_names(&tag, &release_assets, triple)?;
+    let resolved = resolve_asset_names(&tag, &release_assets, triple)?;
+    let (tarball_name, checksum_name) = (&resolved.tarball, resolved.checksum.as_deref());
+    if resolved.fell_back_to_musl {
+        fabro_util::printerr!(
+            printer,
+            "Info: release {tag} carries no {triple} tarball; using the static {} build",
+            resolved.triple
+        );
+    }
 
     if args.dry_run {
         if cli.output.format == OutputFormat::Json {
@@ -714,14 +814,15 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
                 "dry_run": true,
                 "tag": tag,
                 "tarball_asset": tarball_name,
+                "asset_fallback": resolved.fell_back_to_musl,
                 "checksum_asset": checksum_name,
             }))?;
         } else {
             fabro_util::printerr!(printer, "Would upgrade fabro from {current} to {target}");
             fabro_util::printerr!(printer, "  tag: {tag}");
-            fabro_util::printerr!(printer, "  target: {triple}");
+            fabro_util::printerr!(printer, "  target: {}", resolved.triple);
             fabro_util::printerr!(printer, "  tarball: {tarball_name}");
-            if let Some(ref name) = checksum_name {
+            if let Some(name) = checksum_name {
                 fabro_util::printerr!(printer, "  checksum: {name}");
             } else {
                 fabro_util::printerr!(
@@ -744,10 +845,10 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
     // Download tarball and checksum in parallel; a release without a
     // checksum asset upgrades unverified with a loud warning (work#1465).
     fabro_util::printerr!(printer, "Downloading fabro {target}...");
-    let (tarball_path, checksum_path) = if let Some(ref checksum) = checksum_name {
+    let (tarball_path, checksum_path) = if let Some(checksum_name) = checksum_name {
         let (tarball_path, checksum_path) = tokio::try_join!(
-            backend.download_release(&tag, &tarball_name, tmp_dir.path()),
-            backend.download_release(&tag, checksum, tmp_dir.path()),
+            backend.download_release(&tag, tarball_name, tmp_dir.path()),
+            backend.download_release(&tag, checksum_name, tmp_dir.path()),
         )?;
         (tarball_path, Some(checksum_path))
     } else {
@@ -757,7 +858,7 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
              verification (work#1465)"
         );
         let tarball_path = backend
-            .download_release(&tag, &tarball_name, tmp_dir.path())
+            .download_release(&tag, tarball_name, tmp_dir.path())
             .await?;
         (tarball_path, None)
     };
@@ -786,7 +887,10 @@ pub(crate) async fn run_upgrade(args: UpgradeArgs, ctx: &CommandContext) -> Resu
     }
 
     // Atomic binary replacement
-    let extracted_binary = tmp_dir.path().join(format!("fabro-{triple}")).join("fabro");
+    let extracted_binary = tmp_dir
+        .path()
+        .join(format!("fabro-{}", resolved.triple))
+        .join("fabro");
     let backup = exe_dir.join(".fabro-upgrade-backup");
     fs::rename(&current_exe, &backup).context("failed to move current binary to backup")?;
     if let Err(e) = fs::rename(&extracted_binary, &current_exe) {
@@ -894,7 +998,9 @@ async fn check_and_print_notice(printer: Printer) -> Result<()> {
     if let Some(state) = UpgradeCheckState::load(&state_path) {
         if state.is_usable_for(source) {
             if let Ok(latest) = Version::parse(&state.latest_version) {
-                if compare_release_versions(&latest, &current) == std::cmp::Ordering::Greater {
+                if compare_build(&latest, &current, env!("FABRO_GIT_SHA"))
+                    == std::cmp::Ordering::Greater
+                {
                     print_notice(&current, &latest, source, printer);
                 }
             }
@@ -937,7 +1043,7 @@ async fn check_and_print_notice(printer: Printer) -> Result<()> {
     };
     let _ = state.save(&state_path);
 
-    if compare_release_versions(&latest, &current) == std::cmp::Ordering::Greater {
+    if compare_build(&latest, &current, env!("FABRO_GIT_SHA")) == std::cmp::Ordering::Greater {
         print_notice(&current, &latest, source, printer);
     }
 
@@ -1124,6 +1230,7 @@ mod tests {
     fn release(tag: &str, draft: bool) -> ReleaseSummary {
         ReleaseSummary {
             tag_name: tag.to_string(),
+            published_at: None,
             draft,
             assets: Vec::new(),
         }
@@ -1464,6 +1571,84 @@ mod tests {
     // -- Fork version parsing (work#1465) --
 
     #[test]
+    fn fork_sha_extracts_the_build_identifier() {
+        assert_eq!(
+            fork_sha(&Version::parse("0.362.0-fork.53-eb79dab814a1").unwrap()),
+            Some("eb79dab814a1")
+        );
+        assert_eq!(fork_sha(&Version::parse("0.362.0-fork.53").unwrap()), None);
+        assert_eq!(fork_sha(&Version::parse("0.362.0").unwrap()), None);
+        // A fork version without a build suffix carries no sha.
+        assert_eq!(fork_sha(&Version::parse("0.362.0-fork").unwrap()), None);
+    }
+
+    // -- Build-sha tie break (work#2152) --
+
+    const RUNNING_SHA: &str = "eb79dab814a1";
+
+    #[test]
+    fn compare_build_offers_an_other_build_of_the_same_fork_number() {
+        let current = Version::parse("0.362.0-fork.53").unwrap();
+        let other_build = Version::parse("0.362.0-fork.53-0123456789ab").unwrap();
+        assert_eq!(
+            compare_build(&other_build, &current, RUNNING_SHA),
+            std::cmp::Ordering::Greater
+        );
+        // The reverse direction: the installed build is the one the tag
+        // names, so it is not behind.
+        assert_eq!(
+            compare_build(&other_build, &current, "0123456789ab"),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn compare_build_stays_equal_for_the_running_build_and_unknown_sha() {
+        let current = Version::parse("0.362.0-fork.53").unwrap();
+        let own_build = Version::parse(&format!("0.362.0-fork.53-{RUNNING_SHA}")).unwrap();
+        assert_eq!(
+            compare_build(&own_build, &current, RUNNING_SHA),
+            std::cmp::Ordering::Equal
+        );
+        // Unknown running sha: no claim either way.
+        assert_eq!(
+            compare_build(&own_build, &current, ""),
+            std::cmp::Ordering::Equal
+        );
+        // Sha-less tag: today's behavior.
+        assert_eq!(
+            compare_build(&current, &current, RUNNING_SHA),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn compare_build_keeps_fork_number_and_downgrade_order() {
+        let newer = Version::parse("0.362.0-fork.54-0123456789ab").unwrap();
+        let older = Version::parse("0.362.0-fork.53-0123456789ab").unwrap();
+        assert_eq!(
+            compare_build(&newer, &older, "0123456789ab"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_build(&older, &newer, "0123456789ab"),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn pick_latest_tag_orders_same_version_builds_by_publish_time() {
+        let older = release("0.362.0-fork.53-0123456789ab", false);
+        let newer = ReleaseSummary {
+            published_at: Some("2026-12-11T20:00:00Z".into()),
+            ..release("0.362.0-fork.53-eb79dab814a1", false)
+        };
+        let expected = Some("0.362.0-fork.53-eb79dab814a1".to_string());
+        assert_eq!(pick_latest_tag(&[older.clone(), newer.clone()]), expected);
+        assert_eq!(pick_latest_tag(&[newer, older]), expected);
+    }
+
+    #[test]
     fn is_fork_version_detects_fork_prerelease() {
         assert!(is_fork_version(&Version::parse("0.362.0-fork.42").unwrap()));
         assert!(is_fork_version(
@@ -1576,8 +1761,9 @@ mod tests {
             "fabro-0.362.0-fork.42-x86_64-unknown-linux-gnu.tar.gz.sha256",
             "fabro-0.362.0-fork.42-aarch64-apple-darwin.tar.gz",
         ]);
-        let (tarball, checksum) =
+        let resolved =
             resolve_asset_names("0.362.0-fork.42-a08b4c3111e7", &list, TEST_TRIPLE).unwrap();
+        let (tarball, checksum) = (resolved.tarball, resolved.checksum);
         assert_eq!(
             tarball,
             "fabro-0.362.0-fork.42-x86_64-unknown-linux-gnu.tar.gz"
@@ -1594,7 +1780,8 @@ mod tests {
             "fabro-x86_64-unknown-linux-gnu.tar.gz",
             "fabro-x86_64-unknown-linux-gnu.tar.gz.sha256",
         ]);
-        let (tarball, checksum) = resolve_asset_names("v0.254.0", &list, TEST_TRIPLE).unwrap();
+        let resolved = resolve_asset_names("v0.254.0", &list, TEST_TRIPLE).unwrap();
+        let (tarball, checksum) = (resolved.tarball, resolved.checksum);
         assert_eq!(tarball, "fabro-x86_64-unknown-linux-gnu.tar.gz");
         assert_eq!(
             checksum.as_deref(),
@@ -1605,7 +1792,8 @@ mod tests {
     #[test]
     fn resolve_asset_names_returns_none_checksum_when_sibling_absent() {
         let list = assets(&["fabro-0.362.0-fork.41-x86_64-unknown-linux-gnu.tar.gz"]);
-        let (tarball, checksum) = resolve_asset_names("tag", &list, TEST_TRIPLE).unwrap();
+        let resolved = resolve_asset_names("tag", &list, TEST_TRIPLE).unwrap();
+        let (tarball, checksum) = (resolved.tarball, resolved.checksum);
         assert_eq!(
             tarball,
             "fabro-0.362.0-fork.41-x86_64-unknown-linux-gnu.tar.gz"
@@ -1621,6 +1809,94 @@ mod tests {
             err.to_string().contains("no tarball asset"),
             "unexpected error: {err}"
         );
+    }
+
+    // -- musl fallback (work#2152) --
+
+    /// The asset list of the fork release published on 2026-12-11.
+    const PUBLISHED_FORK_RELEASE: &[&str] = &[
+        "fabro-0.362.0-fork.53-x86_64-unknown-linux-musl.tar.gz",
+        "fabro-0.362.0-fork.53-x86_64-unknown-linux-musl.tar.gz.sha256",
+    ];
+
+    #[test]
+    fn resolve_asset_names_falls_back_to_musl_on_a_gnu_host() {
+        let list = assets(PUBLISHED_FORK_RELEASE);
+        let resolved =
+            resolve_asset_names("0.362.0-fork.53-eb79dab814a1", &list, TEST_TRIPLE).unwrap();
+        assert!(resolved.fell_back_to_musl);
+        assert_eq!(resolved.triple, "x86_64-unknown-linux-musl");
+        assert_eq!(
+            tarball_of(&resolved),
+            "fabro-0.362.0-fork.53-x86_64-unknown-linux-musl.tar.gz"
+        );
+        // The checksum is the sibling of the tarball actually chosen.
+        assert_eq!(
+            resolved.checksum.as_deref(),
+            Some("fabro-0.362.0-fork.53-x86_64-unknown-linux-musl.tar.gz.sha256")
+        );
+    }
+
+    #[test]
+    fn resolve_asset_names_falls_back_to_musl_on_aarch64() {
+        let list = assets(&[
+            "fabro-0.362.0-fork.53-aarch64-unknown-linux-musl.tar.gz",
+            "fabro-0.362.0-fork.53-aarch64-unknown-linux-musl.tar.gz.sha256",
+        ]);
+        let resolved = resolve_asset_names("tag", &list, "aarch64-unknown-linux-gnu").unwrap();
+        assert!(resolved.fell_back_to_musl);
+        assert_eq!(
+            tarball_of(&resolved),
+            "fabro-0.362.0-fork.53-aarch64-unknown-linux-musl.tar.gz"
+        );
+    }
+
+    #[test]
+    fn resolve_asset_names_prefers_the_host_tarball_over_the_fallback() {
+        let list = assets(&[
+            "fabro-x86_64-unknown-linux-gnu.tar.gz",
+            "fabro-x86_64-unknown-linux-gnu.tar.gz.sha256",
+            "fabro-x86_64-unknown-linux-musl.tar.gz",
+            "fabro-x86_64-unknown-linux-musl.tar.gz.sha256",
+        ]);
+        let resolved = resolve_asset_names("v0.254.0", &list, TEST_TRIPLE).unwrap();
+        assert!(!resolved.fell_back_to_musl);
+        assert_eq!(resolved.triple, TEST_TRIPLE);
+        assert_eq!(
+            tarball_of(&resolved),
+            "fabro-x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            resolved.checksum.as_deref(),
+            Some("fabro-x86_64-unknown-linux-gnu.tar.gz.sha256")
+        );
+    }
+
+    #[test]
+    fn resolve_asset_names_does_not_fall_back_off_linux() {
+        let list = assets(&[
+            "fabro-aarch64-unknown-linux-musl.tar.gz",
+            "fabro-aarch64-apple-darwin.tar.gz",
+        ]);
+        // macOS keeps its own asset and never takes a Linux one.
+        let resolved = resolve_asset_names("v0.254.0", &list, "aarch64-apple-darwin").unwrap();
+        assert!(!resolved.fell_back_to_musl);
+        assert_eq!(tarball_of(&resolved), "fabro-aarch64-apple-darwin.tar.gz");
+    }
+
+    #[test]
+    fn resolve_asset_names_errors_when_no_fallback_tarball_is_attached() {
+        let list = assets(PUBLISHED_FORK_RELEASE);
+        let err = resolve_asset_names("tag", &list, "aarch64-unknown-linux-gnu").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("no tarball asset for aarch64-unknown-linux-gnu"),
+            "unexpected error: {err}"
+        );
+    }
+
+    fn tarball_of(resolved: &ResolvedAsset) -> &str {
+        &resolved.tarball
     }
 
     #[test]
