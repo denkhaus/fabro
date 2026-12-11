@@ -34,7 +34,7 @@ export interface WorkClaimNextResponse {
     'claim'?: WorkClaim;
     'item'?: WorkItem;
     /**
-     * The blocking claim\'s pull request merge state, resolved live from the blocking claim run\'s stored projection (denkhaus/work#2082). Present only on the backpressure-blocked outcome; `merged` names a blocking claim whose pull request is already recorded merged — the serving stack lags the repo\'s land arm, so the caller can route or park instead of spinning claim laps.
+     * The blocking claim\'s pull request merge state, resolved live from the blocking claim run\'s stored projection (denkhaus/work#2082). Present only on the backpressure-blocked outcome — the lane is drained behind a pending merge (denkhaus/work#2123): the picker fell through every free item before answering blocked, so the caller should park this lap and wait for the merge verdict rather than retry; `merged` names a blocking claim whose pull request is already recorded merged — the serving stack lags the repo\'s land arm, so the caller can route or park instead of spinning claim laps.
      */
     'prState'?: PullRequestState;
 }

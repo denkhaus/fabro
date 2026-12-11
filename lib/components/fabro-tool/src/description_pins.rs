@@ -297,6 +297,10 @@ fn pins() -> Pins {
                     fabro_work::AWAITING_MERGE_ESCALATION_AFTER.num_hours()
                 ),
             ),
+            (
+                "drained-lane park",
+                "park this lap and wait for the merge verdict".to_string(),
+            ),
         ]),
         (FABRO_WORK_SHOW_TOOL_NAME, vec![
             ("item key", "blank itemKey is refused".to_string()),

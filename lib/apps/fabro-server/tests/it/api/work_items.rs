@@ -1926,7 +1926,10 @@ mod next_item {
     }
 
     #[tokio::test]
-    async fn next_refuses_while_the_lane_awaits_a_merge() {
+    async fn next_falls_through_to_a_free_item_while_the_lane_awaits_a_merge() {
+        // denkhaus/work#2123: one pending merge must not freeze the whole
+        // lane — the picker grants the next free (lower-priority) item
+        // instead of answering blocked.
         let tracker = FakeTracker::with_items(vec![item(1, 1), item(2, 2)]);
         let app = app_with_tracker(Arc::clone(&tracker)).await;
 
@@ -1956,18 +1959,19 @@ mod next_item {
         )
         .await;
 
-        let blocked = json_request(
+        // The lane still holds a free item: the grant falls through the
+        // pending merge and grants it — never blocked.
+        let fell_through = json_request(
             app.clone(),
             Method::POST,
             "/projects/fabro/next",
             &json!({"runId": RUN_B, "lane": "loop"}),
         )
         .await;
-        assert_eq!(blocked["outcome"], "blocked");
-        assert_eq!(blocked["claim"]["claimId"], claim_id);
-        assert_eq!(blocked["claim"]["state"], "awaiting_merge");
+        assert_eq!(fell_through["outcome"], "granted");
+        assert_eq!(fell_through["claim"]["itemKey"], "denkhaus/work#2");
 
-        // Once landed, the lane grants again.
+        // Once the blocking claim lands, its item is grantable again.
         json_request(
             app.clone(),
             Method::POST,
@@ -1979,10 +1983,63 @@ mod next_item {
             app,
             Method::POST,
             "/projects/fabro/next",
-            &json!({"runId": RUN_B, "lane": "loop"}),
+            &json!({"runId": RUN_A, "lane": "loop"}),
         )
         .await;
         assert_eq!(granted_again["outcome"], "granted");
+        assert_eq!(granted_again["claim"]["itemKey"], "denkhaus/work#1");
+    }
+
+    #[tokio::test]
+    async fn next_answers_blocked_with_the_declared_park_route_when_the_lane_is_drained() {
+        // denkhaus/work#2123 arm 2: a lane with one awaiting_merge claim
+        // and NO other free item answers blocked carrying the blocking
+        // claim — the declared park route: the merge verdict, not another
+        // claim lap, re-opens the lane.
+        let tracker = FakeTracker::with_items(vec![item(1, 1)]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let granted = json_request(
+            app.clone(),
+            Method::POST,
+            "/projects/fabro/next",
+            &json!({"runId": RUN_A, "lane": "loop"}),
+        )
+        .await;
+        let claim_id = granted["claim"]["claimId"].as_str().unwrap().to_string();
+
+        json_request(
+            app.clone(),
+            Method::POST,
+            &format!("/claims/{claim_id}/transition"),
+            &json!({"state": "active"}),
+        )
+        .await;
+        json_request(
+            app.clone(),
+            Method::POST,
+            &format!("/claims/{claim_id}/transition"),
+            &json!({"state": "awaiting_merge", "prUrl": "https://github.com/o/r/pull/9"}),
+        )
+        .await;
+
+        // The lane is drained: no free item exists, so the over-cap
+        // backpressure state resurfaces as the blocked answer.
+        let blocked = json_request(
+            app.clone(),
+            Method::POST,
+            "/projects/fabro/next",
+            &json!({"runId": RUN_B, "lane": "loop"}),
+        )
+        .await;
+        assert_eq!(blocked["outcome"], "blocked");
+        assert_eq!(blocked["claim"]["claimId"], claim_id);
+        assert_eq!(blocked["claim"]["state"], "awaiting_merge");
+        assert_eq!(blocked["claim"]["itemKey"], "denkhaus/work#1");
+        assert!(
+            blocked["prState"].is_null(),
+            "no projection for the blocking run: the PR state stays unobserved"
+        );
     }
 }
 
