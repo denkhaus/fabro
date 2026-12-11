@@ -3717,6 +3717,27 @@ impl Client {
         Ok(())
     }
 
+    /// The `fabro_ask_operator` server door (denkhaus/work#2054): post one
+    /// operator question onto the run's question surface and get back the
+    /// id the answer door and the stream name.
+    pub async fn ask_run_operator(
+        &self,
+        run_id: &RunId,
+        body: types::OperatorQuestionAskRequest,
+    ) -> Result<types::OperatorQuestionAskResponse> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .ask_run_operator()
+                    .id(run_id.to_string())
+                    .body(body.clone())
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     pub async fn write_run_blob(&self, run_id: &RunId, data: &[u8]) -> Result<BlobHash> {
         let response = self
             .send_api(|client| async move {

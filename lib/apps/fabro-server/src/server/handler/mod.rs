@@ -39,7 +39,7 @@ pub(in crate::server) mod system;
 mod usage;
 mod variables;
 mod wait;
-mod work;
+pub(crate) mod work;
 mod work_items;
 mod worker_control;
 mod workflow_versions;

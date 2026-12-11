@@ -26,6 +26,10 @@ import type { ErrorResponse } from '../models';
 // @ts-ignore
 import type { InterruptRunRequest } from '../models';
 // @ts-ignore
+import type { OperatorQuestionAskRequest } from '../models';
+// @ts-ignore
+import type { OperatorQuestionAskResponse } from '../models';
+// @ts-ignore
 import type { PaginatedApiQuestionList } from '../models';
 // @ts-ignore
 import type { PairMessageRecord } from '../models';
@@ -68,6 +72,51 @@ import type { VncPreviewResponse } from '../models';
  */
 export const HumanInTheLoopApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * The `fabro_ask_operator` server door (denkhaus/work#2054): a run\'s agent asks its operator one fine-detail question. The door serves only the run\'s own worker token carrying the run-tools capability and only runs whose claimed work item is flagged interactive; it enforces the per-run operator-question budget. The question surfaces on the run\'s question surface (the interview dock\'s pending questions) under the returned question id, and the operator answers through the existing answer door. The door retires the question after the requested timeout.
+         * @summary Ask Run Operator
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionAskRequest} operatorQuestionAskRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        askRunOperator: async (id: string, operatorQuestionAskRequest: OperatorQuestionAskRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('askRunOperator', 'id', id)
+            // verify required parameter 'operatorQuestionAskRequest' is not null or undefined
+            assertParamExists('askRunOperator', 'operatorQuestionAskRequest', operatorQuestionAskRequest)
+            const localVarPath = `/api/v1/runs/{id}/questions/operator`
+                .replace(`{${"id"}}`, encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(operatorQuestionAskRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Creates a command for connecting to the run\'s sandbox environment. Daytona runs return a time-limited SSH command; Docker runs return a local docker exec command.
          * @summary Sandbox Access Command
@@ -1046,6 +1095,20 @@ export const HumanInTheLoopApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = HumanInTheLoopApiAxiosParamCreator(configuration)
     return {
         /**
+         * The `fabro_ask_operator` server door (denkhaus/work#2054): a run\'s agent asks its operator one fine-detail question. The door serves only the run\'s own worker token carrying the run-tools capability and only runs whose claimed work item is flagged interactive; it enforces the per-run operator-question budget. The question surfaces on the run\'s question surface (the interview dock\'s pending questions) under the returned question id, and the operator answers through the existing answer door. The door retires the question after the requested timeout.
+         * @summary Ask Run Operator
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionAskRequest} operatorQuestionAskRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async askRunOperator(id: string, operatorQuestionAskRequest: OperatorQuestionAskRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OperatorQuestionAskResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.askRunOperator(id, operatorQuestionAskRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['HumanInTheLoopApi.askRunOperator']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Creates a command for connecting to the run\'s sandbox environment. Daytona runs return a time-limited SSH command; Docker runs return a local docker exec command.
          * @summary Sandbox Access Command
          * @param {string} id Unique run identifier (ULID).
@@ -1353,6 +1416,17 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
     const localVarFp = HumanInTheLoopApiFp(configuration)
     return {
         /**
+         * The `fabro_ask_operator` server door (denkhaus/work#2054): a run\'s agent asks its operator one fine-detail question. The door serves only the run\'s own worker token carrying the run-tools capability and only runs whose claimed work item is flagged interactive; it enforces the per-run operator-question budget. The question surfaces on the run\'s question surface (the interview dock\'s pending questions) under the returned question id, and the operator answers through the existing answer door. The door retires the question after the requested timeout.
+         * @summary Ask Run Operator
+         * @param {string} id Unique run identifier (ULID).
+         * @param {OperatorQuestionAskRequest} operatorQuestionAskRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        askRunOperator(id: string, operatorQuestionAskRequest: OperatorQuestionAskRequest, options?: RawAxiosRequestConfig): AxiosPromise<OperatorQuestionAskResponse> {
+            return localVarFp.askRunOperator(id, operatorQuestionAskRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Creates a command for connecting to the run\'s sandbox environment. Daytona runs return a time-limited SSH command; Docker runs return a local docker exec command.
          * @summary Sandbox Access Command
          * @param {string} id Unique run identifier (ULID).
@@ -1594,6 +1668,18 @@ export const HumanInTheLoopApiFactory = function (configuration?: Configuration,
  * HumanInTheLoopApi - object-oriented interface
  */
 export class HumanInTheLoopApi extends BaseAPI {
+    /**
+     * The `fabro_ask_operator` server door (denkhaus/work#2054): a run\'s agent asks its operator one fine-detail question. The door serves only the run\'s own worker token carrying the run-tools capability and only runs whose claimed work item is flagged interactive; it enforces the per-run operator-question budget. The question surfaces on the run\'s question surface (the interview dock\'s pending questions) under the returned question id, and the operator answers through the existing answer door. The door retires the question after the requested timeout.
+     * @summary Ask Run Operator
+     * @param {string} id Unique run identifier (ULID).
+     * @param {OperatorQuestionAskRequest} operatorQuestionAskRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public askRunOperator(id: string, operatorQuestionAskRequest: OperatorQuestionAskRequest, options?: RawAxiosRequestConfig) {
+        return HumanInTheLoopApiFp(this.configuration).askRunOperator(id, operatorQuestionAskRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Creates a command for connecting to the run\'s sandbox environment. Daytona runs return a time-limited SSH command; Docker runs return a local docker exec command.
      * @summary Sandbox Access Command

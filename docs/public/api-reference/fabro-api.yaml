@@ -4874,6 +4874,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/runs/{id}/questions/operator:
+    post:
+      operationId: askRunOperator
+      tags: [Human-in-the-Loop]
+      summary: Ask Run Operator
+      description: >
+        The `fabro_ask_operator` server door (denkhaus/work#2054): a run's
+        agent asks its operator one fine-detail question. The door serves
+        only the run's own worker token carrying the run-tools capability
+        and only runs whose claimed work item is flagged interactive; it
+        enforces the per-run operator-question budget. The question
+        surfaces on the run's question surface (the interview dock's
+        pending questions) under the returned question id, and the
+        operator answers through the existing answer door. The door
+        retires the question after the requested timeout.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorQuestionAskRequest"
+      responses:
+        "200":
+          description: The question is on the run's question surface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorQuestionAskResponse"
+        "400":
+          description: Invalid question payload
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >
+            Caller is not the run's run-tools worker, or the run's claimed
+            item is not flagged interactive
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: The run's operator-question budget is exhausted
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/runs/{id}/questions/{qid}/answer:
     post:
       operationId: submitRunAnswer
@@ -14578,6 +14647,66 @@ components:
         - multi_select
         - freeform
         - confirmation
+
+    OperatorQuestionAskRequest:
+      type: object
+      required:
+        - question
+      properties:
+        question:
+          type: string
+          description: The question for the operator.
+          example: "Should the cards render compact or spacious?"
+        options:
+          type: array
+          description: >
+            The choices the agent offers; two to six items. Omit for a
+            freeform question.
+          items:
+            $ref: "#/components/schemas/OperatorQuestionOption"
+        context:
+          type: string
+          description: The fork's background the operator needs to decide.
+          example: "The item body names both renderings without deciding."
+        timeout_seconds:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 3600
+          description: >
+            The wait bound in seconds; the door retires the question after
+            it. Default 600.
+          example: 600
+
+    OperatorQuestionOption:
+      type: object
+      required:
+        - key
+        - label
+      properties:
+        key:
+          type: string
+          description: The option's stable key — the answer names it.
+          example: compact
+        label:
+          type: string
+          description: The option's human-readable label.
+          example: Compact cards
+        description:
+          type: string
+          description: Optional one-line detail behind the option.
+
+    OperatorQuestionAskResponse:
+      type: object
+      required:
+        - question_id
+      properties:
+        question_id:
+          type: string
+          description: >
+            The question's id on the run's question surface; the answer
+            door and the run's stream name it.
+          example: "operator~018f6a2e"
 
     SubmitAnswerRequest:
       description: >

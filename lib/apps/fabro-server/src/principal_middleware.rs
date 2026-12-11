@@ -60,6 +60,11 @@ pub(crate) struct RequiredRunManagementActor(pub(crate) Principal);
 pub(crate) struct RequiredRunToolActor(pub(crate) Principal);
 pub(crate) struct RequireRunScoped(pub(crate) RunId);
 pub(crate) struct RequireWorkerRunScoped(pub(crate) RunId);
+/// The operator-question door's actor (denkhaus/work#2054): the run's
+/// own worker token carrying the `agent:run_tools` capability — the
+/// same capability the run tools themselves require — so a plain worker
+/// token (no run tools) cannot ask the run's operator anything.
+pub(crate) struct RequireRunToolsWorker(pub(crate) RunId);
 /// A worker read door into run content (the diff inventory's record,
 /// blob and timeline reads): the run's own worker, or a worker token
 /// carrying the supervisor capability (ADR-0046) reaching any run.
@@ -330,6 +335,37 @@ impl FromRequestParts<Arc<AppState>> for RequireWorkerRunScoped {
         let run_id = parse_run_id_path(&id)?;
         require_worker_for_run(&auth_slot_from_parts(parts), &run_id)
             .map_err(IntoResponse::into_response)?;
+        Ok(Self(run_id))
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for RequireRunToolsWorker {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let Path(id): Path<String> = Path::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let run_id = parse_run_id_path(&id)?;
+        let slot = auth_slot_from_parts(parts);
+        let context = slot.0.lock().expect("auth context lock poisoned");
+        let allowed = matches!(
+            (&context.principal, context.worker_scopes.has_agent_run_tools()),
+            (Some(Principal::Worker { run_id: token_run }), true) if token_run == &run_id
+        );
+        drop(context);
+        if !allowed {
+            return Err(ApiError::forbidden_with_code(
+                "Access denied: the operator question door serves the run's own worker token \
+                 carrying the run-tools capability."
+                    .to_string(),
+                "worker_run_tools_scope_required",
+            )
+            .into_response());
+        }
         Ok(Self(run_id))
     }
 }

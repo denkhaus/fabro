@@ -97,7 +97,10 @@ fn refuse_worker(auth: &RequiredRunManagementActor, action: &str) -> Result<(), 
     Ok(())
 }
 
-async fn load_project(state: &Arc<AppState>, project_id: &str) -> Result<WorkProject, ApiError> {
+pub(crate) async fn load_project(
+    state: &Arc<AppState>,
+    project_id: &str,
+) -> Result<WorkProject, ApiError> {
     state
         .work_store()
         .project(project_id)

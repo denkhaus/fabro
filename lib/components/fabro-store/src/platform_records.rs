@@ -114,6 +114,12 @@ pub enum PlatformRecordKind {
     #[serde(rename = "interview.answered")]
     #[strum(serialize = "interview.answered")]
     InterviewAnswered,
+    #[serde(rename = "operator_question.asked")]
+    #[strum(serialize = "operator_question.asked")]
+    OperatorQuestionAsked,
+    #[serde(rename = "operator_question.expired")]
+    #[strum(serialize = "operator_question.expired")]
+    OperatorQuestionExpired,
     #[serde(rename = "run.branch")]
     #[strum(serialize = "run.branch")]
     RunBranch,
@@ -216,6 +222,17 @@ pub enum PlatformRecord {
     /// Who answered a question, beside the answer Petri recorded.
     #[serde(rename = "interview.answered")]
     InterviewAnswered(InterviewAnsweredRecord),
+    /// One operator question a run's agent asked through the
+    /// `fabro_ask_operator` door (denkhaus/work#1974, #2054): the
+    /// question surfaces on the run's question surface and the board's
+    /// interview dock answers it. No Petri record exists for it — this
+    /// record is the only surface.
+    #[serde(rename = "operator_question.asked")]
+    OperatorQuestionAsked(OperatorQuestionAskedRecord),
+    /// An operator question expired unanswered: the tool proceeded on
+    /// its own judgment and the door retires the question.
+    #[serde(rename = "operator_question.expired")]
+    OperatorQuestionExpired(OperatorQuestionExpiredRecord),
     /// The run branch and base commit Fabro created for the run.
     #[serde(rename = "run.branch")]
     RunBranch(RunBranchRecord),
@@ -328,6 +345,8 @@ impl PlatformRecord {
             Self::RunSuperseded(_) => PlatformRecordKind::RunSuperseded,
             Self::RunNotice(_) => PlatformRecordKind::RunNotice,
             Self::InterviewAnswered(_) => PlatformRecordKind::InterviewAnswered,
+            Self::OperatorQuestionAsked(_) => PlatformRecordKind::OperatorQuestionAsked,
+            Self::OperatorQuestionExpired(_) => PlatformRecordKind::OperatorQuestionExpired,
             Self::RunBranch(_) => PlatformRecordKind::RunBranch,
             Self::GitIdentity(_) => PlatformRecordKind::GitIdentity,
             Self::Checkpoint(_) => PlatformRecordKind::Checkpoint,
@@ -372,6 +391,8 @@ impl PlatformRecord {
             | Self::RunSuperseded(_)
             | Self::RunNotice(_)
             | Self::InterviewAnswered(_)
+            | Self::OperatorQuestionAsked(_)
+            | Self::OperatorQuestionExpired(_)
             | Self::RunBranch(_)
             | Self::GitIdentity(_)
             | Self::RunDiff(_)
@@ -659,6 +680,35 @@ pub struct InterviewAnsweredRecord {
     /// The answer as the person gave it, rendered as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer:    Option<String>,
+}
+
+/// One operator question a run's agent asked through the
+/// `fabro_ask_operator` door (denkhaus/work#1974, #2054). The id is the
+/// one surface every reader keys on — the projection's pending
+/// interviews, the answer door, and the worker's control-interviewer
+/// wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorQuestionAskedRecord {
+    /// The question's id (`operator~<uuid>`), stable across the surface.
+    pub question_id:     String,
+    /// The question for the operator, as the agent formulated it.
+    pub question:        String,
+    /// The choices the agent offered; empty for a freeform question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options:         Vec<fabro_types::InterviewOption>,
+    /// The fork's background the operator needs to decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context:         Option<String>,
+    /// The wait bound the door retires the question after, in seconds.
+    pub timeout_seconds: u64,
+}
+
+/// An operator question that expired unanswered: the door's retirement
+/// record, folded like an answer for the question's removal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorQuestionExpiredRecord {
+    /// The retired question's id.
+    pub question_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1779,6 +1829,20 @@ mod tests {
                 item_key:   "denkhaus/work#1".to_string(),
                 lane:       "loop".to_string(),
             }),
+            PlatformRecordKind::OperatorQuestionAsked => {
+                PlatformRecord::OperatorQuestionAsked(OperatorQuestionAskedRecord {
+                    question_id:     "operator~1".to_string(),
+                    question:        "Which layout?".to_string(),
+                    options:         Vec::new(),
+                    context:         None,
+                    timeout_seconds: 600,
+                })
+            }
+            PlatformRecordKind::OperatorQuestionExpired => {
+                PlatformRecord::OperatorQuestionExpired(OperatorQuestionExpiredRecord {
+                    question_id: "operator~1".to_string(),
+                })
+            }
             PlatformRecordKind::WorkReleased => PlatformRecord::WorkReleased(WorkReleasedRecord {
                 claim_id:   "claim-1".to_string(),
                 project_id: "fabro".to_string(),

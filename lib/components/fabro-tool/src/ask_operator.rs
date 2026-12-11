@@ -41,6 +41,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::time::timeout;
@@ -50,6 +51,11 @@ use super::common::{FabroToolBackend, ToolError, ToolResult};
 
 /// The most questions one run may ask its operator (the budget).
 pub const OPERATOR_ASK_BUDGET_PER_RUN: usize = 2;
+
+/// The work-item label that flags an item interactive (the door's
+/// gating, denkhaus/work#2054): the declaration is item-side — a label
+/// on the claimed item — never an engine-side workflow name (ADR-0052).
+pub const OPERATOR_INTERACTIVE_ITEM_LABEL: &str = "interactive";
 
 /// The wait before the tool proceeds on its own judgment, in seconds
 /// (10 minutes — the item's operator-bottleneck guard).
@@ -249,6 +255,18 @@ pub enum AskOperatorStatus {
     /// The wait ended without an answer; proceed with best judgment and
     /// record the assumption.
     Timeout,
+}
+
+/// Where a run-anchored backend waits for the operator's answer
+/// (denkhaus/work#2054): the worker's control interviewer, by question
+/// id, on the channel the server's answer door already delivers gate
+/// answers over. Implemented wherever the run's agent sessions actually
+/// wait — a runless surface carries none and the door refuses.
+#[async_trait]
+pub trait OperatorAnswerWaiter: Send + Sync {
+    /// Wait for the operator's answer to the named question. Returns the
+    /// answer text (the chosen key or the freeform text) and the actor.
+    async fn wait(&self, question_id: &str) -> anyhow::Result<OperatorAnswer>;
 }
 
 /// The answered half, as the backend door returns it.
