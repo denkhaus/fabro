@@ -1017,8 +1017,8 @@ async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::Wor
         .map(|url| format!("; pull request {url}"))
         .unwrap_or_default();
     let notice = PlatformRecord::RunNotice(RunNoticeRecord {
-        level: RunNoticeLevel::Warn,
-        code: RunNoticeCode::AwaitingMergeStalled.to_string(),
+        level:   RunNoticeLevel::Warn,
+        code:    RunNoticeCode::AwaitingMergeStalled.to_string(),
         message: format!(
             "lane backpressure escalation: claim {} on {} (run {}) has awaited its merge \
              since {} — past the {}-hour bound; the lane's grants stay blocked until the \

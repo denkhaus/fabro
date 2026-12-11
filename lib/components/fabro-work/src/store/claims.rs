@@ -82,25 +82,25 @@ impl ClaimState {
 /// (for GitHub: `owner/repo#number`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkClaim {
-    pub claim_id:           String,
-    pub project_id:         String,
-    pub item_key:           String,
-    pub run_id:             RunId,
-    pub lane:               String,
-    pub state:              ClaimState,
-    pub granted_at:         DateTime<Utc>,
-    pub updated_at:         DateTime<Utc>,
-    pub released_at:        Option<DateTime<Utc>>,
-    pub release_reason:     Option<String>,
-    pub pr_url:             Option<String>,
+    pub claim_id:                 String,
+    pub project_id:               String,
+    pub item_key:                 String,
+    pub run_id:                   RunId,
+    pub lane:                     String,
+    pub state:                    ClaimState,
+    pub granted_at:               DateTime<Utc>,
+    pub updated_at:               DateTime<Utc>,
+    pub released_at:              Option<DateTime<Utc>>,
+    pub release_reason:           Option<String>,
+    pub pr_url:                   Option<String>,
     /// When the forge last proved the run-id label ON the item
     /// (denkhaus/work#1857). `None` until the outbox, a write-through
     /// door or the reconciler's healing sweep projected the claim.
-    pub label_projected_at: Option<DateTime<Utc>>,
+    pub label_projected_at:       Option<DateTime<Utc>>,
     /// When the forge last proved the label OFF the item and its object
     /// deleted. Exclusive with `label_projected_at`: writing one marker
     /// clears the other.
-    pub label_cleared_at:   Option<DateTime<Utc>>,
+    pub label_cleared_at:         Option<DateTime<Utc>>,
     /// When the lane-backpressure escalation named this claim's stall
     /// (denkhaus/work#2145): the claim-side idempotency marker for the
     /// awaiting-merge escalation — a set marker means the episode's
@@ -1115,19 +1115,19 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
 
 pub(super) fn claim_from_row(row: &SqliteRow) -> Result<WorkClaim> {
     Ok(WorkClaim {
-        claim_id:           row.try_get("claim_id")?,
-        project_id:         row.try_get("project_id")?,
-        item_key:           row.try_get("item_key")?,
-        run_id:             parse_run_id(&row.try_get::<String, _>("run_id")?)?,
-        lane:               row.try_get("lane")?,
-        state:              ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
-        granted_at:         timestamp_from_row(row, "work claim", "granted_at_ms")?,
-        updated_at:         timestamp_from_row(row, "work claim", "updated_at_ms")?,
-        released_at:        optional_timestamp(row, "released_at_ms")?,
-        release_reason:     row.try_get("release_reason")?,
-        pr_url:             row.try_get("pr_url")?,
-        label_projected_at: optional_timestamp(row, "label_projected_at_ms")?,
-        label_cleared_at:   optional_timestamp(row, "label_cleared_at_ms")?,
+        claim_id:                 row.try_get("claim_id")?,
+        project_id:               row.try_get("project_id")?,
+        item_key:                 row.try_get("item_key")?,
+        run_id:                   parse_run_id(&row.try_get::<String, _>("run_id")?)?,
+        lane:                     row.try_get("lane")?,
+        state:                    ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
+        granted_at:               timestamp_from_row(row, "work claim", "granted_at_ms")?,
+        updated_at:               timestamp_from_row(row, "work claim", "updated_at_ms")?,
+        released_at:              optional_timestamp(row, "released_at_ms")?,
+        release_reason:           row.try_get("release_reason")?,
+        pr_url:                   row.try_get("pr_url")?,
+        label_projected_at:       optional_timestamp(row, "label_projected_at_ms")?,
+        label_cleared_at:         optional_timestamp(row, "label_cleared_at_ms")?,
         merge_stall_escalated_at: optional_timestamp(row, "merge_stall_escalated_at_ms")?,
     })
 }
