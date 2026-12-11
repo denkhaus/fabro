@@ -1043,6 +1043,25 @@ impl TrackerProvider for MaterializedTracker {
         self.get_through_view(project, item_key).await
     }
 
+    /// The live read (denkhaus/work#2153): the forge's answer, and the
+    /// row moves with it — a foreign close the write-invalidation-only
+    /// view could not see is learned here, once. An item the forge no
+    /// longer has leaves the row standing: absence is not a state, and
+    /// the reader keeps its last observed one.
+    async fn get_live(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+    ) -> anyhow::Result<Option<WorkItem>> {
+        let item = self.forge.get(project, item_key).await?;
+        if let Some(item) = &item {
+            self.materialize_write(project, item)
+                .await
+                .with_context(|| format!("materializing the live read of {item_key}"))?;
+        }
+        Ok(item)
+    }
+
     async fn create(
         &self,
         project: &WorkProject,
@@ -2372,6 +2391,62 @@ mod tests {
             listed.len(),
             3,
             "the departed item no longer assembles into listings"
+        );
+    }
+
+    /// The live read (denkhaus/work#2153): a foreign close is invisible
+    /// to the cache-first `get`, answered by `get_live`, and learned
+    /// once — the row moves, so the item leaves the open listing and
+    /// the next listing costs the forge nothing. A failed live read
+    /// keeps its classification and the row standing.
+    #[tokio::test]
+    async fn get_live_answers_the_forge_and_moves_the_view() {
+        let (_directory, forge, tracker) = fixture().await;
+        let project = project();
+        seed_forge(&forge, &project);
+        tracker.list(&project, open_filter()).await.unwrap();
+        let key = "denkhaus/work#2";
+        forge
+            .state
+            .lock()
+            .expect("forge state lock")
+            .items
+            .get_mut(key)
+            .expect("the seeded item exists")
+            .state = "closed".to_string();
+
+        assert_eq!(
+            tracker.get(&project, key).await.unwrap().unwrap().state,
+            "open",
+            "the cache-first read still serves the stale row"
+        );
+        let live = tracker
+            .get_live(&project, key)
+            .await
+            .unwrap()
+            .expect("the forge has the item");
+        assert_eq!(live.state, "closed", "the live read answers the forge");
+        assert_eq!(
+            tracker.get(&project, key).await.unwrap().unwrap().state,
+            "closed",
+            "the view row moved with the forge's answer"
+        );
+        let listed = tracker.list(&project, open_filter()).await.unwrap();
+        assert!(
+            listed.iter().all(|item| item.item_key != key),
+            "the closed item left the open listing"
+        );
+
+        forge.rate_limit_reads();
+        let error = tracker.get_live(&project, key).await.unwrap_err();
+        assert!(
+            error.downcast_ref::<crate::TrackerError>().is_some(),
+            "a failed live read keeps the port's classification"
+        );
+        assert_eq!(
+            tracker.get(&project, key).await.unwrap().unwrap().state,
+            "closed",
+            "a failed live read leaves the row standing"
         );
     }
 
