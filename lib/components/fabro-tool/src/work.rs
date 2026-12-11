@@ -384,9 +384,13 @@ fn resolve_project(project: Option<&str>) -> Result<String, ToolError> {
 
 /// The grant outcome as the tool reports it. `granted` carries the claim
 /// and the item; `already_held` carries the run's live claim; `empty`
-/// means the lane has no free item; `blocked` (lane backpressure) carries
-/// the blocking claim and its PR merge state when the platform observed
-/// one (denkhaus/work#2082).
+/// means the lane has no free item; `blocked` (lane backpressure,
+/// denkhaus/work#2123) means the lane is DRAINED behind a pending merge:
+/// the pool fell through every free item (one pending merge never blocks
+/// a free item's grant) and found none, so the answer carries the
+/// blocking claim and its PR merge state when the platform observed one
+/// (denkhaus/work#2082) — the declared park route: park this lap, the
+/// merge verdict re-opens the lane.
 #[derive(Debug, Serialize)]
 pub struct WorkNextResult {
     pub outcome:  String,
@@ -395,8 +399,9 @@ pub struct WorkNextResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item:     Option<WorkItem>,
     /// The blocking claim's PR merge state — present only on the
-    /// backpressure-blocked outcome; `merged` means the PR is recorded
-    /// merged and the serving stack lags the repo's land arm.
+    /// backpressure-blocked outcome (the drained lane): `merged` means
+    /// the PR is recorded merged and the serving stack lags the repo's
+    /// land arm; `open` means the merge verdict is genuinely pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_state: Option<fabro_types::PullRequestState>,
 }
@@ -644,13 +649,17 @@ pub fn work_next_text(result: &WorkNextResult) -> String {
         "empty" => "no free work item in this lane".to_string(),
         "blocked" => match &result.claim {
             Some(claim) => {
-                // The deploy-lag signal (denkhaus/work#2082): the blocked
-                // text names the blocking claim's RUN (the records used to
-                // reconstruct it by hand) and, when the platform observed
-                // the blocking PR merged, says so — the planner routes or
-                // parks instead of spinning laps against a fixed defect.
+                // The declared park route (denkhaus/work#2123): a blocked
+                // outcome means the lane is DRAINED behind the pending
+                // merge — the pool fell through every free item first, so
+                // a retry cannot open the lane. The merge verdict does.
+                // Park this lap; the deploy-lag signal
+                // (denkhaus/work#2082) rides the same answer when the
+                // platform observed the blocking PR merged.
                 let mut text = format!(
-                    "lane backpressure: claim {} on {} (run {}) still awaits its merge",
+                    "lane backpressure: claim {} on {} (run {}) still awaits its merge — \
+                     the lane is drained behind it: park this lap and wait for the merge \
+                     verdict, a retry cannot open the lane",
                     claim.claim_id, claim.item_key, claim.run_id
                 );
                 if result.pr_state == Some(fabro_types::PullRequestState::Merged) {
@@ -661,7 +670,9 @@ pub fn work_next_text(result: &WorkNextResult) -> String {
                 }
                 text
             }
-            None => "lane backpressure: an open run PR blocks this lane".to_string(),
+            None => "lane backpressure: the lane is drained behind an open run PR; park \
+                     this lap and wait for the merge verdict"
+                .to_string(),
         },
         other => format!("work claim outcome: {other}"),
     }
@@ -1420,6 +1431,45 @@ mod tests {
         assert!(!unobserved.contains("MERGED"));
         let open = work_next_text(&blocked(Some(fabro_types::PullRequestState::Open)));
         assert!(!open.contains("MERGED"));
+    }
+
+    /// The declared park route (denkhaus/work#2123): a blocked outcome
+    /// means the lane is DRAINED behind the pending merge — the text
+    /// says so and tells the caller to park this lap, because a retry
+    /// cannot open the lane.
+    #[test]
+    fn a_backpressure_block_declares_the_drained_lane_park_route() {
+        let blocked = WorkNextResult {
+            outcome:  "blocked".to_string(),
+            claim:    Some(WorkClaim {
+                claim_id:       uuid::Uuid::nil(),
+                granted_at:     chrono::Utc::now(),
+                item_key:       "denkhaus/work#2091".to_string(),
+                lane:           "develop".to_string(),
+                pr_url:         Some("https://github.com/denkhaus/fabro/pull/925".to_string()),
+                project_id:     "fabro".to_string(),
+                release_reason: None,
+                released_at:    None,
+                run_id:         "01M9GPBZ5X124W83KVA9CW9NYN".to_string(),
+                state:          WorkClaimState::AwaitingMerge,
+                updated_at:     chrono::Utc::now(),
+            }),
+            item:     None,
+            pr_state: Some(fabro_types::PullRequestState::Open),
+        };
+        let text = work_next_text(&blocked);
+        assert!(
+            text.contains("the lane is drained behind it"),
+            "the blocked text names the drained lane: {text}"
+        );
+        assert!(
+            text.contains("park this lap"),
+            "the blocked text declares the park route: {text}"
+        );
+        assert!(
+            text.contains("a retry cannot open the lane"),
+            "the blocked text forbids retry laps: {text}"
+        );
     }
 
     #[test]

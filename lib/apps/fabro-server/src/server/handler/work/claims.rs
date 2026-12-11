@@ -554,10 +554,15 @@ pub(in crate::server::handler) async fn claim_next(
     };
     let mut blocker_open: HashMap<String, bool> = HashMap::new();
 
-    // Lane backpressure (fabro-4580, ADR-0032): a lane grants only when its
-    // open run PRs are drained. Cap 0 = refuse while ANY claim of the lane
-    // awaits merge; the scheduler cannot fire a second overlapping run past
-    // the grant even when it forgets the guard.
+    // Lane backpressure (fabro-4580, ADR-0032; denkhaus/work#2123): a
+    // pending merge no longer freezes the lane. When the lane's
+    // `awaiting_merge` claims exceed the project's open-PR cap, the
+    // grant path does NOT answer blocked up front — it falls through to
+    // the pool walk below, so one pending merge cannot hold every free
+    // lower-priority item hostage (the 2026-12-10 incidents: whole-lane
+    // blocks while verdicts were merely pending). The over-cap state
+    // resurfaces only when the walk grants nothing — the lane is truly
+    // drained — as the Blocked answer at the end of this handler.
     let lane_claims = state
         .work_store()
         .active_claims_of_lane(&project.project_id, &request.lane)
@@ -567,31 +572,14 @@ pub(in crate::server::handler) async fn claim_next(
         .iter()
         .filter(|claim| claim.state == ClaimState::AwaitingMerge)
         .count();
-    if awaiting_merge > usize::try_from(project.backpressure_open_pr_cap.max(0)).unwrap_or(0) {
-        let blocking = lane_claims
-            .into_iter()
-            .find(|claim| claim.state == ClaimState::AwaitingMerge);
-        // The deploy-lag signal (denkhaus/work#2082): a blocked lane whose
-        // blocking claim's PR is already RECORDED merged is a serving stack
-        // lagging the repo's land arm, not work in flight — the response
-        // names the state so the planner routes instead of spinning laps.
-        // No projection reads no claim: the state stays absent (unobserved).
-        let blocking_pr_state = match blocking.as_ref() {
-            Some(claim) => acceptance::claim_pr_state(&state, claim).await,
-            None => None,
+    let backpressure_block =
+        if awaiting_merge > usize::try_from(project.backpressure_open_pr_cap.max(0)).unwrap_or(0) {
+            lane_claims
+                .into_iter()
+                .find(|claim| claim.state == ClaimState::AwaitingMerge)
+        } else {
+            None
         };
-        let blocking_item = match blocking.as_ref() {
-            Some(claim) => tracker.get(project, &claim.item_key).await.ok().flatten(),
-            None => None,
-        };
-        return Ok(Json(WorkClaimNextResponse {
-            outcome:  WorkClaimNextOutcome::Blocked,
-            claim:    blocking.map(api_claim).transpose()?,
-            item:     blocking_item.map(api_item),
-            pr_state: blocking_pr_state,
-        })
-        .into_response());
-    }
 
     for item in items {
         if locked_items.contains(&item.item_key) {
@@ -800,6 +788,40 @@ pub(in crate::server::handler) async fn claim_next(
             claim:    Some(api_claim(claim)?),
             item:     held_item.map(api_item),
             pr_state: None,
+        })
+        .into_response());
+    }
+
+    // The drained-lane arm of lane backpressure (denkhaus/work#2123): the
+    // pool walk granted nothing while the lane holds an `awaiting_merge`
+    // claim over cap — the lane is drained behind a pending merge verdict,
+    // not misrouted or empty. The Blocked answer is the declared park
+    // route: it names the blocking claim and its observed PR merge state
+    // so the caller parks this lap instead of burning claim laps against
+    // a verdict the merger resolves anyway. The deploy-lag signal
+    // (denkhaus/work#2082) rides the same answer: a blocking claim whose
+    // PR is already RECORDED merged names a serving stack lagging the
+    // repo's land arm, not work in flight — the caller routes or parks.
+    // No projection reads no claim: the state stays absent (unobserved).
+    if let Some(blocking) = backpressure_block {
+        tracing::debug!(
+            claim_id = %blocking.claim_id,
+            item_key = %blocking.item_key,
+            run_id = %blocking.run_id,
+            lane = %request.lane,
+            "work pool: lane drained behind a pending merge verdict; answering blocked (work#2123)"
+        );
+        let blocking_pr_state = acceptance::claim_pr_state(&state, &blocking).await;
+        let blocking_item = tracker
+            .get(project, &blocking.item_key)
+            .await
+            .ok()
+            .flatten();
+        return Ok(Json(WorkClaimNextResponse {
+            outcome:  WorkClaimNextOutcome::Blocked,
+            claim:    Some(api_claim(blocking)?),
+            item:     blocking_item.map(api_item),
+            pr_state: blocking_pr_state,
         })
         .into_response());
     }

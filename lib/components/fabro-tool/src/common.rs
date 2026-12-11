@@ -1077,9 +1077,13 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  blocked by an open Blocked-By edge (work#1682). `lane` is required \
                  (a blank lane is refused). One live claim per item and per run — two runs never get \
                  the same item. A named item whose open Blocked-By edge stands is refused \
-                 (claim_blocked_by_open names the blockers). Returns outcome granted (claim + item), \
+                 (claim_blocked_by_open names the blockers). A pending merge never blocks the picker \
+                 (work#2123): one lane claim awaiting its merge does not stop other free items from \
+                 being granted. Returns outcome granted (claim + item), \
                  already_held (this run's live claim), empty, or blocked — lane backpressure: the \
-                 blocking claim, its run, and the blocking PR's merge state; a `merged` state means \
+                 lane is DRAINED behind a pending merge, the blocking claim, its run, and the \
+                 blocking PR's merge state; park this lap and wait for the merge verdict — a retry \
+                 cannot open the lane — and a `merged` state means \
                  the pull request is recorded merged and the serving stack lags the repo's land arm, \
                  so route or park instead of spinning claim laps (work#2082). An awaiting_merge claim \
                  older than {} hours escalates to the operator as a run.notice record on the \
