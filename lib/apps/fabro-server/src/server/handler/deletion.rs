@@ -442,8 +442,11 @@ pub(in crate::server) async fn deletion_facts_of(
             .get(&item.0, &item.1)
             .await
             .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
-        let (stale, row) =
-            classify_linked_item(&item.1, view.as_ref(), chrono::Utc::now().timestamp_millis());
+        let (stale, row) = classify_linked_item(
+            &item.1,
+            view.as_ref(),
+            chrono::Utc::now().timestamp_millis(),
+        );
         if stale {
             state_stale = true;
         }
