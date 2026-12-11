@@ -7,8 +7,7 @@
 
 use anyhow::Result;
 use cli_table::{Cell, CellStruct, Style, Table};
-use fabro_tool::{FabroOrchestrationField, FabroSettledVerdict};
-use fabro_types::OrchestrationField;
+use fabro_types::queue_grammar as grammar;
 use fabro_util::printer::Printer;
 use fabro_util::terminal::Styles;
 
@@ -17,87 +16,20 @@ use crate::command_context::CommandContext;
 use crate::shared::print_json_pretty;
 
 pub(super) async fn queue_command(args: &RunQueueArgs, base_ctx: &CommandContext) -> Result<()> {
-    let field = match args.field.trim() {
-        "merge" => OrchestrationField::Merge,
-        "closable" => OrchestrationField::Closable,
-        other => anyhow::bail!(
-            "`{other}` is not an orchestration field — the fields are merge (the \
-             adjudicator's pass-one queue) and closable (the merger's)"
-        ),
-    };
+    // The queue grammar (denkhaus/work#2125): the CLI, the agent tool,
+    // and the HTTP handler share ONE parser — the field and verdict
+    // values and the other-field requirement (work#1126) all validate
+    // through it, so the teaching refusals never drift between the
+    // twins. This command is the argv half: raw strings in, the parsed
+    // read out.
+    let field = grammar::parse_field(&args.field)?;
     let verdict = match args.verdict.as_deref() {
         None => None,
-        Some(raw) => {
-            let trimmed = raw.trim();
-            let parsed: FabroSettledVerdict = trimmed.parse().map_err(|_| {
-                anyhow::anyhow!(
-                    "`{trimmed}` is not a settled verdict — the filter accepts enabled, \
-                     refused, or verified (pending and parked runs are the queue's default \
-                     anti-join)"
-                )
-            })?;
-            Some(parsed.into())
-        }
+        Some(raw) => Some(grammar::parse_verdict_filter(raw)?),
     };
-    // The other-field requirement (work#1126): `<field>=<verdict>`,
-    // door-symmetric with the tool twin's validation.
     let requires = match args.requires.as_deref() {
         None => None,
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                if verdict.is_some() {
-                    anyhow::bail!(
-                        "--requires belongs to the unsettled anti-join — it cannot combine \
-                         with --verdict (the settled read flips the join; the requirement has \
-                         no meaning there)"
-                    );
-                }
-                let (raw_field, raw_verdict) = trimmed.split_once('=').ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "`{trimmed}` is not a field=verdict pair — the requirement reads, for \
-                         example, merge=enabled"
-                    )
-                })?;
-                let parsed_field: FabroOrchestrationField = raw_field.parse().map_err(|_| {
-                    anyhow::anyhow!(
-                        "`{raw_field}` is not an orchestration field — the fields are merge \
-                             and closable"
-                    )
-                })?;
-                let required_field = match parsed_field {
-                    FabroOrchestrationField::Merge => OrchestrationField::Merge,
-                    FabroOrchestrationField::Closable => OrchestrationField::Closable,
-                };
-                if required_field == field {
-                    anyhow::bail!(
-                        "the requirement must name the OTHER field — `{raw_field}` is the \
-                         queue's own field (a run settled on it has already left the anti-join)"
-                    );
-                }
-                // The requirement stays the merger's pair (`enabled` or
-                // `refused`): a `verified` park is the closing pass's
-                // own worklist (`--verdict verified`), never a
-                // requirement — so it is refused BEFORE the parse, by
-                // name, teaching the filter it belongs to.
-                if raw_verdict.trim() == "verified" {
-                    anyhow::bail!(
-                        "`verified` is not a requirement — read it as the settled filter \
-                         (--field merge --verdict verified), the closing pass's second worklist"
-                    );
-                }
-                let parsed_verdict: FabroSettledVerdict = raw_verdict.parse().map_err(|_| {
-                    anyhow::anyhow!(
-                        "`{raw_verdict}` is not a settled verdict — the requirement accepts \
-                             enabled or refused (pending is absence, parked re-enters the queue \
-                             by itself)"
-                    )
-                })?;
-                Some((required_field, parsed_verdict.into()))
-            }
-        }
+        Some(raw) => grammar::parse_requirement(raw, field, verdict.is_some())?,
     };
     let workflow = match args.workflow.as_deref() {
         None => None,

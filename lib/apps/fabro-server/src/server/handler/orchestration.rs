@@ -21,18 +21,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::Query as ExtraQuery;
-use chrono::Utc;
 use fabro_api::types::{
     GlobalObservation, GlobalObservationList, ObservationManageRequest,
     ObservationManageRequestAction, ObservationManageResponse, ObservationWorkItemLink,
     PaginationMeta, RunMergeResponse, RunObservation, RunObservationList,
-    RunOrchestrationMarkRequest, RunOrchestrationMarkResponse, RunQueueEntry,
-    RunQueueEntryAcceptance, RunQueueEntryVerdict, RunQueueList, RunResolveResponse,
+    RunOrchestrationMarkRequest, RunOrchestrationMarkResponse, RunQueueList, RunResolveResponse,
 };
 use fabro_store::platform_records::{
     ObservationRecordedRecord, ObservationState, PlatformRecord, PlatformRecordKind,
     PullRequestMergedRecord, RunOrchestrationRecord, StoredPlatformRecord,
 };
+use fabro_types::queue_grammar::{self, QueueGrammarCode};
 use fabro_types::settings::run::{MergeStrategy, RunGrantsSettings};
 use fabro_types::{
     FailureReason, OrchestrationField, OrchestrationVerdict, Principal, PullRequestLink,
@@ -702,87 +701,30 @@ struct QueueQuery {
     requires: Option<String>,
 }
 
-/// Parse the `requires` pair (`<field>=<verdict>`) with teaching
-/// refusals: exactly one `=`, both halves known enums, the OTHER field
-/// (never the queue's own), and never beside a `verdict` filter (the
-/// requirement belongs to the unsettled anti-join only).
+/// Parse the `requires` pair (`<field>=<verdict>`) through the ONE
+/// shared grammar (denkhaus/work#2125): the CLI, the agent tool, and
+/// this handler serve the same teaching refusals — the wrapper only
+/// maps each refusal onto this door's stable wire code.
 fn parse_queue_requirement(
     raw: &str,
     field: OrchestrationField,
     verdict_filter_present: bool,
 ) -> Result<Option<(OrchestrationField, OrchestrationVerdict)>, ApiError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let raw = trimmed;
-    if verdict_filter_present {
-        return Err(ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            "`requires` belongs to the unsettled anti-join — it cannot combine with `verdict` \
-             (the settled read flips the join; the requirement has no meaning there)",
-            "queue_requires_conflict",
-        ));
-    }
-    let Some((raw_field, raw_verdict)) = raw.split_once('=') else {
-        return Err(ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "`{raw}` is not a field=verdict pair — the requirement reads, for example, \
-                 merge=enabled"
-            ),
-            "queue_requires_malformed",
-        ));
-    };
-    let other_field: OrchestrationField = serde_json::from_value(serde_json::Value::String(
-        raw_field.to_string(),
-    ))
-    .map_err(|_| {
-        ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "`{raw_field}` is not an orchestration field — the fields are merge and closable"
-            ),
-            "queue_requires_unknown_field",
-        )
-    })?;
-    if other_field == field {
-        return Err(ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "the requirement must name the OTHER field — `{raw_field}` is the queue's own \
-                 field (a run settled on it has already left the anti-join)"
-            ),
-            "queue_requires_same_field",
-        ));
-    }
-    let verdict: OrchestrationVerdict = serde_json::from_value(serde_json::Value::String(
-        raw_verdict.to_string(),
-    ))
-    .map_err(|_| {
-        ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "`{raw_verdict}` is not a verdict — the requirement accepts enabled or \
-                         refused (pending is absence, parked re-enters the queue by itself)"
-            ),
-            "queue_requires_unknown_verdict",
-        )
-    })?;
-    if !matches!(
-        verdict,
-        OrchestrationVerdict::Enabled | OrchestrationVerdict::Refused
-    ) {
-        return Err(ApiError::with_code(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "`{raw_verdict}` is not a settled verdict — the requirement accepts enabled or \
-                 refused (pending is absence, parked re-enters the queue by itself)"
-            ),
-            "queue_requires_not_settled",
-        ));
-    }
-    Ok(Some((other_field, verdict)))
+    queue_grammar::parse_requirement(raw, field, verdict_filter_present).map_err(|error| {
+        let code = match error.code {
+            QueueGrammarCode::Conflict => "queue_requires_conflict",
+            QueueGrammarCode::Malformed => "queue_requires_malformed",
+            QueueGrammarCode::UnknownField => "queue_requires_unknown_field",
+            QueueGrammarCode::SameField => "queue_requires_same_field",
+            QueueGrammarCode::UnknownVerdict => "queue_requires_unknown_verdict",
+            // A park (or the `verified` filter masquerading as a
+            // requirement) is the same teaching arm on the wire.
+            QueueGrammarCode::NotSettled | QueueGrammarCode::VerifiedRequirement => {
+                "queue_requires_not_settled"
+            }
+        };
+        ApiError::with_code(StatusCode::BAD_REQUEST, error.to_string(), code)
+    })
 }
 
 /// The adjudication queue: terminal runs whose latest verdict on the
@@ -804,196 +746,32 @@ async fn list_queue(
         },
         None => None,
     };
-    // The +1 probe: `has_more` must be honest — a worklist bigger than
-    // one page must never read as complete (the fast path would sweep
-    // only the first page and route "Queue empty" beside a full
-    // backlog).
-    //
-    // The verdict maps are read BEFORE the queue build: the merge
-    // field's plain sweep read computes its pool re-admission set
-    // (denkhaus/work#2115) from the same maps the entry decoration
-    // reuses below — one read pair serves both.
-    let (merge_verdicts, closable_verdicts) =
-        match super::super::acceptance::verdict_maps(&state).await {
-            Ok(maps) => maps,
-            Err(err) => {
-                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                    .into_response();
-            }
-        };
-    // The pool re-admission arm (denkhaus/work#2115): the merge queue
-    // admits pool runs (`no_claim_open_item`) that carry an open pull
-    // request — the PR anchors the chain post-exit. Only the plain
-    // anti-join read (no settled-verdict filter, no other-field
-    // requirement): the merger's worklist and the closing pass keep
-    // their own joins untouched.
-    let pool_readmission_ids =
-        if field == OrchestrationField::Merge && query.verdict.is_none() && requirement.is_none() {
-            match super::super::acceptance::pool_readmission(
-                &state,
-                query.workflow.as_deref(),
-                (&merge_verdicts, &closable_verdicts),
-            )
-            .await
-            {
-                Ok(ids) => ids,
-                Err(err) => {
-                    return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                        .into_response();
-                }
-            }
-        } else {
-            Vec::new()
-        };
-    let fetched = match query.verdict {
-        // The settled-verdict read (stage E): the closing pass's
-        // worklist — exactly the runs settled on the named verdict.
-        Some(verdict) => {
-            state
-                .stores
-                .run_summaries
-                .verdict_queue(
-                    field,
-                    verdict,
-                    query.workflow.as_deref(),
-                    QUEUE_PAGE_LIMIT + 1,
-                    Utc::now(),
-                )
-                .await
-        }
-        None => {
-            state
-                .stores
-                .run_summaries
-                .adjudication_queue(
-                    field,
-                    requirement,
-                    query.workflow.as_deref(),
-                    QUEUE_PAGE_LIMIT + 1,
-                    Utc::now(),
-                    &pool_readmission_ids,
-                )
-                .await
-        }
+    // The queue assembly lives in ONE home (denkhaus/work#2125):
+    // `server::adjudication_queue` owns the verdict maps, the pool
+    // re-admission walk, the fold-once item memo, the store's
+    // anti-join call, and the wire mapping — this handler is the HTTP
+    // shell (parse, authorize, respond) only.
+    let request = super::super::adjudication_queue::AdjudicationQueueQuery {
+        field,
+        workflow: query.workflow.clone(),
+        verdict: query.verdict,
+        requirement,
     };
-    let fetched = match fetched {
-        Ok(runs) => runs,
+    match super::super::adjudication_queue::queue(&state, &request, QUEUE_PAGE_LIMIT).await {
+        Ok(page) => Json(RunQueueList {
+            data: page.entries,
+            meta: PaginationMeta {
+                has_more: page.has_more,
+                // The full count is not computed (the +1 probe carries the
+                // paging truth; `total` stays absent rather than reporting
+                // the page length as the worklist size).
+                total:    None,
+            },
+        })
+        .into_response(),
         Err(err) => {
-            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                .into_response();
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
         }
-    };
-    let has_more = usize::try_from(QUEUE_PAGE_LIMIT).is_ok_and(|limit| fetched.len() > limit);
-    let runs = if has_more {
-        let limit = usize::try_from(QUEUE_PAGE_LIMIT).expect("a page limit that fits a usize");
-        fetched[..limit].to_vec()
-    } else {
-        fetched
-    };
-
-    // The verdict map names the parked runs: the queue holds pending and
-    // parked entries, and only the parked ones re-entered by escalation.
-    // (The maps themselves were read before the queue build — the pool
-    // re-admission walk and the entry decoration share the one pair.)
-    let verdicts = match field {
-        OrchestrationField::Merge => &merge_verdicts,
-        OrchestrationField::Closable => &closable_verdicts,
-    };
-    let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    // The decoration carries the claim's item AND project (work#1113):
-    // queue consumers read scoped doors (the closure radius) with the
-    // claim's own project, never a hardcoded one.
-    let claim_by_run = match state.stores.work.latest_claims_of_runs(&run_ids).await {
-        Ok(claims) => claims
-            .into_iter()
-            .map(|claim| (claim.run_id, claim))
-            .collect::<HashMap<RunId, fabro_work::WorkClaim>>(),
-        Err(err) => {
-            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                .into_response();
-        }
-    };
-
-    let data = state.decorate_run_summaries(runs).await;
-    let mut entries = Vec::with_capacity(data.len());
-    for run in data {
-        let verdict = match verdicts.get(&run.id) {
-            Some(OrchestrationVerdict::Parked) => RunQueueEntryVerdict::Parked,
-            Some(OrchestrationVerdict::Enabled) => RunQueueEntryVerdict::Enabled,
-            Some(OrchestrationVerdict::Refused) => RunQueueEntryVerdict::Refused,
-            Some(OrchestrationVerdict::Verified) => RunQueueEntryVerdict::Verified,
-            _ => RunQueueEntryVerdict::Pending,
-        };
-        let (work_item, project, acceptance) = match claim_by_run.get(&run.id) {
-            Some(claim) => {
-                // The claimed entry carries the item's acceptance fold
-                // (denkhaus/work#1555): re-derived per read, never
-                // stored.
-                let fold = match super::super::acceptance::item_fold(
-                    &state,
-                    &claim.project_id,
-                    &claim.item_key,
-                    (&merge_verdicts, &closable_verdicts),
-                )
-                .await
-                {
-                    Ok(fold) => Some(wire_acceptance(fold)),
-                    Err(err) => {
-                        return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                            .into_response();
-                    }
-                };
-                (
-                    Some(claim.item_key.clone()),
-                    Some(claim.project_id.clone()),
-                    fold,
-                )
-            }
-            None => (None, None, None),
-        };
-        entries.push(RunQueueEntry {
-            work_item,
-            project,
-            run,
-            verdict,
-            acceptance,
-        });
-    }
-    Json(RunQueueList {
-        data: entries,
-        meta: PaginationMeta {
-            has_more,
-            // The full count is not computed (the +1 probe carries the
-            // paging truth; `total` stays absent rather than reporting
-            // the page length as the worklist size).
-            total: None,
-        },
-    })
-    .into_response()
-}
-
-/// The wire acceptance state for a derived one (denkhaus/work#1555):
-/// the API type stays the generated enum — no parallel DTO, the same
-/// posture as the observation feed's `wire_state`.
-fn wire_acceptance(state: fabro_work::AcceptanceState) -> RunQueueEntryAcceptance {
-    match state {
-        fabro_work::AcceptanceState::NoClaimOpenItem => RunQueueEntryAcceptance::NoClaimOpenItem,
-        fabro_work::AcceptanceState::NoClaimClosedItem => {
-            RunQueueEntryAcceptance::NoClaimClosedItem
-        }
-        fabro_work::AcceptanceState::WaitingForMergeVerdict => {
-            RunQueueEntryAcceptance::WaitingForMergeVerdict
-        }
-        fabro_work::AcceptanceState::MergeRefused => RunQueueEntryAcceptance::MergeRefused,
-        fabro_work::AcceptanceState::WaitingForClosable => {
-            RunQueueEntryAcceptance::WaitingForClosable
-        }
-        fabro_work::AcceptanceState::VerifiedAwaitingClose => {
-            RunQueueEntryAcceptance::VerifiedAwaitingClose
-        }
-        fabro_work::AcceptanceState::ClosableLanded => RunQueueEntryAcceptance::ClosableLanded,
-        fabro_work::AcceptanceState::ClosedUnlanded => RunQueueEntryAcceptance::ClosedUnlanded,
-        fabro_work::AcceptanceState::LandedClosed => RunQueueEntryAcceptance::LandedClosed,
     }
 }
 

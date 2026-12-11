@@ -29,6 +29,7 @@ pub mod parallel;
 pub mod platform_record;
 pub mod principal;
 pub mod pull_request;
+pub mod queue_grammar;
 pub mod reference;
 pub mod repository;
 pub mod run;
