@@ -126,6 +126,15 @@ const SMOKES = [
     # the real-question park refused with records riding the triager,
     # the sweep-only lap, the lap dedupe, the item-less park.
     '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
+    # Lap-transport round-trip battery (denkhaus/work#2126, arch review
+    # STRONG 2/3): every writer-to-reader round-trip of the shared
+    # lap-transport module — the cross-lap note grammar's ONE home —
+    # pinned without live doors: the verdict/park-resolved/packets
+    # renderers byte-identical to the heads the prompts record, legacy
+    # prose heads parsing unchanged, the already-landed trigger's
+    # verbatim capture, the routed-fact registry, and the one-home
+    # repo-shape arm (no consumer carries a private grammar copy).
+    '.fabro/scripts/lap-transport-fixtures.nu'
     # The adjudicate prompt's contract pin (denkhaus/work#2022): the
     # pinned-facet re-contract rule — the merge verdict refuses to
     # enable a change that reds a pinned facet without the facet's

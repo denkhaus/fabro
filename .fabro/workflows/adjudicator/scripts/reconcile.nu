@@ -35,15 +35,18 @@
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv, read-queue-hard, emit-envelope
 ]
+# The lap-transport module (work#2126) owns the packet-worklist grammar:
+# the `fact=packets-emitted runs=` head and its id parser live there
+# (one registry, one reader — `packets`), and the truth note renders
+# through `reconcile-truth-note`. No local prefix walk remains here.
+use ../../../scripts/lib/lap_transport.nu [packets, reconcile-truth-note]
 
 const CALLER = 'adjudicator-reconcile'
 const WORKFLOW = 'develop'
 
-# The packet ids from the lap's OWN observations: the LAST
-# `fact=packets-emitted runs=<ids>` note (the fast path retries could
-# record more than one; the last is the freshest sweep). Null when the
-# note never landed — the fast path's contract breach, a fact failure.
-def read-packet-note [own_run: string]: nothing -> any {
+# The lap's OWN observations through the read door (HARD: a failed read
+# fails the stage) — the lap-transport reader classifies them.
+def read-own-observations [own_run: string]: nothing -> list<any> {
     let srv = (server $CALLER)
     let res = (cli $CALLER (observation-list-argv $srv $own_run))
     if $res.exit_code != 0 {
@@ -51,21 +54,9 @@ def read-packet-note [own_run: string]: nothing -> any {
         exit 1
     }
     let parsed = (try { $res.stdout | from json } catch { null })
-    let observations = (if ($parsed | describe | str starts-with "record") {
+    if ($parsed | describe | str starts-with "record") {
         $parsed | get -o observations | default []
-    } else { [] })
-    let notes = ($observations
-        | where {|o| $o.category == "note"}
-        | where {|o| ($o.text | str trim | str starts-with 'fact=packets-emitted runs=')})
-    if ($notes | is-empty) { null } else { $notes | last | get text }
-}
-
-# The packet run ids off the note text: everything after
-# `fact=packets-emitted runs=`, comma-separated, deduped, whitespace
-# trimmed.
-def packet-ids [note: string]: nothing -> list<string> {
-    let raw = ($note | str trim | str replace 'fact=packets-emitted runs=' '')
-    $raw | split row ',' | str trim | where {|id| not ($id | is-empty)} | uniq
+    } else { [] }
 }
 
 def main [--smoke]: nothing -> nothing {
@@ -74,12 +65,11 @@ def main [--smoke]: nothing -> nothing {
         print -e $"($CALLER): FABRO_RUN_ID is not bound — the stage reads its own lap's packets"
         exit 1
     }
-    let note = (read-packet-note $own_run)
-    if $note == null {
+    let ids = (packets (read-own-observations $own_run))
+    if $ids == null {
         print -e $"($CALLER): no fact=packets-emitted note on ($own_run) — the fast path must record the packet list before the agent pass runs"
         exit 1
     }
-    let ids = (packet-ids $note)
 
     # The two queue reads: the merge field (pending = hole, parked =
     # parked) and the merger's worklist read (closable under the
@@ -111,10 +101,10 @@ def main [--smoke]: nothing -> nothing {
 
     # The truth record: one note observation, the machine-classified
     # disposition of every packet. HARD (a failed record fails the
-    # stage — the idempotent retry re-writes it). Empty classes render
-    # as `-` so the line is grep-stable.
-    let spell = {|ids| if ($ids | is-empty) { '-' } else { $ids | str join ',' } }
-    let truth = $"verdict: reconcile ($ids | length) packets — enabled (do $spell $enabled); parked (do $spell $parked); verified (do $spell $verified); refused (do $spell $refused); holes (do $spell $holes)"
+    # stage — the idempotent retry re-writes it). Rendered by the
+    # lap-transport module (work#2126): one grammar, byte-identical
+    # shape. Empty classes render as `-` (grep-stable).
+    let truth = ((reconcile-truth-note ($ids | length) $enabled $parked $verified $refused $holes).text)
     let srv = (server $CALLER)
     let res = (cli $CALLER (observation-record-argv $srv 'note' $truth))
     if $res.exit_code != 0 {

@@ -30,6 +30,9 @@
 # The server the channel targets, `caller` naming the calling stage in
 # the refusal (the operator must see WHICH stage failed). Exits 1 when
 # FABRO_SERVER is unset.
+
+use lap_transport.nu [verdict-note]
+
 export def server [caller: string = 'lane-commons']: nothing -> string {
     let srv = ($env.FABRO_SERVER? | default '' | str trim)
     if ($srv | is-empty) {
@@ -430,10 +433,12 @@ export def mark-run-hard [caller: string, field: string, run_id: string, verdict
     print $"($caller): marked ($run_id) \($field = ($verdict)\)"
     let why = ($note | str trim)
     if ($why | is-empty) { return }
-    # Plain-string concatenation: the note may carry parentheses (a
-    # planner note names per-criterion checks) — never an interpolated
-    # string over unreviewed text.
-    let rationale = ('verdict: ' + $run_id + ' ' + $field + '=' + $verdict + ' — ' + $why)
+    # The verdict-rationale head grammar is the lap-transport module's
+    # (work#2126): one renderer, the same bytes the settled-runs reader
+    # and the verdict-note cleanup (work#1409) parse. Plain-string
+    # concatenation stays inside the module (the note may carry
+    # parentheses — a planner note names per-criterion checks).
+    let rationale = ((verdict-note $run_id $field $verdict $why).text)
     let rec = (cli $caller (observation-record-argv $srv 'note' $rationale))
     if $rec.exit_code != 0 {
         print -e $"($caller): verdict rationale record failed for ($run_id): ($rec.stderr | str trim | str substring 0..240)"
