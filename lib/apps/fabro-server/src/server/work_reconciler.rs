@@ -46,9 +46,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
-use fabro_store::platform_records::{
-    PlatformRecord, PlatformRecordKind, RunNoticeRecord, WorkLandedRecord,
-};
+use fabro_store::platform_records::{PlatformRecord, RunNoticeRecord, WorkLandedRecord};
 use fabro_types::{PUBLISH_SWEEP_SOURCE, RunNoticeCode, RunNoticeLevel};
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
@@ -1250,7 +1248,7 @@ mod tests {
 
     use async_trait::async_trait;
     use chrono::{DateTime, Duration, Utc};
-    use fabro_store::platform_records::StoredPlatformRecord;
+    use fabro_store::platform_records::{PlatformRecordKind, StoredPlatformRecord};
     use fabro_work::{WorkItem, WorkItemDraft, WorkItemFilter, WorkProject};
     use tokio::sync::Mutex;
 
