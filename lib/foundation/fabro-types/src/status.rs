@@ -168,12 +168,26 @@ impl RunStatus {
     /// and neither is an active block (`HumanInputRequired`).
     #[must_use]
     pub fn is_finished_park(self) -> bool {
-        matches!(self, Self::Blocked {
-            blocked_reason: BlockedReason::Parked
-                | BlockedReason::SoftStop
-                | BlockedReason::OwnerPending,
-        })
+        match self {
+            Self::Blocked { blocked_reason } => {
+                Self::FINISHED_PARK_REASONS.contains(&blocked_reason)
+            }
+            _ => false,
+        }
     }
+
+    /// The blocked reasons whose worker HAS FINISHED — the parks
+    /// [`Self::is_finished_park`] admits, as one slice every consumer
+    /// derives its park set from (denkhaus/work#2155: the adjudication
+    /// queue's SQL widens its status set by exactly these reasons, so
+    /// the store's list can never drift from the predicate). A quota
+    /// park (`QuotaRateLimit`) is NOT here — that worker is in flight
+    /// — and neither is the active block (`HumanInputRequired`).
+    pub const FINISHED_PARK_REASONS: [BlockedReason; 3] = [
+        BlockedReason::Parked,
+        BlockedReason::SoftStop,
+        BlockedReason::OwnerPending,
+    ];
 
     /// The status the run's terminal lifecycle record carries for an
     /// engine verdict (denkhaus/work#2012). The engine reports the run it

@@ -1893,7 +1893,13 @@ paths:
         The adjudication queue (ADR-0039): terminal runs whose latest
         verdict on the named orchestration field is not settled — an
         anti-join of the run summary store's terminal runs against the
-        runs the field has settled (`enabled` or `refused`). `field=merge`
+        runs the field has settled (`enabled` or `refused`). On the merge
+        field the queue also lists finished parks (denkhaus/work#2155):
+        blocked runs whose worker concluded (`blocked_reason` `parked`,
+        `soft_stop`, or `owner_pending`) — with or without a
+        requirement on the anti-join, and on every merge-field verdict
+        filter; the `closable` field and requirement-bearing reads keep
+        the terminal set. `field=merge`
         (default) is the adjudicator's pass-one queue; `field=closable`
         with `requires=merge=enabled` is the merger's queue (runs the
         adjudicator marked `merge: enabled` and the merger has not

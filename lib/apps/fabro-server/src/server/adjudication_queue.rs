@@ -21,7 +21,9 @@
 //! The pure halves are separable by design: [`ItemFoldMemo`] takes an
 //! injected resolver, and [`readmits_pool_run`] is a pure decision over
 //! the walk's evidence. The store keeps THIN reads — terminal runs
-//! filtered by the anti-join, requirement, and workflow — with the join
+//! (plus, on the plain merge sweep, the finished parks,
+//! denkhaus/work#2155) filtered by the anti-join, requirement, and
+//! workflow — with the join
 //! executed in SQL over the materialized `run_orchestration_verdicts`
 //! table (the `denkhaus/work#2125` direction's sanctioned option), so
 //! no assembly step re-reads a verdict fold the module already holds.

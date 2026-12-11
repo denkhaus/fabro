@@ -59,6 +59,18 @@
 # door's own refusal: a vouch-less merge: verified verdict still
 # reaches the door and defers through the #2122 backstop.
 #
+# THE PARK RESOLVE ARM (denkhaus/work#2155): the merge = verified
+# worklist also lists the finished parks — blocked runs the queue now
+# admits. A verified park whose item is closed has nothing left to
+# hold: the close landed the claim, and the run leaves the blocked
+# column through the run-resolve door (the `run_resolve` grant,
+# work#2081) — without it the run would stand parked on the board
+# forever, outside every queue (the settled verdict freed it) and
+# outside the settle stage's claims-ledger walk (the close landed the
+# claim). The resolve runs ONLY once the item is closed (the open-item
+# guard, ADR-0057 semantics); the door's typed refusals (no recorded
+# conclusion) are a skip, never a stage failure.
+#
 # Any OTHER non-zero exit fails the stage (the standing fact-failure
 # discipline: never absorb a failed write).
 #
@@ -86,7 +98,8 @@
 # the body and comments reads are HARD (a failed read fails the stage —
 # the guard never silently reads as "no proof").
 
-use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, work-show-argv, work-comments-argv, project-claims-argv, cli, read-queue-hard, emit-envelope]
+use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, work-show-argv, work-comments-argv, project-claims-argv, run-resolve-argv, cli, read-queue-hard, emit-envelope]
+use ../../../scripts/lib/terminal_status.nu [is-finished-park]
 
 const CALLER = 'adjudicator-closing-pass'
 const FIELD = 'closable'
@@ -101,6 +114,35 @@ const WORKFLOW = 'develop'
 # list is narrow on purpose: bare 'live' (an ordinary adjective) never
 # matches; only the compound live-proof/live-run shapes do.
 const PROOF_TOKENS = ['bench pass' 'workbench' 'bench' 'deploy window' 'deployment' 'deploy' 'live proof' 'live run']
+
+# The run-resolve door's typed skip codes (work#2081, the settle
+# stage's list): the door JUDGING the target, never a transport
+# failure.
+const RESOLVE_SKIP_CODES = ['resolve_not_a_park' 'resolve_engine_running' 'resolve_no_recorded_verdict']
+
+# Whether a queue entry's run is a finished park (denkhaus/work#2155):
+# a blocked run on a concluded worker — the shape the resolve arm
+# settles once its item closed.
+def finished-park-entry [entry: any]: nothing -> bool {
+    let status = ($entry.run | get -o lifecycle | default {} | get -o status | default {})
+    is-finished-park ($status | get -o kind | default '') ($status | get -o blocked_reason | default null)
+}
+
+# One run-resolve drive for a closed-item park (denkhaus/work#2155):
+# returns the run id when the door settled the park, null on the
+# door's typed refusal. HARD on every other failure (the engine retries
+# the sweep; the door is idempotent on a terminal target).
+def resolve-closed-park [srv: string, run_id: string]: nothing -> any {
+    let res = (cli $CALLER (run-resolve-argv $srv $run_id))
+    if $res.exit_code != 0 {
+        let err = ($res.stderr | str trim)
+        let skippable = ($RESOLVE_SKIP_CODES | any {|token| ($err | str lowercase | str contains $token) })
+        if $skippable { return null }
+        print -e $"($CALLER): run resolve failed for ($run_id): ($err | str substring 0..240)"
+        exit 1
+    }
+    $run_id
+}
 
 # Pure (work#2022): the lines of the body's `Closes when` section —
 # from the heading that names it to the next heading (or the end). A
@@ -259,6 +301,7 @@ def main [--smoke]: nothing -> nothing {
     mut already_closed = []
     mut proof_pending = []
     mut verdict_pending = []
+    mut resolved_parks = []
     for entry in $closable {
         let run_id = $entry.run.id
         let work_item = $entry.work_item
@@ -283,6 +326,13 @@ def main [--smoke]: nothing -> nothing {
             # — the item is already closed (a previous pass or the
             # user). Name it without the attempt.
             $already_closed = ($already_closed | append $work_item)
+            # work#2155: a verified park whose item is already closed
+            # has nothing left to hold — the run leaves the blocked
+            # column.
+            if (finished-park-entry $entry) {
+                let done = (resolve-closed-park $srv $run_id)
+                if $done != null { $resolved_parks = ($resolved_parks | append $run_id) }
+            }
             continue
         }
         let live_run = (($live | first) | get -o runId | default '')
@@ -330,8 +380,21 @@ def main [--smoke]: nothing -> nothing {
         if $res.exit_code == 0 {
             $landed = ($landed | append $work_item)
             print $"($CALLER): landed ($work_item) \(run ($run_id)\)"
+            # work#2155: the close landed the claim — a finished park
+            # resolves off the blocked column in the same sweep.
+            if (finished-park-entry $entry) {
+                let done = (resolve-closed-park $srv $run_id)
+                if $done != null {
+                    $resolved_parks = ($resolved_parks | append $run_id)
+                    print $"($CALLER): resolved park \(run ($run_id)\) — item ($work_item) closed"
+                }
+            }
         } else if ($stderr | str contains '[close_no_live_claim]') {
             $already_closed = ($already_closed | append $work_item)
+            if (finished-park-entry $entry) {
+                let done = (resolve-closed-park $srv $run_id)
+                if $done != null { $resolved_parks = ($resolved_parks | append $run_id) }
+            }
         } else if ($stderr | str contains '[close_radius_open]') {
             $open_radius = ($open_radius | append $work_item)
         } else if ($stderr | str contains '[close_not_closable]') {
@@ -349,7 +412,7 @@ def main [--smoke]: nothing -> nothing {
         }
     }
 
-    print $"($CALLER): landed \(($landed | length)\), verdict-deferred \(($verdict_pending | length)\) \(work#2122\), proof-deferred \(($proof_pending | length)\) \(work#2022\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\)"
+    print $"($CALLER): landed \(($landed | length)\), verdict-deferred \(($verdict_pending | length)\) \(work#2122\), proof-deferred \(($proof_pending | length)\) \(work#2022\), radius-deferred \(($radius_deferred | length)\), radius-open \(($open_radius | length)\) \(race fallback\), already-closed \(($already_closed | length)\), parks resolved \(($resolved_parks | length)\) \(work#2155\)"
     let closing = {
         landed: $landed,
         # work#2122: the entries the door refused for an unsettled
@@ -361,6 +424,9 @@ def main [--smoke]: nothing -> nothing {
         radius_deferred: $radius_deferred,
         radius_open: $open_radius,
         already_closed: $already_closed,
+        # work#2155: the finished parks the sweep resolved off the
+        # blocked column — their item closed, the run terminal.
+        resolved_parks: $resolved_parks,
     }
     emit-envelope 'Closing pass done' 'closing' $closing $smoke
 }

@@ -353,6 +353,20 @@ async fn seed_run_with_labels(
     } else {
         RunStatus::Running
     };
+    seed_run_with_status(store, run_id, workflow_slug, grants, status, labels).await;
+}
+
+/// The same seed under an explicit status (denkhaus/work#2155: the
+/// finished-park shapes — a blocked run is neither the terminal nor the
+/// live default).
+async fn seed_run_with_status(
+    store: &Arc<fabro_store::Database>,
+    run_id: RunId,
+    workflow_slug: &str,
+    grants: fabro_types::settings::run::RunGrantsSettings,
+    status: RunStatus,
+    labels: HashMap<String, String>,
+) {
     let mut projection = fabro_types::RunProjection::new(
         format!("{workflow_slug} run"),
         fabro_types::RunSpec {
@@ -712,6 +726,129 @@ async fn the_queue_lists_terminal_runs_minus_the_field_verdicts() {
     assert!(
         !after_ids.contains(&unadjudicated.to_string()),
         "the marked run left the merge queue: {after_ids:?}"
+    );
+}
+
+/// The finished parks reach the adjudicator (denkhaus/work#2155): a
+/// blocked run on a finished park lists on the plain merge sweep over
+/// HTTP — the production shape of 2026-12-11 (dozens of parked develop
+/// runs, the adjudicator's worklist reading 0, each lap parking another).
+/// The admission is the plain merge sweep's alone: the merger's
+/// worklist and the `closable` reads keep the terminal set, and a park
+/// settled `merge = verified` lists on the closing pass's second
+/// worklist (its work#2144 pre-check needs the live claim run there).
+/// An active block and a quota park never list.
+#[tokio::test]
+async fn the_queue_lists_finished_parks_on_the_plain_merge_sweep() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let parked = RunId::new();
+    let asking = RunId::new();
+    let quota = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    for (run_id, reason) in [
+        (parked, "parked"),
+        (asking, "human_input_required"),
+        (quota, "quota_rate_limit"),
+    ] {
+        let status = serde_json::from_value::<RunStatus>(serde_json::json!({
+            "kind": "blocked",
+            "blocked_reason": reason,
+        }))
+        .expect("the blocked status parses");
+        seed_run_with_status(
+            &store,
+            run_id,
+            "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
+            status,
+            HashMap::new(),
+        )
+        .await;
+    }
+    let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+
+    let read_queue = |query: &str| {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(api(&format!("/runs/queue?{query}")))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("queue request builds");
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.expect("queue request runs");
+            response_json(response, StatusCode::OK, "queue read").await
+        }
+    };
+    let queue_ids = |body: &Value| {
+        body["data"]
+            .as_array()
+            .expect("queue entries")
+            .iter()
+            .map(|entry| {
+                entry["run"]["id"]
+                    .as_str()
+                    .expect("run id inside the entry")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let merge_ids = queue_ids(&read_queue("field=merge&workflow=develop").await);
+    assert_eq!(
+        merge_ids,
+        vec![parked.to_string()],
+        "the finished park lists on the adjudicator's worklist; the active block and the quota \
+         park (worker in flight) do not"
+    );
+
+    let merger_ids =
+        queue_ids(&read_queue("field=closable&requires=merge=enabled&workflow=develop").await);
+    assert!(
+        merger_ids.is_empty(),
+        "the merger's worklist never lists a park: {merger_ids:?}"
+    );
+    let closable_ids = queue_ids(&read_queue("field=closable&workflow=develop").await);
+    assert!(
+        closable_ids.is_empty(),
+        "the plain closable anti-join never lists a park: {closable_ids:?}"
+    );
+    let closing_ids =
+        queue_ids(&read_queue("field=closable&verdict=enabled&workflow=develop").await);
+    assert!(
+        closing_ids.is_empty(),
+        "the closing pass's closable = enabled read never lists a park: {closing_ids:?}"
+    );
+
+    // The blocked review settles the park: merge = verified frees it
+    // from the sweep and lists it on the closing pass's second worklist.
+    let response = mark_call(
+        &app,
+        &token,
+        &parked,
+        json!({"field": "merge", "verdict": "verified"}),
+    )
+    .await;
+    response_json(response, StatusCode::OK, "seed the verified verdict").await;
+    let merge_ids = queue_ids(&read_queue("field=merge&workflow=develop").await);
+    assert!(
+        merge_ids.is_empty(),
+        "the verified park left the sweep: {merge_ids:?}"
+    );
+    let verified_ids =
+        queue_ids(&read_queue("field=merge&verdict=verified&workflow=develop").await);
+    assert_eq!(
+        verified_ids,
+        vec![parked.to_string()],
+        "the verified park lists where the closing pass closes its item"
     );
 }
 

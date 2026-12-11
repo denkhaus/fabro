@@ -38,7 +38,7 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, refuses-missing-server, pin-argvs
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-closing-pass-smoke')}
 
@@ -321,6 +321,77 @@ if (proof-on-record? $bench_clause.token [{author: "the-operator", body: "the me
     fail "a comment without the proof's token records nothing"
 }
 
+# --- work#2155: the finished parks on the merge = verified worklist.
+# The blocked review settled a BLOCKED run (blocked(parked), its worker
+# concluded, the park holding the claim) merge=verified. The queue now
+# lists it, the work#2144 pre-check admits it (its live claim run IS on
+# a satisfying worklist), the item closes — and the park RESOLVES off
+# the blocked column in the same sweep: the close landed the claim, so
+# nothing holds the run and no claims-ledger walk would ever name it.
+# The second park's item is already closed with no live claim: the
+# pre-check answers already-closed and the run resolves alike. A
+# TERMINAL verified run never reaches the resolve door.
+let park_state = (mktemp -t closing-pass-park.XXXXXX.json)
+write-shim-state $park_state {
+    items: [
+        {itemKey: "denkhaus/work#9", title: "The verified park's item", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#10", title: "Closed under a verified park", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [
+        {claimId: "c2155a", itemKey: "denkhaus/work#9", runId: "01BLOCKEDVERIFIED00000000", lane: "develop", state: "granted", projectId: "fabro"}
+    ],
+    nextKey: 9200, log: [],
+    runs: [
+        {runId: "01BLOCKEDVERIFIED00000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the verified blocked park", pullRequest: null, claimedItem: "denkhaus/work#9", project: "fabro"}
+        {runId: "01BLOCKEDCLOSED0000000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the verified park on a closed item", pullRequest: null, claimedItem: "denkhaus/work#10", project: "fabro"}
+    ],
+    marks: [
+        {runId: "01BLOCKEDVERIFIED00000000", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
+        {runId: "01BLOCKEDCLOSED0000000000", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
+    ],
+    observations: [],
+    radius: {},
+    comments: {},
+    merges: [],
+}
+let park = (drive-envelope ($SCRIPTS_DIR | path join "closing-pass.nu") $park_state [] $ADJUDICATOR_RUN)
+if $park.exit_code != 0 {
+    fail $"the park closing pass must exit 0: ($park.stderr | str substring 0..300)"
+}
+let park_closing = ($park.envelope | get -o context_updates | default {} | get -o "output.closing" | default null)
+if $park_closing == null {
+    fail $"the park pass must carry output.closing: ($park.envelope | to json -r)"
+}
+if ($park_closing | get -o landed | default []) != ["denkhaus/work#9"] {
+    fail $"the verified park's item closes through the door: ($park_closing | to json -r)"
+}
+if ($park_closing | get -o already_closed | default []) != ["denkhaus/work#10"] {
+    fail $"the closed-item park answers already-closed without the attempt: ($park_closing | to json -r)"
+}
+let resolved = ($park_closing | get -o resolved_parks | default [] | sort)
+if $resolved != ["01BLOCKEDCLOSED0000000000", "01BLOCKEDVERIFIED00000000"] {
+    fail $"both finished parks resolve off the blocked column: ($park_closing | to json -r)"
+}
+let park_after = (open --raw $park_state | from json)
+let park_statuses = ($park_after | get -o runs | default [] | where {|r| $r.runId in ["01BLOCKEDCLOSED0000000000" "01BLOCKEDVERIFIED00000000"]} | get status | uniq)
+if ($park_statuses | length) != 1 or (($park_statuses.0 | str starts-with "blocked")) {
+    fail $"the resolved parks are no longer blocked: ($park_statuses | to json -r)"
+}
+# The verify→close→resolve chain leaves no live claim on the closed
+# item: the close landed it.
+let park_item = ($park_after | get -o items | default [] | where {|it| $it.itemKey == "denkhaus/work#9"} | get -o 0 | default {})
+if ($park_item | get -o state | default '') != "closed" {
+    fail "the verified park's item is closed on the verdict"
+}
+# The resolve door is driven exactly once per finished park.
+let resolve_log = ($park_after | get -o log | default [] | where {|l| (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'resolve') })
+if (($resolve_log | length) != 2) or (($resolve_log | get -o argv | each {|a| $a | get -o 2 } | sort) != ["01BLOCKEDCLOSED0000000000" "01BLOCKEDVERIFIED00000000"]) {
+    fail $"each finished park drives the run-resolve door once: ($resolve_log | to json -r)"
+}
+# The main fixture above resolved nothing: its verified run (#5) is
+# TERMINAL — the resolve arm is the finished parks' alone.
+rm -f $park_state
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "closing-pass.nu") $state
 
@@ -330,6 +401,8 @@ let dead = "http://127.0.0.1:1"
 pin-argvs $dead [
     [run queue --field closable --verdict enabled --workflow develop --json --server $dead]
     [run queue --field merge --verdict verified --workflow develop --json --server $dead]
+    # work#2155: the park resolve arm's door.
+    [run resolve "01M5844J1FDD" --server $dead --json]
     [work --server $dead radius --project fabro "denkhaus/work#1" --json]
     [work --server $dead close --project fabro "denkhaus/work#1" --reason "landed via merger"]
     # work#2022: the proof guard's two doors.
@@ -341,7 +414,7 @@ pin-argvs $dead [
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, admission pre-check filters the claim-less and re-claimed entries before any door call (work#2144), the #2122 refusal backstop stays for the door-only provenance class, entry project on every door, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, admission pre-check filters the claim-less and re-claimed entries before any door call (work#2144), the #2122 refusal backstop stays for the door-only provenance class, entry project on every door, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), verified finished parks close their item and resolve off the blocked column (work#2155), argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches
