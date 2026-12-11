@@ -524,23 +524,17 @@ impl RunSummaryStore {
     }
 
     /// The adjudication queue (ADR-0039 stage D, denkhaus/work#1107):
-    /// terminal runs carrying no `run.orchestration` verdict on `field`
-    /// yet — the anti-join of the runs row's terminal statuses against
-    /// the runs the field has settled. Archived terminal runs
-    /// stay queued (archiving is bookkeeping, not adjudication state);
-    /// a run leaves the queue the moment its LATEST verdict on the
-    /// field is `enabled` or `refused` — a `parked` latest verdict
-    /// keeps the run queued (an open escalation re-enters every pass
-    /// until resolved, stage D part 2). The optional `workflow` filter
-    /// narrows the worklist to one workflow's runs. Newest first. No
-    /// cursor, no queue table: repetition is gap-safe.
-    /// the runs this field has SETTLED — latest verdict `enabled` or
-    /// `refused` — read once in Rust off the materialized
-    /// latest-verdict table (work#1621 — the same indexed SELECT
-    /// `latest_verdicts_by_run` names). A `parked` latest verdict does
-    /// NOT settle: parked is
-    /// an open operator escalation that re-enters every pass until
-    /// resolved (stage D part 2).
+    /// terminal runs carrying no settled verdict on `field` yet — the
+    /// anti-join of the runs row's terminal statuses against the runs
+    /// the field has settled. An ARCHIVED run never queues
+    /// (denkhaus/work#1321): the archive is the operator's removal from
+    /// circulation — no gear may sweep, packet, or park an archived run
+    /// again. A run leaves the queue the moment its LATEST verdict on
+    /// the field is `enabled`, `refused`, or `verified` — a `parked`
+    /// latest verdict keeps the run queued (an open escalation re-enters
+    /// every pass until resolved, stage D part 2). The optional
+    /// `workflow` filter narrows the worklist to one workflow's runs.
+    /// Newest first. No cursor, no queue table: repetition is gap-safe.
     ///
     /// The optional `requirement` (work#1126) names another field's
     /// required latest verdict: when set, only runs whose LATEST
@@ -552,10 +546,6 @@ impl RunSummaryStore {
     /// here: a `merge = enabled` run in the closable queue must carry a
     /// pull request — PR-less merge-enabled runs are excluded from the
     /// closable queue build, historical verdicts included.
-    ///
-    /// An ARCHIVED run never queues (denkhaus/work#1321): the archive
-    /// is the operator's removal from circulation — no gear may sweep,
-    /// packet, or park an archived run again.
     ///
     /// The `admit` set (denkhaus/work#2115): run ids the caller
     /// re-admits DESPITE a settled verdict — the merge queue's
@@ -569,6 +559,13 @@ impl RunSummaryStore {
     /// predicate (claim state and item folds live in the work store,
     /// not here); an empty set keeps the queue's plain anti-join
     /// semantics byte-for-byte.
+    ///
+    /// The join lives in SQL over the materialized
+    /// `run_orchestration_verdicts` table (denkhaus/work#2125): the
+    /// settled, required, and merge-enabled sets are subqueries the
+    /// index answers, never id lists bound out of a verdict fold the
+    /// assembly module already read — this method stays a THIN read
+    /// (terminal runs, workflow filter, join shapes, order, limit).
     pub async fn adjudication_queue(
         &self,
         field: OrchestrationField,
@@ -578,54 +575,6 @@ impl RunSummaryStore {
         now: DateTime<Utc>,
         admit: &[RunId],
     ) -> Result<Vec<Run>> {
-        let settled: Vec<String> = self
-            .platform_records()
-            .latest_verdicts_by_run(field)
-            .await?
-            .into_iter()
-            .filter(|(_run_id, verdict)| verdict.is_settled())
-            .map(|(run_id, _verdict)| run_id.to_string())
-            .collect();
-        // The merge-verdict fold is read ONCE for both consumers: the
-        // other-field requirement when it names merge (work#1126), and
-        // the PR-presence invariant on the closable queue below
-        // (denkhaus/work#1485).
-        let merge_fold = if field == OrchestrationField::Closable
-            || requirement.is_some_and(|(other, _)| other == OrchestrationField::Merge)
-        {
-            Some(
-                self.platform_records()
-                    .latest_verdicts_by_run(OrchestrationField::Merge)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        // The other-field requirement (work#1126): the runs whose LATEST
-        // verdict on the OTHER field IS the required one — the IN half of
-        // the merger's worklist. An empty required set answers empty (no
-        // run anywhere carries the required verdict yet).
-        let required: Option<Vec<String>> = match requirement {
-            None => None,
-            Some((other_field, required_verdict)) => {
-                let ids = match (other_field, merge_fold.as_ref()) {
-                    (OrchestrationField::Merge, Some(fold)) => fold.clone(),
-                    _ => {
-                        self.platform_records()
-                            .latest_verdicts_by_run(other_field)
-                            .await?
-                    }
-                }
-                .into_iter()
-                .filter(|(_run_id, latest)| *latest == required_verdict)
-                .map(|(run_id, _latest)| run_id.to_string())
-                .collect::<Vec<String>>();
-                if ids.is_empty() {
-                    return Ok(Vec::new());
-                }
-                Some(ids)
-            }
-        };
         let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
         query.push(format!(
             " WHERE status IN ({list}) AND archived_at_ms IS NULL",
@@ -634,45 +583,24 @@ impl RunSummaryStore {
         if let Some(workflow) = workflow {
             query.push(" AND workflow_slug = ").push_bind(workflow);
         }
-        if let Some(required) = required.as_ref() {
-            if !required.is_empty() {
-                query.push(" AND runs.id IN (");
-                let mut separated = query.separated(", ");
-                for run_id in required {
-                    separated.push_bind(run_id.clone());
-                }
-                query.push(")");
-            }
+        // The other-field requirement (work#1126): the runs whose LATEST
+        // verdict on the OTHER field IS the required one — the IN half of
+        // the merger's worklist. An empty required set is the subquery's
+        // own empty answer (no run anywhere carries the required verdict
+        // yet).
+        if let Some((other_field, required_verdict)) = requirement {
+            push_verdict_membership(&mut query, other_field, required_verdict);
         }
-        if !settled.is_empty() && !admit.is_empty() {
-            // The settled anti-join, with the pool re-admission arm
-            // (denkhaus/work#2115): an admitted run stays queued even
-            // with a settled verdict — the PR anchors the chain
-            // post-exit, so a verdict written in the PR-creation race
-            // (between `pull_request.requested` and
-            // `pull_request.created`) is re-judged against the PR the
-            // run now carries. An empty settled set needs no arm at all
-            // (nothing excludes anyone), and an empty admit set keeps
-            // the plain NOT IN below byte-for-byte.
-            query.push(" AND (runs.id NOT IN (");
-            let mut separated = query.separated(", ");
-            for run_id in settled {
-                separated.push_bind(run_id);
-            }
-            query.push(") OR runs.id IN (");
-            let mut separated = query.separated(", ");
-            for run_id in admit {
-                separated.push_bind(run_id.to_string());
-            }
-            query.push("))");
-        } else if !settled.is_empty() {
-            query.push(" AND runs.id NOT IN (");
-            let mut separated = query.separated(", ");
-            for run_id in settled {
-                separated.push_bind(run_id);
-            }
-            query.push(")");
-        }
+        // The settled anti-join, with the pool re-admission arm
+        // (denkhaus/work#2115): an admitted run stays queued even with a
+        // settled verdict — the PR anchors the chain post-exit, so a
+        // verdict written in the PR-creation race (between
+        // `pull_request.requested` and `pull_request.created`) is
+        // re-judged against the PR the run now carries. An empty admit
+        // set keeps the plain NOT IN shape; an empty settled set needs no
+        // arm at all (nothing excludes anyone — the subquery answers
+        // empty on its own).
+        push_verdict_exclusion(&mut query, field, admit);
         // The PR-presence invariant at queue build (denkhaus/work#1485):
         // a run with merge=enabled in the closable queue must carry a
         // pull request, so the merger's resolve pass is never handed an
@@ -683,16 +611,8 @@ impl RunSummaryStore {
         // defensive point: it also catches historical verdicts already
         // written. The shared builder keeps both queue shapes from
         // drifting (denkhaus/work#1972).
-        let merge_enabled: Vec<String> = merge_fold
-            .map(|fold| {
-                fold.into_iter()
-                    .filter(|(_run_id, latest)| *latest == OrchestrationVerdict::Enabled)
-                    .map(|(run_id, _latest)| run_id.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
         if field == OrchestrationField::Closable {
-            push_pr_presence_exclusion(&mut query, merge_enabled);
+            push_pr_presence_exclusion(&mut query);
         }
         push_order(
             &mut query,
@@ -714,7 +634,9 @@ impl RunSummaryStore {
     /// invariant (denkhaus/work#1485) holds here too: a PR-less
     /// `merge = enabled` run never lists on the closable queue. An
     /// ARCHIVED run never lists (denkhaus/work#1321): the archive removes the
-    /// run from circulation on every worklist.
+    /// run from circulation on every worklist. The join lives in SQL
+    /// over `run_orchestration_verdicts` (denkhaus/work#2125) — the
+    /// matching set is a subquery, never a bound id list.
     pub async fn verdict_queue(
         &self,
         field: OrchestrationField,
@@ -723,17 +645,8 @@ impl RunSummaryStore {
         limit: u32,
         now: DateTime<Utc>,
     ) -> Result<Vec<Run>> {
-        // The same one-shot fold the anti-join reads: latest verdict per
-        // run on the field, filtered to the NAMED verdict — the join
-        // flips from NOT IN to IN (stage E's closing-pass worklist).
-        let matching: Vec<String> = self
-            .platform_records()
-            .latest_verdicts_by_run(field)
-            .await?
-            .into_iter()
-            .filter(|(_run_id, latest)| *latest == verdict)
-            .map(|(run_id, _latest)| run_id.to_string())
-            .collect();
+        // The same join the anti-join reads, flipped from NOT IN to IN
+        // (stage E's closing-pass worklist).
         let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
         query.push(format!(
             " WHERE status IN ({list}) AND archived_at_ms IS NULL",
@@ -742,17 +655,7 @@ impl RunSummaryStore {
         if let Some(workflow) = workflow {
             query.push(" AND workflow_slug = ").push_bind(workflow);
         }
-        if matching.is_empty() {
-            // Nothing settled on the verdict: the worklist is empty —
-            // return early rather than building an empty IN ().
-            return Ok(Vec::new());
-        }
-        query.push(" AND runs.id IN (");
-        let mut separated = query.separated(", ");
-        for run_id in matching {
-            separated.push_bind(run_id);
-        }
-        query.push(")");
+        push_verdict_membership(&mut query, field, verdict);
         // The PR-presence invariant at queue build (denkhaus/work#1485):
         // the closing pass reads `closable = enabled`, and a
         // merge=enabled run without a pull request was never mergeable —
@@ -760,15 +663,7 @@ impl RunSummaryStore {
         // out of this worklist too (historical verdicts included), built
         // by the shared exclusion helper (denkhaus/work#1972).
         if field == OrchestrationField::Closable {
-            let merge_enabled: Vec<String> = self
-                .platform_records()
-                .latest_verdicts_by_run(OrchestrationField::Merge)
-                .await?
-                .into_iter()
-                .filter(|(_run_id, latest)| *latest == OrchestrationVerdict::Enabled)
-                .map(|(run_id, _latest)| run_id.to_string())
-                .collect();
-            push_pr_presence_exclusion(&mut query, merge_enabled);
+            push_pr_presence_exclusion(&mut query);
         }
         push_order(
             &mut query,
@@ -1253,19 +1148,69 @@ static SIZE_RANK_CASE_SQL: LazyLock<String> = LazyLock::new(|| {
 /// merge door would answer merge_no_pull_request and leave the packet
 /// parkable only) and historical verdicts already written are covered
 /// too. The exclusion lives in the SQL — LIMIT pages the FILTERED
-/// worklist, has_more stays honest. An empty `merge_enabled` list
-/// pushes nothing: with no merge-enabled run the exclusion is
-/// vacuously true and the builder skips the dead SQL.
-fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>, merge_enabled: Vec<String>) {
-    if merge_enabled.is_empty() {
-        return;
-    }
-    builder.push(" AND NOT (runs.id IN (");
-    let mut separated = builder.separated(", ");
-    for run_id in merge_enabled {
-        separated.push_bind(run_id);
-    }
+/// worklist, has_more stays honest. The merge-enabled set is a subquery
+/// over the materialized `run_orchestration_verdicts` table
+/// (denkhaus/work#2125): with no merge-enabled run the subquery answers
+/// empty and the exclusion is vacuously true.
+fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>) {
+    builder.push(" AND NOT (runs.id IN (SELECT run_id FROM run_orchestration_verdicts WHERE                   field = ");
+    builder.push_bind(OrchestrationField::Merge.to_string());
+    builder.push(" AND verdict = ");
+    builder.push_bind(OrchestrationVerdict::Enabled.to_string());
     builder.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+}
+
+/// The settled anti-join's membership half (denkhaus/work#2125): the
+/// runs whose LATEST verdict on the field IS the named one, as a
+/// subquery over the materialized `run_orchestration_verdicts` table —
+/// the join never leaves SQL, so no caller binds a run-id list read out
+/// of a verdict fold it already holds. The closing-pass worklist (stage
+/// E) and the other-field requirement (work#1126) share this shape.
+fn push_verdict_membership(
+    builder: &mut QueryBuilder<Sqlite>,
+    field: OrchestrationField,
+    verdict: OrchestrationVerdict,
+) {
+    builder.push(" AND runs.id IN (SELECT run_id FROM run_orchestration_verdicts WHERE field = ");
+    builder.push_bind(field.to_string());
+    builder.push(" AND verdict = ");
+    builder.push_bind(verdict.to_string());
+    builder.push(")");
+}
+
+/// The settled anti-join (denkhaus/work#2125): a run whose LATEST
+/// verdict on the field is settled (`enabled`, `refused`, or
+/// `verified`) leaves the adjudication queue. `admit`
+/// (denkhaus/work#2115) ORs the pool re-admission ids back in around
+/// the NOT IN — an admitted run stays queued despite its settled
+/// verdict. The settled set is a subquery over the materialized
+/// `run_orchestration_verdicts` table, never a bound id list.
+fn push_verdict_exclusion(
+    builder: &mut QueryBuilder<Sqlite>,
+    field: OrchestrationField,
+    admit: &[RunId],
+) {
+    builder.push(" AND (runs.id NOT IN (SELECT run_id FROM run_orchestration_verdicts WHERE                   field = ");
+    builder.push_bind(field.to_string());
+    builder.push(" AND verdict IN (");
+    let mut separated = builder.separated(", ");
+    for settled in [
+        OrchestrationVerdict::Enabled,
+        OrchestrationVerdict::Refused,
+        OrchestrationVerdict::Verified,
+    ] {
+        separated.push_bind(settled.to_string());
+    }
+    builder.push("))");
+    if !admit.is_empty() {
+        builder.push(" OR runs.id IN (");
+        let mut separated = builder.separated(", ");
+        for run_id in admit {
+            separated.push_bind(run_id.to_string());
+        }
+        builder.push(")");
+    }
+    builder.push(")");
 }
 
 fn push_order(

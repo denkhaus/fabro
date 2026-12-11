@@ -170,6 +170,7 @@ use crate::{
 };
 
 pub(crate) mod acceptance;
+pub(crate) mod adjudication_queue;
 #[cfg(test)]
 mod app_state_tests;
 mod ask_fabro_runtime;

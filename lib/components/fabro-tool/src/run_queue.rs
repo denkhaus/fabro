@@ -13,6 +13,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use fabro_types::{OrchestrationField, OrchestrationVerdict, queue_grammar};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +73,9 @@ impl From<FabroSettledVerdict> for fabro_types::OrchestrationVerdict {
 /// (absent means no filter; a PRESENT-but-blank value is refused — the
 /// CLI facade's own rule, door symmetry: both twins refuse the same
 /// argv), the optional settled-verdict filter, and the parsed
-/// other-field requirement (work#1126).
+/// other-field requirement (work#1126). The requirement parses through
+/// the ONE shared grammar (denkhaus/work#2125) — the same teaching
+/// refusals the CLI and the HTTP handler serve.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ValidatedRunQueue {
     pub field:    FabroOrchestrationField,
@@ -100,45 +103,20 @@ impl TryFrom<FabroRunQueueParams> for ValidatedRunQueue {
             None => None,
         };
         let requires = match params.requires.as_deref() {
+            None => None,
             Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    if params.verdict.is_some() {
-                        return Err(ToolError::message(
-                            "requires belongs to the unsettled anti-join; it cannot combine with \
-                             the verdict filter",
-                        ));
+                match queue_grammar::parse_requirement(
+                    raw,
+                    params.field.into(),
+                    params.verdict.is_some(),
+                ) {
+                    Ok(None) => None,
+                    Ok(Some((other_field, verdict))) => {
+                        Some((field_twin(other_field), settled_verdict_twin(verdict)?))
                     }
-                    let (raw_field, raw_verdict) = trimmed.split_once('=').ok_or_else(|| {
-                        ToolError::message(format!(
-                            "`{trimmed}` is not a field=verdict pair; the requirement reads, \
-                             for example, merge=enabled"
-                        ))
-                    })?;
-                    let field: FabroOrchestrationField = raw_field.parse().map_err(|_| {
-                        ToolError::message(format!(
-                            "`{raw_field}` is not an orchestration field; the fields are merge \
-                             and closable"
-                        ))
-                    })?;
-                    if field == params.field {
-                        return Err(ToolError::message(
-                            "the requirement must name the OTHER field; a run settled on the \
-                             queue's own field has already left the anti-join",
-                        ));
-                    }
-                    let verdict: FabroSettledVerdict = raw_verdict.parse().map_err(|_| {
-                        ToolError::message(format!(
-                            "`{raw_verdict}` is not a settled verdict; the requirement accepts \
-                             enabled or refused"
-                        ))
-                    })?;
-                    Some((field, verdict))
+                    Err(error) => return Err(ToolError::message(error.to_string())),
                 }
             }
-            None => None,
         };
         Ok(Self {
             field: params.field,
@@ -146,6 +124,31 @@ impl TryFrom<FabroRunQueueParams> for ValidatedRunQueue {
             verdict: params.verdict,
             requires,
         })
+    }
+}
+
+/// The schema-facing twin of a grammar-parsed field.
+fn field_twin(field: OrchestrationField) -> FabroOrchestrationField {
+    match field {
+        OrchestrationField::Merge => FabroOrchestrationField::Merge,
+        OrchestrationField::Closable => FabroOrchestrationField::Closable,
+    }
+}
+
+/// The schema-facing twin of a grammar-parsed requirement verdict. The
+/// grammar only ever answers `enabled` or `refused` here (`verified` is
+/// refused as a filter, `parked` as never settled) — anything else is a
+/// grammar contract break, refused loudly instead of silently mapped.
+fn settled_verdict_twin(verdict: OrchestrationVerdict) -> Result<FabroSettledVerdict, ToolError> {
+    match verdict {
+        OrchestrationVerdict::Enabled => Ok(FabroSettledVerdict::Enabled),
+        OrchestrationVerdict::Refused => Ok(FabroSettledVerdict::Refused),
+        OrchestrationVerdict::Verified | OrchestrationVerdict::Parked => {
+            Err(ToolError::message(format!(
+                "the shared queue grammar returned a verdict that cannot be a requirement: \
+                 {verdict}"
+            )))
+        }
     }
 }
 
@@ -277,6 +280,8 @@ mod tests {
     /// The other-field requirement (work#1126): the pair parses into the
     /// validated read; every malformed shape refuses with a teaching
     /// message; the same-field and verdict-combination arms refuse too.
+    /// The refusals come from the ONE shared grammar (denkhaus/work#2125)
+    /// — this pin holds the delegation in place.
     #[test]
     fn the_requirement_parses_and_every_malformed_shape_refuses() {
         let mut merger_read = params(FabroOrchestrationField::Closable, Some("develop"));
@@ -289,12 +294,12 @@ mod tests {
             "the pair parses into field and settled verdict"
         );
 
-        let malformed = "merge";
         for (raw, needle) in [
-            (malformed, "field=verdict"),
+            ("merge", "field=verdict"),
             ("bogus=enabled", "orchestration field"),
             ("merge=bogus", "enabled or refused"),
             ("merge=parked", "enabled or refused"),
+            ("merge=verified", "not a requirement"),
         ] {
             let mut params = params(FabroOrchestrationField::Closable, None);
             params.requires = Some(raw.to_string());
