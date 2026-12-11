@@ -1077,7 +1077,10 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  blocked by an open Blocked-By edge (work#1682). `lane` is required \
                  (a blank lane is refused). One live claim per item and per run — two runs never get \
                  the same item. A named item whose open Blocked-By edge stands is refused \
-                 (claim_blocked_by_open names the blockers). A pending merge never blocks the picker \
+                 (claim_blocked_by_open names the blockers). A named item the tracker has CLOSED is \
+                 refused (claim_item_closed) — the item's state is re-read live at the tracker \
+                 before every grant, and the picker skips a closed item the same way (work#2153). \
+                 A pending merge never blocks the picker \
                  (work#2123): one lane claim awaiting its merge does not stop other free items from \
                  being granted. Returns outcome granted (claim + item), \
                  already_held (this run's live claim), empty, or blocked — lane backpressure: the \

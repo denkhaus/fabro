@@ -83,6 +83,15 @@ const LABEL_GRACE: Duration = Duration::hours(1);
 const LABEL_GC_INTERVAL: Duration = Duration::hours(1);
 /// How long a failed label collection waits before its retry.
 const LABEL_GC_RETRY: Duration = Duration::minutes(5);
+/// How often a granted or active claim's item is re-read LIVE at the
+/// tracker for the closed-item release (denkhaus/work#2153). The read
+/// costs one tracker call per live claim; the bound keeps a parked
+/// run's claim from costing one per pass while a claim on a closed
+/// item still frees within the interval.
+const CLOSED_ITEM_CHECK_INTERVAL: Duration = Duration::minutes(15);
+/// How long a claim's last closed-item check stays recorded after its
+/// claim left the ledger's live set: pruned bookkeeping, nothing else.
+const CLOSED_ITEM_CHECK_MEMORY: Duration = Duration::hours(24);
 
 /// Per-project label-GC bookkeeping (denkhaus/work#1857). The reconciler
 /// keeps no other per-project state: a pass reads the projects fresh
@@ -204,6 +213,10 @@ pub(crate) struct ReconcileReport {
     /// filings of bench-originated runs whose run ended, closed so the
     /// production forge accumulates no probe debris.
     pub bench_items_closed:     usize,
+    /// Granted or active claims the pass released because the tracker
+    /// closed their item (denkhaus/work#2153): counted beside
+    /// `orphans_released`, which counts every release.
+    pub closed_claims_released: usize,
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
@@ -240,6 +253,12 @@ pub(crate) fn spawn_with_boot_delay(state: Arc<AppState>, boot_delay: Duration) 
 
 pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
     let mut report = ReconcileReport::default();
+    // The closed-item bookkeeping of claims long gone (work#2153): a
+    // record outlives its use by nothing, the map stays bounded.
+    closed_item_checks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|_, checked_at| *checked_at > Utc::now() - CLOSED_ITEM_CHECK_MEMORY);
     // The publish-strand sweep first (denkhaus/work#1952): it reads the
     // runs store, not the work store, so a work-store read failure must
     // not strand publishes behind it.
@@ -296,6 +315,21 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                             // marker is missing (never projected, or the
                             // outbox is still backing off) or older than
                             // the grace window.
+                            // The closed-item release (denkhaus/work#2153)
+                            // first: a closed item takes no re-projected
+                            // claim label, and nothing below it runs for
+                            // a released claim.
+                            if release_if_closed_at_tracker(
+                                state,
+                                &project,
+                                tracker.as_ref(),
+                                &claim,
+                                &mut report,
+                            )
+                            .await
+                            {
+                                continue;
+                            }
                             if claim
                                 .label_projected_at
                                 .is_none_or(|marked| marked < Utc::now() - LABEL_GRACE)
@@ -1213,6 +1247,93 @@ async fn reconcile_run_state(
                 release_verdict(state, claim, reason, report).await;
             }
         }
+    }
+}
+
+/// The last live closed-item check per claim id (denkhaus/work#2153):
+/// the reconciler's only per-claim state, process-local like the label
+/// schedule. A restart forgets it; the claim's `granted_at` is the
+/// fallback reference, so a claim is never re-read sooner than the
+/// interval allows.
+fn closed_item_checks() -> &'static Mutex<HashMap<String, DateTime<Utc>>> {
+    static CHECKS: std::sync::OnceLock<Mutex<HashMap<String, DateTime<Utc>>>> =
+        std::sync::OnceLock::new();
+    CHECKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Whether the claim's closed-item check is due at `now`: the interval
+/// since its last check, or since the grant when none is recorded (the
+/// claim pool read the item live right before the grant).
+fn closed_item_check_due(claim: &fabro_work::WorkClaim, now: DateTime<Utc>) -> bool {
+    let reference = closed_item_checks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&claim.claim_id)
+        .copied()
+        .unwrap_or(claim.granted_at);
+    now >= reference + CLOSED_ITEM_CHECK_INTERVAL
+}
+
+/// The closed-item release (denkhaus/work#2153): a granted or active
+/// claim whose item the tracker CLOSED releases without an operator.
+/// The incident: the claim pool granted an item a foreign close had
+/// left `open` in the view, the planner found the work landed, parked,
+/// and the parked run's claim pinned the closed item. The state is read
+/// LIVE through the tracker port — the materialized view cannot see a
+/// foreign close, and this fold's own stuck-window arm reads the view.
+/// A failed read holds the claim and reschedules: one call per
+/// interval, never one per pass through a quota window. Returns whether
+/// the claim was released (the caller skips the rest of its pass).
+async fn release_if_closed_at_tracker(
+    state: &AppState,
+    project: &fabro_work::WorkProject,
+    tracker: &dyn TrackerProvider,
+    claim: &fabro_work::WorkClaim,
+    report: &mut ReconcileReport,
+) -> bool {
+    let now = Utc::now();
+    if !closed_item_check_due(claim, now) {
+        return false;
+    }
+    closed_item_checks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(claim.claim_id.clone(), now);
+    let closed = match tracker.get_live(project, &claim.item_key).await {
+        Ok(Some(item)) => item.state == "closed",
+        Ok(None) => false,
+        Err(error) => {
+            tracing::warn!(
+                claim_id = %claim.claim_id,
+                item_key = %claim.item_key,
+                error = %error,
+                "work reconciler: live item read failed; the closed-item check retries next interval"
+            );
+            false
+        }
+    };
+    if !closed {
+        return false;
+    }
+    tracing::warn!(
+        claim_id = %claim.claim_id,
+        run_id = %claim.run_id,
+        item_key = %claim.item_key,
+        "work reconciler: the tracker closed a claimed item; releasing the claim (work#2153)"
+    );
+    let released_before = report.orphans_released;
+    release_verdict(
+        state,
+        claim,
+        "item closed: releasing the claim the tracker's close left behind (work#2153)",
+        report,
+    )
+    .await;
+    if report.orphans_released > released_before {
+        report.closed_claims_released += 1;
+        true
+    } else {
+        false
     }
 }
 
@@ -2682,6 +2803,149 @@ mod tests {
         assert_eq!(
             released.release_reason.as_deref(),
             Some("item closed: healing the claim hold the close left behind")
+        );
+    }
+
+    /// Backdate a claim's grant time: the age is the input under test
+    /// (the closed-item check's due rule), not a door's output.
+    async fn backdate_grant(state: &AppState, claim_id: &str, age: Duration) {
+        sqlx::query("UPDATE work_claims SET granted_at_ms = ? WHERE claim_id = ?")
+            .bind((Utc::now() - age).timestamp_millis())
+            .bind(claim_id)
+            .execute(&state.db_pool)
+            .await
+            .expect("backdate the grant");
+    }
+
+    /// THE CLOSED-ITEM RELEASE (denkhaus/work#2153): a granted claim on
+    /// an item the tracker closed — the pool's stale-view grant, held by
+    /// a LIVE run, the incident's parked lap — releases on the
+    /// reconciler pass, without an operator, before any run-state arm
+    /// gets to hold it. The check is interval-bound: a claim younger than
+    /// the interval costs no tracker call, and a released claim is never
+    /// read again.
+    #[tokio::test]
+    async fn a_granted_claim_on_an_item_the_tracker_closed_releases() {
+        let item = "denkhaus/work#2153";
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        tracker.serve(item, "closed").await;
+        let claim = granted_claim(&store, item).await;
+        store.activate(&claim.claim_id).await.expect("activate");
+
+        // The run is LIVE: nothing else in the pass would release.
+        seed_run_row(
+            &state,
+            claim.run_id,
+            fabro_types::RunStatus::Running,
+            std::collections::HashMap::new(),
+        )
+        .await;
+
+        // A fresh claim is not due: the pool read the item live at the
+        // grant.
+        let fresh = run_pass(&state).await;
+        assert_eq!(
+            fresh.closed_claims_released, 0,
+            "a fresh claim is not re-read"
+        );
+        assert!(
+            tracker.gets.lock().await.is_empty(),
+            "no tracker read for a fresh claim"
+        );
+
+        backdate_grant(
+            &state,
+            &claim.claim_id,
+            CLOSED_ITEM_CHECK_INTERVAL + Duration::minutes(1),
+        )
+        .await;
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.closed_claims_released, 1,
+            "the closed item released the claim"
+        );
+        assert_eq!(report.orphans_released, 1, "the release counts as one");
+        assert_eq!(
+            *tracker.gets.lock().await,
+            vec![item.to_string()],
+            "one live read"
+        );
+        let released = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(released.state, fabro_work::ClaimState::Released);
+        assert!(
+            released.release_reason.as_deref().is_some_and(
+                |reason| reason.contains("item closed") && reason.contains("work#2153")
+            ),
+            "the release reason names the closed item: {:?}",
+            released.release_reason
+        );
+
+        let after = run_pass(&state).await;
+        assert_eq!(
+            after.closed_claims_released, 0,
+            "a released claim is settled"
+        );
+        assert_eq!(
+            *tracker.gets.lock().await,
+            vec![item.to_string()],
+            "no second read"
+        );
+    }
+
+    /// The open control (denkhaus/work#2153): a due claim whose item the
+    /// tracker answers OPEN holds — the release is the closed answer's
+    /// alone — and an item the tracker no longer has is not a close.
+    #[tokio::test]
+    async fn a_due_claim_on_an_open_item_holds() {
+        let item = "denkhaus/work#2153-open";
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        tracker.serve(item, "open").await;
+        let claim = granted_claim(&store, item).await;
+        let gone = granted_claim(&store, "denkhaus/work#2153-gone").await;
+        seed_run_row(
+            &state,
+            claim.run_id,
+            fabro_types::RunStatus::Running,
+            std::collections::HashMap::new(),
+        )
+        .await;
+        seed_run_row(
+            &state,
+            gone.run_id,
+            fabro_types::RunStatus::Running,
+            std::collections::HashMap::new(),
+        )
+        .await;
+        for id in [&claim.claim_id, &gone.claim_id] {
+            backdate_grant(
+                &state,
+                id,
+                CLOSED_ITEM_CHECK_INTERVAL + Duration::minutes(1),
+            )
+            .await;
+        }
+
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.closed_claims_released, 0,
+            "no closed item, no release"
+        );
+        assert_eq!(report.orphans_released, 0, "both claims hold");
+        for id in [&claim.claim_id, &gone.claim_id] {
+            assert_eq!(
+                store.claim(id).await.unwrap().unwrap().state,
+                fabro_work::ClaimState::Granted
+            );
+        }
+        // Interval-bound: the next pass re-reads neither.
+        let again = run_pass(&state).await;
+        assert_eq!(again.closed_claims_released, 0);
+        assert_eq!(
+            tracker.gets.lock().await.len(),
+            2,
+            "one live read per due claim, per interval"
         );
     }
 

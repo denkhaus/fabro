@@ -187,7 +187,8 @@ pub(in crate::server::handler) async fn grant_claim(
     // blocker is not grantable — the pool skips it and this door
     // refuses it, the same two nets the operator lock runs (the store's
     // `grant` cannot refuse here: item state lives in the tracker, not
-    // the store). The refusal mirrors the lock's posture: the holding
+    // the store — so this door reads it, live, for the closed-item
+    // refusal below). The refusal mirrors the lock's posture: the holding
     // run's own repeat stays `AlreadyHeld`, never a refusal — an edge
     // landing mid-run changes nothing for the run that holds the item.
     let held_by_run = state
@@ -205,6 +206,10 @@ pub(in crate::server::handler) async fn grant_claim(
         // unchanged net. A fixture-less test app grants as it always
         // did.
         if let Ok(tracker) = tracker_for(&state, project).await {
+            // The closed-item door (denkhaus/work#2153): the item's own
+            // state, read LIVE — the listing that named the item may be
+            // a view row a foreign close left saying open.
+            refuse_closed_item(&tracker, project, &request.item_key).await?;
             let blockers = open_blockers(&state, project, &tracker, &request.item_key).await?;
             if !blockers.is_empty() {
                 let listing = blockers
@@ -680,6 +685,35 @@ pub(in crate::server::handler) async fn claim_next(
                 continue;
             }
         }
+        // The closed-item net (denkhaus/work#2153): the pool walks the
+        // materialized view, which moves only on fabro's own writes —
+        // a foreign close (a pull request's close keyword) leaves the
+        // row saying open, and the pool handed denkhaus/work#2023 to a
+        // develop lap 21 hours after its close. So the state is
+        // re-read LIVE before the grant. The port has no batched read;
+        // this sits behind every cheap skip and the walk returns at the
+        // first grant, so a granting pass costs ONE tracker call (the
+        // price of a batched listing), a stale row costs one call ONCE
+        // (the live read moves the view row to closed, and the item
+        // leaves the open listing), and a pass that grants nothing
+        // costs none. A failed read propagates with its classification
+        // (one call, then the caller waits out the announced window).
+        let item = match tracker.get_live(project, &item.item_key).await {
+            // The live answer is the fresher item: hand it to the run.
+            Ok(Some(live)) if live.state != "closed" => live,
+            Ok(Some(_)) => {
+                tracing::warn!(
+                    item_key = %item.item_key,
+                    "work pool: the view lists a closed item as open; skipped and re-materialized \
+                     (work#2153)"
+                );
+                continue;
+            }
+            // Absent at the tracker: not a state — the view's item
+            // stands, the projection fails loudly on it.
+            Ok(None) => item,
+            Err(error) => return Err(tracker_failed(error)),
+        };
         match state
             .work_store()
             .grant(&GrantRequest {
@@ -868,6 +902,42 @@ async fn live_claim_holds(state: &AppState, claim: &fabro_work::WorkClaim) -> bo
             true
         }
         None => false,
+    }
+}
+
+/// The grant door's closed-item refusal (denkhaus/work#2153): the item's
+/// state re-read LIVE at the tracker — the listing a caller picked the
+/// key from may be a view row a foreign close (a pull request's close
+/// keyword) left saying `open`, 21 hours after the tracker closed it.
+/// A closed item answers 409 `claim_item_closed`, the blocker and
+/// prior-claim refusals' posture. An item the tracker no longer has is
+/// not refused here (absence is not a state; the projection fails
+/// loudly on it). A failed read propagates with its classification —
+/// a quota window answers `tracker_rate_limited`, never a grant made
+/// blind.
+async fn refuse_closed_item(
+    tracker: &Arc<dyn TrackerProvider>,
+    project: &WorkProject,
+    item_key: &str,
+) -> Result<(), ApiError> {
+    match tracker.get_live(project, item_key).await {
+        Ok(Some(item)) if item.state == "closed" => {
+            tracing::warn!(
+                item_key = %item_key,
+                "grant refused: the item is closed at the tracker (work#2153)"
+            );
+            Err(ApiError::with_code(
+                StatusCode::CONFLICT,
+                format!(
+                    "item {item_key} is closed at the tracker (work#2153): a closed item is no \
+                     lap's work. Pick an open item, or refresh the work-item view when the \
+                     listing still shows it open."
+                ),
+                "claim_item_closed",
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(tracker_failed(error)),
     }
 }
 
@@ -1661,6 +1731,265 @@ mod resolve_self_tests {
         ) -> anyhow::Result<()> {
             Ok(())
         }
+    }
+
+    /// The forge behind the materializing adapter (denkhaus/work#2153):
+    /// its listing keeps answering the item OPEN (the walk that seeds the
+    /// view), while the state a single-item read serves is the test's
+    /// knob — a foreign close the view cannot see. Counts its reads.
+    struct ForeignCloseForge {
+        served_state: std::sync::Mutex<&'static str>,
+        gets:         std::sync::atomic::AtomicUsize,
+    }
+
+    impl ForeignCloseForge {
+        fn new(served_state: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                served_state: std::sync::Mutex::new(served_state),
+                gets:         std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn item(state: &str) -> WorkItem {
+            WorkItem {
+                item_key:   "denkhaus/work#2023".to_string(),
+                title:      "A landed item".to_string(),
+                body:       "the spec".to_string(),
+                state:      state.to_string(),
+                labels:     vec!["project:fabro".to_string(), "lane:loop".to_string()],
+                priority:   1,
+                url:        "https://github.com/denkhaus/work/issues/2023".to_string(),
+                updated_at: Some(Utc::now()),
+                created_at: None,
+                closed_at:  None,
+            }
+        }
+
+        fn gets(self: &Arc<Self>) -> usize {
+            self.gets.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TrackerProvider for ForeignCloseForge {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(vec![Self::item("open")])
+        }
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let state = *self.served_state.lock().unwrap();
+            Ok(Some(Self::item(state)))
+        }
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The state behind the production composition (denkhaus/work#2153):
+    /// the scripted forge seated UNDER the materializing adapter, so the
+    /// pool walks the view and the live read reaches the forge.
+    async fn state_with_view_over(forge: Arc<dyn TrackerProvider>) -> Arc<AppState> {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker_through_view(forge)
+            .build();
+        state
+            .work_store()
+            .upsert_project(&bound_project())
+            .await
+            .unwrap();
+        state
+    }
+
+    fn git_target() -> RunTarget {
+        RunTarget::Git(GitRunTarget {
+            repo:   "denkhaus/fabro".to_string(),
+            branch: "denkhaus".to_string(),
+            tag:    None,
+            sha:    None,
+        })
+    }
+
+    /// THE CLOSED-ITEM NET AT THE POOL (denkhaus/work#2153): the view
+    /// row says OPEN, the tracker says CLOSED — claim_next neither
+    /// grants the item nor lands a claim, the view row is healed to the
+    /// tracker's answer, and the whole pass cost ONE tracker read.
+    #[tokio::test]
+    async fn a_view_row_the_tracker_closed_is_never_granted_by_claim_next() {
+        let forge = ForeignCloseForge::new("closed");
+        let state = state_with_view_over(forge.clone() as Arc<dyn TrackerProvider>).await;
+        let run_id = create_run_with_target(&state, git_target()).await;
+
+        let first = claim_next_for_run(&state, run_id).await;
+        assert_eq!(
+            first["outcome"], "empty",
+            "the closed item is skipped: nothing is granted, nothing is parked on: {first}"
+        );
+        assert!(
+            state
+                .work_store()
+                .active_claims("fabro")
+                .await
+                .unwrap()
+                .is_empty(),
+            "no claim may land on a closed item"
+        );
+        assert_eq!(forge.gets(), 1, "the pass cost exactly one live read");
+        let row = state
+            .stores
+            .work_item_views
+            .get("fabro", "denkhaus/work#2023")
+            .await
+            .unwrap()
+            .expect("the view holds the item");
+        assert_eq!(
+            row.item.state, "closed",
+            "the live read moved the view row to the tracker's answer"
+        );
+
+        // The next pass walks the healed view: the item left the open
+        // listing, so it costs nothing more.
+        let second_run = create_run_with_target(&state, git_target()).await;
+        let second = claim_next_for_run(&state, second_run).await;
+        assert_eq!(
+            second["outcome"], "empty",
+            "the healed row stays out: {second}"
+        );
+        assert_eq!(forge.gets(), 1, "a healed row costs no further read");
+    }
+
+    /// The control arm of the closed-item net (denkhaus/work#2153):
+    /// the same composition grants when the tracker confirms the item
+    /// OPEN — the live read guards, it never blocks — and the granted
+    /// item is the tracker's answer.
+    #[tokio::test]
+    async fn a_view_row_the_tracker_confirms_open_still_grants() {
+        let forge = ForeignCloseForge::new("open");
+        let state = state_with_view_over(forge.clone() as Arc<dyn TrackerProvider>).await;
+        let run_id = create_run_with_target(&state, git_target()).await;
+
+        let granted = claim_next_for_run(&state, run_id).await;
+        assert_eq!(
+            granted["outcome"], "granted",
+            "a confirmed-open item grants: {granted}"
+        );
+        assert_eq!(
+            granted["item"]["itemKey"], "denkhaus/work#2023",
+            "the granted item rides along"
+        );
+        // Two forge reads, both accounted for: the live one before the
+        // grant, and the claim projection's own post-claim refresh.
+        assert_eq!(
+            forge.gets(),
+            2,
+            "one live read beside the projection's refresh"
+        );
+    }
+
+    /// THE CLOSED-ITEM DOOR AT THE DIRECT GRANT (denkhaus/work#2153): the
+    /// `item_key` path bypasses the picker, so the door re-reads the
+    /// item live itself — a closed item answers 409 `claim_item_closed`,
+    /// the blocker and prior-claim refusals' posture, and no claim row
+    /// lands.
+    #[tokio::test]
+    async fn the_grant_door_refuses_an_item_the_tracker_closed() {
+        use fabro_api::types::WorkClaimGrantRequest;
+
+        let forge = ForeignCloseForge::new("closed");
+        let state = state_with_view_over(forge as Arc<dyn TrackerProvider>).await;
+        let run_id = create_run_with_target(&state, git_target()).await;
+
+        let error = super::grant_claim(
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            plain_auth_slot(),
+            State(Arc::clone(&state)),
+            Path("self".to_string()),
+            axum::Json(WorkClaimGrantRequest {
+                run_id:   run_id.to_string(),
+                item_key: "denkhaus/work#2023".to_string(),
+                lane:     "loop".to_string(),
+            }),
+        )
+        .await
+        .expect_err("a closed item is not grantable");
+        assert_eq!(
+            error.status(),
+            StatusCode::CONFLICT,
+            "the closed-item refusal is a conflict, the blocker door's own posture"
+        );
+        assert_eq!(
+            error.code(),
+            Some("claim_item_closed"),
+            "the refusal carries its typed code"
+        );
+        assert!(
+            error.detail().contains("work#2153"),
+            "the refusal names the door: {}",
+            error.detail()
+        );
+        assert!(
+            state
+                .work_store()
+                .active_claim_for_run(&run_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "the refused grant leaves no claim behind"
+        );
     }
 
     /// One candidate item whose `updated_at` the test can move — the

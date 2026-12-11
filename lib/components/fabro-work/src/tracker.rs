@@ -204,6 +204,23 @@ pub trait TrackerProvider: Send + Sync {
         item_key: &str,
     ) -> anyhow::Result<Option<WorkItem>>;
 
+    /// The LIVE state of one item: the forge's answer, never a read
+    /// view in front of it (denkhaus/work#2153). A door that GRANTS on
+    /// the answer asks this, not [`Self::get`] — a cache-first read
+    /// serves a row a foreign close (a pull request's close keyword)
+    /// left saying open, and the claim pool handed a closed item on
+    /// exactly that row. The default is [`Self::get`]: a provider
+    /// without a view is already live. A provider that overrides it
+    /// moves its view with what the forge answered, so a foreign close
+    /// is learned once, not per read.
+    async fn get_live(
+        &self,
+        project: &crate::WorkProject,
+        item_key: &str,
+    ) -> anyhow::Result<Option<WorkItem>> {
+        self.get(project, item_key).await
+    }
+
     async fn create(
         &self,
         project: &crate::WorkProject,

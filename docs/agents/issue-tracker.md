@@ -89,6 +89,10 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
   while a blocker is OPEN, the claim pool skips the item and the grant
   door refuses it (409 `claim_blocked_by_open`); the close door stays
   free — ADR-0038's closure radius already governs closure. A closed
+  item is never granted either (denkhaus/work#2153): the item's state
+  is re-read live at the tracker before every grant, the grant door
+  refuses a closed item (409 `claim_item_closed`), and the reconciler
+  releases a claim whose item the tracker closed. A closed
   blocker makes the edge inert. Cycle-closing and self edges are
   refused at creation; edge keys name the project's own tracker repo
   (cross-repo edges land with the stage-2 foreign-key resolver,
