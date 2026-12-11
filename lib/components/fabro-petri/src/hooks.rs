@@ -1377,9 +1377,13 @@ fn is_checkpoint_failure(status: &Status) -> bool {
 /// snapshots its work like a successful one, and only the firing's
 /// completed transition would otherwise write the checkpoint record —
 /// which a retried failed attempt never gets. Cancelled attempts commit
-/// nothing; success and skip are the transition's to record.
+/// nothing; success and skip are the transition's to record. A
+/// checkpoint-failure attempt (denkhaus/work#2143) is skipped like a
+/// cancellation: its failure IS the checkpoint machinery failing, so
+/// there is no reliable commit state to record from.
 fn failure_after_commit(status: &Status) -> bool {
     matches!(status, Status::Failure(_) | Status::TimedOut)
+        && !is_checkpoint_failure(status)
 }
 
 #[async_trait::async_trait]
@@ -1643,5 +1647,23 @@ mod tests {
         assert_eq!(selected.len(), ARTIFACT_MAX_FILES);
         assert_eq!(selected[0], ("tiny.txt".to_string(), 1));
         assert!(selected.iter().all(|(path, _)| path != "huge.bin"));
+    }
+
+    #[test]
+    fn checkpoint_failure_class_is_not_failed_after_commit() {
+        assert!(failure_after_commit(&Status::Failure(
+            FailureInfo::new("gate red".to_string())
+        )));
+        assert!(failure_after_commit(&Status::TimedOut));
+        assert!(!failure_after_commit(&Status::Cancelled));
+
+        let checkpoint = Status::Failure(
+            FailureInfo::new("checkpoint machinery failed".to_string())
+                .with_class(CHECKPOINT_FAILED_CLASS),
+        );
+        assert!(
+            !failure_after_commit(&checkpoint),
+            "a checkpoint failure records no checkpoint diff (denkhaus/work#2143)"
+        );
     }
 }
