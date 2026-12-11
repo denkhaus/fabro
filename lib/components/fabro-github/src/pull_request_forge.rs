@@ -103,9 +103,18 @@ async fn merge_pull_request_resolving_race(
     repository: &str,
     number: u64,
     method: MergeStrategy,
+    commit_message: Option<&str>,
 ) -> Result<(), ForgePullRequestError> {
-    match crate::merge_pull_request_with_client(client, ctx, owner, repository, number, method)
-        .await
+    match crate::merge_pull_request_with_client(
+        client,
+        ctx,
+        owner,
+        repository,
+        number,
+        method,
+        commit_message,
+    )
+    .await
     {
         // The port's merge contract discards the merge commit's SHA —
         // the tracker merge path has no files-fallback reader.
@@ -187,6 +196,8 @@ impl PullRequestForge for GitHubPullRequestForge {
         let client = ctx
             .http_client()
             .map_err(|err| ForgePullRequestError::Failed(err.to_string()))?;
+        // No work-item stamp: the tracker forge merge has no claim
+        // context — the run merge door owns the stamp (denkhaus/work#2157).
         merge_pull_request_resolving_race(
             &client,
             &ctx,
@@ -194,6 +205,7 @@ impl PullRequestForge for GitHubPullRequestForge {
             repository,
             number,
             map_merge_method(method),
+            None,
         )
         .await
     }
@@ -237,6 +249,7 @@ mod merge_race_tests {
             "fabro",
             565,
             MergeStrategy::Merge,
+            None,
         )
         .await
     }

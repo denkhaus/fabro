@@ -2289,15 +2289,22 @@ pub async fn list_check_runs_for_ref_with_client(
 /// deleted branch through the merge commit's second parent). A response
 /// body without a parseable `sha` merges all the same and returns `None`
 /// — the merged-wait's observation recovers the SHA from the PR detail.
+///
+/// `commit_message` (denkhaus/work#2157) replaces the squash commit's
+/// default body when given — the merge door stamps the claimed work
+/// item key there as a durable trailer so key-anchored landedness
+/// checks resolve the merge mechanically. `None` keeps GitHub's
+/// default body (the commit list for a squash).
 pub async fn merge_pull_request(
     ctx: &GitHubContext<'_>,
     owner: &str,
     repo: &str,
     number: u64,
     method: MergeStrategy,
+    commit_message: Option<&str>,
 ) -> Result<Option<String>, PullRequestApiError> {
     let client = ctx.http_client()?;
-    merge_pull_request_with_client(&client, ctx, owner, repo, number, method).await
+    merge_pull_request_with_client(&client, ctx, owner, repo, number, method, commit_message).await
 }
 
 pub async fn merge_pull_request_with_client(
@@ -2307,6 +2314,7 @@ pub async fn merge_pull_request_with_client(
     repo: &str,
     number: u64,
     method: MergeStrategy,
+    commit_message: Option<&str>,
 ) -> Result<Option<String>, PullRequestApiError> {
     tracing::debug!(owner, repo, number, method = %method, "Merging pull request");
 
@@ -2322,7 +2330,10 @@ pub async fn merge_pull_request_with_client(
         .await?;
 
     let url = format!("{}/repos/{owner}/{repo}/pulls/{number}/merge", ctx.base_url);
-    let body = serde_json::json!({ "merge_method": method });
+    let mut body = serde_json::json!({ "merge_method": method });
+    if let Some(message) = commit_message {
+        body["commit_message"] = serde_json::Value::String(message.to_string());
+    }
     let auth = format!("Bearer {token}");
 
     let resp = client
@@ -4134,6 +4145,7 @@ mod tests {
             "repo",
             42,
             MergeStrategy::Squash,
+            None,
         )
         .await
         .unwrap();
@@ -4176,6 +4188,7 @@ mod tests {
             "repo",
             42,
             MergeStrategy::Squash,
+            None,
         )
         .await
         .unwrap();
@@ -4215,6 +4228,7 @@ mod tests {
             "repo",
             42,
             MergeStrategy::Squash,
+            None,
         )
         .await
         .unwrap_err();
@@ -4254,12 +4268,70 @@ mod tests {
             "repo",
             42,
             MergeStrategy::Squash,
+            None,
         )
         .await
         .unwrap_err();
         assert!(
             matches!(err, PullRequestApiError::Conflict { status: 409, .. }),
             "got: {err}"
+        );
+    }
+
+    /// The work-item stamp (denkhaus/work#2157): a `commit_message` lands
+    /// in the merge request body verbatim — the merge door's trailer
+    /// block is what key-anchored landedness checks grep for. `None`
+    /// (pinned by every test above) keeps the default body.
+    #[tokio::test]
+    async fn merge_pr_sends_the_commit_message() {
+        let stamp = "Merged by the fabro merge door.\n\n\
+                     Fabro-Run: 01M9KEFYM026ZSM0VBBTJ3G5GK\n\
+                     Fabro-Work-Item: denkhaus/work#2157\n";
+        let mock = MockHttpClient::new()
+            .on(
+                HttpMethod::Get,
+                "/repos/owner/repo/installation",
+                200,
+                r#"{"id": 1}"#,
+            )
+            .on(
+                HttpMethod::Post,
+                "/app/installations/1/access_tokens",
+                201,
+                r#"{"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            )
+            .on(
+                HttpMethod::Put,
+                "/repos/owner/repo/pulls/42/merge",
+                200,
+                r#"{"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}"#,
+            )
+            .with_req_body(&format!(
+                r#"{{"merge_method": "squash", "commit_message": {}}}"#,
+                serde_json::json!(stamp)
+            ));
+
+        let pem = test_rsa_key();
+        let creds = GitHubCredentials::App(GitHubAppCredentials {
+            app_id:          "test".to_string(),
+            private_key_pem: pem.to_string(),
+            slug:            None,
+        });
+        let sha = merge_pull_request_with_client(
+            &mock,
+            &GitHubContext::new(&creds, ""),
+            "owner",
+            "repo",
+            42,
+            MergeStrategy::Squash,
+            Some(stamp),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sha.as_deref(),
+            Some("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"),
+            "the stamped merge still returns the merge commit sha"
         );
     }
 

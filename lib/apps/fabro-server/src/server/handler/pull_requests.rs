@@ -808,8 +808,18 @@ async fn merge_run_pull_request(
         Err(err) => return err.into_response(),
     };
 
-    match fabro_github::merge_pull_request(&github, &ctx.owner, &ctx.repo, ctx.number, body.method)
-        .await
+    // No work-item stamp on this door: the run-scoped API merge has no
+    // claim context in scope — the merger door (orchestration) owns the
+    // stamp (denkhaus/work#2157).
+    match fabro_github::merge_pull_request(
+        &github,
+        &ctx.owner,
+        &ctx.repo,
+        ctx.number,
+        body.method,
+        None,
+    )
+    .await
     {
         // This door records no state itself: the merged-wait's observation
         // is the writer that settles the link — and carries the merge
