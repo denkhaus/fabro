@@ -63,12 +63,19 @@ imported = "2026-12-09"
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
+# In-tree edit ahead of the fork commit: denkhaus/work#2136 (the shell
+# tool's timeout cap stated in its description and logged when clamped,
+# fork-owned module tools/fork_timeout_cap.rs wired into
+# make_shell_tool_with_options). The fork_sha/tree_sha below still name
+# the last EXPORTED commit; run `just vendor export pebble -m "..."`
+# on a host with fork push access to land the fork commit and rewrite
+# this section to match.
 fork_sha = "997a2025e6cbd2aa9b89f6faf8c9afffc9292718"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
 tree_sha = "351a77c51b26325fdf71228daebfab3396579ecf"
-content_sha256 = "4e671c86cc885db2320c41361429dd4d62ce9ff020e87ad489c8536436e1d89b"
-files = 527
+content_sha256 = "1e8a753e001d3f8a2d2af2e7b9473df7b77c1b8f8cf9fbbb363699abdb3bbeba"
+files = 529
 crates = [
     "pebble-agent",
     "pebble-cli-core",
