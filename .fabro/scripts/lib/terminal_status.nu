@@ -73,3 +73,20 @@ export def is-human-needed-kind [kind: string]: nothing -> bool {
     $kind == $HUMAN_NEEDED_KIND
 }
 
+
+# The finished parks (denkhaus/work#2155): the blocked reasons whose
+# worker HAS FINISHED — the twin of the Rust seam's
+# `RunStatus::is_finished_park` / `FINISHED_PARK_REASONS` (parked,
+# soft_stop, owner_pending). A blocked run on one of these stands in
+# the blocked column on a concluded worker and reaches the adjudication
+# queue; a quota park (its worker is in flight) and the active block
+# never do. The Rust slice is the source — a rename lands here as a
+# review finding, the shim's queue admission is pinned by the
+# adjudicator smokes.
+export const FINISHED_PARK_REASONS = [parked soft_stop owner_pending]
+
+# Is this (status kind, blocked reason) pair a finished park? An
+# unknown kind or reason is NOT a park — the conservative answer.
+export def is-finished-park [kind: string, reason: any]: nothing -> bool {
+    ($kind == 'blocked') and ($reason in $FINISHED_PARK_REASONS)
+}

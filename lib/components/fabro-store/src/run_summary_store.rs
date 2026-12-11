@@ -9,8 +9,8 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use chrono::{DateTime, Utc};
 use fabro_types::{
-    OrchestrationField, OrchestrationVerdict, PullRequestState, Run, RunId, RunSize, RunStatusKind,
-    RunTiming, timing,
+    OrchestrationField, OrchestrationVerdict, PullRequestState, Run, RunId, RunSize, RunStatus,
+    RunStatusKind, RunTiming, timing,
 };
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqliteConnection, SqliteRow};
@@ -566,6 +566,20 @@ impl RunSummaryStore {
     /// index answers, never id lists bound out of a verdict fold the
     /// assembly module already read — this method stays a THIN read
     /// (terminal runs, workflow filter, join shapes, order, limit).
+    ///
+    /// FINISHED PARKS REACH THE MERGE QUEUE (denkhaus/work#2155): the
+    /// plain merge sweep — `field == Merge`, no other-field requirement
+    /// — also admits the runs standing in the blocked column on a
+    /// finished park (`RunStatus::is_finished_park`: parked, soft_stop,
+    /// owner_pending — the worker concluded, the park pins the claim).
+    /// Before this arm a parked develop run was invisible to every
+    /// gear: not terminal, so outside the status set, and nothing else
+    /// listed it (production on 2026-12-11: 69 parked develop runs, 15
+    /// of them pinning a claim, while the worklist read 0). Every
+    /// other shape is unchanged: the `closable` field and any read
+    /// with a requirement (the merger's worklist) keep the plain
+    /// terminal set. An active block and a quota park stay out —
+    /// their worker is in flight.
     pub async fn adjudication_queue(
         &self,
         field: OrchestrationField,
@@ -576,10 +590,7 @@ impl RunSummaryStore {
         admit: &[RunId],
     ) -> Result<Vec<Run>> {
         let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
-        query.push(format!(
-            " WHERE status IN ({list}) AND archived_at_ms IS NULL",
-            list = TERMINAL_STATUS_LIST_SQL.as_str()
-        ));
+        push_queue_status_set(&mut query, field, requirement.is_none());
         if let Some(workflow) = workflow {
             query.push(" AND workflow_slug = ").push_bind(workflow);
         }
@@ -629,7 +640,12 @@ impl RunSummaryStore {
     /// whose LATEST verdict on the field is the named one. The closing
     /// pass reads `closable = enabled` — runs the merger merged and
     /// enabled, whose work items may now close. Shares the terminal and
-    /// workflow-filter semantics of the anti-join queue; parked and
+    /// workflow-filter semantics of the anti-join queue — INCLUDING the
+    /// finished-park admission of the plain merge field
+    /// (denkhaus/work#2155): a parked run the adjudicator settled
+    /// `merge = verified` must list here, or the closing pass's retry
+    /// sweep and its work#2144 admission pre-check (the live claim run
+    /// must be on a satisfying worklist) never reach the close; parked and
     /// pending runs never match a settled verdict. The PR-presence
     /// invariant (denkhaus/work#1485) holds here too: a PR-less
     /// `merge = enabled` run never lists on the closable queue. An
@@ -648,10 +664,9 @@ impl RunSummaryStore {
         // The same join the anti-join reads, flipped from NOT IN to IN
         // (stage E's closing-pass worklist).
         let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
-        query.push(format!(
-            " WHERE status IN ({list}) AND archived_at_ms IS NULL",
-            list = TERMINAL_STATUS_LIST_SQL.as_str()
-        ));
+        // A verdict-filtered read carries no other-field requirement,
+        // so the field alone decides the park admission.
+        push_queue_status_set(&mut query, field, true);
         if let Some(workflow) = workflow {
             query.push(" AND workflow_slug = ").push_bind(workflow);
         }
@@ -1158,6 +1173,37 @@ fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>) {
     builder.push(" AND verdict = ");
     builder.push_bind(OrchestrationVerdict::Enabled.to_string());
     builder.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+}
+
+/// The queue builders' status set (denkhaus/work#2155): the terminal
+/// kinds, plus — on the plain merge sweep only — the blocked runs whose
+/// park is a FINISHED park (`RunStatus::FINISHED_PARK_REASONS`, read
+/// off the stored summary's status). The terminal list stays the
+/// enum-derived literal; the park reasons are bound values derived from
+/// the same slice [`RunStatus::is_finished_park`] matches, so the SQL
+/// set and the predicate cannot drift. `admit_parks` is the caller's
+/// plain-sweep arm: false keeps the terminal set byte-for-byte.
+fn push_queue_status_set(
+    builder: &mut QueryBuilder<Sqlite>,
+    field: OrchestrationField,
+    admit_parks: bool,
+) {
+    builder.push(format!(
+        " WHERE (status IN ({list})",
+        list = TERMINAL_STATUS_LIST_SQL.as_str()
+    ));
+    if field == OrchestrationField::Merge && admit_parks {
+        builder.push(
+            " OR (status = 'blocked' AND json_extract(runs.summary_json, \
+             '$.lifecycle.status.blocked_reason') IN (",
+        );
+        let mut separated = builder.separated(", ");
+        for reason in RunStatus::FINISHED_PARK_REASONS {
+            separated.push_bind(reason.to_string());
+        }
+        builder.push("))");
+    }
+    builder.push(") AND archived_at_ms IS NULL");
 }
 
 /// The settled anti-join's membership half (denkhaus/work#2125): the
@@ -2132,6 +2178,285 @@ mod tests {
             develop_queue.iter().map(|run| run.id).collect::<Vec<_>>(),
             vec![parked.spec.run_id],
             "the workflow filter narrows the worklist to the named workflow's runs"
+        );
+    }
+
+    /// The finished-park admission (denkhaus/work#2155): a blocked run
+    /// on a finished park — `parked`, `soft_stop`, `owner_pending`, its
+    /// worker concluded — LISTS on the plain merge sweep, the production
+    /// shape of 2026-12-11 (69 parked develop runs, the worklist read
+    /// 0). The admission is the status set's, never the claim's: a
+    /// parked run holding a claim and one that never claimed both list
+    /// (the fast path decides per shape; the claim lives in the work
+    /// store, not here). An active block and a quota park stay out —
+    /// their worker is in flight. An archived park leaves like every
+    /// archived run (work#1321), and the workflow filter narrows it.
+    #[tokio::test]
+    async fn adjudication_queue_lists_finished_parks_on_the_plain_merge_sweep() {
+        use fabro_types::{BlockedReason, OrchestrationField, RunStatus};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-10T22:20:00Z");
+        let park = |reason: BlockedReason| RunStatus::Blocked {
+            blocked_reason: reason,
+        };
+        let mut parked = projection(run_id(21, 1), "parked run holding a claim", base);
+        parked.status = park(BlockedReason::Parked);
+        parked.spec.workflow_slug = Some("develop".to_string());
+        let mut soft_stopped = projection(
+            run_id(22, 2),
+            "soft-stopped run, no claim",
+            base + chrono::Duration::seconds(10),
+        );
+        soft_stopped.status = park(BlockedReason::SoftStop);
+        soft_stopped.spec.workflow_slug = Some("develop".to_string());
+        let mut owner_pending = projection(
+            run_id(23, 3),
+            "owner-parked run, no claim",
+            base + chrono::Duration::seconds(20),
+        );
+        owner_pending.status = park(BlockedReason::OwnerPending);
+        owner_pending.spec.workflow_slug = Some("develop".to_string());
+        let mut asking = projection(
+            run_id(24, 4),
+            "active block waiting for an answer",
+            base + chrono::Duration::seconds(30),
+        );
+        asking.status = park(BlockedReason::HumanInputRequired);
+        asking.spec.workflow_slug = Some("develop".to_string());
+        let mut quota = projection(
+            run_id(25, 5),
+            "quota park, worker in flight",
+            base + chrono::Duration::seconds(40),
+        );
+        quota.status = park(BlockedReason::QuotaRateLimit);
+        quota.spec.workflow_slug = Some("develop".to_string());
+        let mut parked_smoke = projection(
+            run_id(26, 6),
+            "another workflow's park",
+            base + chrono::Duration::seconds(50),
+        );
+        parked_smoke.status = park(BlockedReason::Parked);
+        parked_smoke.spec.workflow_slug = Some("smoke".to_string());
+        let mut terminal = projection(
+            run_id(27, 7),
+            "an ordinary terminal run",
+            base + chrono::Duration::seconds(60),
+        );
+        terminal.status = sample_status(RunStatusKind::Succeeded);
+        terminal.spec.workflow_slug = Some("develop".to_string());
+        for run in [
+            &parked,
+            &soft_stopped,
+            &owner_pending,
+            &asking,
+            &quota,
+            &parked_smoke,
+            &terminal,
+        ] {
+            write(&store, run).await;
+        }
+
+        let now = dt("2026-12-11T20:00:00Z");
+        let ids = |runs: Vec<fabro_types::Run>| {
+            let mut ids = runs
+                .iter()
+                .map(|run| run.id.to_string())
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        let develop = store
+            .adjudication_queue(
+                OrchestrationField::Merge,
+                None,
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
+            .await
+            .expect("the plain merge sweep reads");
+        let mut want = [
+            terminal.spec.run_id,
+            parked.spec.run_id,
+            soft_stopped.spec.run_id,
+            owner_pending.spec.run_id,
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+        want.sort_unstable();
+        assert_eq!(
+            ids(develop),
+            want,
+            "every finished park of the workflow lists beside the terminal run, claim or no \
+             claim; the active block and the quota park (worker in flight) stay out"
+        );
+
+        // The unfiltered sweep admits the other workflow's park too —
+        // the workflow filter is the only narrowing.
+        let unfiltered = store
+            .adjudication_queue(OrchestrationField::Merge, None, None, 50, now, &[])
+            .await
+            .expect("the unfiltered sweep reads");
+        assert!(
+            unfiltered
+                .iter()
+                .any(|run| run.id == parked_smoke.spec.run_id),
+            "without a workflow filter every workflow's finished park lists"
+        );
+
+        // An archived park leaves the worklist like every archived run.
+        sqlx::query("UPDATE runs SET archived_at_ms = ? WHERE id = ?")
+            .bind(now.timestamp_millis())
+            .bind(parked.spec.run_id.to_string())
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        let archived = store
+            .adjudication_queue(
+                OrchestrationField::Merge,
+                None,
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
+            .await
+            .expect("the sweep reads after archiving");
+        assert!(
+            !archived.iter().any(|run| run.id == parked.spec.run_id),
+            "the operator's archive removes a park from the worklist (work#1321)"
+        );
+    }
+
+    /// The finished-park admission is the PLAIN merge sweep's alone
+    /// (denkhaus/work#2155): the merger's worklist (`closable` with
+    /// `requires = merge = enabled`), the plain `closable` anti-join,
+    /// the closing pass's `closable = enabled` read, and the
+    /// verdict-filtered `merge = enabled` read never list a parked run
+    /// — a park is never handed to the merge door. The one verdict
+    /// filter that DOES list it is `merge = verified`: the closing
+    /// pass's second worklist, whose work#2144 admission pre-check
+    /// needs the live claim run on a satisfying worklist before it
+    /// closes the item.
+    #[tokio::test]
+    async fn finished_parks_stay_off_every_worklist_but_the_merge_verdict_filters() {
+        use fabro_types::{BlockedReason, OrchestrationField, OrchestrationVerdict, RunStatus};
+
+        use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-10T22:20:00Z");
+        let mut parked = projection(run_id(31, 1), "the verified park", base);
+        parked.status = RunStatus::Blocked {
+            blocked_reason: BlockedReason::Parked,
+        };
+        parked.spec.workflow_slug = Some("develop".to_string());
+        write(&store, &parked).await;
+        store
+            .platform_records()
+            .append(
+                &parked.spec.run_id,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Verified,
+                    by_run:  None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let now = dt("2026-12-11T20:00:00Z");
+        let merge_requires_closable = store
+            .adjudication_queue(
+                OrchestrationField::Merge,
+                Some((OrchestrationField::Closable, OrchestrationVerdict::Enabled)),
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
+            .await
+            .expect("the requirement-bearing merge read works");
+        assert!(
+            merge_requires_closable.is_empty(),
+            "a requirement-bearing merge read keeps the terminal set"
+        );
+        let closable = store
+            .adjudication_queue(
+                OrchestrationField::Closable,
+                None,
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
+            .await
+            .expect("the plain closable anti-join reads");
+        assert!(
+            closable.is_empty(),
+            "the plain closable anti-join keeps the terminal set"
+        );
+        let merger = store
+            .adjudication_queue(
+                OrchestrationField::Closable,
+                Some((OrchestrationField::Merge, OrchestrationVerdict::Enabled)),
+                Some("develop"),
+                50,
+                now,
+                &[],
+            )
+            .await
+            .expect("the merger's worklist reads");
+        assert!(
+            merger.is_empty(),
+            "the merger's worklist never lists a park — a park is never handed to the merge door"
+        );
+        let closing = store
+            .verdict_queue(
+                OrchestrationField::Closable,
+                OrchestrationVerdict::Enabled,
+                Some("develop"),
+                50,
+                now,
+            )
+            .await
+            .expect("the closing pass's first worklist reads");
+        assert!(
+            closing.is_empty(),
+            "the closable = enabled read keeps the terminal set"
+        );
+        let merge_enabled = store
+            .verdict_queue(
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Enabled,
+                Some("develop"),
+                50,
+                now,
+            )
+            .await
+            .expect("the merge = enabled read works");
+        assert!(
+            merge_enabled.is_empty(),
+            "the park's verified verdict matches no other filter"
+        );
+        let verified = store
+            .verdict_queue(
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Verified,
+                Some("develop"),
+                50,
+                now,
+            )
+            .await
+            .expect("the closing pass's second worklist reads");
+        assert_eq!(
+            verified.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![parked.spec.run_id],
+            "a verified park lists on merge = verified — the closing pass reaches its close"
         );
     }
 

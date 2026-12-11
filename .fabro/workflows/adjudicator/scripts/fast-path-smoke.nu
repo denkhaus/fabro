@@ -12,7 +12,7 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, refuses-missing-server, pin-argvs
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-fast-path-smoke')}
 
@@ -540,6 +540,115 @@ if ($landed_packets.0.verdict | default '') != "parked" {
 }
 rm -f $landed_reentry_state
 
+# --- work#2155: the blocked parks reach the sweep. The production
+# shape of 2026-12-11: a develop run concluded blocked(parked) — the
+# deadlock park — holding a granted claim on an item whose fix merged,
+# its planner note carrying the `already landed:` evidence, and NO
+# verdict. Before the queue admitted finished parks the worklist read
+# 0 and each lap parked another run. LAP 1: the queue lists the park
+# (claim or no claim alike), the already-landed arm parks it with the
+# note as the rationale, the claim stays held (no refused mark). A
+# park carrying a pull request never takes the LLM-free `enabled` (the
+# merger's worklist keeps the terminal set) — it packets; a park
+# without one refuses like every empty run; an active block never
+# lists. LAP 2: the park re-enters UNGATED (work#1968) as a packet for
+# the blocked review, whose merge=verified settles it — the closing
+# pass then closes the item and releases the claim (its own smoke).
+const BLOCKED_LANDED_NOTE = "already landed: denkhaus/work#9 — fix in 0a07bacd9; per criterion: c1 PASS (worktree); residual: none"
+const blocked_fixture = {
+    items: [
+        {itemKey: "denkhaus/work#9", title: "The merged fix", body: "the item body", state: "open", labels: [], updatedAt: "2026-12-10T20:00:00Z"}
+    ],
+    # The held claim: `granted`, on the parked run — parked HOLDS the
+    # claim until a verdict releases it.
+    claims: [
+        {claimId: "c2155", itemKey: "denkhaus/work#9", runId: "01BLOCKEDLANDED0000000000", lane: "develop", state: "granted", projectId: "fabro"}
+    ],
+    nextKey: 9100, log: [],
+    runs: [
+        {runId: "01BLOCKEDLANDED0000000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the parked run holding a claim", pullRequest: null, claimedItem: "denkhaus/work#9", project: "fabro", completedAt: "2026-12-10T23:00:00Z"}
+        {runId: "01BLOCKEDWITHPR0000000000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the parked run carrying a pull request", pullRequest: {owner: "denkhaus", repo: "fabro", number: 701}, claimedItem: null, project: null}
+        {runId: "01BLOCKEDNOPR000000000000000", workflowSlug: "develop", status: "blocked", blockedReason: "soft_stop", title: "the soft-stopped run, no claim", pullRequest: null, claimedItem: null, project: null}
+        {runId: "01BLOCKEDACTIVE0000000000000", workflowSlug: "develop", status: "blocked", blockedReason: "human_input_required", title: "an active block waiting for an answer", pullRequest: {owner: "denkhaus", repo: "fabro", number: 702}, claimedItem: null, project: null}
+    ],
+    marks: [],
+    observations: [
+        {runId: "01BLOCKEDLANDED0000000000", seq: 1, category: "note", text: $BLOCKED_LANDED_NOTE}
+    ],
+    radius: {}
+}
+let blocked_state = (mktemp -t adjudicator-blocked-park.XXXXXX.json)
+write-shim-state $blocked_state $blocked_fixture
+let lap1 = (drive-envelope ($SCRIPTS_DIR | path join "fast-path.nu") $blocked_state [] $ADJUDICATOR_RUN)
+if $lap1.exit_code != 0 {
+    fail $"the blocked-park sweep must exit 0: ($lap1.stderr | str substring 0..300)"
+}
+let lap1_record = ($lap1.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+if $lap1_record == null {
+    fail $"lap 1 must carry output.adjudication: ($lap1.envelope | to json -r)"
+}
+if ($lap1.envelope | get -o preferred_next_label) != "Runs pending adjudication" {
+    fail $"the pull-request park routes the agent pass: ($lap1.envelope | to json -r)"
+}
+if ($lap1_record | get -o parked_already_landed | default []) != ["01BLOCKEDLANDED0000000000"] {
+    fail $"lap 1 must park the already-landed blocked run: ($lap1_record | to json -r)"
+}
+if ($lap1_record | get -o marked_refused | default []) != ["01BLOCKEDNOPR000000000000000"] {
+    fail $"the claim-less park without a pull request refuses like every empty run: ($lap1_record | to json -r)"
+}
+if ($lap1_record | get -o packets | default [] | get -o run_id | default []) != ["01BLOCKEDWITHPR0000000000000"] {
+    fail $"only the pull-request park packets — the LLM-free enabled is never a park's: ($lap1_record | to json -r)"
+}
+let lap1_marks = ((open --raw $blocked_state | from json | get -o marks | default []) | where {|m| $m.byRun == $ADJUDICATOR_RUN })
+if (($lap1_marks | where {|m| $m.verdict == "enabled"}) | length) != 0 {
+    fail $"a finished park never takes the enabled mark — the merger's worklist would never list it: ($lap1_marks | to json -r)"
+}
+if (("01BLOCKEDACTIVE0000000000000" in ($lap1_marks | get -o runId | default [])) or ("01BLOCKEDACTIVE0000000000000" in ($lap1_record.parked_sweep | default [] | get -o run_id | default []))) {
+    fail "an active block never reaches the sweep"
+}
+# The park carries the note VERBATIM as its rationale (the work#1419
+# fold), and the claim was never refused.
+let lap1_log = (open --raw $blocked_state | from json | get -o log | default [])
+let want_rationale = 'verdict: 01BLOCKEDLANDED0000000000 merge=parked — ' + $BLOCKED_LANDED_NOTE
+if ((($lap1_log | where {|l| $l.flags?.category? == "note" and ($l.flags?.text? | default '') == $want_rationale }) | length) != 1) {
+    fail $"lap 1 must record the landed note verbatim as the park's rationale \(wanted: ($want_rationale)\)"
+}
+# LAP 2: the park carries merge=parked now — the ungated re-entry. The
+# item never moved (the stale half of the work#1523 gate), the
+# already-landed shape re-enters anyway.
+let lap2 = (drive-envelope ($SCRIPTS_DIR | path join "fast-path.nu") $blocked_state [] $ADJUDICATOR_RUN)
+if $lap2.exit_code != 0 {
+    fail $"the blocked-park re-entry sweep must exit 0: ($lap2.stderr | str substring 0..300)"
+}
+let lap2_record = ($lap2.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+if $lap2_record == null {
+    fail $"lap 2 must carry output.adjudication: ($lap2.envelope | to json -r)"
+}
+let lap2_packets = ($lap2_record | get -o packets | default [])
+let landed_packet = ($lap2_packets | where {|p| $p.run_id == "01BLOCKEDLANDED0000000000"} | get -o 0 | default null)
+if $landed_packet == null {
+    fail $"lap 2 must re-enter the already-landed park as a packet for the blocked review: ($lap2_packets | to json -r)"
+}
+if $landed_packet.verdict != "parked" or $landed_packet.work_item != "denkhaus/work#9" {
+    fail $"the re-entry packet names the park and its held claim's item: ($landed_packet | to json -r)"
+}
+if (($lap2_record | get -o parked_waiting | default []) | is-not-empty) {
+    fail $"the already-landed park re-enters UNGATED \(work#1968\): ($lap2_record | to json -r)"
+}
+if (($lap2_record | get -o parked_sweep | default [] | where {|e| $e.run_id == "01BLOCKEDLANDED0000000000" and $e.already_landed == true }) | length) != 1 {
+    fail $"the park rides the sweep surface with its already-landed signal: ($lap2_record | to json -r)"
+}
+# The refused park left the queue (its verdict settled it); the
+# fast path never re-marks a parked run.
+let lap2_marks = ((open --raw $blocked_state | from json | get -o marks | default []) | where {|m| $m.byRun == $ADJUDICATOR_RUN })
+if ((($lap2_marks | where {|m| $m.runId == "01BLOCKEDLANDED0000000000"}) | length) != 1) {
+    fail $"the parked run carries exactly one mark across both laps: ($lap2_marks | to json -r)"
+}
+if ("01BLOCKEDNOPR000000000000000" in ($lap2_packets | get -o run_id | default [])) {
+    fail "the refused park left the queue"
+}
+rm -f $blocked_state
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
 
@@ -657,7 +766,7 @@ rm -f $graph_ok $graph_none
 
 rm -f $state $empty_state
 end-fail-gate
-print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), fact-head dedupe, filter, routing envelope"
+print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), fact-head dedupe, filter, routing envelope"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

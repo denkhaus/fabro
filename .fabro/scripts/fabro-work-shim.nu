@@ -46,6 +46,11 @@
 # RunQueueList over state.runs minus the runs state.marks settled
 # (enabled/refused/verified free a run; parked stays queued — the store's own
 # semantics), `run mark` appends a verdict record, `observation list`
+# (denkhaus/work#2155: a fixture run with status "blocked" and a
+# finished-park `blockedReason` lists on the merge field's plain and
+# verdict-filtered reads, like the server's queue; a `blockedReason`
+# outside the finished parks — an active block, a quota park — never
+# lists),
 # serves a run's records, and `work radius` serves the fixture radius.
 #
 # It is a TEST ASSET: nothing in production may resolve the fabro binary
@@ -53,7 +58,7 @@
 
 # The one terminal vocabulary (work#1446): the shim's run-queue door
 # classifies through the shared predicate, same four emitted kinds.
-use lib/terminal_status.nu [is-terminal-kind]
+use lib/terminal_status.nu [is-terminal-kind, is-finished-park]
 
 def state-path []: nothing -> string {
     let p = ($env.FABRO_WORK_SHIM_STATE? | default '')
@@ -362,6 +367,12 @@ def main [
             let data = ($runs | where {|r|
                 let latest = (last-or-null ($marks | where {|m| $m.runId == $r.runId and $m.field == $wanted_field}))
                 let terminal = (is-terminal-kind $r.status)
+                # work#2155: the finished parks reach the MERGE queue —
+                # the server's plain-sweep arm (blocked runs on a
+                # finished park list, every other field and every
+                # requirement-bearing read keeps the terminal set).
+                let park = (is-finished-park $r.status ($r | get -o blockedReason | default null))
+                let admitted = ($terminal or (($wanted_field == "merge") and ($require_parts == null) and $park))
                 # Without a filter: the anti-join (pending or parked —
                 # the settled runs left). With a filter (stage E):
                 # exactly the runs settled on that verdict.
@@ -378,10 +389,10 @@ def main [
                     let other = (last-or-null ($marks | where {|m| $m.runId == $r.runId and $m.field == $require_field}))
                     ($other != null) and ($other.verdict == $require_verdict)
                 }
-                $terminal and $verdict_ok and $require_ok and (($workflow | is-empty) or ($r.workflowSlug == $workflow))
+                $admitted and $verdict_ok and $require_ok and (($workflow | is-empty) or ($r.workflowSlug == $workflow))
             } | each {|r|
                 let latest = (last-or-null ($marks | where {|m| $m.runId == $r.runId and $m.field == $wanted_field}))
-                {run: {id: $r.runId, title: ($r | get -o title | default "the fixture run"), timestamps: {completed_at: ($r | get -o completedAt | default null)}, lifecycle: {status: {kind: $r.status}}, workflow: {slug: $r.workflowSlug}, pull_request: ($r | get -o pullRequest | default null)}, verdict: (if $latest == null { "pending" } else { $latest.verdict }), work_item: ($r | get -o claimedItem | default null), project: ($r | get -o project | default null)}
+                {run: {id: $r.runId, title: ($r | get -o title | default "the fixture run"), timestamps: {completed_at: ($r | get -o completedAt | default null)}, lifecycle: {status: (if ($r | get -o blockedReason | default null) == null { {kind: $r.status} } else { {kind: $r.status, blocked_reason: ($r | get -o blockedReason)} })}, workflow: {slug: $r.workflowSlug}, pull_request: ($r | get -o pullRequest | default null)}, verdict: (if $latest == null { "pending" } else { $latest.verdict }), work_item: ($r | get -o claimedItem | default null), project: ($r | get -o project | default null)}
             })
             {data: $data, meta: {has_more: false, total: ($data | length)}} | to json --raw | print
         }

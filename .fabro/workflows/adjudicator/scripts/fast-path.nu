@@ -33,6 +33,17 @@
 # they route to the agent pass again — an open escalation is a judgment
 # the fast path cannot resolve.
 #
+# BLOCKED PARKS (denkhaus/work#2155, operator directive 2026-12-11):
+# the queue admits the finished parks — blocked runs on parked,
+# soft_stop, or owner_pending, claim or no claim, deadlock park or
+# backpressure park alike. The arms below decide per shape: an
+# already-landed note parks with the note as the rationale and the
+# claim HELD; next lap the park re-enters ungated (work#1968) and the
+# blocked review settles it merge=verified, the item closing on the
+# verdict. A park carrying a pull request never takes the LLM-free
+# `enabled` (the merger's worklist keeps the terminal set): it packets.
+# A park without one refuses like every empty run.
+#
 # HUMAN_NEEDED (work#1072, stage-F consequence): a run whose terminal
 # kind is human_needed parks DIRECTLY, LLM-free — the deadlock exit
 # itself means a human decision pends; the park needs no judgment. The
@@ -71,7 +82,7 @@
 # absorb a failed read or write.
 
 use ../../../scripts/lib/fact_head.nu [parse-head, head-of]
-use ../../../scripts/lib/terminal_status.nu [is-human-needed-kind]
+use ../../../scripts/lib/terminal_status.nu [is-human-needed-kind, is-finished-park]
 use ../../../scripts/lib/lap_transport.nu [
     routed-notes, has-already-landed-note, already-landed-note-of, packets-note
 ]
@@ -389,7 +400,16 @@ def main [--smoke]: nothing -> nothing {
         let radius_count = (read-radius $project $work_item | length)
         if ($painpoints | is-empty) and ($routed | is-empty) and $radius_count == 0 {
             # The trivial mass: mark directly, no LLM call.
-            if $has_pr {
+            # work#2155: a finished park (a blocked run the queue now
+            # admits) never takes the LLM-free `enabled` — the merger's
+            # worklist keeps the terminal set, so an enabled park would
+            # leave every queue unmerged. The pull-request shape goes to
+            # the agent pass; the no-pull-request park refuses like
+            # every empty run.
+            let blocked_reason = ($entry.run | get -o lifecycle | default {} | get -o status | default {} | get -o blocked_reason | default null)
+            if $has_pr and (is-finished-park $terminal_kind $blocked_reason) {
+                $packets = ($packets | append (packet $run_id $work_item "pending" $painpoints $routed $observations $radius_count $has_pr))
+            } else if $has_pr {
                 mark-run $run_id "enabled"
                 $marked_enabled = ($marked_enabled | append $run_id)
             } else {
