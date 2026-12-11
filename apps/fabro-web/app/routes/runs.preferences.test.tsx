@@ -33,7 +33,7 @@ function run(
   repo = "qlty/fabro",
   workflow = "release",
   deletable?: boolean,
-  deletionBlockers?: string[],
+  deletionBlockers?: Array<{ code: string; meaning: string }>,
 ): Run {
   return {
     id,
@@ -438,11 +438,11 @@ function prCardIds(renderer: TestRenderer.ReactTestRenderer): string[] {
 describe("Show-deletables filter (work#1969)", () => {
   test("?deletables=1 empties the board to the deletable rows — archived included — and widens the fetch", async () => {
     const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
-    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, ["pr_open"]);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }]);
     const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
     archivedDeletable.lifecycle.archived = true;
     archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
-    const archivedBlocked = run("archived-blocked", "qlty/fabro", "release", false, ["run_active"]);
+    const archivedBlocked = run("archived-blocked", "qlty/fabro", "release", false, [{ code: "run_active", meaning: "The run is not terminal." }]);
     archivedBlocked.lifecycle.archived = true;
     archivedBlocked.lifecycle.archived_at = "2026-11-19T00:52:27Z";
     allRuns = {
@@ -465,7 +465,7 @@ describe("Show-deletables filter (work#1969)", () => {
 
   test("without the filter the board keeps the normal view and the fetch stays narrow", async () => {
     const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
-    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, ["pr_open"]);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }]);
     const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
     archivedDeletable.lifecycle.archived = true;
     archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
