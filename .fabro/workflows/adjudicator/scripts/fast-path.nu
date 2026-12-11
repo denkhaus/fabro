@@ -72,6 +72,9 @@
 
 use ../../../scripts/lib/fact_head.nu [parse-head, head-of]
 use ../../../scripts/lib/terminal_status.nu [is-human-needed-kind]
+use ../../../scripts/lib/lap_transport.nu [
+    routed-notes, has-already-landed-note, already-landed-note-of, packets-note
+]
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv, work-radius-argv, work-show-argv, work-comments-argv, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
 ]
@@ -109,24 +112,12 @@ export def cap-batch [packets: list<any>, batch: int]: nothing -> record {
     {packets: (if $remaining > 0 { $packets | first $batch } else { $packets }), remaining: $remaining}
 }
 
-# The routed note classes (work#1146): note FACT names (the machine
-# head's `fact=` token) that deterministically escalate a run to the
-# agent pass. The develop start stage owns the lane-drained marker
-# (work#1144); new classes join HERE and as a `fact=<name>` head in the
-# recording stage, never in prose.
-const ROUTED_NOTE_HEADS = ['lane-drained']
-
-# Pure: the note texts whose machine head names a routed fact — the
-# deterministic escalation surface beside the painpoints.
-def routed-notes [observations: list<any>]: nothing -> list<string> {
-    $observations
-    | where {|o| $o.category == "note"}
-    | where {|o|
-        let head = (parse-head $o.text)
-        $head != null and ($head | get -o fact | default '') in $ROUTED_NOTE_HEADS
-    }
-    | get text
-}
+# The routed note classes (work#1146) and the already-landed trigger
+# (work#1419) live in the lap-transport module (work#2126): one head
+# registry, one reader library — a new routed class joins the module's
+# ROUTED_NOTE_FACTS plus the recording stage's `fact=<name>` head,
+# never a local list here. This stage reads `routed-notes`,
+# `has-already-landed-note`, and `already-landed-note-of` from there.
 
 # Pure: every note's text — the packet context the agent pass reads
 # when it runs (unclassified notes ride along, they never trigger).
@@ -137,30 +128,6 @@ def note-texts [observations: list<any>]: nothing -> list<string> {
 }
 
 # Pure: the FIRST of the run's observations carrying the planner's
-# ALREADY-LANDED evidence note (work#1419) — its text VERBATIM (the
-# mandated prefix `already landed: <item key> — fix in <sha>; per
-# criterion: ...; residual: ...`, the develop planner prompt; the
-# matched text is returned untouched, case and whitespace as
-# recorded), null when no note matches. The prefix is the
-# deterministic trigger — prose that merely mentions an already-landed
-# fix never parks, and the park wins over painpoints or an open radius
-# (the note IS the verdict; the worktree verification already
-# happened). The verbatim text is what the park carries as its
-# verdict rationale (the mark-run note, work#1419 fold).
-export def already-landed-note-of [observations: list<any>]: nothing -> any {
-    let matches = ($observations
-        | where {|o| $o.category == "note"}
-        | where {|o| ($o.text | str trim | str lowercase | str starts-with 'already landed:')})
-    if ($matches | is-empty) { null } else { $matches | first | get text }
-}
-
-# Pure: whether the observations carry the planner's ALREADY-LANDED
-# evidence note (work#1419) — the parked trigger beside
-# already-landed-note-of's verbatim capture.
-export def has-already-landed-note [observations: list<any>]: nothing -> bool {
-    (already-landed-note-of $observations) != null
-}
-
 # The agent-pass packet: one shape, built at both arms (the parked
 # re-entry and the pending escalation differ only in verdict and
 # precomputed inputs).
@@ -458,9 +425,9 @@ def main [--smoke]: nothing -> nothing {
     # reconcile reads the LAST note). Recorded only when packets exist
     # — the empty-queue route never reaches the agent pass.
     if ($packets | is-not-empty) {
-        let packet_ids = ($packets | get run_id | str join ',')
+        let packet_ids = ($packets | get run_id)
         let srv = (server $CALLER)
-        let res = (cli $CALLER (observation-record-argv $srv 'note' $"fact=packets-emitted runs=($packet_ids)"))
+        let res = (cli $CALLER (observation-record-argv $srv 'note' ((packets-note $packet_ids).text)))
         if $res.exit_code != 0 {
             print -e $"($CALLER): packets-emitted record failed: ($res.stderr | str trim | str substring 0..240)"
             exit 1

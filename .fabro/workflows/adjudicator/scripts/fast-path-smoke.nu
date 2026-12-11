@@ -587,7 +587,8 @@ do {
 # already-landed-note-of returns the matched note's exact text (case
 # and whitespace as recorded), null on every non-trigger — the text
 # the park carries as its verdict rationale.
-use fast-path.nu [has-already-landed-note, already-landed-note-of, cap-batch, batch-size]
+use ../../../scripts/lib/lap_transport.nu [has-already-landed-note, already-landed-note-of]
+use fast-path.nu [cap-batch, batch-size]
 def expect-park [notes: list<string>, want: bool]: nothing -> nothing {
     let observations = ($notes | enumerate | each {|pair|
         {seq: $pair.index, category: "note", text: $pair.item}

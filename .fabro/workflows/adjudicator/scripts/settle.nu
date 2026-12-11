@@ -80,21 +80,12 @@ use ../../../scripts/lib/work_channel.nu [
 
 const CALLER = 'adjudicator-settle'
 
-# ULID-shaped token: 26 chars, Crockford base32 (no I/L/O/U).
-const ULID_RE = '^[0-9A-HJKMNP-TV-Z]{26}$'
-
-# The note heads that settle a packet (the adjudicate prompt's
-# observation duty — every mark or park response records one). The
-# sweep's settlement notes ride the `verdict:` head: the same lap-dedupe
-# surface, no second registry.
-const SETTLING_HEADS = ['verdict:' 'parked-fork:']
-
-# The note head that marks a park THIS lap resolved through the
-# run-resolve door (work#2081): the resolve arm's lap dedupe and the
-# operator's record. Deliberately NOT a settling head — a resolved park
-# was never a packet (parks are queue-invisible); the note settles
-# nothing, it records.
-const RESOLVED_HEAD = 'park-resolved:'
+# The lap-transport module (work#2126) owns the cross-lap note grammar:
+# the settling/park-resolved head registry, the ULID extraction, and
+# the note renderers — this stage reads with `settled-runs` and
+# `resolutions` and writes with `verdict-note` / `resolved-note`; no
+# local head constant or prose parser remains here.
+use ../../../scripts/lib/lap_transport.nu [settled-runs, resolutions, verdict-note, resolved-note]
 
 # The run-resolve door's typed skip codes (work#2081): a refusal
 # carrying one of these is the door JUDGING the target — not a park, a
@@ -108,24 +99,6 @@ const RESOLVE_SKIP_CODES = ['resolve_not_a_park' 'resolve_engine_running' 'resol
 # prose — never an interpolated string over unreviewed text).
 def no-filing-reason [work_item: string]: nothing -> string {
     ('the park was the already-landed verdict and item ' + $work_item + ' closed — the run produced nothing; the settle disposition (work#1953)')
-}
-
-# The note text's first ULID-shaped token: the settled run.
-def first-ulid [text: string]: nothing -> any {
-    let ids = ($text | split row -r '[^0-9A-HJKMNP-TV-Z]' | where {|t| ($t =~ $ULID_RE)})
-    if ($ids | is-empty) { null } else { $ids.0 }
-}
-
-# The run ids the lap's own notes settled: qualifying note heads only,
-# the first ULID token each, deduplicated.
-def settled-ids [observations: list<any>]: nothing -> list<string> {
-    $observations
-    | where {|o| ($o.category? == 'note')}
-    | each {|o| ($o.text | str trim)}
-    | where {|t| ($SETTLING_HEADS | any {|head| ($t | str starts-with $head)})}
-    | each {|t| (first-ulid $t)}
-    | where {|id| $id != null}
-    | uniq
 }
 
 def read-own-notes [own_run: string]: nothing -> list<any> {
@@ -195,17 +168,7 @@ def settle-record [run_id: string, seq: int, reason: string]: nothing -> nothing
 }
 
 # The run ids THIS lap's notes already resolved through the door: the
-# resolve arm's lap dedupe (the same walk `settled-ids` reads, its own
-# head).
-def resolved-ids [observations: list<any>]: nothing -> list<string> {
-    $observations
-    | where {|o| ($o.category? == 'note')}
-    | each {|o| ($o.text | str trim)}
-    | where {|t| ($t | str starts-with $RESOLVED_HEAD)}
-    | each {|t| (first-ulid $t)}
-    | where {|id| $id != null}
-    | uniq
-}
+# resolve arm's lap dedupe — the lap-transport reader (work#2126).
 
 # The project's live claims through the ledger door (work#2081): the
 # run+item pairs the resolve arm walks — the claim is the only surface
@@ -289,7 +252,7 @@ def resolve-settled-parks [resolved: list<string>]: nothing -> list<string> {
         if $state != 'closed' { continue }
         let done = (resolve-park $run_id)
         if $done == null { continue }
-        let note = ($RESOLVED_HEAD + ' ' + $run_id + ' — the claimed item ' + $item + ' is closed; the park settled to its recorded terminal verdict (work#2081)')
+        let note = ((resolved-note $run_id ('the claimed item ' + $item + ' is closed; the park settled to its recorded terminal verdict (work#2081)')).text)
         let srv = (server $CALLER)
         let res = (cli $CALLER (observation-record-argv $srv 'note' $note))
         if $res.exit_code != 0 {
@@ -355,7 +318,7 @@ def sweep-parks [parked_sweep: list<any>, settled: list<string>]: nothing -> lis
         } else {
             ('the claimed item ' + $work_item + ' is closed — merge=refused; the records ride the triager (work#1953)')
         })
-        let note = ('verdict: ' + $run_id + ' merge=refused — ' + $why)
+        let note = ((verdict-note $run_id 'merge' 'refused' $why).text)
         let res = (cli $CALLER (observation-record-argv $srv 'note' $note))
         if $res.exit_code != 0 {
             print -e $"($CALLER): settlement note failed for ($run_id): ($res.stderr | str trim | str substring 0..240)"
@@ -384,7 +347,7 @@ def main [--smoke]: nothing -> nothing {
         exit 1
     }
     let observations = (read-own-notes $own_run)
-    let settled = (settled-ids $observations)
+    let settled = (settled-runs $observations)
     # The stale-park sweep first (work#1953): its settlements drop
     # packets beside the lap's own notes.
     let swept = (sweep-parks ($record | get -o parked_sweep | default []) $settled)
@@ -392,7 +355,7 @@ def main [--smoke]: nothing -> nothing {
     # the queue-invisible parks — a settled park (item closed) resolves
     # to its recorded terminal verdict without restart or operator
     # action. Routing is untouched: a resolved park was never a packet.
-    let resolved_now = (resolve-settled-parks (resolved-ids $observations))
+    let resolved_now = (resolve-settled-parks (resolutions $observations))
     if ($resolved_now | is-not-empty) {
         print $"($CALLER): resolved \(($resolved_now | length)\) settled park\(s\) \(work#2081\)"
     }

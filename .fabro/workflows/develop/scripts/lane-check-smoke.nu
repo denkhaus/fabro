@@ -86,12 +86,21 @@ if (envelope-label $foreign) != 'Lane drained' {
 }
 
 # --- The marker pairing pin: the routed marker is a CONTRACT between
-# this stage (the writer) and the adjudicator fast path (the reader) —
-# the registry const and the recorded head must name the same class,
-# or the escalation silently never fires.
+# this stage (the writer) and the lap-transport module (the reader
+# registry, work#2126) — the registry const and the recorded head must
+# name the same class, or the escalation silently never fires.
+let transport = (open --raw ($SCRIPTS_DIR | path join '..' | path join '..' | path join '..' | path join 'scripts' | path join 'lib' | path join 'lap_transport.nu'))
+if not ($transport | str contains "'lane-drained'") {
+    fail "the lap-transport ROUTED_NOTE_FACTS registry must name lane-drained — the pairing is the contract"
+}
+# And the adjudicator fast path reads the registry through the module
+# import, never a private copy (work#2126's one-home rule).
 let fast_path = (open --raw ($SCRIPTS_DIR | path join '..' | path join '..' | path join 'adjudicator' | path join 'scripts' | path join 'fast-path.nu'))
-if not ($fast_path | str contains "'lane-drained'") {
-    fail "the fast path's ROUTED_NOTE_HEADS registry must name lane-drained — the pairing is the contract"
+if not ($fast_path | str contains 'lap_transport.nu') {
+    fail "the adjudicator fast path must import the lap-transport module for its routed-note registry"
+}
+if ($fast_path | str contains 'ROUTED_NOTE_HEADS') {
+    fail "the fast path carries a private routed-class registry — the grammar lives only in the lap-transport module"
 }
 
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
