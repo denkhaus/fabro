@@ -109,7 +109,11 @@ export def drive-envelope [script: string, state: string, args: list<string> = [
 export def refuses-missing-server [script: string, state: string, args: list<string> = [], stdin_text: string = '']: nothing -> nothing {
     let run = (do {
         with-env {FABRO_BIN: $SHIM, FABRO_WORK_SHIM_STATE: $state} {
-            hide-env FABRO_SERVER
+            # --ignore-errors: the ABSENCE is the tested shape (nu 0.117's
+            # hide-env errors on a missing variable, and a clean shell
+            # carries no FABRO_SERVER — the drive's FABRO_RUN_ID hide
+            # below uses the same flag for the same reason).
+            hide-env FABRO_SERVER --ignore-errors
             $stdin_text | ^nu $script ...$args
         }
     } | complete)

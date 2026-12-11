@@ -46,6 +46,19 @@
 # page in one pass, so no entry can mask another once the stage stops
 # dying.
 #
+# ADMISSION PRE-CHECK (denkhaus/work#2144): before any guard or close
+# attempt, the pass reads the project's LIVE claims (one batched read
+# per project) and admits the entry only when the item's live claim
+# run carries a satisfying verdict — the same live state the door
+# authorizes off, so the check never answers from the stale worklist
+# snapshot (the entry-vs-claim drift the #2122 comment names). A
+# claim-less item answers already-closed without the attempt; a live
+# claim on a verdict-less run defers without the attempt (no close
+# call, no `updated` bump — the churn the door's own refusal would
+# produce every pass). The verified writer's provenance stays the
+# door's own refusal: a vouch-less merge: verified verdict still
+# reaches the door and defers through the #2122 backstop.
+#
 # Any OTHER non-zero exit fails the stage (the standing fact-failure
 # discipline: never absorb a failed write).
 #
@@ -73,7 +86,7 @@
 # the body and comments reads are HARD (a failed read fails the stage —
 # the guard never silently reads as "no proof").
 
-use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, work-show-argv, work-comments-argv, cli, read-queue-hard, emit-envelope]
+use ../../../scripts/lib/work_channel.nu [server, work-close-argv, work-radius-argv, work-show-argv, work-comments-argv, project-claims-argv, cli, read-queue-hard, emit-envelope]
 
 const CALLER = 'adjudicator-closing-pass'
 const FIELD = 'closable'
@@ -192,6 +205,30 @@ def read-radius-hard [srv: string, project: string, work_item: string]: nothing 
     }
 }
 
+# The live-claims read (work#2144): the project's live claim rows — the
+# admission pre-check's basis. HARD on transport AND parse failure: the
+# read feeds the admission decision, and a silent empty list would
+# classify every entry as already-closed (the exact anti-work shape).
+def read-claims-hard [srv: string, project: string]: nothing -> list<any> {
+    let res = (cli $CALLER (project-claims-argv $srv $project))
+    if $res.exit_code != 0 {
+        print -e $"($CALLER): work claims failed for project ($project): ($res.stderr | str trim | str substring 0..240)"
+        exit 1
+    }
+    let parsed = (try { $res.stdout | from json } catch { null })
+    # The shape guard: `from json` turns a JSON array of same-shaped
+    # objects into a nushell TABLE (heterogeneous or empty arrays stay a
+    # list), so both spellings are the one valid answer — anything else
+    # (a record envelope, plain text) is not the claims read.
+    let shape = ($parsed | describe)
+    if ($shape | str starts-with "list") or ($shape | str starts-with "table") {
+        $parsed
+    } else {
+        print -e $"($CALLER): work claims returned no list for project ($project) — the admission pre-check cannot read blind"
+        exit 1
+    }
+}
+
 def main [--smoke]: nothing -> nothing {
     let srv = (server $CALLER)
     let merged = (read-queue-hard $CALLER $FIELD $WORKFLOW $VERDICT)
@@ -205,6 +242,17 @@ def main [--smoke]: nothing -> nothing {
     })
     print $"($CALLER): \(($closable | length)\) of them carry a claimable work item"
 
+    # work#2144: the runs whose verdicts can satisfy the door — the
+    # union of both worklists' run ids. The door authorizes a close
+    # exactly when the item's LIVE claim run is among them (plus the
+    # verified writer's vouch, which only the door can check — the
+    # refusal backstop below stays for that class).
+    let verdict_runs = ($closable | each {|e| $e.run.id})
+    # work#2144: the live-claims cache, one batched read per project —
+    # the entry list can span projects, and the claims door is
+    # project-scoped.
+    mut claims_cache = {}
+
     mut landed = []
     mut radius_deferred = []
     mut open_radius = []
@@ -215,6 +263,38 @@ def main [--smoke]: nothing -> nothing {
         let run_id = $entry.run.id
         let work_item = $entry.work_item
         let project = $entry.project
+        if ($claims_cache | get -o $project) == null {
+            $claims_cache = ($claims_cache | insert $project (read-claims-hard $srv $project))
+        }
+        let claims = ($claims_cache | get $project)
+        # work#2144: the admission pre-check — the LIVE claim decides
+        # whether the door can authorize this entry at all, so a
+        # provably-futile attempt never happens (no close call, no
+        # `updated` bump, no churn). The worklist snapshot is run-scoped
+        # and can be stale (the entry-vs-claim drift: an earlier lap's
+        # run carries the verdict, a newer lap's run holds the claim);
+        # the claims read is the live state the door itself authorizes
+        # off, so the check is sound against exactly what the door will
+        # see — modulo the verified writer's provenance, which stays
+        # the door's own refusal.
+        let live = ($claims | where {|c| ($c | get -o itemKey | default '') == $work_item})
+        if ($live | is-empty) {
+            # No live claim: the door would answer [close_no_live_claim]
+            # — the item is already closed (a previous pass or the
+            # user). Name it without the attempt.
+            $already_closed = ($already_closed | append $work_item)
+            continue
+        }
+        let live_run = (($live | first) | get -o runId | default '')
+        if ($live_run not-in $verdict_runs) {
+            # The item's live claim run carries no satisfying verdict —
+            # the re-claimed shape (work#2122): the door would refuse
+            # [close_not_closable]. Defer without the attempt; the next
+            # pass re-checks against the live claim.
+            $verdict_pending = ($verdict_pending | append $work_item)
+            print ($CALLER + ': verdict pending for ' + $work_item + ' — the live claim run carries no satisfying verdict, the entry defers before the door (work#2144)')
+            continue
+        }
         # work#2022: the closes-when proof guard runs BEFORE the radius
         # pre-check — a proof outside the pull request (a full bench
         # pass, a deploy window, a live proof) defers the close until

@@ -152,6 +152,10 @@ digraph Adjudicator {
     // refusals make the sweep idempotent (no live claim = already
     // closed; open radius or an unsettled verdict = deferred, retried
     // next pass — work#2122: one refused close never fails the stage).
+    // work#2144: an admission pre-check reads the project's live claims
+    // first — a claim-less item answers already-closed and a live claim
+    // on a verdict-less run defers, both without the close attempt
+    // (no churn); the door refusal stays the provenance fallback.
     closing_pass [
         label="Closing pass: land closable-enabled items",
         shape=parallelogram,
