@@ -1382,8 +1382,7 @@ fn is_checkpoint_failure(status: &Status) -> bool {
 /// cancellation: its failure IS the checkpoint machinery failing, so
 /// there is no reliable commit state to record from.
 fn failure_after_commit(status: &Status) -> bool {
-    matches!(status, Status::Failure(_) | Status::TimedOut)
-        && !is_checkpoint_failure(status)
+    matches!(status, Status::Failure(_) | Status::TimedOut) && !is_checkpoint_failure(status)
 }
 
 #[async_trait::async_trait]
@@ -1651,9 +1650,9 @@ mod tests {
 
     #[test]
     fn checkpoint_failure_class_is_not_failed_after_commit() {
-        assert!(failure_after_commit(&Status::Failure(
-            FailureInfo::new("gate red".to_string())
-        )));
+        assert!(failure_after_commit(&Status::Failure(FailureInfo::new(
+            "gate red".to_string()
+        ))));
         assert!(failure_after_commit(&Status::TimedOut));
         assert!(!failure_after_commit(&Status::Cancelled));
 
