@@ -125,12 +125,14 @@ pub(super) fn build_fabro_run_tool_services(
     worker_token: &str,
     client: fabro_client::Client,
     current_run_id: RunId,
+    interviewer: Arc<ControlInterviewer>,
 ) -> Option<FabroRunToolServices> {
     if worker_token.trim().is_empty() {
         return None;
     }
     let backend = ClientBackend::new(Arc::new(client))
-        .with_workflow_version_packager(Arc::new(SuppliedWorkflowVersionPackager));
+        .with_workflow_version_packager(Arc::new(SuppliedWorkflowVersionPackager))
+        .with_operator_waiter(Arc::new(ControlInterviewerOperatorWaiter { interviewer }));
     Some(FabroRunToolServices {
         backend:        Arc::new(backend),
         current_run_id: Some(current_run_id),
@@ -138,6 +140,55 @@ pub(super) fn build_fabro_run_tool_services(
         // recorder refuses there (ADR-0038).
         stage:          None,
     })
+}
+
+/// The operator-answer wait over the worker's control interviewer
+/// (denkhaus/work#2054): `fabro_ask_operator`'s door surfaces the
+/// question server-side and answers arrive as `interview.answer`
+/// control envelopes — the delivery path gate answers already use — so
+/// the wait parks on the interviewer under the question id.
+struct ControlInterviewerOperatorWaiter {
+    interviewer: Arc<ControlInterviewer>,
+}
+
+#[async_trait::async_trait]
+impl fabro_tool::OperatorAnswerWaiter for ControlInterviewerOperatorWaiter {
+    async fn wait(&self, question_id: &str) -> anyhow::Result<fabro_tool::OperatorAnswer> {
+        let submission = self.interviewer.wait(question_id).await.map_err(|_| {
+            anyhow::anyhow!(
+                "the operator question {question_id} ended without an answer: the run was \
+                 interrupted or cancelled"
+            )
+        })?;
+        let answer = operator_answer_text(&submission.answer)?;
+        Ok(fabro_tool::OperatorAnswer {
+            question_id: question_id.to_string(),
+            answer,
+            actor: Some(submission.actor.display()),
+        })
+    }
+}
+
+/// The answer as the tool result renders it: the chosen key(s) or the
+/// text. The terminal non-answers (cancelled, interrupted, skipped,
+/// timed out) are errors, not answers — the agent's lap is ending
+/// anyway, and the error says why.
+fn operator_answer_text(answer: &fabro_interview::Answer) -> anyhow::Result<String> {
+    use fabro_interview::AnswerValue;
+    match &answer.value {
+        AnswerValue::Yes => Ok("yes".to_string()),
+        AnswerValue::No => Ok("no".to_string()),
+        AnswerValue::Selected(key) => Ok(key.clone()),
+        AnswerValue::MultiSelected(keys) => Ok(keys.join(", ")),
+        AnswerValue::Text(text) => Ok(text.clone()),
+        AnswerValue::Cancelled
+        | AnswerValue::Interrupted
+        | AnswerValue::Skipped
+        | AnswerValue::Timeout => Err(anyhow::anyhow!(
+            "the operator question ended without an answer ({:?})",
+            answer.value
+        )),
+    }
 }
 
 /// Load the worker's secret vault from the run's storage root.
@@ -840,7 +891,7 @@ mod tests {
     use fabro_client::ServerTarget;
     use fabro_config::Storage;
     use fabro_interview::{
-        AnswerValue, ControlInterviewer, Interviewer, Question, WorkerControlAck,
+        AnswerSubmission, AnswerValue, ControlInterviewer, Interviewer, Question, WorkerControlAck,
         WorkerControlEnvelope, WorkerControlOutcome,
     };
     use fabro_petri::test_support::MemoryPlatformRecords;
@@ -853,13 +904,14 @@ mod tests {
 
     use super::super::petri_worker::PetriControls;
     use super::{
-        AppliedWorkerControlDeliveryIds, RunControls, WORKER_CONTROL_GIVE_UP,
-        WORKER_CONTROL_ORPHAN_GIVE_UP, WORKER_CONTROL_RECONNECT_MAX_BACKOFF,
-        WorkerControlConnectError, WorkerControlSocket, WorkerControls, WorkerTitlePhase,
-        apply_worker_control_delivery_frame, apply_worker_control_message,
-        build_worker_control_stream_request, connect_worker_control_stream, control_loss_exceeded,
-        handle_worker_control_socket, initial_worker_title_phase, load_worker_vault,
-        next_worker_control_reconnect_backoff, spawn_worker_control_manager, worker_title,
+        AppliedWorkerControlDeliveryIds, ControlInterviewerOperatorWaiter, RunControls,
+        WORKER_CONTROL_GIVE_UP, WORKER_CONTROL_ORPHAN_GIVE_UP,
+        WORKER_CONTROL_RECONNECT_MAX_BACKOFF, WorkerControlConnectError, WorkerControlSocket,
+        WorkerControls, WorkerTitlePhase, apply_worker_control_delivery_frame,
+        apply_worker_control_message, build_worker_control_stream_request,
+        connect_worker_control_stream, control_loss_exceeded, handle_worker_control_socket,
+        initial_worker_title_phase, load_worker_vault, next_worker_control_reconnect_backoff,
+        operator_answer_text, spawn_worker_control_manager, worker_title,
     };
     use crate::args::RunWorkerMode;
 
@@ -893,6 +945,65 @@ mod tests {
         Principal::System {
             system_kind: SystemActorKind::Engine,
         }
+    }
+
+    /// The operator-answer wait (denkhaus/work#2054) parks on the
+    /// control interviewer under the question id and delivers the
+    /// board's answer as the tool result: the chosen key and the actor.
+    #[tokio::test]
+    async fn the_operator_waiter_delivers_the_answer_by_question_id() {
+        let interviewer = Arc::new(ControlInterviewer::new());
+        let waiter = ControlInterviewerOperatorWaiter {
+            interviewer: interviewer.clone(),
+        };
+        let answer = fabro_interview::Answer::selected("compact", fabro_types::InterviewOption {
+            key:         "compact".to_string(),
+            label:       "Compact cards".to_string(),
+            description: None,
+            preview:     None,
+        });
+        let submit = tokio::spawn(async move {
+            time::sleep(Duration::from_millis(20)).await;
+            interviewer
+                .submit("operator~1", AnswerSubmission::new(answer, engine_actor()))
+                .await
+                .expect("the answer submits");
+        });
+
+        let answered =
+            <ControlInterviewerOperatorWaiter as fabro_tool::OperatorAnswerWaiter>::wait(
+                &waiter,
+                "operator~1",
+            )
+            .await
+            .expect("the answer arrives");
+        submit.await.unwrap();
+        assert_eq!(answered.question_id, "operator~1");
+        assert_eq!(answered.answer, "compact");
+        assert_eq!(answered.actor.as_deref(), Some("system:engine"));
+    }
+
+    /// The terminal non-answers are errors, not answers: a cancelled or
+    /// timed-out question never renders as an operator reply.
+    #[test]
+    fn terminal_answers_are_errors_not_replies() {
+        for answer in [
+            fabro_interview::Answer::cancelled(),
+            fabro_interview::Answer::interrupted(),
+            fabro_interview::Answer::skipped(),
+            fabro_interview::Answer::timeout(),
+        ] {
+            assert!(operator_answer_text(&answer).is_err());
+        }
+        assert_eq!(
+            operator_answer_text(&fabro_interview::Answer::text("go with compact"))
+                .expect("text is an answer"),
+            "go with compact"
+        );
+        assert_eq!(
+            operator_answer_text(&fabro_interview::Answer::yes()).expect("yes is an answer"),
+            "yes"
+        );
     }
 
     #[test]

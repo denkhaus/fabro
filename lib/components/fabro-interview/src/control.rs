@@ -10,6 +10,26 @@ pub enum SubmitError {
     AlreadyResolved,
 }
 
+/// A wait for one question's answer ended without one: the waiter's
+/// channel closed — the waiting side was dropped or the interviewer was
+/// reset — so no answer will arrive on this wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitClosed;
+
+impl ControlInterviewer {
+    /// Wait for the answer to one question by id (denkhaus/work#2054,
+    /// the `fabro_ask_operator` door): the register half of
+    /// [`Self::submit`], so an answer submitted before the wait began is
+    /// buffered and delivered, and one submitted after lands on the
+    /// waiter. An interrupt resolves the wait with the terminal
+    /// interrupted answer (the caller maps that to its own error);
+    /// [`WaitClosed`] fires only when the waiter's channel closes.
+    pub async fn wait(&self, question_id: &str) -> Result<AnswerSubmission, WaitClosed> {
+        let receiver = self.register(question_id.to_string()).await;
+        receiver.await.map_err(|_| WaitClosed)
+    }
+}
+
 #[derive(Default)]
 struct ControlInterviewerState {
     pending:             HashMap<String, oneshot::Sender<AnswerSubmission>>,
@@ -138,9 +158,11 @@ impl Interviewer for ControlInterviewer {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use fabro_types::QuestionType;
     use tokio::task;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::AnswerValue;
@@ -154,6 +176,63 @@ mod tests {
         let interviewer = ControlInterviewer::new();
         let result = interviewer.submit("q-1", submission(Answer::yes())).await;
         assert_eq!(result, Ok(()));
+    }
+
+    /// The operator-question wait (denkhaus/work#2054): the register
+    /// half of submit, by id — an answer submitted first is buffered,
+    /// one submitted later lands on the waiter, and an interrupt closes
+    /// the wait without an answer.
+    #[tokio::test]
+    async fn wait_by_id_buffers_delivers_and_closes() {
+        // An answer submitted before the wait is buffered.
+        let interviewer = ControlInterviewer::new();
+        assert_eq!(
+            interviewer
+                .submit("operator~1", submission(Answer::text("compact")))
+                .await,
+            Ok(())
+        );
+        let submitted = interviewer.wait("operator~1").await;
+        assert_eq!(
+            submitted
+                .expect("the buffered answer delivers")
+                .answer
+                .value,
+            AnswerValue::Text("compact".to_string())
+        );
+
+        // A submit after the wait registered delivers on the waiter.
+        let interviewer = Arc::new(ControlInterviewer::new());
+        let submitter = Arc::clone(&interviewer);
+        let submit = task::spawn(async move {
+            sleep(Duration::from_millis(10)).await;
+            submitter
+                .submit("operator~2", submission(Answer::yes()))
+                .await
+        });
+        let submitted = interviewer.wait("operator~2").await;
+        assert_eq!(
+            submitted.expect("the late answer delivers").answer.value,
+            AnswerValue::Yes
+        );
+        submit.await.unwrap().unwrap();
+
+        // An interrupt closes the wait without an answer.
+        let interviewer = ControlInterviewer::new();
+        let interrupter = Arc::new(interviewer);
+        let closer = Arc::clone(&interrupter);
+        task::spawn(async move {
+            sleep(Duration::from_millis(10)).await;
+            closer.interrupt_all().await;
+        });
+        // An interrupt resolves every wait with the terminal
+        // interrupted answer — the waiter maps that to an error above.
+        let closed = interrupter.wait("operator~3").await;
+        let value = closed.map(|submitted| submitted.answer.value);
+        assert!(
+            matches!(value, Ok(AnswerValue::Interrupted)),
+            "the interrupt resolves the wait"
+        );
     }
 
     #[tokio::test]

@@ -201,7 +201,7 @@ pub trait Interviewer: Send + Sync {
 
 // Re-export all implementors at the crate root
 pub use auto_approve::AutoApproveInterviewer;
-pub use control::{ControlInterviewer, SubmitError};
+pub use control::{ControlInterviewer, SubmitError, WaitClosed};
 pub use control_protocol::{
     WORKER_CONTROL_INVALID_CURSOR_REASON, WORKER_CONTROL_PONG_TIMEOUT_REASON,
     WORKER_CONTROL_PROTOCOL_VERSION, WORKER_CONTROL_WS_LIVENESS_TIMEOUT,

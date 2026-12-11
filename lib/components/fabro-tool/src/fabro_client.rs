@@ -28,6 +28,11 @@ pub struct ClientBackend {
     client:                    Arc<::fabro_client::Client>,
     run_scope:                 Option<RunId>,
     workflow_version_packager: Option<Arc<dyn crate::WorkflowVersionPackager>>,
+    /// Where `fabro_ask_operator` waits for the board's answer
+    /// (denkhaus/work#2054): the worker's control interviewer, wired by
+    /// the run's worker. Absent on every runless surface — the door
+    /// refuses there.
+    operator_waiter:           Option<Arc<dyn crate::OperatorAnswerWaiter>>,
 }
 
 impl ClientBackend {
@@ -37,6 +42,7 @@ impl ClientBackend {
             client,
             run_scope: None,
             workflow_version_packager: None,
+            operator_waiter: None,
         }
     }
 
@@ -46,6 +52,15 @@ impl ClientBackend {
         packager: Arc<dyn crate::WorkflowVersionPackager>,
     ) -> Self {
         self.workflow_version_packager = Some(packager);
+        self
+    }
+
+    /// Seat the operator-answer wait (denkhaus/work#2054): the run's
+    /// worker wires its control interviewer here, so the tool's wait and
+    /// the server's answer delivery meet on the same question id.
+    #[must_use]
+    pub fn with_operator_waiter(mut self, waiter: Arc<dyn crate::OperatorAnswerWaiter>) -> Self {
+        self.operator_waiter = Some(waiter);
         self
     }
 
@@ -864,6 +879,46 @@ impl FabroToolBackend for ClientBackend {
             collector.absorb(&event);
         }
         Ok(collector.finish())
+    }
+
+    /// `fabro_ask_operator` (denkhaus/work#2054): post the question onto
+    /// the run's question surface through the server door, then wait for
+    /// the board's answer on the run's own answer channel — the same
+    /// channel gate answers arrive over. The tool layer above applies
+    /// the timeout fallback; this wait resolves when the operator
+    /// answers or errors when the door refuses.
+    async fn ask_operator(
+        &self,
+        question: &crate::ValidatedAskOperator,
+    ) -> anyhow::Result<crate::OperatorAnswer> {
+        let Some(waiter) = self.operator_waiter.as_ref() else {
+            return Err(common::ask_operator_wait_unavailable_error());
+        };
+        let run_id = self.run_scope.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "the operator question door needs the tool session's run scope; this backend \
+                 carries none"
+            )
+        })?;
+        let body = types::OperatorQuestionAskRequest {
+            question:        question.question.clone(),
+            options:         question
+                .options
+                .iter()
+                .map(|option| types::OperatorQuestionOption {
+                    key:         option.key.clone(),
+                    label:       option.label.clone(),
+                    description: option.description.clone(),
+                })
+                .collect(),
+            context:         question.context.clone(),
+            timeout_seconds: Some(
+                std::num::NonZeroU64::new(question.timeout_seconds)
+                    .expect("the validated timeout is at least one second"),
+            ),
+        };
+        let response = self.client.ask_run_operator(run_id, body).await?;
+        waiter.wait(&response.question_id).await
     }
 }
 

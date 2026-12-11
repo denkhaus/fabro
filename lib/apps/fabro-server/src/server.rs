@@ -241,6 +241,8 @@ mod github_webhook_tests;
 mod graphviz_tests;
 // pub(crate): test-support's run fixture reaches the intent handler;
 // extern stays hidden (denkhaus/work#991).
+#[cfg(test)]
+mod fork_operator_question_door_tests;
 pub(crate) mod handler;
 #[cfg(test)]
 mod http_logging_tests;

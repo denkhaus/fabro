@@ -567,6 +567,13 @@ fn ask_operator_tool_unavailable_error() -> anyhow::Error {
     .into()
 }
 
+/// The refusal a backend without an operator-answer wait returns
+/// (denkhaus/work#2054): the door exists only where the run's worker
+/// wired its answer channel.
+pub(crate) fn ask_operator_wait_unavailable_error() -> anyhow::Error {
+    ask_operator_tool_unavailable_error()
+}
+
 fn pair_tool_unavailable_error() -> anyhow::Error {
     ToolError::message(format!("{FABRO_RUN_PAIR_TOOL_NAME} is not available")).into()
 }

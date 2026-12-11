@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -20,8 +22,8 @@ use fabro_admission::run_intent::{
 };
 use fabro_admission::run_manifest;
 use fabro_api::types::{
-    BoardColumn, RunIntent, RunManifest, SubmitAnswerRequest, UpdateRunParentRequest,
-    UpdateRunRequest,
+    BoardColumn, OperatorQuestionAskRequest, OperatorQuestionAskResponse, RunIntent, RunManifest,
+    SubmitAnswerRequest, UpdateRunParentRequest, UpdateRunRequest,
 };
 use fabro_config::{SettingsLayer, Storage, project};
 use fabro_environment::{DEFAULT_ENVIRONMENT_ID, EnvironmentId};
@@ -29,7 +31,10 @@ use fabro_interview::AnswerSubmission;
 use fabro_llm::Client as LlmClient;
 use fabro_manifest::RunOverrideInput;
 use fabro_static::EnvVars;
-use fabro_store::platform_records::{PlatformRecord, RunParentRecord, RunTitleRecord};
+use fabro_store::platform_records::{
+    OperatorQuestionAskedRecord, OperatorQuestionExpiredRecord, PlatformRecord, PlatformRecordKind,
+    RunParentRecord, RunTitleRecord,
+};
 use fabro_store::{
     RunSummaryListQuery, RunSummarySort, RunSummarySortDirection, RunSummaryVisibility,
 };
@@ -47,6 +52,7 @@ use fabro_workflow::{Error as WorkflowError, operations};
 use lithos_llm::catalog::ProviderId;
 use serde::de::IgnoredAny;
 use tokio::fs;
+use tokio::time::sleep;
 use tracing::{info, warn};
 
 use super::super::{
@@ -59,7 +65,8 @@ use super::super::{
 use crate::error::ApiError;
 use crate::principal_middleware::{
     RequireCommandLog, RequireRunManagementTarget, RequireRunScoped, RequireRunStageScoped,
-    RequireWorkerRunScoped, RequiredRunManagementActor, RequiredRunTitleActor, RequiredUser,
+    RequireRunToolsWorker, RequireWorkerRunScoped, RequiredRunManagementActor,
+    RequiredRunTitleActor, RequiredUser,
 };
 use crate::run_files::{
     RunSandboxFilesQuery, list_run_commits, list_run_files, read_run_sandbox_files,
@@ -89,6 +96,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             put(link_run_parent).delete(unlink_run_parent),
         )
         .route("/runs/{id}/questions", get(get_questions))
+        .route("/runs/{id}/questions/operator", post(ask_operator_question))
         .route("/runs/{id}/questions/{qid}/answer", post(submit_answer))
         .route("/runs/{id}/state", get(get_run_state))
         .route("/runs/{id}/logs", get(get_run_logs))
@@ -1619,6 +1627,197 @@ async fn submit_answer(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(response) => response,
     }
+}
+
+/// `POST /runs/{id}/questions/operator` — the `fabro_ask_operator`
+/// server door (denkhaus/work#2054): a run's agent asks its operator
+/// one question. The door serves the run's own run-tools worker token,
+/// gates on the run's claimed work item being flagged interactive
+/// (item-side label, never an engine-side workflow name), enforces the
+/// per-run budget, and surfaces the question as a pending interview the
+/// board's dock renders — the existing answer door delivers the
+/// operator's reply to the waiting tool over the worker control
+/// channel. The door retires the question after the caller's timeout.
+async fn ask_operator_question(
+    RequireRunToolsWorker(id): RequireRunToolsWorker,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<OperatorQuestionAskRequest>,
+) -> Response {
+    if let Some(response) = reject_if_archived(state.as_ref(), &id).await {
+        return response;
+    }
+    // The raw HTTP boundary re-validates what the tool already checked
+    // (the observation cap's precedent): a worker posting directly
+    // cannot smuggle past the caps.
+    let params = fabro_tool::FabroAskOperatorParams {
+        question:        body.question,
+        options:         body
+            .options
+            .into_iter()
+            .map(|option| fabro_tool::FabroAskOperatorOption {
+                key:         option.key,
+                label:       option.label,
+                description: option.description,
+            })
+            .collect(),
+        context:         body.context,
+        timeout_seconds: body.timeout_seconds.map(NonZeroU64::get),
+    };
+    let validated = match fabro_tool::ValidatedAskOperator::try_from(params) {
+        Ok(validated) => validated,
+        Err(err) => return ApiError::bad_request(err.as_str()).into_response(),
+    };
+
+    match operator_question_gating(&state, &id).await {
+        Ok(()) => {}
+        Err(response) => return response,
+    }
+
+    // The budget: every asked operator question the run's records hold.
+    let asked = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_kind(&id, PlatformRecordKind::OperatorQuestionAsked)
+        .await;
+    let asked = match asked {
+        Ok(asked) => asked.len(),
+        Err(err) => {
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                .into_response();
+        }
+    };
+    if asked >= fabro_tool::OPERATOR_ASK_BUDGET_PER_RUN {
+        return ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "the run has used its operator-question budget of \
+                 {} per run; proceed with best judgment and record the assumption",
+                fabro_tool::OPERATOR_ASK_BUDGET_PER_RUN
+            ),
+        )
+        .into_response();
+    }
+
+    let question_id = format!("operator~{}", uuid::Uuid::new_v4().simple());
+    let record = PlatformRecord::OperatorQuestionAsked(OperatorQuestionAskedRecord {
+        question_id:     question_id.clone(),
+        question:        validated.question.clone(),
+        options:         validated
+            .options
+            .iter()
+            .map(|option| fabro_types::InterviewOption {
+                key:         option.key.clone(),
+                label:       option.label.clone(),
+                description: option.description.clone(),
+                preview:     None,
+            })
+            .collect(),
+        context:         validated.context.clone(),
+        timeout_seconds: validated.timeout_seconds,
+    });
+    let append = run_records::append(&state, id, record).await;
+    if let Err(err) = append {
+        return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+    }
+
+    // The retirement guard: no operator answer within the caller's bound
+    // ends the question, so the surface never carries a stale pending
+    // question and the run's question count returns to zero. The answer
+    // wins the race — an expiry that loses finds the question gone and
+    // writes nothing.
+    let expiry_state = Arc::clone(&state);
+    let expiry_id = question_id.clone();
+    let expiry_seconds = validated.timeout_seconds;
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(expiry_seconds)).await;
+        let still_pending = match expiry_state.load_run_projection(&id).await {
+            Ok(projection) => projection.pending_interviews.contains_key(&expiry_id),
+            Err(_) => false,
+        };
+        if !still_pending {
+            return;
+        }
+        if let Err(err) = run_records::append(
+            &expiry_state,
+            id,
+            PlatformRecord::OperatorQuestionExpired(OperatorQuestionExpiredRecord {
+                question_id: expiry_id,
+            }),
+        )
+        .await
+        {
+            warn!(run_id = %id, error = %err, "the operator question's expiry record failed");
+        }
+    });
+
+    Json(OperatorQuestionAskResponse { question_id }).into_response()
+}
+
+/// The door's interactive gating: the run holds a live claim on a work
+/// item flagged `interactive`. The label is the item-side declaration
+/// (ADR-0052); the view is the cache-first read, the tracker the
+/// fallback when the view has never seen the item.
+async fn operator_question_gating(state: &Arc<AppState>, run_id: &RunId) -> Result<(), Response> {
+    let claim = state
+        .work_store()
+        .active_claim_for_run(run_id)
+        .await
+        .map_err(|err| {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+        })?;
+    let Some(claim) = claim else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "the operator question door serves runs whose claimed work item is flagged \
+             interactive; this run claims no work item",
+        )
+        .into_response());
+    };
+    let view = state
+        .stores
+        .work_item_views
+        .get(&claim.project_id, &claim.item_key)
+        .await
+        .map_err(|err| {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+        })?;
+    let labels = if let Some(materialized) = view {
+        materialized.item.labels
+    } else {
+        let project = super::work::load_project(state, &claim.project_id)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let tracker = state
+            .work_tracker_for_project(&project)
+            .await
+            .map_err(|err| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+            })?;
+        tracker
+            .get(&project, &claim.item_key)
+            .await
+            .map_err(|err| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+            })?
+            .map(|item| item.labels)
+            .unwrap_or_default()
+    };
+    if !labels
+        .iter()
+        .any(|label| label == fabro_tool::OPERATOR_INTERACTIVE_ITEM_LABEL)
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "the operator question door serves runs whose claimed work item is flagged \
+                 interactive; {} carries no interactive flag",
+                claim.item_key
+            ),
+        )
+        .into_response());
+    }
+    Ok(())
 }
 
 async fn get_run_state(

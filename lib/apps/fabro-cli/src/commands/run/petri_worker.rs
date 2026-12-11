@@ -161,12 +161,12 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
     } else {
         Approval::Prompt
     };
-    let petri_interviewer = FabroInterviewer::new(interviewer, approval);
+    let petri_interviewer = FabroInterviewer::new(Arc::clone(&interviewer), approval);
     let observers = vec![petri_interviewer.observer()];
 
     let vault = runner::load_worker_vault(worker.storage_dir).await?;
     let secrets = VaultSecrets::from_vault(&*vault.read().await);
-    let run_tools = run_tool_services(&worker);
+    let run_tools = run_tool_services(&worker, &interviewer);
     // The run's stage envelopes ride its `graph_source`: the lowering
     // drops `x.*`, so the checkpoint guard (fabro-aa5f) and the per-node
     // run-tools allowlist (fabro-96c6) both read them off the original
@@ -582,7 +582,10 @@ fn test_control_acks_muted() -> bool {
 /// enable them and the worker token carries the scope; `None` otherwise.
 /// The server issues the scope from the same setting, so the two agree
 /// unless the token was issued for another run.
-fn run_tool_services(worker: &PetriWorker<'_>) -> Option<FabroRunToolServices> {
+fn run_tool_services(
+    worker: &PetriWorker<'_>,
+    interviewer: &Arc<ControlInterviewer>,
+) -> Option<FabroRunToolServices> {
     let enabled = worker.run_state.spec.settings.run.agent.fabro_tools;
     let scoped = runner::fabro_run_tools_enabled_from_worker_token(worker.worker_token);
     if !enabled || !scoped {
@@ -598,6 +601,7 @@ fn run_tool_services(worker: &PetriWorker<'_>) -> Option<FabroRunToolServices> {
         worker.worker_token,
         worker.client.clone_for_reuse(),
         worker.run_id,
+        Arc::clone(interviewer),
     );
     if services.is_some() {
         info!(run_id = %worker.run_id, "Fabro's run tools are registered on this Petri run");

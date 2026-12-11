@@ -291,6 +291,9 @@ models/observation-manage-response.ts
 models/observation-ref.ts
 models/observation-triage-decision.ts
 models/observation-work-item-link.ts
+models/operator-question-ask-request.ts
+models/operator-question-ask-response.ts
+models/operator-question-option.ts
 models/orchestration-field.ts
 models/orchestration-verdict.ts
 models/paginated-api-question-list.ts

@@ -6,14 +6,15 @@
 
 use chrono::{DateTime, Utc};
 use fabro_store::platform_records::{
-    PlatformRecord, RunLifecycleKind, RunLifecycleRecord, StoredPlatformRecord,
+    OperatorQuestionAskedRecord, PlatformRecord, RunLifecycleKind, RunLifecycleRecord,
+    StoredPlatformRecord,
 };
 use fabro_types::{
     CheckpointRecord as ViewCheckpoint, Conclusion, FailureCategory, FailureDetail, FailureReason,
-    OrchestrationField, PullRequestCreation, PullRequestCreationStatus, PullRequestLink,
-    PullRequestState, RunApproval, RunApprovalState, RunArtifact, RunControlAction, RunDiff,
-    RunFailure, RunProjection, RunSandbox, RunStatus, StageObservation, StageOutcome,
-    format_blob_ref,
+    InterviewQuestionRecord, OrchestrationField, PendingInterviewRecord, PullRequestCreation,
+    PullRequestCreationStatus, PullRequestLink, PullRequestState, QuestionType, RunApproval,
+    RunApprovalState, RunArtifact, RunControlAction, RunDiff, RunFailure, RunProjection,
+    RunSandbox, RunStatus, StageObservation, StageOutcome, format_blob_ref,
 };
 use tracing::debug;
 
@@ -60,12 +61,44 @@ impl RunView {
             }
             PlatformRecord::RunCreated(_)
             | PlatformRecord::RunNotice(_)
-            | PlatformRecord::InterviewAnswered(_)
             | PlatformRecord::NotificationSent(_)
             | PlatformRecord::RunPaired(_)
             | PlatformRecord::RunBranchPublished(_)
             | PlatformRecord::RunBranchPushed(_)
             | PlatformRecord::SessionCapability(_) => {}
+            PlatformRecord::InterviewAnswered(record) => {
+                // A Petri question closes on Petri's own answer record;
+                // an operator question has none — this record is its
+                // close (the answer reached the run's waiting tool).
+                if self.state.operator_questions.contains(&record.question) {
+                    self.close_questions(Some(record.question.as_str()), None, at);
+                }
+            }
+            PlatformRecord::OperatorQuestionAsked(record) => {
+                // The operator door's question (denkhaus/work#2054): no
+                // Petri record exists for it, so the platform record is
+                // the surface. It deliberately does NOT freeze the run
+                // as `human_needed` (work#1908 is the Petri gate's
+                // contract): the stage keeps executing — the tool waits
+                // on its own timeout — and the door always retires the
+                // question, by answer or by expiry record.
+                self.state
+                    .operator_questions
+                    .insert(record.question_id.clone());
+                let question_id = record.question_id.clone();
+                let question = operator_interview_question(record);
+                projection
+                    .pending_interviews
+                    .insert(question_id, PendingInterviewRecord {
+                        question,
+                        started_at: at,
+                    });
+            }
+            PlatformRecord::OperatorQuestionExpired(record) => {
+                // The retirement of an unanswered operator question: the
+                // fold removes it exactly like an answer would.
+                self.close_questions(Some(record.question_id.as_str()), None, at);
+            }
             PlatformRecord::WorkClaimed(record) => {
                 projection.current_work_item = Some(record.item_key.clone());
             }
@@ -284,6 +317,29 @@ impl RunView {
                 }
             }
         }
+    }
+}
+
+/// The interview-dock shape of one operator question: the exact shape a
+/// Petri gate question renders as, so the dock answers it through the
+/// same door. Options make a multiple-choice question; without them it
+/// is freeform. Freeform answers stay allowed either way — the operator
+/// may write past the offered choices.
+fn operator_interview_question(record: &OperatorQuestionAskedRecord) -> InterviewQuestionRecord {
+    InterviewQuestionRecord {
+        id:              record.question_id.clone(),
+        text:            record.question.clone(),
+        stage:           "operator".to_string(),
+        question_type:   if record.options.is_empty() {
+            QuestionType::Freeform
+        } else {
+            QuestionType::MultipleChoice
+        },
+        options:         record.options.clone(),
+        allow_freeform:  true,
+        timeout_seconds: Some(record.timeout_seconds as f64),
+        context_display: record.context.clone(),
+        review_target:   None,
     }
 }
 

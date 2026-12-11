@@ -32,13 +32,14 @@ use fabro_petri::runtime::RuntimeSpec;
 use fabro_petri::{SqliteRunStore, providers, test_support as petri_support};
 use fabro_store::BlobStore;
 use fabro_store::platform_records::{
-    ObservationRecordedRecord, PlatformRecord, PlatformRecordStore, RunCreatedRecord,
+    InterviewAnsweredRecord, ObservationRecordedRecord, OperatorQuestionAskedRecord,
+    OperatorQuestionExpiredRecord, PlatformRecord, PlatformRecordStore, RunCreatedRecord,
     RunLifecycleKind, RunLifecycleRecord, RunOrchestrationRecord, RunTitleRecord, StagePosition,
 };
 use fabro_types::{
     BlobHash, BlockedReason, FailureReason, OrchestrationField, OrchestrationVerdict,
-    PetriAdmission, PetriGraphRef, RunId, RunStatus, StageHandler, StageId, StageState,
-    SuccessReason, test_support as types_support,
+    PetriAdmission, PetriGraphRef, QuestionType, RunId, RunStatus, StageHandler, StageId,
+    StageState, SuccessReason, test_support as types_support,
 };
 use petri_execution::host::{self, HostRun};
 use petri_frontend_fabro::Fabro;
@@ -607,6 +608,107 @@ async fn say_position(pool: &DbPool, run_id: RunId) -> (u64, u64) {
 /// position names — the stage view carries the entry with its record
 /// `seq` (the identity the link seam references), and a record for an
 /// unknown firing stays in the stream without a stage (ADR-0038).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operator_question_surfaces_and_closes_from_platform_records() {
+    let scenario = command_scenario().await;
+    let projector = run_live(&scenario).await;
+    let store = PlatformRecordStore::new(scenario.pool.clone());
+    let append = |record: PlatformRecord| {
+        let store = store.clone();
+        let run_id = scenario.run_id;
+        async move {
+            store
+                .append(&run_id, &record, None)
+                .await
+                .expect("the operator record stores");
+        }
+    };
+    let settle = || async {
+        projector.signal(scenario.run_id);
+        projector.settle(scenario.run_id).await;
+        petri_support::stored_projection(&scenario.pool, scenario.run_id)
+            .await
+            .expect("reads")
+            .expect("stored")
+    };
+
+    // The question surfaces as a pending interview from its platform
+    // record alone (denkhaus/work#2054): no Petri record exists for it.
+    append(PlatformRecord::OperatorQuestionAsked(
+        OperatorQuestionAskedRecord {
+            question_id:     "operator~1".to_string(),
+            question:        "Which layout?".to_string(),
+            options:         vec![fabro_types::InterviewOption {
+                key:         "compact".to_string(),
+                label:       "Compact cards".to_string(),
+                description: None,
+                preview:     None,
+            }],
+            context:         Some("the fork's background".to_string()),
+            timeout_seconds: 600,
+        },
+    ))
+    .await;
+    let stored = settle().await;
+    let pending = stored
+        .pending_interviews
+        .get("operator~1")
+        .expect("the operator question is pending");
+    assert_eq!(pending.question.question_type, QuestionType::MultipleChoice);
+    assert_eq!(pending.question.stage, "operator");
+    assert!(pending.question.allow_freeform);
+    // The question does NOT freeze the run as human_needed: work#1908's
+    // freeze is the Petri gate's contract, and the door retires the
+    // question itself by answer or expiry.
+    assert_ne!(stored.status, RunStatus::HumanNeeded);
+
+    // The answer retires it: the interview.answered record closes a
+    // tool-asked question the way Petri's own answer event closes a gate.
+    append(PlatformRecord::InterviewAnswered(InterviewAnsweredRecord {
+        question:  "operator~1".to_string(),
+        principal: None,
+        channel:   None,
+        text:      None,
+        answer:    Some("compact".to_string()),
+    }))
+    .await;
+    let stored = settle().await;
+    assert!(
+        !stored.pending_interviews.contains_key("operator~1"),
+        "the answered question is retired"
+    );
+
+    // The expiry retires an unanswered one the same way.
+    append(PlatformRecord::OperatorQuestionAsked(
+        OperatorQuestionAskedRecord {
+            question_id:     "operator~2".to_string(),
+            question:        "Freeform, which layout?".to_string(),
+            options:         Vec::new(),
+            context:         None,
+            timeout_seconds: 1,
+        },
+    ))
+    .await;
+    let stored = settle().await;
+    let pending = stored
+        .pending_interviews
+        .get("operator~2")
+        .expect("the second question is pending");
+    assert_eq!(pending.question.question_type, QuestionType::Freeform);
+
+    append(PlatformRecord::OperatorQuestionExpired(
+        OperatorQuestionExpiredRecord {
+            question_id: "operator~2".to_string(),
+        },
+    ))
+    .await;
+    let stored = settle().await;
+    assert!(
+        !stored.pending_interviews.contains_key("operator~2"),
+        "the expired question is retired"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_observation_record_folds_onto_its_stage() {
     let scenario = command_scenario().await;

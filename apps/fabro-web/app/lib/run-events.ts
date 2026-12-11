@@ -79,7 +79,12 @@ export function queryKeysForStreamItem(
           ],
           immediate: false,
         };
+      // The question surface's changes (denkhaus/work#2054: the
+      // operator question door asks and retires questions the same way
+      // gate answers do) refresh the questions list.
       case "interview.answered":
+      case "operator_question.asked":
+      case "operator_question.expired":
         return {
           keys: [queryKeys.runs.questions(runId, 25, 0), queryKeys.runs.detail(runId), stream],
           immediate: false,

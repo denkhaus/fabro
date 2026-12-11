@@ -807,6 +807,16 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
                 styles.dim.apply_to(who),
             ))
         }
+        // The operator question door (denkhaus/work#2054): the agent's
+        // tool-asked question and its unanswered retirement.
+        "operator_question.asked" => {
+            let question = record.get("question").and_then(Value::as_str).unwrap_or("");
+            Some(format!("{ts}   Operator question: {question}"))
+        }
+        "operator_question.expired" => Some(format!(
+            "{ts}   {}",
+            styles.dim.apply_to("Operator question expired unanswered")
+        )),
         "run.title" => {
             let title = record.get("title").and_then(Value::as_str).unwrap_or("");
             Some(format!("{ts}   Title: {title}"))
