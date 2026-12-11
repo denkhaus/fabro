@@ -227,6 +227,15 @@ export def work-claims-argv [srv: string]: nothing -> list<string> {
     ['work' '--server' $srv 'claims' '--project' 'self' '--json']
 }
 
+# Pure: the argv for one project-scoped live-claims read (the claim
+# ledger door, ADR-0032): the same read for an EXPLICIT project — the
+# closing pass's admission pre-check (denkhaus/work#2144) walks entries
+# whose projects need not be the caller's own, so the project rides the
+# argv, never `self`.
+export def project-claims-argv [srv: string, project: string]: nothing -> list<string> {
+    ['work' '--server' $srv 'claims' '--project' $project '--json']
+}
+
 # Pure: the argv for one work-close write (the closing pass's door,
 # ADR-0039 stage E): the adjudicator closes the merged run's item; the
 # claim lands server-side (merge-complete).

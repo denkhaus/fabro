@@ -27,6 +27,13 @@
 # the live claim). The entry DEFERS, the stage SUCCEEDS, and the
 # closable-enabled entry BEHIND it still lands — one refused close
 # never starves the sweep.
+#
+# work#2144: the admission pre-check now filters that shape BEFORE the
+# door — the live-claims read answers already-closed (no live claim)
+# and verdict-pending (live claim on a verdict-less run) without any
+# close call — so the #2122 door-refusal backstop stays pinned as the
+# race/provenance fallback, exercised by the filter's deferral lists
+# instead of a door attempt.
 
 const SCRIPTS_DIR = (path self | path dirname)
 
@@ -73,7 +80,20 @@ write-shim-state $state {
         # (verdict-none, PR open); the door refuses the close.
         {itemKey: "denkhaus/work#8", title: "The re-claimed landing", body: "the item body", state: "open", labels: []}
     ],
-    claims: [],
+    claims: [
+        # work#2144: the LIVE claims the admission pre-check reads — one
+        # per open entry's item, mirroring the runs' claimedItem (the
+        # shim's close door models the active claim the same way). The
+        # already-closed #3 carries NO live claim (its claim ended when
+        # it closed), and #8's live claim sits on the NEWER lap's run
+        # (verdict-none) — the re-claimed shape the filter must catch.
+        {claimId: "c0001", itemKey: "denkhaus/work#1", runId: "01LANDINGRUN0000000000000A", lane: "develop", state: "awaiting_merge", projectId: "fabro"}
+        {claimId: "c0002", itemKey: "denkhaus/work#2", runId: "01RADIUSRUN00000000000000B", lane: "develop", state: "awaiting_merge", projectId: "fabro"}
+        {claimId: "c0005", itemKey: "denkhaus/work#5", runId: "01VERIFIEDRUN00000000000F", lane: "develop", state: "active", projectId: "fabro"}
+        {claimId: "c0006", itemKey: "denkhaus/work#6", runId: "01BENCHWAITER00000000000G", lane: "develop", state: "awaiting_merge", projectId: "fabro"}
+        {claimId: "c0007", itemKey: "denkhaus/work#7", runId: "01BENCHLANDED00000000000H", lane: "develop", state: "awaiting_merge", projectId: "fabro"}
+        {claimId: "c0008", itemKey: "denkhaus/work#8", runId: "01RECLAIMED00000000000000K", lane: "develop", state: "active", projectId: "fabro"}
+    ],
     nextKey: 9001,
     log: [],
     runs: [
@@ -158,13 +178,24 @@ if (do $item "denkhaus/work#7").state != "closed" {
 if (do $item "denkhaus/work#8").state != "open" {
     fail $"the re-claimed item must defer behind the door's refusal \(work#2122\): ($after.items | to json -r)"
 }
-# work#1450 + work#2022: every closable entry gets exactly one body
-# read (the proof guard), the proof waiter gets a comments read and NO
-# radius read (the proof deferral runs first), and every entry that
-# passes both guards gets one radius pre-check.
+# work#1450 + work#2022 + work#2144: the admission pre-check runs FIRST,
+# so only admitted entries get the body read (the proof guard): the
+# already-closed #3 (no live claim) and the re-claimed #8 (live claim on
+# a verdict-less run) are filtered before any per-item read. The proof
+# waiter gets a comments read and NO radius read (the proof deferral runs
+# first), and every entry that passes both guards gets one radius
+# pre-check.
 let show_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' show '})
-if ($show_log | length) != 7 {
-    fail $"every closable entry gets one body read \(work#2122 adds the re-claimed one\): ($show_log | to json -r)"
+if ($show_log | length) != 5 {
+    fail $"only admitted entries get the body read \(work#2144 filters #3 and #8 out first\): ($show_log | to json -r)"
+}
+# work#2144: the live-claims read is ONE batched read per project.
+let claims_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' claims '})
+if ($claims_log | length) != 1 {
+    fail $"the pass reads the live claims once per project \(work#2144\): ($claims_log | to json -r)"
+}
+if (($claims_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
+    fail $"the claims read must carry the entry's project: ($claims_log | to json -r)"
 }
 let comments_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ ' comments '})
 if ($comments_log | length) != 2 {
@@ -174,26 +205,28 @@ if (($comments_log | where {|l| ($l.argv | str join ' ') =~ 'work#6'}) | length)
     fail $"the proof waiter's comments read must happen: ($comments_log | to json -r)"
 }
 let radius_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'radius'})
-if ($radius_log | length) != 6 {
-    fail $"only the proof-cleared entries get the radius pre-check read \(work#2122 adds the re-claimed one\): ($radius_log | to json -r)"
+if ($radius_log | length) != 4 {
+    fail $"only the admitted, proof-cleared entries get the radius pre-check read \(work#2144\): ($radius_log | to json -r)"
 }
 if (($radius_log | where {|l| $l.flags?.project? != "fabro"} | length) != 0) {
     fail $"the radius read must carry the entry's project: ($radius_log | to json -r)"
 }
 let close_log = ($after | get -o log | default [] | where {|l| ($l.argv | str join ' ') =~ 'close'})
-if ($close_log | length) != 5 {
-    fail $"the proof-cleared, empty-radius entries reach the close door — the re-claimed entry TOO \(work#2122: the attempt happens, the door refuses\): ($close_log | to json -r)"
+if ($close_log | length) != 3 {
+    fail $"only the admitted, proof-cleared, empty-radius entries reach the close door \(work#2144 filters the futile attempts out\): ($close_log | to json -r)"
 }
-# work#2122: the refused entry DID reach the door (exactly one attempt
-# — the deferral, not a skip) and sits FIRST in the walk, ahead of the
-# landing entry.
+# work#2144: the re-claimed entry NEVER reaches the door — the live
+# claim (01RECLAIMED…, verdict-none) fails the admission pre-check, so
+# no close call, no churn; the #2122 backstop stays for the door-only
+# provenance class.
 let reclaimed_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#8'})
-if ($reclaimed_close | length) != 1 {
-    fail $"the re-claimed entry must reach the close door exactly once: ($close_log | to json -r)"
+if ($reclaimed_close | length) != 0 {
+    fail $"the re-claimed entry must be filtered before the door \(work#2144\): ($close_log | to json -r)"
 }
-let first_close = ($close_log | get -o 0 | default {} | get -o argv | default [] | str join ' ')
-if not ($first_close =~ 'work#8') {
-    fail $"the refused entry walks first \(the starvation shape\): ($close_log | to json -r)"
+# work#2144: the already-closed entry never reaches the door either —
+# no live claim, the filter answers already-closed without the attempt.
+if (($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#3'}) | length) != 0 {
+    fail $"the already-closed entry must be filtered before the door \(work#2144\): ($close_log | to json -r)"
 }
 # The verified close names its arm (the tracker comment is the record).
 let verified_close = ($close_log | where {|l| ($l.argv | str join ' ') =~ 'work#5'})
@@ -233,10 +266,16 @@ if not ((($pending | get -o 0 | default {}) | get -o proof | default '') | str c
 if ($closing_rec | get -o radius_open | default ['sentinel']) != [] {
     fail $"the race-fallback list must stay empty here: ($closing_rec | to json -r)"
 }
-# work#2122: the refused entry is named in the envelope — the deferred
-# verdict is the observable the next pass retries.
+# work#2122/#2144: the filtered entry is named in the envelope — the
+# deferred verdict is the observable the next pass retries.
 if ($closing_rec | get -o verdict_pending | default ['sentinel']) != ["denkhaus/work#8"] {
-    fail $"the envelope must defer the refused entry \(work#2122\): ($closing_rec | to json -r)"
+    fail $"the envelope must defer the re-claimed entry \(work#2122/#2144\): ($closing_rec | to json -r)"
+}
+# work#2144: the claim-less entry answers already-closed WITHOUT the
+# door attempt — the envelope names it the door's [close_no_live_claim]
+# arm would have.
+if ($closing_rec | get -o already_closed | default ['sentinel']) != ["denkhaus/work#3"] {
+    fail $"the envelope must name the claim-less entry already-closed \(work#2144\): ($closing_rec | to json -r)"
 }
 
 # --- work#2022: the pure helpers, unit-pinned (RED-first at the guard's
@@ -293,11 +332,13 @@ pin-argvs $dead [
     # work#2022: the proof guard's two doors.
     [work --server $dead show --project fabro "denkhaus/work#1" --json]
     [work --server $dead comments --project fabro "denkhaus/work#1" --json]
+    # work#2144: the admission pre-check's live-claims door.
+    [work --server $dead claims --project fabro --json]
 ]
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, closed item is done, entry project on both doors, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), the refused re-claimed entry defers without failing the stage and the closable-enabled entry behind it lands (work#2122), argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, admission pre-check filters the claim-less and re-claimed entries before any door call (work#2144), the #2122 refusal backstop stays for the door-only provenance class, entry project on every door, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches
