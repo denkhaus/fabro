@@ -24,15 +24,15 @@
 //!   after the grace window; a `blocked(soft_stop)` park's claim releases on
 //!   the next pass UNLESS the parked run carries an open pull request — that
 //!   claim stays for the merge ladder (the work#2147 carve-out)
-//!   (denkhaus/work#2091: "next run re-enters" is true by
-//!   construction, the park record stays for the human); a claim whose run is
-//!   terminal moves to `awaiting_merge` (PR open) or releases (no PR — the
-//!   failed family pre-verdict, denkhaus/work#1620, otherwise the verdict arms)
-//!   — run status is the truth, wall-clock age is not (no 6-hour timer). An
-//!   `awaiting_merge` claim whose integration evidence is recorded (the
-//!   `closable` verdict, an observed-merged PR) LANDS (denkhaus/work#2071): a
-//!   merged PR can no longer pin the lane while a closing pass that never runs
-//!   holds the only land path.
+//!   (denkhaus/work#2091: "next run re-enters" is true by construction, the
+//!   park record stays for the human); a claim whose run is terminal moves to
+//!   `awaiting_merge` (PR open) or releases (no PR — the failed family
+//!   pre-verdict, denkhaus/work#1620, otherwise the verdict arms) — run status
+//!   is the truth, wall-clock age is not (no 6-hour timer). An `awaiting_merge`
+//!   claim whose integration evidence is recorded (the `closable` verdict, an
+//!   observed-merged PR) LANDS (denkhaus/work#2071): a merged PR can no longer
+//!   pin the lane while a closing pass that never runs holds the only land
+//!   path.
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
 //! - **Stale-mirror refresh** (denkhaus/work#2130): the project's linked items
