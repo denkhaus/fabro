@@ -1060,19 +1060,24 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         ),
         tool_definition::<crate::FabroWorkNextParams>(
             FABRO_WORK_NEXT_TOOL_NAME,
-            "Atomically claim a work item for this run: pass itemKey to claim exactly that item \
-             (the goal-named fast path; a taken or missing item answers empty), or omit it and \
-             the server picks the highest-priority unclaimed item of the lane, skipping items \
-             blocked by an open Blocked-By edge (work#1682). `lane` is required \
-             (a blank lane is refused). One live claim per item and per run — two runs never get \
-             the same item. A named item whose open Blocked-By edge stands is refused \
-             (claim_blocked_by_open names the blockers). Returns outcome granted (claim + item), \
-             already_held (this run's live claim), empty, or blocked — lane backpressure: the \
-             blocking claim, its run, and the blocking PR's merge state; a `merged` state means \
-             the pull request is recorded merged and the serving stack lags the repo's land arm, \
-             so route or park instead of spinning claim laps (work#2082). Release a misrouted or \
-             stale-basis claim with fabro_work_release and call again. Omit project to use this \
-             run's project.",
+            description!(
+                "Atomically claim a work item for this run: pass itemKey to claim exactly that item \
+                 (the goal-named fast path; a taken or missing item answers empty), or omit it and \
+                 the server picks the highest-priority unclaimed item of the lane, skipping items \
+                 blocked by an open Blocked-By edge (work#1682). `lane` is required \
+                 (a blank lane is refused). One live claim per item and per run — two runs never get \
+                 the same item. A named item whose open Blocked-By edge stands is refused \
+                 (claim_blocked_by_open names the blockers). Returns outcome granted (claim + item), \
+                 already_held (this run's live claim), empty, or blocked — lane backpressure: the \
+                 blocking claim, its run, and the blocking PR's merge state; a `merged` state means \
+                 the pull request is recorded merged and the serving stack lags the repo's land arm, \
+                 so route or park instead of spinning claim laps (work#2082). An awaiting_merge claim \
+                 older than {} hours escalates to the operator as a run.notice record on the \
+                 blocking run (work#2141) — the block is visible, not silent. Release a misrouted or \
+                 stale-basis claim with fabro_work_release and call again. Omit project to use this \
+                 run's project.",
+                fabro_work::AWAITING_MERGE_ESCALATION_AFTER.num_hours()
+            ),
         ),
         tool_definition::<crate::FabroWorkShowParams>(
             FABRO_WORK_SHOW_TOOL_NAME,

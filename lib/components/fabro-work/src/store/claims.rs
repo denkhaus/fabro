@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use fabro_types::RunId;
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
@@ -17,6 +17,15 @@ use crate::{Error, Result};
 /// settings materializer, the API upsert, and the migration default all read
 /// this one constant, so a project never lands with an empty prefix.
 pub const DEFAULT_CLAIM_LABEL_PREFIX: &str = "fabro:run:";
+
+/// The lane-backpressure escalation bound (denkhaus/work#2141): an
+/// `awaiting_merge` claim older than this escalates to the operator as a
+/// `run.notice` record on the blocking run's stream, instead of silently
+/// blocking every grant on the lane (the 2026-12-11 production stall held
+/// ~6 hours with no escalation path). One source for both the reconciler's
+/// comparison and the `fabro_work_next` tool description — the bound never
+/// lives twice.
+pub const AWAITING_MERGE_ESCALATION_AFTER: Duration = Duration::hours(2);
 
 /// The claim lifecycle. `AwaitingMerge` still holds the item: a pending
 /// pull request is not available for a new run.

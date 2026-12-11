@@ -28,10 +28,10 @@ pub use materialization::{
     MaterializedItem, MaterializedTracker, SeedBreaker, WalkReport, WorkItemViewStore,
 };
 pub use store::{
-    AddEdgeOutcome, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome, GrantRequest,
-    LinkOutcome, ObservationDecision, ObservationLink, ProjectDeletion, ProjectionMarker,
-    RunFiledItem, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent,
-    WorkItemEdge, WorkOutboxEntry, WorkProject, WorkStore,
+    AWAITING_MERGE_ESCALATION_AFTER, AddEdgeOutcome, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX,
+    GrantOutcome, GrantRequest, LinkOutcome, ObservationDecision, ObservationLink, ProjectDeletion,
+    ProjectionMarker, RunFiledItem, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim,
+    WorkClaimEvent, WorkItemEdge, WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
     NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,

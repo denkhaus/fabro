@@ -32,6 +32,12 @@ pub enum RunNoticeCode {
     ArtifactOffloadFailed,
     ArtifactSyncFailed,
     ArtifactUploadFailed,
+    /// The work reconciler's lane-backpressure escalation
+    /// (denkhaus/work#2141): an `awaiting_merge` claim held past the
+    /// escalation bound names the stall on the blocking run's stream —
+    /// the operator-visible record instead of a lane that blocks every
+    /// grant in silence.
+    AwaitingMergeStalled,
     CheckpointMetadataDegraded,
     CheckpointMetadataPushFailed,
     CheckpointMetadataWriteFailed,
