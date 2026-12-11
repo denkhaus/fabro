@@ -22,7 +22,9 @@
 //!   sweep was the standing tracker-quota consumer, denkhaus/work#1838).
 //! - **tracker-independent orphans**: a claim whose run record is gone releases
 //!   after the grace window; a `blocked(soft_stop)` park's claim releases on
-//!   the next pass (denkhaus/work#2091: "next run re-enters" is true by
+//!   the next pass UNLESS the parked run carries an open pull request — that
+//!   claim stays for the merge ladder (the work#2147 carve-out)
+//!   (denkhaus/work#2091: "next run re-enters" is true by
 //!   construction, the park record stays for the human); a claim whose run is
 //!   terminal moves to `awaiting_merge` (PR open) or releases (no PR — the
 //!   failed family pre-verdict, denkhaus/work#1620, otherwise the verdict arms)
@@ -1103,8 +1105,17 @@ async fn reconcile_run_state(
     // The RECONCILER owns the door: the parked run's claim releases
     // back to the queue (the park record stays for the human
     // disposition — retry, archive, or fix-forward); the claim is never
-    // the casualty. A parked run carrying a pull request keeps its
-    // claim — the terminal arms and the merge ladder own that shape.
+    // the casualty. A parked run carrying a pull request KEEPS its
+    // claim (denkhaus/work#2147, the carve-out against the item's
+    // blanket "never holds a claim"): the open PR is live integration
+    // evidence the merge ladder still owes a verdict for — the terminal
+    // arm below needs the claim to move it to `awaiting_merge`, and the
+    // merger sweeps it from there. Releasing it would strand the PR
+    // verdict-less with no claim to land it through. The release arm's
+    // mechanism note (work#2147): the release happens HERE, on the
+    // reconciler's next pass after the park — not "as part of parking"
+    // (the hold seam only pins; work#1995's park and work#2091's door
+    // are two steps).
     if projection.pull_request.is_none()
         && matches!(projection.status, fabro_types::RunStatus::Blocked {
             blocked_reason: fabro_types::BlockedReason::SoftStop,
