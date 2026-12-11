@@ -72,6 +72,30 @@ now lives on the tracker.
   acceptance go together. The live proof of that resolution waits for the
   import, which is the step that writes the labels.
 
+## Substrate
+
+Agent Substrate, the CNCF zero-trust runtime for sandboxed agents on
+Kubernetes: many stateful actors multiplexed onto a small pool of warm
+worker pods, with per-actor identity and default-deny networking. Fabro
+reaches it through the agent-substrate/env (ate-env) gRPC API.
+
+- Not a **container runtime**: it runs OCI images inside gVisor/microVM
+  sandboxes, not plain Linux containers.
+- Not Fabro's default: the substrate provider is opt-in; Docker stays the
+  default provider (ADR-0061).
+
+## Substrate provider
+
+Fabro's sandbox provider that hosts a run's environment as a Substrate
+actor: created at run start, deleted at run end through the lease ledger,
+with git/search facets driven over process execution. Named `substrate` in
+`RunSandboxInstance` and the `defaults.toml` provider block.
+
+- Not a **second sandbox seam**: it lives in the sandbox-driver fork like
+  Docker and Daytona (ADR-0061).
+- Suspend/snapshot is not part of the provider's lifecycle; it awaits its
+  own design.
+
 ## Closure radius
 
 The set of open work items linked to the OBSERVATIONS discovered in a
