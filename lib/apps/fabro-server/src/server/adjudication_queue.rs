@@ -469,6 +469,7 @@ mod tests {
                 pr_url: None,
                 label_projected_at: None,
                 label_cleared_at: None,
+                merge_stall_escalated_at: None,
             }
         }
 

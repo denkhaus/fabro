@@ -979,11 +979,11 @@ async fn sweep_bench_filed_items(
 /// blocking run's stream as ONE `run.notice` record per episode — the
 /// operator-visible escalation instead of a lane that blocks every grant
 /// in silence. The episode is the span since the claim entered
-/// `awaiting_merge` (read off the claim's transition history, the row's
-/// `updated_at` also moves when healing writes markers); a notice already
-/// recorded inside the episode suppresses the repeat. The lane stays
-/// blocked either way — the record only makes the block visible; landing
-/// or releasing the claim is what frees the lane.
+/// `awaiting_merge` (read off the claim's transition history); repeat
+/// sweeps answer from the claim-side idempotency marker
+/// (denkhaus/work#2145), never by re-scanning filed records. The lane
+/// stays blocked either way — the record only makes the block visible;
+/// landing or releasing the claim is what frees the lane.
 async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::WorkClaim) -> bool {
     let entered_at = match state.work_store().events(&claim.claim_id).await {
         Ok(events) => events
@@ -1007,30 +1007,10 @@ async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::Wor
     if entered_at > Utc::now() - fabro_work::AWAITING_MERGE_ESCALATION_AFTER {
         return false;
     }
-    let records = state.stores.run_summaries.platform_records();
-    let notices = match records
-        .read_kind(&claim.run_id, PlatformRecordKind::RunNotice)
-        .await
-    {
-        Ok(notices) => notices,
-        Err(error) => {
-            tracing::warn!(
-                claim_id = %claim.claim_id,
-                error = ?error,
-                "work reconciler: notice read failed; the stall escalation retries next pass"
-            );
-            return false;
-        }
-    };
-    let code = RunNoticeCode::AwaitingMergeStalled.to_string();
-    let escalated_this_episode = notices.iter().any(|stored| {
-        stored.recorded_at >= u64::try_from(entered_at.timestamp_millis()).unwrap_or(0)
-            && matches!(
-                &stored.record,
-                PlatformRecord::RunNotice(notice) if notice.code == code
-            )
-    });
-    if escalated_this_episode {
+    if claim.merge_stall_escalated_at.is_some() {
+        // The episode is already named (denkhaus/work#2145): the claim row
+        // carries the escalation marker, so the sweep does not re-file and
+        // does not query the run's filed records to learn it.
         return false;
     }
     let pr = claim
@@ -1040,7 +1020,7 @@ async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::Wor
         .unwrap_or_default();
     let notice = PlatformRecord::RunNotice(RunNoticeRecord {
         level: RunNoticeLevel::Warn,
-        code,
+        code: RunNoticeCode::AwaitingMergeStalled.to_string(),
         message: format!(
             "lane backpressure escalation: claim {} on {} (run {}) has awaited its merge \
              since {} — past the {}-hour bound; the lane's grants stay blocked until the \
@@ -1053,7 +1033,26 @@ async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::Wor
         ),
     });
     match super::run_records::append(state, claim.run_id, notice).await {
-        Ok(_stored) => true,
+        Ok(_stored) => {
+            // The claim-side idempotency marker (denkhaus/work#2145): write
+            // it only after the notice is on the record — if this write
+            // fails, the next pass re-files one notice (the record-side
+            // dedup is gone by design), the safe direction of the race.
+            if let Err(error) = state
+                .work_store()
+                .mark_merge_stall_escalated(&claim.claim_id)
+                .await
+            {
+                tracing::warn!(
+                    claim_id = %claim.claim_id,
+                    run_id = %claim.run_id,
+                    error = ?error,
+                    "work reconciler: the stall escalation marker write failed; the next pass \
+                     may re-file the notice"
+                );
+            }
+            true
+        }
         Err(error) => {
             tracing::warn!(
                 claim_id = %claim.claim_id,
@@ -2580,6 +2579,19 @@ mod tests {
             stall_notices(&state, run_id).await.len(),
             1,
             "still exactly one notice"
+        );
+
+        // The idempotency answer lives on the claim row (denkhaus/work#2145):
+        // the marker is set after the notice is appended, and the sweep
+        // reads it there — not by scanning the run's filed records.
+        let escalated = store
+            .claim(&claim.claim_id)
+            .await
+            .expect("claim read")
+            .expect("claim present");
+        assert!(
+            escalated.merge_stall_escalated_at.is_some(),
+            "the escalation marker sits on the claim row"
         );
     }
 
