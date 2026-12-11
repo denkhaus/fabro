@@ -63,17 +63,10 @@ imported = "2026-12-09"
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
-# In-tree edit ahead of the fork commit: denkhaus/work#2136 (the shell
-# tool's timeout cap stated in its description and logged when clamped,
-# fork-owned module tools/fork_timeout_cap.rs wired into
-# make_shell_tool_with_options). The fork_sha/tree_sha below still name
-# the last EXPORTED commit; run `just vendor export pebble -m "..."`
-# on a host with fork push access to land the fork commit and rewrite
-# this section to match.
-fork_sha = "997a2025e6cbd2aa9b89f6faf8c9afffc9292718"
+fork_sha = "cd22d8a88b391bf195bb57b58386470ad44f6577"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
-tree_sha = "351a77c51b26325fdf71228daebfab3396579ecf"
+tree_sha = "3adc02a13eff79cb4a8b47e0a69f42b9fbdfdff5"
 content_sha256 = "1e8a753e001d3f8a2d2af2e7b9473df7b77c1b8f8cf9fbbb363699abdb3bbeba"
 files = 529
 crates = [
@@ -81,7 +74,7 @@ crates = [
     "pebble-cli-core",
     "pebble-coding-agent",
 ]
-imported = "2026-12-09"
+imported = "2026-12-11"
 [sandbox-driver]
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"
