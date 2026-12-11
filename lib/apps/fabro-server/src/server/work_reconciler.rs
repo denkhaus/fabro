@@ -46,8 +46,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
-use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
-use fabro_types::PUBLISH_SWEEP_SOURCE;
+use fabro_store::platform_records::{
+    PlatformRecord, PlatformRecordKind, RunNoticeRecord, WorkLandedRecord,
+};
+use fabro_types::{PUBLISH_SWEEP_SOURCE, RunNoticeCode, RunNoticeLevel};
 use fabro_work::{ClaimState, ProjectionMarker, TrackerProvider};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval, sleep};
@@ -162,42 +164,46 @@ impl LabelGcSchedule {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReconcileReport {
-    pub projects:           usize,
+    pub projects:               usize,
     /// Outbox jobs completed this pass (each leaves its claim marker).
-    pub outbox_applied:     usize,
-    pub outbox_failed:      usize,
+    pub outbox_applied:         usize,
+    pub outbox_failed:          usize,
     /// Live claims whose MISSING or STALE marker the sweep healed
     /// (denkhaus/work#1857) — no longer a count of every live claim.
-    pub labels_set:         usize,
+    pub labels_set:             usize,
     /// Awaiting-merge claims the sweep cleared because no clear marker
     /// was recorded.
-    pub labels_cleared:     usize,
-    pub orphans_released:   usize,
-    pub terminal_moved:     usize,
+    pub labels_cleared:         usize,
+    pub orphans_released:       usize,
+    pub terminal_moved:         usize,
     /// Awaiting-merge claims the sweep landed because their run's
     /// integration evidence is recorded (denkhaus/work#2071): a merged
     /// PR can no longer pin the lane awaiting a close that never ran.
-    pub merged_landed:      usize,
+    pub merged_landed:          usize,
+    /// Awaiting-merge claims whose stall escalated to the operator this
+    /// pass (denkhaus/work#2141): one `run.notice` record per episode,
+    /// appended when the claim held past the escalation bound.
+    pub merge_stalls_escalated: usize,
     /// Run-id labels deleted by the label collections that ran.
-    pub labels_gc:          u64,
+    pub labels_gc:              u64,
     /// Runs the publish arm found stranded this pass — the
     /// unpublished-run listing (denkhaus/work#1952).
-    pub publish_stranded:   usize,
+    pub publish_stranded:       usize,
     /// Stranded publishes the arm re-drove onto the origin (a push, or
     /// an out-of-band branch the record healed).
-    pub publishes_redriven: usize,
+    pub publishes_redriven:     usize,
     /// Runs the breaker flipped to the publish park this pass.
-    pub publishes_parked:   usize,
+    pub publishes_parked:       usize,
     /// Publish-parked runs the sweep resumed to succeeded this pass.
-    pub publishes_resumed:  usize,
+    pub publishes_resumed:      usize,
     /// Stale linked-item mirror rows this pass refreshed through the
     /// forge (denkhaus/work#2130): the deletion verdict's stale flag
     /// clears within one pass instead of the next mirror refresh.
-    pub mirror_refreshed:   usize,
+    pub mirror_refreshed:       usize,
     /// Bench-roundtrip items the sweep closed this pass (denkhaus/work#2023):
     /// filings of bench-originated runs whose run ended, closed so the
     /// production forge accumulates no probe debris.
-    pub bench_items_closed: usize,
+    pub bench_items_closed:     usize,
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
@@ -458,7 +464,22 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                         ),
                                     }
                                 }
-                                _ => {}
+                                _ => {
+                                    // The lane-backpressure escalation
+                                    // (denkhaus/work#2141): a claim that
+                                    // has HELD here past the bound — the
+                                    // 2026-12-11 production stall kept
+                                    // the whole develop lane ungrantable
+                                    // for ~6 hours with no operator-
+                                    // visible record — names the stall on
+                                    // the blocking run's stream, once per
+                                    // episode. The lane stays blocked
+                                    // either way; the escalation makes the
+                                    // block visible instead of silent.
+                                    if escalate_awaiting_merge_stall(state, &claim).await {
+                                        report.merge_stalls_escalated += 1;
+                                    }
+                                }
                             }
                             // The label is removed at run end; the PR carries
                             // the pending state. Cleared ONCE: the clear
@@ -950,6 +971,99 @@ async fn sweep_bench_filed_items(
         }
     }
     closed
+}
+
+/// The lane-backpressure escalation (denkhaus/work#2141): an
+/// `awaiting_merge` claim that has held past
+/// [`fabro_work::AWAITING_MERGE_ESCALATION_AFTER`] names the stall on the
+/// blocking run's stream as ONE `run.notice` record per episode — the
+/// operator-visible escalation instead of a lane that blocks every grant
+/// in silence. The episode is the span since the claim entered
+/// `awaiting_merge` (read off the claim's transition history, the row's
+/// `updated_at` also moves when healing writes markers); a notice already
+/// recorded inside the episode suppresses the repeat. The lane stays
+/// blocked either way — the record only makes the block visible; landing
+/// or releasing the claim is what frees the lane.
+async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::WorkClaim) -> bool {
+    let entered_at = match state.work_store().events(&claim.claim_id).await {
+        Ok(events) => events
+            .iter()
+            .rev()
+            .find(|event| event.to_state == ClaimState::AwaitingMerge)
+            .map(|event| event.at),
+        Err(error) => {
+            tracing::warn!(
+                claim_id = %claim.claim_id,
+                error = ?error,
+                "work reconciler: claim event read failed; the stall escalation holds"
+            );
+            return false;
+        }
+    };
+    let Some(entered_at) = entered_at else {
+        // No awaiting-merge transition on record: nothing to measure.
+        return false;
+    };
+    if entered_at > Utc::now() - fabro_work::AWAITING_MERGE_ESCALATION_AFTER {
+        return false;
+    }
+    let records = state.stores.run_summaries.platform_records();
+    let notices = match records
+        .read_kind(&claim.run_id, PlatformRecordKind::RunNotice)
+        .await
+    {
+        Ok(notices) => notices,
+        Err(error) => {
+            tracing::warn!(
+                claim_id = %claim.claim_id,
+                error = ?error,
+                "work reconciler: notice read failed; the stall escalation retries next pass"
+            );
+            return false;
+        }
+    };
+    let code = RunNoticeCode::AwaitingMergeStalled.to_string();
+    let escalated_this_episode = notices.iter().any(|stored| {
+        stored.recorded_at >= u64::try_from(entered_at.timestamp_millis()).unwrap_or(0)
+            && matches!(
+                &stored.record,
+                PlatformRecord::RunNotice(notice) if notice.code == code
+            )
+    });
+    if escalated_this_episode {
+        return false;
+    }
+    let pr = claim
+        .pr_url
+        .as_deref()
+        .map(|url| format!("; pull request {url}"))
+        .unwrap_or_default();
+    let notice = PlatformRecord::RunNotice(RunNoticeRecord {
+        level: RunNoticeLevel::Warn,
+        code,
+        message: format!(
+            "lane backpressure escalation: claim {} on {} (run {}) has awaited its merge \
+             since {} — past the {}-hour bound; the lane's grants stay blocked until the \
+             merge lands or the claim is released{pr}",
+            claim.claim_id,
+            claim.item_key,
+            claim.run_id,
+            entered_at.to_rfc3339(),
+            fabro_work::AWAITING_MERGE_ESCALATION_AFTER.num_hours(),
+        ),
+    });
+    match super::run_records::append(state, claim.run_id, notice).await {
+        Ok(_stored) => true,
+        Err(error) => {
+            tracing::warn!(
+                claim_id = %claim.claim_id,
+                run_id = %claim.run_id,
+                error = ?error,
+                "work reconciler: the stall escalation notice could not be appended"
+            );
+            false
+        }
+    }
 }
 
 async fn reconcile_run_state(
@@ -2360,6 +2474,138 @@ mod tests {
             matches!(regranted, fabro_work::GrantOutcome::Granted(_)),
             "the develop lane grants again while the merged claim is landed"
         );
+    }
+
+    /// THE LANE-BACKPRESSURE ESCALATION (denkhaus/work#2141): an
+    /// `awaiting_merge` claim held past the escalation bound names the
+    /// stall on the blocking run's stream — one `run.notice` record
+    /// with the `awaiting_merge_stalled` code, warn level, naming the
+    /// claim, item, run and pull request — and the second pass does
+    /// not repeat the episode's notice. A claim inside the bound stays
+    /// silent.
+    #[tokio::test]
+    async fn an_overdue_awaiting_merge_claim_escalates_once() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#2141".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("grant wins");
+        };
+        store.activate(&claim.claim_id).await.expect("activate");
+        let pr_url = "https://github.com/denkhaus/fabro/pull/936";
+        store
+            .await_merge(&claim.claim_id, pr_url)
+            .await
+            .expect("await merge");
+        // The production shape: the run ended, its pull request open,
+        // nothing merged or refused — the claim simply holds and the
+        // lane stays blocked.
+        seed_projection(
+            &state,
+            run_id,
+            "stalled merge run",
+            Some((pr_url, Some(fabro_types::PullRequestState::Open))),
+        )
+        .await;
+
+        // Inside the bound: the claim is silent.
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.merge_stalls_escalated, 0,
+            "a fresh claim stays silent"
+        );
+        assert!(
+            stall_notices(&state, run_id).await.is_empty(),
+            "no notice inside the bound"
+        );
+
+        // The synthetic overdue claim: the awaiting-merge transition is
+        // backdated past the escalation bound.
+        let overdue =
+            Utc::now() - fabro_work::AWAITING_MERGE_ESCALATION_AFTER - Duration::minutes(1);
+        sqlx::query(
+            "UPDATE work_claim_events SET at_ms = ? \
+             WHERE claim_id = ? AND to_state = 'awaiting_merge'",
+        )
+        .bind(overdue.timestamp_millis())
+        .bind(&claim.claim_id)
+        .execute(&state.db_pool)
+        .await
+        .expect("backdate the awaiting-merge transition");
+
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.merge_stalls_escalated, 1,
+            "the overdue claim escalates"
+        );
+        let notices = stall_notices(&state, run_id).await;
+        assert_eq!(notices.len(), 1, "one notice per episode: {notices:?}");
+        let notice = match &notices[0].record {
+            PlatformRecord::RunNotice(notice) => notice,
+            other => panic!("expected a run notice, got {other:?}"),
+        };
+        assert_eq!(notice.level, fabro_types::RunNoticeLevel::Warn);
+        assert_eq!(
+            notice.code,
+            fabro_types::RunNoticeCode::AwaitingMergeStalled.to_string()
+        );
+        assert!(
+            notice.message.contains(&claim.claim_id),
+            "{}",
+            notice.message
+        );
+        assert!(
+            notice.message.contains("denkhaus/work#2141"),
+            "{}",
+            notice.message
+        );
+        assert!(notice.message.contains(pr_url), "{}", notice.message);
+
+        // The second pass names the episode once — no repeat.
+        let report = run_pass(&state).await;
+        assert_eq!(
+            report.merge_stalls_escalated, 0,
+            "the episode is already named"
+        );
+        assert_eq!(
+            stall_notices(&state, run_id).await.len(),
+            1,
+            "still exactly one notice"
+        );
+    }
+
+    /// The escalation notices of one run — the `awaiting_merge_stalled`
+    /// code only, the arm's own read side.
+    async fn stall_notices(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+    ) -> Vec<StoredPlatformRecord> {
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .read_kind(&run_id, PlatformRecordKind::RunNotice)
+            .await
+            .expect("notice read")
+            .into_iter()
+            .filter(|stored| {
+                matches!(
+                    &stored.record,
+                    PlatformRecord::RunNotice(notice)
+                        if notice.code
+                            == fabro_types::RunNoticeCode::AwaitingMergeStalled.to_string()
+                )
+            })
+            .collect()
     }
 
     /// The stuck window heals (denkhaus/work#1555): an item the tracker

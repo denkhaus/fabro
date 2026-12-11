@@ -290,6 +290,13 @@ fn pins() -> Pins {
             ("exclusivity", "live claim per item and per run".to_string()),
             ("project", "project to use this run's project".to_string()),
             ("backpressure", "the blocking PR's merge state".to_string()),
+            (
+                "escalation",
+                format!(
+                    "older than {} hours escalates",
+                    fabro_work::AWAITING_MERGE_ESCALATION_AFTER.num_hours()
+                ),
+            ),
         ]),
         (FABRO_WORK_SHOW_TOOL_NAME, vec![
             ("item key", "blank itemKey is refused".to_string()),
