@@ -575,12 +575,13 @@ impl FabroToolBackend for ClientBackend {
         title: &str,
         body: &str,
         labels: Vec<String>,
+        lane: Option<&str>,
         observations: Vec<fabro_types::ObservationRef>,
     ) -> anyhow::Result<types::WorkItem> {
         // `types::ObservationRef` IS the canonical type (with_replacement
         // in fabro-api's build.rs) — the refs pass through unchanged.
         self.client
-            .create_work_item(project, title, body, labels, observations)
+            .create_work_item(project, title, body, labels, lane, observations)
             .await
     }
 

@@ -158,6 +158,12 @@ const SMOKES = [
     # without re-verify — plus the parity arm holding the prompt's marker
     # to the door's actual response string.
     '.fabro/workflows/triager/scripts/triage-contract-smoke.nu'
+    # Filing-lane battery (denkhaus/work#2154): an out-of-repo or
+    # deploy-conditioned follow-on files UNLANED with the `ops` label —
+    # the route named in the triage prompt, PROJECT_FACTS, the shared
+    # observations include and the label standard — plus the parity arm
+    # holding the `lane` parameter to the create tool and door.
+    '.fabro/workflows/triager/scripts/filing-lane-smoke.nu'
     # close-claim battery RETIRED 2026-10-26 (cutover stage 5,
     # denkhaus/work#988): close-claim-check guarded commit subjects
     # claiming a seeds close the file tracker never saw; the tracker is

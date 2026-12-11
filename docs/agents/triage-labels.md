@@ -29,6 +29,16 @@ Notes:
   ADR amendment, `lib/**`) does not make the item develop-able — the
   primary surface decides; split the item instead when the remainder
   is substantive.
+- **Out-of-repo and deploy-conditioned demand is UNLANED with the `ops`
+  topic label** (denkhaus/work#2154). An item whose fix surface is
+  another repository, an external tool or infrastructure, or whose work
+  waits on a deploy or a live observation, can be landed by no agent
+  lane's run: filed into `lane:develop`, it costs each develop run one
+  claim-and-release lap per encounter (#2033 was the specimen). The
+  unlaned `ops` queue is the operator's — read it with
+  `list --project fabro --label ops`; no gear serves it, by design.
+  The triager names the lane in `fabro_work_create`'s `lane` parameter
+  and omits it for this class.
 - A wontfix is a closed item with the reason, not an open item carrying a
   label — open-but-dead does not exist on this tracker.
 - Free-form labels (`needs-triage`, `needs-info`) exist only once

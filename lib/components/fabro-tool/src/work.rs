@@ -285,6 +285,15 @@ pub struct FabroWorkCreateParams {
     /// prio:/type: labels.
     #[serde(default)]
     pub labels:       Vec<String>,
+    /// The lane to file into: the lane NAME as the project declares it
+    /// (e.g. `develop`). The server resolves it to the lane label and
+    /// refuses an unknown lane, naming the declared ones. Omit it to
+    /// file an item into NO lane — the human-triage backlog, which no
+    /// agent lane claims. File without a lane when the fix surface is
+    /// outside this repository or the work waits on a deploy or a live
+    /// observation: no lane's run can land it, and a laned item costs
+    /// that lane's run one claim-and-release lap per encounter.
+    pub lane:         Option<String>,
     /// Observation records this item files from (ADR-0044: filing IS
     /// linking — the server writes the work-item links in the same
     /// request). Every painpoint you file MUST carry its ref here.
@@ -547,6 +556,13 @@ pub async fn work_create(
     let type_label = format!("type:{}", params.item_type);
     reject_conflicting_family(&params.labels, "prio", &priority_label)?;
     reject_conflicting_family(&params.labels, "type", &type_label)?;
+    // A present lane is non-blank (a blank value is a caller error) and
+    // must not contradict a raw lane: family entry in `labels` — the
+    // server refuses that pair; refuse it here, naming the rule.
+    let lane = match params.lane.as_deref() {
+        Some(value) => Some(non_blank(value, "lane")?),
+        None => None,
+    };
     let mut labels = params.labels;
     labels.push(priority_label);
     labels.push(type_label);
@@ -569,7 +585,14 @@ pub async fn work_create(
         });
     }
     backend
-        .work_create(&project, &title, &body, labels, observations)
+        .work_create(
+            &project,
+            &title,
+            &body,
+            labels,
+            lane.as_deref(),
+            observations,
+        )
         .await
         .map_err(|err| ToolError::from_anyhow(&err))
 }
@@ -826,10 +849,18 @@ mod tests {
     use super::*;
 
     /// The create-capturing backend: `work_create` records the labels
-    /// the tool derived; every other door bails — the tests below drive
-    /// only the create mapping.
+    /// the tool derived and the lane it named; every other door bails —
+    /// the tests below drive only the create mapping.
     struct CreateCaptureBackend {
-        calls: Mutex<Vec<(String, Vec<String>)>>,
+        calls: Mutex<Vec<CapturedCreate>>,
+    }
+
+    /// One recorded create: the project, the labels the tool derived,
+    /// and the lane it named.
+    struct CapturedCreate {
+        project: String,
+        labels:  Vec<String>,
+        lane:    Option<String>,
     }
 
     impl CreateCaptureBackend {
@@ -854,12 +885,17 @@ mod tests {
             _title: &str,
             _body: &str,
             labels: Vec<String>,
+            lane: Option<&str>,
             _observations: Vec<fabro_types::ObservationRef>,
         ) -> anyhow::Result<WorkItem> {
             self.calls
                 .lock()
                 .expect("create calls lock")
-                .push((project.to_string(), labels));
+                .push(CapturedCreate {
+                    project: project.to_string(),
+                    labels,
+                    lane: lane.map(str::to_string),
+                });
             Ok(WorkItem {
                 item_key:   "denkhaus/work#9".to_string(),
                 title:      "Captured".to_string(),
@@ -1020,6 +1056,7 @@ mod tests {
             priority,
             item_type,
             labels,
+            lane: None,
             observations: Vec::new(),
         }
     }
@@ -1037,14 +1074,89 @@ mod tests {
         .await
         .expect("a normal create maps");
         let calls = backend.calls.lock().expect("create calls lock");
-        let (project, labels) = calls.last().expect("one create call");
-        assert_eq!(project, "fabro");
+        let captured = calls.last().expect("one create call");
+        assert_eq!(captured.project, "fabro");
+        let labels = &captured.labels;
         for expected in ["lane:loop", "prio:p2", "type:bug"] {
             assert!(
                 labels.iter().any(|label| label == expected),
                 "the derived label {expected} rides the array: {labels:?}"
             );
         }
+    }
+
+    /// The lane choice (denkhaus/work#2154): a present `lane` travels to
+    /// the backend as the lane NAME — the server resolves it to the lane
+    /// label and refuses an unknown one — while the raw labels pass
+    /// through untouched (no lane label is derived client-side).
+    #[tokio::test]
+    async fn an_explicit_lane_travels_to_the_backend_as_the_lane_name() {
+        let backend = CreateCaptureBackend::new();
+        let mut params = create_params(1, FabroWorkItemType::Task, vec!["deferred".to_string()]);
+        params.lane = Some("develop".to_string());
+        work_create(Arc::clone(&backend) as Arc<dyn FabroToolBackend>, params)
+            .await
+            .expect("a laned create maps");
+        let calls = backend.calls.lock().expect("create calls lock");
+        let captured = calls.last().expect("one create call");
+        assert_eq!(captured.lane.as_deref(), Some("develop"));
+        let labels = &captured.labels;
+        assert!(
+            labels.iter().all(|label| !label.starts_with("lane:")),
+            "the lane label is the server's to derive, never the tool's: {labels:?}"
+        );
+    }
+
+    /// The default is unchanged (denkhaus/work#2154): a create without
+    /// `lane` carries NO lane to the backend — the item lands in no lane
+    /// unless the caller's raw labels name one, exactly as before.
+    #[tokio::test]
+    async fn an_omitted_lane_carries_no_lane_to_the_backend() {
+        let backend = CreateCaptureBackend::new();
+        work_create(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            create_params(1, FabroWorkItemType::Task, Vec::new()),
+        )
+        .await
+        .expect("an unlaned create maps");
+        let calls = backend.calls.lock().expect("create calls lock");
+        let captured = calls.last().expect("one create call");
+        assert_eq!(
+            captured.lane.as_deref(),
+            None,
+            "no lane is chosen by default"
+        );
+    }
+
+    /// A blank lane is a caller error, refused before the backend — the
+    /// same posture as a blank lane on the claim door.
+    #[tokio::test]
+    async fn a_blank_lane_is_refused_before_the_backend() {
+        let backend = CreateCaptureBackend::new();
+        let mut params = create_params(1, FabroWorkItemType::Task, Vec::new());
+        params.lane = Some("  ".to_string());
+        let error = work_create(Arc::clone(&backend) as Arc<dyn FabroToolBackend>, params)
+            .await
+            .expect_err("a blank lane is refused");
+        assert!(error.to_string().contains("lane"), "{error}");
+        assert!(
+            backend.calls.lock().expect("create calls lock").is_empty(),
+            "the refused create never reached the backend"
+        );
+    }
+
+    /// `lane` is OPTIONAL on the wire: the minimal params still parse
+    /// without it.
+    #[test]
+    fn the_lane_param_is_optional() {
+        let parsed: FabroWorkCreateParams = serde_json::from_value(serde_json::json!({
+            "title": "a title",
+            "body": "the spec",
+            "priority": 1,
+            "type": "task"
+        }))
+        .expect("the minimal params parse without a lane");
+        assert_eq!(parsed.lane, None);
     }
 
     /// Every type variant maps onto its label value (the vocabulary is
@@ -1066,7 +1178,7 @@ mod tests {
             .await
             .expect("each variant maps");
             let calls = backend.calls.lock().expect("create calls lock");
-            let (_, labels) = calls.last().expect("one create call");
+            let labels = &calls.last().expect("one create call").labels;
             assert!(
                 labels.iter().any(|label| label == expected),
                 "{item_type} files {expected}: {labels:?}"

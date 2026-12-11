@@ -7,7 +7,10 @@ fix idea), category `note` (context worth keeping; exactly one note
 reading "nothing durable to record" when nothing happened), or
 category `deferred` (follow-on work deliberately postponed: a
 concrete, self-contained demand worth tracking that this pass
-deliberately did not do). Deferred is
+deliberately did not do — and NAME its fix surface: the
+repository path, or the other repository, deploy or live observation
+it waits on; the triager routes the filed item on that sentence, and
+a surface outside this repository must say so). Deferred is
 NOT a painpoint: a painpoint is run friction that forces a decision,
 while a deferred is postponed follow-on work that never blocks, never
 escalates, and lands in the triager's backlog instead — pick it only

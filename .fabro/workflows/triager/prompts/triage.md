@@ -44,21 +44,35 @@ For ONE packet per response, in order:
      GROUP, the observations array carries EVERY member's (runId, seq)
      — one item, linked to all of them. The body
      carries the finding, the run it came from, and what would close
-     it. **Every follow-up carries a lane label** —
-     `["lane:loop", ...]` when the fix lands in loop assets
-     (`.fabro/**`, root `scripts/**`, `justfile`), `["lane:develop",
-     ...]` when it lands in repo product code (`lib/`, `apps/`,
-     `docs/`). A fix spanning both surfaces files TWO items, one per
-     lane. An item without a lane label is claimed by NO gear.
+     it. **The lane follows the item's FIX SURFACE, never where the
+     finding was recorded** — name it in the `lane` parameter, never as
+     a hand-spelled `labels` entry (the server refuses an unknown lane):
+     - `lane: "loop"` when the fix lands in loop assets (`.fabro/**`,
+     root `scripts/**`, `justfile`).
+     - `lane: "develop"` when it lands in repo product code (`lib/`,
+     `apps/`, `docs/`).
+     - **NO lane — omit `lane` and carry the free-form `ops` topic
+     label — when the fix lands outside this repository (another
+     repository, an external tool, infrastructure) or the work waits
+     on a deploy or a live observation.** No agent lane's run can land
+     it, so no lane gets it: an unlaned item is claimed by NO gear and
+     is the operator's queue. Filing such an item into `develop` or
+     `loop` costs that lane's run one claim-and-release lap per
+     encounter (denkhaus/work#2154). When the surface is unclear,
+     read the recording run's facts before choosing — never default to
+     a lane.
+     A fix spanning loop and product surfaces files TWO items, one per
+     lane; an out-of-repo arm is its own unlaned `ops` item.
      **Every filing names a priority and a type (work#2026)** —
      priority 0-4 (0 most urgent) and type task|bug|feature|epic are
      REQUIRED fabro_work_create parameters, and the server refuses a
      filing without both. Rank honestly: a defect blocking the line
      files a low number, a nice-to-have cleanup a high one.
      **A DEFERRED packet additionally carries the free-form topic
-     label `deferred`** (work#1775 — the label list becomes
-     `["lane:loop", "deferred", ...]` or `["lane:develop",
-     "deferred", ...]`): a deferred is postponed follow-on work, NOT
+     label `deferred`** (work#1775 — `labels` becomes
+     `["deferred", ...]` beside the `lane` the fix surface picks, or
+     `["ops", "deferred"]` with no lane for an out-of-repo or
+     deploy-conditioned demand): a deferred is postponed follow-on work, NOT
      run friction, and the label keeps that provenance visible in the
      tracker. A painpoint packet never carries it.
      **On a FAILED filing write** (rate limited, 4xx), do not retry within
@@ -134,8 +148,10 @@ reason in a sentence.
   — judge the record, not the run (the adjudicator judges runs).
 - A DEFERRED packet is NOT a painpoint (work#1775): it is postponed
   follow-on work, never run friction — judge what the work IS and
-  where it belongs, and carry the `deferred` topic label when you file
-  it. Never upgrade a deferred into a painpoint and never let a
+  where it belongs — a demand whose fix surface is outside this
+  repository, or that waits on a deploy or a live observation, is filed
+  UNLANED with the `ops` label — and carry the `deferred` topic label
+  when you file it. Never upgrade a deferred into a painpoint and never let a
   deferred's existence color a run verdict; you write no verdicts
   anyway.
 - When torn between filing and no_filing, ask what the line would lose:
