@@ -85,6 +85,7 @@ async fn create_merge_and_verify_state() {
         "widgets",
         created.number,
         MergeStrategy::Squash,
+        None,
     )
     .await
     .unwrap();

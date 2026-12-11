@@ -226,6 +226,98 @@ async fn the_merger_door_merges_a_merge_enabled_pull_request() {
     );
 }
 
+/// The work-item stamp (denkhaus/work#2157): squashing a run PR tied to
+/// a claimed work item sends a `commit_message` whose durable trailers
+/// name the item key and the run — the marker key-anchored landedness
+/// checks resolve mechanically, instead of title heuristics over the
+/// forge PR subject.
+#[tokio::test]
+async fn the_squash_merge_of_a_claimed_run_carries_the_work_item_key() {
+    let github = MockServer::start();
+    let state = create_github_token_app_state(Some("ghu_test"), Some(github.base_url()));
+    let merger = RunId::new();
+    let adjudicator = RunId::new();
+    let target = RunId::new();
+    seed_run(
+        &state,
+        &merger,
+        "merger",
+        crate::test_support::test_grants_integrator(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &adjudicator,
+        "adjudicator",
+        crate::test_support::test_grants_verdict_writer(),
+        None,
+    )
+    .await;
+    seed_run(
+        &state,
+        &target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        Some(fabro_types::PullRequestLink {
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           501,
+            state:            None,
+            merge_commit_sha: None,
+        }),
+    )
+    .await;
+    seed_mergeable_target(&state, &target, &adjudicator).await;
+    state
+        .work_store()
+        .upsert_project(&fabro_work::WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              None,
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              std::collections::BTreeMap::new(),
+            claim_label_prefix:       fabro_work::DEFAULT_CLAIM_LABEL_PREFIX.to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        })
+        .await
+        .expect("work project seed");
+    state
+        .work_store()
+        .grant(&fabro_work::GrantRequest {
+            project_id: "fabro".to_string(),
+            item_key:   "denkhaus/work#2157".to_string(),
+            run_id:     target,
+            lane:       "develop".to_string(),
+        })
+        .await
+        .expect("claim seed grants");
+
+    let merge_mock = github.mock(|when, then| {
+        when.method("PUT")
+            .path("/repos/denkhaus/fabro/pulls/501/merge")
+            .body_includes("Fabro-Work-Item: denkhaus/work#2157")
+            .body_includes(format!("Fabro-Run: {target}"));
+        then.status(200)
+            .json_body(json!({"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}));
+    });
+
+    let response = merge_call(&state, &merger, &target).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the stamped squash merge succeeds"
+    );
+    assert_eq!(
+        merge_mock.calls(),
+        1,
+        "the merge request body carries the item key and run trailers"
+    );
+}
+
 /// The conflict signal: a declined merge answers 409 with the
 /// `merge_conflict` code — the fast path's park trigger. Both GitHub
 /// decline statuses carry it: 409 (a real conflict) and 405 (not

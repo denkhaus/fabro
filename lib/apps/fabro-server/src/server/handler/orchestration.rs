@@ -1042,6 +1042,9 @@ async fn merge_run(
         &record.repo,
         record.number,
         MergeStrategy::Squash,
+        squash_commit_stamp(&state, &target, record.number)
+            .await
+            .as_deref(),
     )
     .await;
     match merge {
@@ -1254,6 +1257,52 @@ async fn resolve_parked_run(
         by_run:          writer.to_string(),
     })
     .into_response())
+}
+
+/// The squash commit's stamped body (denkhaus/work#2157): the merge
+/// pipeline names the run's claimed work item in a durable trailer —
+/// the `Fabro-Run` trailer precedent — so key-anchored landedness
+/// checks (dup-run-check's history arm) resolve the merge mechanically
+/// instead of matching on PR titles. The LATEST claim names the item:
+/// the claim may already be released at merge time, and a re-claim
+/// supersedes the earlier item. A run that never claimed merges
+/// unstamped, and a claim-read failure merges unstamped too (a dedupe
+/// marker must never strand a merge) — both are the door's normal
+/// unstamped path, only the read failure is logged.
+async fn squash_commit_stamp(
+    state: &Arc<AppState>,
+    target: &RunId,
+    pr_number: u64,
+) -> Option<String> {
+    let claims = match state
+        .work_store()
+        .latest_claims_of_runs(std::slice::from_ref(target))
+        .await
+    {
+        Ok(claims) => claims,
+        Err(error) => {
+            tracing::warn!(
+                error = ?error,
+                target_run_id = %target,
+                "merge door: the work-item stamp claim read failed — merging unstamped"
+            );
+            return None;
+        }
+    };
+    let claim = claims.first()?;
+    let stamp = format!(
+        "Merge of run pull request #{pr_number}.\n\n\
+         Fabro-Run: {run}\n\
+         Fabro-Work-Item: {item}",
+        run = claim.run_id,
+        item = claim.item_key,
+    );
+    info!(
+        target_run_id = %target,
+        item_key = %claim.item_key,
+        "merge door: the squash commit carries the claimed work item key"
+    );
+    Some(stamp)
 }
 
 /// Record the merge outcome on the run's stored pull request link
