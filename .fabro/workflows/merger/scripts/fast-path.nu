@@ -224,22 +224,22 @@ def label-arm [srv: string, smoke: bool]: nothing -> record {
     let origin = (do { git remote get-url origin } | complete)
     if $origin.exit_code != 0 {
         print -e $"($CALLER): label arm cannot resolve the checkout origin — skipping"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: [], close_deferred: [], close_skipped: []}
     }
     let repo = (origin-repo $origin.stdout)
     if $repo == null {
         print -e $"($CALLER): label arm cannot parse the origin '($origin.stdout | str trim)' — skipping"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: [], close_deferred: [], close_skipped: []}
     }
 
     let list_res = (cli $CALLER ['pr' 'list' '--server' $srv '--repo' $repo '--label' 'merge:enabled' '--json'])
     if $list_res.exit_code != 0 {
         print -e $"($CALLER): label door unavailable on this server — skipping the session arm: ($list_res.stderr | str trim | str substring 0..160)"
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: [], close_deferred: [], close_skipped: []}
     }
     let prs = ($list_res.stdout | from json | get -o data | default [])
     if ($prs | is-empty) {
-        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: []}
+        return {listed: 0, merged: [], red_smoke: [], conflicts: [], failed: [], closed: [], close_deferred: [], close_skipped: []}
     }
     print $"($CALLER): label arm: ($prs | length) session pull request\(s\) admitted"
 
@@ -367,12 +367,15 @@ def main [--smoke]: nothing -> nothing {
     let failed_summary = (if ($session_failed | is-empty) { "" } else { $"; \(($session_failed | length)\) session PR merge\(s\) FAILED the door: ($session_failed | each {|id| $"#($id)" } | str join ", ")" })
     # work#1957: the session close chain's own numbers — the goal-named
     # items closed at the merges, the deferred and skipped ones named
-    # by count (the per-item lines above carry the detail).
-    let close_summary = $"; closed \(($label.closed | length)\) goal-named item\(s\) at the merges \(($label.close_deferred | length)\) deferred, \(($label.close_skipped | length)\) skipped\) \(work#1957\)"
+    # by count (the per-item lines above carry the detail). Optional
+    # access throughout (work#2142): an early-skipped label arm's
+    # record predates the close chain — a missing close column counts
+    # as zero, it never crashes the sweep's summary.
+    let close_summary = $"; closed \(($label | get -o closed | default [] | length)\) goal-named item\(s\) at the merges \(($label | get -o close_deferred | default [] | length)\) deferred, \(($label | get -o close_skipped | default [] | length)\) skipped\) \(work#1957\)"
 
     # The pass title (#1159 follow-through): the sweep shape lands on
     # the board tile. Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke + closed \(($label.closed | length)\) goal-named items; parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
+    title-own-run $CALLER $"Merger: merged \(($merged_enabled | length)\) runs + \(($label.merged | length)\) session PRs with green smoke + closed \(($label | get -o closed | default [] | length)\) goal-named items; parked \(($smoke_parked | length)\) red-smoke + \(($malformed_parked | length)\) malformed + \(($label.red_smoke | length)\) red session smokes; \(($session_conflicts | length)\) conflicting session PRs; \(($packets | length)\) packet\(s\) for the agent pass"
     print $"($CALLER): merged \(($merged_enabled | length)\) runs with green smoke; session arm merged \(($label.merged | length)\) of \(($label.listed)\) \(($label.red_smoke | length)\) red\)($conflict_summary)($failed_summary)($close_summary); parked \(($smoke_parked | length)\) on red smoke and \(($malformed_parked | length)\) malformed; \(($packets | length)\) packet\(s\) for the agent pass"
     let integration = {
         packets: $packets,

@@ -261,6 +261,60 @@ for arm in ['### A session packet (a conflicting session pull request)' '### A r
     }
 }
 
+# --- The empty label arm (denkhaus/work#2142): the LIVE production
+# shape — the label door answers {"data": []} on every lap with no
+# admitted session pull request, so label-arm takes its is-empty early
+# return. That return predates the close chain (the #933 record-shape
+# drift): its record used to lack the close keys, and the summary's
+# non-optional `$label.closed` crashed the sweep (column_not_found) —
+# a green-looking gear failing every lap while the worklist waited.
+# The pin: a non-empty worklist behind the empty label arm completes
+# end to end — the run merges, the mark lands, the summary counts
+# closed (0), and the integration record's label arm carries the close
+# keys on every return shape.
+let empty_arm_state = (mktemp -t merger-fast-path.XXXXXX.json)
+write-shim-state $empty_arm_state {
+    items: [],
+    claims: [],
+    nextKey: 9002,
+    log: [],
+    runs: [
+        {runId: "01EMPTYARM0000000000000000A", workflowSlug: "develop", status: "succeeded", title: "the queued run behind an empty label arm", pullRequest: {owner: "denkhaus", repo: "fabro", number: 936}, claimedItem: "denkhaus/work#2054", project: "fabro"}
+    ],
+    marks: [
+        {runId: "01EMPTYARM0000000000000000A", field: "merge", verdict: "enabled", byRun: "01PREVPASS0000000000000000"}
+    ],
+    observations: [],
+    radius: {},
+    merges: [],
+    pullRequests: [],
+    sessionMerges: [],
+}
+let empty_arm = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $empty_arm_state [--smoke] $MERGER_RUN)
+if $empty_arm.exit_code != 0 {
+    fail $"the empty label arm must not crash the sweep \(work#2142\): ($empty_arm.stderr | str substring 0..300)"
+}
+let empty_after = (open --raw $empty_arm_state | from json)
+if ("01EMPTYARM0000000000000000A" not-in ($empty_after | get -o merges | default [] | get -o runId | default [])) {
+    fail $"the queued run must merge behind an empty label arm: ($empty_after | get -o merges | default [] | to json -r)"
+}
+let empty_marks = ($empty_after.marks | where {|m| $m.field == "closable" and $m.runId == "01EMPTYARM0000000000000000A" and $m.verdict == "enabled" and $m.byRun == $MERGER_RUN})
+if ($empty_marks | length) != 1 {
+    fail $"the queued run must be marked closable=enabled behind an empty label arm: ($empty_after.marks | to json -r)"
+}
+let empty_summary = ($empty_arm.stdout | lines | compact | where {|l| $l | str contains "session arm merged"} | get -o 0 | default "")
+if not ($empty_summary | str contains "session arm merged (0) of (0)") or not ($empty_summary | str contains "closed (0) goal-named item") {
+    fail $"the empty label arm's summary counts the close chain by zero \(work#2142\): ($empty_summary)"
+}
+let empty_integration = (try { $empty_arm.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null })
+let empty_label_arm = ($empty_integration | get -o label_arm | default {})
+for close_key in ["closed" "close_deferred" "close_skipped"] {
+    if (($empty_label_arm | get -o $close_key | default null) == null) {
+        fail $"the label arm's record must carry ($close_key) on EVERY return shape \(work#2142\): ($empty_label_arm | to json -r)"
+    }
+}
+rm -f $empty_arm_state
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
 
@@ -316,7 +370,7 @@ expect-items "worked on denkhaus/work#9 yesterday" "" []
 
 rm -f $state
 end-fail-gate
-print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880), session close chain closes the goal-named item at the merge (#1957)"
+print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880), session close chain closes the goal-named item at the merge (#1957), empty label arm completes the sweep with the close keys on every return shape (#2142)"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
