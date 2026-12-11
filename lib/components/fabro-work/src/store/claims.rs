@@ -82,25 +82,34 @@ impl ClaimState {
 /// (for GitHub: `owner/repo#number`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkClaim {
-    pub claim_id:           String,
-    pub project_id:         String,
-    pub item_key:           String,
-    pub run_id:             RunId,
-    pub lane:               String,
-    pub state:              ClaimState,
-    pub granted_at:         DateTime<Utc>,
-    pub updated_at:         DateTime<Utc>,
-    pub released_at:        Option<DateTime<Utc>>,
-    pub release_reason:     Option<String>,
-    pub pr_url:             Option<String>,
+    pub claim_id:                 String,
+    pub project_id:               String,
+    pub item_key:                 String,
+    pub run_id:                   RunId,
+    pub lane:                     String,
+    pub state:                    ClaimState,
+    pub granted_at:               DateTime<Utc>,
+    pub updated_at:               DateTime<Utc>,
+    pub released_at:              Option<DateTime<Utc>>,
+    pub release_reason:           Option<String>,
+    pub pr_url:                   Option<String>,
     /// When the forge last proved the run-id label ON the item
     /// (denkhaus/work#1857). `None` until the outbox, a write-through
     /// door or the reconciler's healing sweep projected the claim.
-    pub label_projected_at: Option<DateTime<Utc>>,
+    pub label_projected_at:       Option<DateTime<Utc>>,
     /// When the forge last proved the label OFF the item and its object
     /// deleted. Exclusive with `label_projected_at`: writing one marker
     /// clears the other.
-    pub label_cleared_at:   Option<DateTime<Utc>>,
+    pub label_cleared_at:         Option<DateTime<Utc>>,
+    /// When the lane-backpressure escalation named this claim's stall
+    /// (denkhaus/work#2145): the claim-side idempotency marker for the
+    /// awaiting-merge escalation — a set marker means the episode's
+    /// notice is already recorded, so the reconciler's repeat sweeps do
+    /// not re-file (the work#1912 re-file family). A claim enters
+    /// `awaiting_merge` exactly once (`can_transition`), so one marker
+    /// field covers the one episode; landing or releasing ends the
+    /// episode by ending the claim.
+    pub merge_stall_escalated_at: Option<DateTime<Utc>>,
 }
 
 /// One transition of a claim. `seq` starts at 1 per claim.
@@ -316,7 +325,7 @@ INSERT INTO work_claims (
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state IN ('granted', 'active', 'awaiting_merge')
@@ -342,7 +351,7 @@ WHERE project_id = ? AND item_key = ?
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -564,6 +573,34 @@ WHERE claim_id = ?
         row.as_ref().map(claim_from_row).transpose()
     }
 
+    /// Mark the claim's lane-backpressure escalation as filed
+    /// (denkhaus/work#2145): the claim-side idempotency marker the
+    /// reconciler writes in the same window as appending the
+    /// `run.notice` record, so repeat sweeps answer from the row
+    /// instead of scanning previously filed records.
+    pub async fn mark_merge_stall_escalated(&self, claim_id: &str) -> Result<WorkClaim> {
+        let now_ms = Utc::now().timestamp_millis();
+        let updated = sqlx::query(
+            r"
+UPDATE work_claims
+SET merge_stall_escalated_at_ms = ?,
+    updated_at_ms = ?
+WHERE claim_id = ?
+",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(claim_id)
+        .execute(&self.pool)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(Error::WorkClaimNotFound(claim_id.to_string()));
+        }
+        self.claim(claim_id)
+            .await?
+            .ok_or_else(|| Error::WorkClaimNotFound(claim_id.to_string()))
+    }
+
     /// The item's latest landed claim that carries a pull-request URL —
     /// the merged signal (denkhaus/work#1298): an item whose closure
     /// rode a merged PR (the ADR-0040 happy path: the PR merged, then
@@ -578,7 +615,7 @@ WHERE claim_id = ?
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state = 'landed'
@@ -604,7 +641,7 @@ LIMIT 1
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
   AND state IN ('granted', 'active', 'awaiting_merge')
@@ -623,7 +660,7 @@ WHERE project_id = ? AND item_key = ?
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -647,7 +684,7 @@ WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE state IN ('granted', 'active', 'awaiting_merge') AND run_id IN (",
         );
@@ -674,7 +711,7 @@ WHERE state IN ('granted', 'active', 'awaiting_merge') AND run_id IN (",
                 r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE run_id = ?
 ORDER BY granted_at_ms DESC, claim_id DESC
@@ -704,7 +741,7 @@ LIMIT 1
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE project_id = ? AND item_key = ?
 ORDER BY granted_at_ms, claim_id
@@ -738,7 +775,7 @@ ORDER BY granted_at_ms, claim_id
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE project_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ORDER BY granted_at_ms
@@ -763,7 +800,7 @@ ORDER BY granted_at_ms
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE run_id = ? AND state = 'released'
 ORDER BY released_at_ms
@@ -980,7 +1017,7 @@ ORDER BY first_ms
             r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE run_id = ? AND state IN ('granted', 'active', 'awaiting_merge')
 ",
@@ -1048,7 +1085,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
 const CLAIM_SELECT: &str = r"
 SELECT claim_id, project_id, item_key, run_id, lane, state,
        granted_at_ms, updated_at_ms, released_at_ms, release_reason, pr_url,
-       label_projected_at_ms, label_cleared_at_ms
+       label_projected_at_ms, label_cleared_at_ms, merge_stall_escalated_at_ms
 FROM work_claims
 WHERE claim_id = ?
 ";
@@ -1078,19 +1115,20 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
 
 pub(super) fn claim_from_row(row: &SqliteRow) -> Result<WorkClaim> {
     Ok(WorkClaim {
-        claim_id:           row.try_get("claim_id")?,
-        project_id:         row.try_get("project_id")?,
-        item_key:           row.try_get("item_key")?,
-        run_id:             parse_run_id(&row.try_get::<String, _>("run_id")?)?,
-        lane:               row.try_get("lane")?,
-        state:              ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
-        granted_at:         timestamp_from_row(row, "work claim", "granted_at_ms")?,
-        updated_at:         timestamp_from_row(row, "work claim", "updated_at_ms")?,
-        released_at:        optional_timestamp(row, "released_at_ms")?,
-        release_reason:     row.try_get("release_reason")?,
-        pr_url:             row.try_get("pr_url")?,
-        label_projected_at: optional_timestamp(row, "label_projected_at_ms")?,
-        label_cleared_at:   optional_timestamp(row, "label_cleared_at_ms")?,
+        claim_id:                 row.try_get("claim_id")?,
+        project_id:               row.try_get("project_id")?,
+        item_key:                 row.try_get("item_key")?,
+        run_id:                   parse_run_id(&row.try_get::<String, _>("run_id")?)?,
+        lane:                     row.try_get("lane")?,
+        state:                    ClaimState::from_db(row.try_get::<String, _>("state")?.as_str())?,
+        granted_at:               timestamp_from_row(row, "work claim", "granted_at_ms")?,
+        updated_at:               timestamp_from_row(row, "work claim", "updated_at_ms")?,
+        released_at:              optional_timestamp(row, "released_at_ms")?,
+        release_reason:           row.try_get("release_reason")?,
+        pr_url:                   row.try_get("pr_url")?,
+        label_projected_at:       optional_timestamp(row, "label_projected_at_ms")?,
+        label_cleared_at:         optional_timestamp(row, "label_cleared_at_ms")?,
+        merge_stall_escalated_at: optional_timestamp(row, "merge_stall_escalated_at_ms")?,
     })
 }
 

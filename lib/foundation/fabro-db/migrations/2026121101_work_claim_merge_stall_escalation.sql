@@ -1,0 +1,29 @@
+-- Claim-side merge-stall escalation marker (denkhaus/work#2145, 2026-12-11):
+-- the lane-backpressure escalation's idempotency lives ON the claim row,
+-- not in run-notice record lookups.
+--
+-- The escalation (denkhaus/work#2141, PR #941) files ONE run.notice record
+-- when an awaiting_merge claim holds past
+-- fabro_work::AWAITING_MERGE_ESCALATION_AFTER. PR #941 guarded the repeat
+-- sweep by re-scanning the run's RunNotice records with a timestamp window
+-- against the claim's awaiting-merge transition — the record-lookup shape
+-- the spec explicitly argued against. This column replaces that scan:
+-- the reconciler writes the marker in the same window as appending the
+-- notice, and every later pass answers from the row alone.
+--
+-- One marker field is sufficient because a claim enters `awaiting_merge`
+-- exactly once (the store's can_transition matrix has no re-entry), so one
+-- marker covers the claim's one episode; landing or releasing ends the
+-- episode by ending the live claim.
+--
+-- Readers: the work reconciler's escalation arm (work_reconciler.rs,
+-- escalate_awaiting_merge_stall).
+-- Writers: mark_merge_stall_escalated (claims store), called only after the
+-- notice record was appended.
+--
+-- No backfill: NULL means "not escalated", which is exactly the
+-- pre-marker state — a claim already escalated before this deploy escalates
+-- once more on its next overdue pass, then carries the marker. Permanent
+-- schema (no removal deadline).
+
+ALTER TABLE work_claims ADD COLUMN merge_stall_escalated_at_ms INTEGER;
