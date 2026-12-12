@@ -617,7 +617,10 @@ impl RunSummaryStore {
         // pull request, so the merger's resolve pass is never handed an
         // unmergeable packet (the merge door would answer
         // merge_no_pull_request and leave the packet parkable only). The
-        // exclusion lives in the SQL — LIMIT pages the FILTERED worklist,
+        // PR's source of truth is the fold, the summary copy only covers
+        // runs without a fold row (denkhaus/work#2167 — the summary-only
+        // predicate starved the work#2054 run). The exclusion lives in
+        // the SQL — LIMIT pages the FILTERED worklist,
         // has_more stays honest — and queue-build filtering is the
         // defensive point: it also catches historical verdicts already
         // written. The shared builder keeps both queue shapes from
@@ -1167,12 +1170,29 @@ static SIZE_RANK_CASE_SQL: LazyLock<String> = LazyLock::new(|| {
 /// over the materialized `run_orchestration_verdicts` table
 /// (denkhaus/work#2125): with no merge-enabled run the subquery answers
 /// empty and the exclusion is vacuously true.
+/// The PR-presence invariant at queue build (denkhaus/work#1485), the
+/// fold as the PR's source of truth (denkhaus/work#2167): a run whose
+/// `merge = enabled` verdict names NO pull request — per the fold
+/// (`petri_projection.projection_json`, the source the reconciler's
+/// land and release arms already read) AND, where no fold row exists,
+/// per the summary copy — never reaches the merger's resolve pass, on
+/// the anti-join queue AND the settled-verdict queue, while the merge
+/// field's own queue stays untouched.
+///
+/// The 2026-12-11 starvation (the work#2054 run, PR #936): the PR was
+/// created post-exit, the fold carried it, the summary copy stayed
+/// null — a summary-trusting exclusion ejected the enabled run from
+/// its LAST worklist, the live `awaiting_merge` claim blocked the
+/// whole develop lane, and only the operator's manual merge ended it.
+/// Fold-first keeps the run reachable; the genuinely PR-less
+/// cancellation shape (the run 01M7T9Q75D62… defect the invariant was
+/// built for) still has neither source and stays excluded.
 fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>) {
     builder.push(" AND NOT (runs.id IN (SELECT run_id FROM run_orchestration_verdicts WHERE                   field = ");
     builder.push_bind(OrchestrationField::Merge.to_string());
     builder.push(" AND verdict = ");
     builder.push_bind(OrchestrationVerdict::Enabled.to_string());
-    builder.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
+    builder.push(") AND NOT EXISTS (SELECT 1 FROM petri_projection WHERE petri_projection.run_id = runs.id AND json_extract(petri_projection.projection_json, '$.pull_request.number') IS NOT NULL) AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
 }
 
 /// The queue builders' status set (denkhaus/work#2155): the terminal
@@ -2601,6 +2621,83 @@ mod tests {
             re_driven.iter().map(|run| run.id).collect::<Vec<_>>(),
             vec![enabled_run.spec.run_id],
             "merge:enabled with an unsettled closable verdict re-enters the worklist"
+        );
+    }
+
+    /// Seed a petri_projection row whose projection carries the pull
+    /// request link — the way the projector's fold holds a PR the runs
+    /// row's summary copy may predate (the post-exit PR race).
+    async fn seed_fold_pull_request(store: &RunSummaryStore, run_id: &RunId, number: u64) {
+        let projection_json = format!(
+            r#"{{"pull_request":{{"owner":"denkhaus","repo":"fabro","number":{number}}}}}"#
+        );
+        let mut tx = store.pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(&projection_json)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// denkhaus/work#2167 (the 2026-12-11 lane starvation, the work#2054
+    /// run behind PR #936): a merge-enabled run whose FOLD carries the
+    /// open PR but whose summary copy is stale-null must still reach the
+    /// merger's worklist. The fold is the PR's source of truth; the
+    /// summary copy only covers runs with no fold row (work#1485's
+    /// PR-less cancellation shape).
+    #[tokio::test]
+    async fn closable_queue_keeps_an_enabled_run_when_only_the_fold_carries_the_pr() {
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-11T00:37:00Z");
+        // The starvation shape: terminal, merge = enabled, NO pull
+        // request on the runs row (the summary copy predates the PR),
+        // the fold carrying the open PR.
+        let mut starved = projection(run_id(21, 1), "the starved run", base);
+        starved.status = sample_status(RunStatusKind::Succeeded);
+        starved.spec.workflow_slug = Some("develop".to_string());
+        write(&store, &starved).await;
+        seed_fold_pull_request(&store, &starved.spec.run_id, 936).await;
+        store
+            .platform_records()
+            .append(
+                &starved.spec.run_id,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Enabled,
+                    by_run:  None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let worklist = store
+            .adjudication_queue(
+                OrchestrationField::Closable,
+                Some((OrchestrationField::Merge, OrchestrationVerdict::Enabled)),
+                Some("develop"),
+                10,
+                dt("2026-12-11T06:23:00Z"),
+                &[],
+            )
+            .await
+            .expect("the merger worklist reads");
+
+        assert_eq!(
+            worklist.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![starved.spec.run_id],
+            "the fold's PR anchors the enabled run on the merger's worklist \
+             despite the stale summary copy — the 2026-12-11 starvation shape"
         );
     }
 
