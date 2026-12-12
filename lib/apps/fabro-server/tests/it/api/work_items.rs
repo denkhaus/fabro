@@ -392,6 +392,11 @@ mod next_item {
         /// The comment write door's record (denkhaus/work#1753): every
         /// (item key, body) the `comment` write landed, in order.
         written:  AsyncMutex<Vec<(String, String)>>,
+        /// Every item key a `get` read, in order — the read half of the
+        /// refusal-before-any-tracker-call shapes (the relane door's
+        /// LOCK WINS and blank-value gates answer before the tracker is
+        /// touched at all).
+        gets:     AsyncMutex<Vec<String>>,
     }
 
     impl FakeTracker {
@@ -446,6 +451,7 @@ mod next_item {
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(Vec::new()),
                 written:  AsyncMutex::new(Vec::new()),
+                gets:     AsyncMutex::new(Vec::new()),
             })
         }
 
@@ -464,6 +470,7 @@ mod next_item {
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(comments),
                 written:  AsyncMutex::new(Vec::new()),
+                gets:     AsyncMutex::new(Vec::new()),
             })
         }
     }
@@ -530,6 +537,7 @@ mod next_item {
             _project: &WorkProject,
             item_key: &str,
         ) -> anyhow::Result<Option<WorkItem>> {
+            self.gets.lock().await.push(item_key.to_string());
             Ok(self
                 .items
                 .lock()
@@ -2103,6 +2111,11 @@ mod next_item {
             .await
             .expect("response");
         assert_eq!(locked.status(), StatusCode::OK);
+        // The lock door itself reads the tracker (it 404s an unknown
+        // key and stamps the lock onto the response item) — the LOCK
+        // WINS pin below counts reads from HERE, so it proves the
+        // RELANE refusal added none.
+        let gets_before_relane = tracker.gets.lock().await.len();
 
         let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
         let tools = state.test_issue_worker_token_with_run_tools(&run_id);
@@ -2130,6 +2143,10 @@ mod next_item {
         assert!(
             tracker.written.lock().await.is_empty(),
             "no audit comment lands on a refused move"
+        );
+        assert!(
+            tracker.gets.lock().await.len() == gets_before_relane,
+            "LOCK WINS refuses before any tracker read of its own, let alone write"
         );
         let items = tracker.items.lock().expect("items lock");
         assert!(
@@ -2185,6 +2202,10 @@ mod next_item {
             tracker.written.lock().await.is_empty(),
             "no comment lands without evidence"
         );
+        assert!(
+            tracker.gets.lock().await.is_empty(),
+            "the blank-value gate answers 400 before any tracker call"
+        );
     }
 
     /// An unknown item answers 404 — the door names a real item, never
@@ -2223,6 +2244,12 @@ mod next_item {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let gets = tracker.gets.lock().await;
+        assert_eq!(
+            gets.as_slice(),
+            ["denkhaus/work#999"],
+            "the 404 names a real tracker read — the gates answered before it"
+        );
     }
 
     #[tokio::test]
