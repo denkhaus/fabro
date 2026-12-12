@@ -44,6 +44,18 @@
 //!   its stale flag within one pass — not at the next (at most hourly) mirror
 //!   refresh.
 //!
+//! The tracker resolves LAZILY (denkhaus/work#2167): a pass touches the
+//! forge only when a tracker-dependent arm has work for it — the outbox
+//! drain, the bench sweep, the closed-item checks, the label heal and
+//! clear, the label collections — at most one resolution per project
+//! per pass, a failed resolution cached for the pass. The store-side
+//! arms — the verdict releases, the lands, the stuck window, the orphan
+//! and soft-stop releases — run REGARDLESS of tracker availability: a
+//! dark forge defers the forge work (counted as `tracker_gated_skips`
+//! and warned per pass), it never suspends the release machinery
+//! line-wide (the old whole-pass gate held five refused claims ~36 h
+//! past their verdicts through the 2026-12-10 quota window).
+//!
 //! The DB stays the authority: every tracker write here is idempotent, and a
 //! failed pass retries on the next tick.
 
@@ -220,6 +232,15 @@ pub(crate) struct ReconcileReport {
     /// closed their item (denkhaus/work#2153): counted beside
     /// `orphans_released`, which counts every release.
     pub closed_claims_released: usize,
+    /// Tracker-dependent arm invocations the pass SKIPPED because the
+    /// project's forge was unavailable (denkhaus/work#2167): the outbox
+    /// drain, the bench-item sweep, the per-claim closed-item checks,
+    /// label heals and clears, and the label collections. The
+    /// store-side arms — the verdict releases, the lands, the stuck
+    /// window — run REGARDLESS of tracker availability and are never
+    /// counted here: a dark forge defers forge work, it never suspends
+    /// the release machinery.
+    pub tracker_gated_skips:    usize,
 }
 
 pub(crate) fn spawn(state: Arc<AppState>) -> JoinHandle<()> {
@@ -290,22 +311,24 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
         }
     };
     for project in projects {
-        let tracker = match state.work_tracker_for_project(&project).await {
-            Ok(tracker) => tracker,
-            Err(error) => {
-                tracing::warn!(
-                    project = %project.project_id,
-                    error = %error,
-                    "work reconciler: tracker unavailable"
-                );
-                continue;
+        // The pass's lazily resolved tracker (denkhaus/work#2167): the
+        // forge resolves only when a tracker-dependent arm needs it,
+        // at most once per pass, the answer — a DARK forge included —
+        // cached for the pass. The store-side claim arms below never
+        // consult this.
+        let mut tracker_cache = PassTracker::Unneeded;
+        let mut skipped_arms = 0usize;
+
+        match pass_tracker(state, &project, &mut tracker_cache).await {
+            Some(tracker) => {
+                report.outbox_applied += drain_outbox(state, &project, tracker.as_ref()).await;
+                report.bench_items_closed +=
+                    sweep_bench_filed_items(state, &project, tracker.as_ref()).await;
             }
-        };
-
-        report.outbox_applied += drain_outbox(state, &project, tracker.as_ref()).await;
-
-        report.bench_items_closed +=
-            sweep_bench_filed_items(state, &project, tracker.as_ref()).await;
+            // Two arms behind this gate: the outbox drain and the
+            // bench-item sweep.
+            None => skipped_arms += 2,
+        }
 
         match state.work_store().active_claims(&project.project_id).await {
             Ok(claims) => {
@@ -321,53 +344,71 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                             // The closed-item release (denkhaus/work#2153)
                             // first: a closed item takes no re-projected
                             // claim label, and nothing below it runs for
-                            // a released claim.
-                            if release_if_closed_at_tracker(
-                                state,
-                                &project,
-                                tracker.as_ref(),
-                                &claim,
-                                &mut report,
-                            )
-                            .await
-                            {
-                                continue;
+                            // a released claim. Tracker-dependent (the
+                            // live item read), so it sits behind the lazy
+                            // gate — the due claim the forge cannot serve
+                            // retries next pass (denkhaus/work#2167).
+                            if closed_item_check_due(&claim, Utc::now()) {
+                                match pass_tracker(state, &project, &mut tracker_cache).await {
+                                    Some(tracker) => {
+                                        if release_if_closed_at_tracker(
+                                            state,
+                                            &project,
+                                            tracker.as_ref(),
+                                            &claim,
+                                            &mut report,
+                                        )
+                                        .await
+                                        {
+                                            continue;
+                                        }
+                                    }
+                                    None => skipped_arms += 1,
+                                }
                             }
                             if claim
                                 .label_projected_at
                                 .is_none_or(|marked| marked < Utc::now() - LABEL_GRACE)
                             {
-                                match tracker
-                                    .project_claim(
-                                        &project,
-                                        &claim.item_key,
-                                        &claim.run_id.to_string(),
-                                    )
-                                    .await
-                                {
-                                    Ok(()) => {
-                                        match state
-                                            .work_store()
-                                            .mark_label_projected(&claim.claim_id, Utc::now())
+                                match pass_tracker(state, &project, &mut tracker_cache).await {
+                                    Some(tracker) => {
+                                        match tracker
+                                            .project_claim(
+                                                &project,
+                                                &claim.item_key,
+                                                &claim.run_id.to_string(),
+                                            )
                                             .await
                                         {
-                                            // Counted only once the marker
-                                            // landed: an unmarked projection
-                                            // is a projection the next pass
-                                            // repeats.
-                                            Ok(()) => report.labels_set += 1,
+                                            Ok(()) => {
+                                                match state
+                                                    .work_store()
+                                                    .mark_label_projected(
+                                                        &claim.claim_id,
+                                                        Utc::now(),
+                                                    )
+                                                    .await
+                                                {
+                                                    // Counted only once the marker
+                                                    // landed: an unmarked projection
+                                                    // is a projection the next pass
+                                                    // repeats.
+                                                    Ok(()) => report.labels_set += 1,
+                                                    Err(error) => tracing::warn!(
+                                                        claim_id = %claim.claim_id,
+                                                        error = ?error,
+                                                        "work reconciler: claim projection marker write failed"
+                                                    ),
+                                                }
+                                            }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = ?error,
-                                                "work reconciler: claim projection marker write failed"
+                                                error = %error,
+                                                "work reconciler: claim projection retry failed"
                                             ),
                                         }
                                     }
-                                    Err(error) => tracing::warn!(
-                                        claim_id = %claim.claim_id,
-                                        error = %error,
-                                        "work reconciler: claim projection retry failed"
-                                    ),
+                                    None => skipped_arms += 1,
                                 }
                             }
                             reconcile_run_state(
@@ -499,35 +540,41 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                             // the pending state. Cleared ONCE: the clear
                             // marker (the outbox's or this arm's) keeps
                             // every later pass off the forge
-                            // (denkhaus/work#1857).
+                            // (denkhaus/work#1857). Tracker-dependent, so
+                            // behind the lazy gate (denkhaus/work#2167).
                             if claim.label_cleared_at.is_none() {
-                                match tracker
-                                    .clear_claim(
-                                        &project,
-                                        &claim.item_key,
-                                        &claim.run_id.to_string(),
-                                    )
-                                    .await
-                                {
-                                    Ok(()) => {
-                                        match state
-                                            .work_store()
-                                            .mark_label_cleared(&claim.claim_id, Utc::now())
+                                match pass_tracker(state, &project, &mut tracker_cache).await {
+                                    Some(tracker) => {
+                                        match tracker
+                                            .clear_claim(
+                                                &project,
+                                                &claim.item_key,
+                                                &claim.run_id.to_string(),
+                                            )
                                             .await
                                         {
-                                            Ok(()) => report.labels_cleared += 1,
+                                            Ok(()) => {
+                                                match state
+                                                    .work_store()
+                                                    .mark_label_cleared(&claim.claim_id, Utc::now())
+                                                    .await
+                                                {
+                                                    Ok(()) => report.labels_cleared += 1,
+                                                    Err(error) => tracing::warn!(
+                                                        claim_id = %claim.claim_id,
+                                                        error = ?error,
+                                                        "work reconciler: claim clear marker write failed"
+                                                    ),
+                                                }
+                                            }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = ?error,
-                                                "work reconciler: claim clear marker write failed"
+                                                error = %error,
+                                                "work reconciler: claim clear retry failed"
                                             ),
                                         }
                                     }
-                                    Err(error) => tracing::warn!(
-                                        claim_id = %claim.claim_id,
-                                        error = %error,
-                                        "work reconciler: claim clear retry failed"
-                                    ),
+                                    None => skipped_arms += 1,
                                 }
                             }
                         }
@@ -544,10 +591,74 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
             }
         }
 
-        collect_labels(state, &project, tracker.as_ref(), &mut report).await;
+        match pass_tracker(state, &project, &mut tracker_cache).await {
+            Some(tracker) => collect_labels(state, &project, tracker.as_ref(), &mut report).await,
+            None => skipped_arms += 1,
+        }
         refresh_stale_linked_items(state, &project, &mut report).await;
+
+        // The warn-visible skip accounting (denkhaus/work#2167): a dark
+        // pass names the forge work it deferred instead of skipping in
+        // silence. The store-side releases, lands and stuck-window
+        // heals above ran regardless and are never part of this count.
+        if skipped_arms > 0 {
+            tracing::warn!(
+                project = %project.project_id,
+                skipped_arms,
+                "work reconciler: tracker unavailable this pass; tracker-dependent arms \
+                 skipped (store-side claim arms ran regardless)"
+            );
+            report.tracker_gated_skips += skipped_arms;
+        }
     }
     report
+}
+
+/// The pass's tracker resolution state (denkhaus/work#2167): the forge
+/// resolves at most once per pass — the first tracker-dependent arm
+/// that needs it resolves, every later arm reuses the answer, and a
+/// FAILED resolution is the cached answer too, so a dark forge costs
+/// one attempt and no arm re-asks. (The mint itself is already
+/// amortized: the per-scope token source cache, work#1384, serves a
+/// warm token until near expiry.)
+enum PassTracker {
+    /// No arm has needed the forge yet this pass.
+    Unneeded,
+    /// The forge, resolved for the pass.
+    Forge(Arc<dyn TrackerProvider>),
+    /// The resolution failed: unavailable for the whole pass; the
+    /// tracker-dependent arms count their skips against the report.
+    Dark,
+}
+
+/// Resolve (or recall) the pass's tracker: `None` means the forge is
+/// unavailable this pass; the caller counts its skipped arm on the
+/// report.
+async fn pass_tracker(
+    state: &AppState,
+    project: &fabro_work::WorkProject,
+    cache: &mut PassTracker,
+) -> Option<Arc<dyn TrackerProvider>> {
+    match cache {
+        PassTracker::Unneeded => {}
+        PassTracker::Forge(tracker) => return Some(Arc::clone(tracker)),
+        PassTracker::Dark => return None,
+    }
+    match state.work_tracker_for_project(project).await {
+        Ok(tracker) => {
+            *cache = PassTracker::Forge(Arc::clone(&tracker));
+            Some(tracker)
+        }
+        Err(error) => {
+            tracing::warn!(
+                project = %project.project_id,
+                error = %error,
+                "work reconciler: tracker unavailable; store-side claim arms still run"
+            );
+            *cache = PassTracker::Dark;
+            None
+        }
+    }
 }
 
 /// How many stale linked-item mirror rows one pass refreshes at most
@@ -1669,26 +1780,46 @@ mod tests {
             .expect("set the projection marker");
     }
 
+    /// The reconciler test project (shared by the tracker and dark-forge
+    /// fixtures).
+    fn reconciler_test_project() -> fabro_work::WorkProject {
+        fabro_work::WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              None,
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "fabro:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        }
+    }
+
     async fn state_with(tracker: Arc<ScriptedTracker>) -> (Arc<AppState>, fabro_work::WorkStore) {
         let state = TestAppStateBuilder::new()
             .work_tracker(tracker as Arc<dyn fabro_work::TrackerProvider>)
             .build();
         let store = fabro_work::WorkStore::new(state.db_pool.clone());
         store
-            .upsert_project(&fabro_work::WorkProject {
-                project_id:               "fabro".to_string(),
-                display_name:             "Fabro".to_string(),
-                tracker_provider:         "github".to_string(),
-                tracker_repo:             "denkhaus/work".to_string(),
-                target_repo:              None,
-                project_label:            "project:fabro".to_string(),
-                lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
-                    .into_iter()
-                    .collect(),
-                claim_label_prefix:       "fabro:run:".to_string(),
-                claim_comment_enabled:    false,
-                backpressure_open_pr_cap: 0,
-            })
+            .upsert_project(&reconciler_test_project())
+            .await
+            .expect("project upserts");
+        (state, store)
+    }
+
+    /// The DARK-FORGE fixture (denkhaus/work#2167): no scripted tracker
+    /// and no forge credentials, so `work_tracker_for_project` fails
+    /// deterministically — the tracker-unavailable pass the old gate
+    /// answered by skipping the whole project.
+    async fn state_with_dark_forge() -> (Arc<AppState>, fabro_work::WorkStore) {
+        let state = TestAppStateBuilder::new().build();
+        let store = fabro_work::WorkStore::new(state.db_pool.clone());
+        store
+            .upsert_project(&reconciler_test_project())
             .await
             .expect("project upserts");
         (state, store)
@@ -1896,6 +2027,198 @@ mod tests {
             released.iter().any(|claim| claim.release_reason.as_deref()
                 == Some("merge refused: the adjudicator rejected the run")),
             "the release carries the verdict's own reason: {released:?}"
+        );
+    }
+
+    // ── The tracker-unavailable gate (denkhaus/work#2167) ──────────────
+    //
+    // The forge going dark (quota exhaustion, rate limits — the
+    // 2026-12-10 shape) must defer FORGE work, never suspend the
+    // RELEASE machinery: the verdict maps, the stored projection and
+    // the claim row are the whole evidence the verdict-driven arms
+    // read, and none of it needs the tracker. These pins run the pass
+    // over the dark-forge fixture (the tracker resolution fails) and
+    // demand the store-side arms fire anyway.
+
+    /// A refused verdict releases its claim with the forge DARK. On the
+    /// gated tree the tracker-unavailable `continue` skipped the whole
+    /// project pass and the claim held — the exact shape of the five
+    /// live-verified production claims that sat ~36 h past their
+    /// refused verdicts through the quota window.
+    #[tokio::test]
+    async fn a_dark_forge_does_not_suspend_the_refused_verdict_release() {
+        let (state, store) = state_with_dark_forge().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: format!("denkhaus/work/{run_id}"),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+        // The finished lap: terminal, its open pull request recorded on
+        // the stored projection (the live-verified five-run shape).
+        seed_run_row_with_pr(
+            &state,
+            run_id,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            Some(fabro_types::PullRequestState::Open),
+        )
+        .await;
+        append_verdict(
+            &state,
+            &run_id,
+            fabro_types::OrchestrationField::Merge,
+            fabro_types::OrchestrationVerdict::Refused,
+        )
+        .await;
+
+        let report = run_pass(&state).await;
+
+        assert!(
+            store
+                .active_claim_for_run(&run_id)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the refused verdict released the claim while the forge was dark"
+        );
+        let released = store
+            .released_claims_of_run(&run_id)
+            .await
+            .expect("released claims read");
+        assert!(
+            released.iter().any(|claim| claim.release_reason.as_deref()
+                == Some("merge refused: the adjudicator rejected the run")),
+            "the dark-forge release carries the verdict's own reason: {released:?}"
+        );
+        assert_eq!(
+            report.outbox_applied, 0,
+            "the outbox drain is tracker-dependent and did not run"
+        );
+        assert!(
+            !store
+                .due(Utc::now() + Duration::minutes(10), 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the grant's projection job stayed due: the drain never touched the forge"
+        );
+        assert_eq!(
+            report.tracker_gated_skips, 4,
+            "the pass names its deferred forge work: outbox drain + bench sweep + \
+             the claim's label heal + the label collection"
+        );
+    }
+
+    /// The stuck window heals with the forge DARK: an item the tracker
+    /// closed while a claim held it (the view row carries the close)
+    /// releases — the fold reads the stored view row, not the forge.
+    #[tokio::test]
+    async fn a_dark_forge_does_not_suspend_the_stuck_window_release() {
+        let (state, store) = state_with_dark_forge().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#1463".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("grant wins");
+        };
+        store.activate(&claim.claim_id).await.expect("activate");
+
+        // Terminal run, no pull request, no verdict: the fold's release
+        // answer comes from the CLOSED view row alone.
+        seed_projection(&state, run_id, "stuck window run", None).await;
+        state
+            .stores
+            .work_item_views
+            .put("fabro", &fabro_work::WorkItem {
+                item_key:   "denkhaus/work#1463".to_string(),
+                title:      "the stuck item".to_string(),
+                body:       String::new(),
+                state:      "closed".to_string(),
+                labels:     Vec::new(),
+                priority:   0,
+                url:        "https://github.com/denkhaus/work/issues/1463".to_string(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  Some(chrono::Utc::now()),
+            })
+            .await
+            .expect("view row seed");
+
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            report.orphans_released, 1,
+            "the stuck window released while the forge was dark"
+        );
+        let released = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(released.state, fabro_work::ClaimState::Released);
+        assert_eq!(
+            released.release_reason.as_deref(),
+            Some("item closed: healing the claim hold the close left behind")
+        );
+    }
+
+    /// Integration evidence lands the claim with the forge DARK: a
+    /// `closable_landed` fold (the PR the platform observed MERGED, read
+    /// off the stored projection) lands the awaiting-merge claim — the
+    /// land bookkeeping is store-side, no forge call.
+    #[tokio::test]
+    async fn a_dark_forge_does_not_suspend_the_integration_land() {
+        let (state, store) = state_with_dark_forge().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#2071".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("grant wins");
+        };
+        store.activate(&claim.claim_id).await.expect("activate");
+        let pr_url = "https://github.com/denkhaus/fabro/pull/2071";
+        store
+            .await_merge(&claim.claim_id, pr_url)
+            .await
+            .expect("await merge");
+
+        seed_projection(
+            &state,
+            run_id,
+            "merged PR run",
+            Some((pr_url, Some(fabro_types::PullRequestState::Merged))),
+        )
+        .await;
+
+        let report = run_pass(&state).await;
+
+        assert_eq!(
+            report.merged_landed, 1,
+            "the recorded merge landed the claim while the forge was dark"
+        );
+        let landed = store.claim(&claim.claim_id).await.unwrap().unwrap();
+        assert_eq!(
+            landed.state,
+            fabro_work::ClaimState::Landed,
+            "the land arm fired without the tracker"
         );
     }
 
