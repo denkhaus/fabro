@@ -36,6 +36,9 @@ pub struct ServerNamespace {
     pub run_channel:  ServerRunChannelSettings,
     pub logging:      ServerLoggingSettings,
     pub integrations: ServerIntegrationsSettings,
+    /// The deterministic flow plane's liveness declaration (ADR-0061
+    /// decision 7, work#2170).
+    pub flow_plane:   ServerFlowPlaneSettings,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -58,6 +61,7 @@ impl ServerNamespace {
             run_channel:  ServerRunChannelSettings::default(),
             logging:      ServerLoggingSettings::default(),
             integrations: ServerIntegrationsSettings::default(),
+            flow_plane:   ServerFlowPlaneSettings::default(),
         }
     }
 }
@@ -291,6 +295,24 @@ pub struct ServerRetentionSettings {
 pub struct ServerRunChannelSettings {
     pub enabled: bool,
     pub dir:     Option<String>,
+}
+
+/// `[server.flow_plane]` — the deterministic flow plane's liveness
+/// declaration (ADR-0061 decision 7, denkhaus/work#2170): the work
+/// reconciler's pass-age verdict evaluated in the ADR-0060 alarm
+/// shape. Every field is optional; `None` uses the engine default,
+/// which the server derives from the reconciler's own constants (the
+/// pass interval and the boot delay) so the declaration never carries
+/// a second prose copy of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFlowPlaneSettings {
+    /// The stall window as a multiple of the reconciler's pass
+    /// interval. `None` uses the engine default.
+    pub stall_passes:  Option<u32>,
+    /// The fresh-startup grace window in minutes: while no pass has
+    /// completed yet, a server younger than this reads grace instead
+    /// of stalled. `None` uses the engine default.
+    pub grace_minutes: Option<u64>,
 }
 
 impl Default for ServerRunChannelSettings {

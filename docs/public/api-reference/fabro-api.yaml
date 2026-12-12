@@ -7218,6 +7218,27 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemStatsResponse"
 
+  /api/v1/system/line-health:
+    get:
+      operationId: getSystemLineHealth
+      tags: [System]
+      summary: Retrieve Line Health
+      description: >-
+        The line-health surface (ADR-0061 decision 7, denkhaus/work#2170):
+        the deterministic flow plane's liveness verdict for the work
+        reconciler in the ADR-0060 alarm shape, plus the landing-gate
+        metrics over the trailing 24-hour window. The awaiting-merge
+        escalation (`awaiting_merge_stalled`) rides inside the reconciler
+        pass, so the pass-age verdict covers it — there is deliberately
+        no second escalation liveness.
+      responses:
+        "200":
+          description: Line health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LineHealthResponse"
+
   /api/v1/system/repair/runs:
     get:
       operationId: getSystemRepairRuns
@@ -20717,6 +20738,7 @@ components:
         - run_channel
         - logging
         - integrations
+        - flow_plane
       properties:
         listen:
           $ref: "#/components/schemas/ServerListenSettings"
@@ -20744,6 +20766,36 @@ components:
           $ref: "#/components/schemas/ServerLoggingSettings"
         integrations:
           $ref: "#/components/schemas/ServerIntegrationsSettings"
+        flow_plane:
+          $ref: "#/components/schemas/ServerFlowPlaneSettings"
+          description: The deterministic flow plane's liveness declaration (ADR-0061 decision 7).
+
+    ServerFlowPlaneSettings:
+      description: |
+        The `[server.flow_plane]` settings namespace (ADR-0061 decision
+        7, work#2170): the work reconciler's pass-age liveness declared
+        in the ADR-0060 alarm shape. Every field is optional; null uses
+        the engine default derived from the reconciler's own constants
+        (the pass interval and the boot delay), never a second prose
+        copy of them.
+      type: object
+      required: [stall_passes, grace_minutes]
+      properties:
+        stall_passes:
+          type: ["integer", "null"]
+          description: >-
+            The stall window as a multiple of the reconciler's pass
+            interval (30 s). Null uses the engine default (10 passes —
+            5 minutes at the default interval): long enough to tolerate
+            a pass whose forge arms stretch minutes, short enough to
+            alarm a wedged loop well inside the 2-hour escalation bound.
+        grace_minutes:
+          type: ["integer", "null"]
+          description: >-
+            The fresh-startup grace window in minutes: while no pass has
+            completed yet, a server younger than this reads `grace`
+            instead of `stalled`. Null uses the engine default (the
+            reconciler's 5-minute boot delay plus one stall window).
 
     ServerRetentionSettings:
       description: |
@@ -22406,6 +22458,120 @@ components:
             brake:
               type: boolean
               description: Whether the disk brake widened the pass's window.
+
+    LineHealthResponse:
+      description: >-
+        The line-health surface (ADR-0061 decision 7): the flow plane's
+        liveness verdict and the landing-gate metrics. The metrics read
+        NEW flow only — a swept backlog never moves them.
+      type: object
+      required: [flow_plane, metrics]
+      properties:
+        flow_plane:
+          $ref: "#/components/schemas/FlowPlaneHealth"
+        metrics:
+          $ref: "#/components/schemas/LineMetrics"
+
+    FlowPlaneHealth:
+      description: >-
+        The work reconciler's liveness verdict in the ADR-0060 alarm
+        vocabulary. There is no exempt arm: the reconciler always runs —
+        a wedged pass loop is a `stalled` alarm (one WARN event plus one
+        aggregated notification per episode, latched, re-armed on
+        recovery). The `awaiting_merge_stalled` escalation rides inside
+        the reconciler pass, so this pass-age verdict covers it; there
+        is no second escalation liveness.
+      type: object
+      required:
+        [component, state, stall_window_seconds, grace_seconds, last_pass_at, pass_age_seconds]
+      properties:
+        component:
+          type: string
+          description: The watched server loop. Exactly `work_reconciler` today.
+        state:
+          type: string
+          enum: [healthy, grace, stalled]
+          description: >-
+            `healthy` — a pass completed within the declared stall
+            window; `grace` — fresh startup, no pass yet, inside the
+            grace window (the reconciler's boot delay plus one stall
+            window by default); `stalled` — ALARM: no pass within the
+            declared window.
+        stall_window_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The effective stall window: `stall_passes` (declared in
+            `[server.flow_plane]`, default 10) times the reconciler's
+            pass interval (30 s).
+        grace_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The effective fresh-startup grace window: `grace_minutes`
+            (declared in `[server.flow_plane]`) or, unset, the
+            reconciler's boot delay plus one stall window.
+        last_pass_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When the reconciler last completed a pass; null before the first pass.
+        pass_age_seconds:
+          type: ["integer", "null"]
+          format: int64
+          description: Age of the last completed pass at evaluation time; null before the first pass.
+
+    LineMetrics:
+      description: >-
+        The ADR-0061 landing-gate numbers over the trailing 24-hour
+        window, computed server-side from the existing tables (run
+        summaries, platform records, the claim ledger) — no new state.
+        Gates pass at `zero_work_parks_24h = 0` and `starved_claims = 0`.
+      type: object
+      required: [zero_work_parks_24h, starved_claims, merge_latency_p50_p95_hours, blocked_count]
+      properties:
+        zero_work_parks_24h:
+          type: integer
+          format: int64
+          description: >-
+            Runs that entered the blocked column in the trailing 24
+            hours whose run claimed no work item (no claim row in the
+            ledger, live or terminal). Post-#2169 the shared admission
+            predicate should keep this at 0; any nonzero value is a
+            doomed-lap regression.
+        starved_claims:
+          type: integer
+          format: int64
+          description: >-
+            Claims in `awaiting_merge` whose entry into the state (read
+            off the claim's transition history) lies past the escalation
+            bound (`AWAITING_MERGE_ESCALATION_AFTER`, 2 h) and that are
+            still unresolved — the starvation the escalation names.
+        merge_latency_p50_p95_hours:
+          type: ["object", "null"]
+          description: >-
+            Merge latency on runs whose pull request merged in the
+            trailing 24 hours — PR created (the `pull_request.created`
+            record) to PR merged (the `pull_request.merged` record).
+            Null when no PR merged in the window.
+          required: [sample_count, p50_hours, p95_hours]
+          properties:
+            sample_count:
+              type: integer
+              format: int64
+              description: How many merged-in-window runs carry the sample.
+            p50_hours:
+              type: number
+              description: The 50th percentile of PR-created → PR-merged, in hours.
+            p95_hours:
+              type: number
+              description: The 95th percentile of PR-created → PR-merged, in hours.
+        blocked_count:
+          type: integer
+          format: int64
+          description: >-
+            The blocked column's current size — runs whose status kind
+            is `blocked` right now. The landing gate watches this fall
+            without operator action.
 
     SystemFilesystemUsage:
       description: One probed filesystem path.

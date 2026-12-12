@@ -6,10 +6,11 @@ use fabro_types::settings::server::{
     GithubIntegrationSettings, GithubIntegrationStrategy, IntegrationWebhooksSettings,
     ObjectStoreProvider, ObjectStoreSettings, SandboxPluginSettings, ServerApiSettings,
     ServerArtifactsSettings, ServerAuthGithubSettings, ServerAuthMethod, ServerAuthSettings,
-    ServerIntegrationsSettings, ServerListenSettings, ServerLoggingSettings, ServerNamespace,
-    ServerRetentionSettings, ServerRunChannelSettings, ServerSandboxProviderSettings,
-    ServerSandboxProvidersSettings, ServerSandboxSettings, ServerSchedulerSettings,
-    ServerStorageSettings, ServerWebSettings, SlackIntegrationSettings, WebhookStrategy,
+    ServerFlowPlaneSettings, ServerIntegrationsSettings, ServerListenSettings,
+    ServerLoggingSettings, ServerNamespace, ServerRetentionSettings, ServerRunChannelSettings,
+    ServerSandboxProviderSettings, ServerSandboxProvidersSettings, ServerSandboxSettings,
+    ServerSchedulerSettings, ServerStorageSettings, ServerWebSettings, SlackIntegrationSettings,
+    WebhookStrategy,
 };
 use fabro_util::Home;
 
@@ -92,6 +93,16 @@ pub fn resolve_server(layer: &ServerLayer, errors: &mut Vec<ResolveError>) -> Se
                 .unwrap_or_default(),
         },
         integrations,
+        flow_plane: ServerFlowPlaneSettings {
+            stall_passes:  layer
+                .flow_plane
+                .as_ref()
+                .and_then(|flow_plane| flow_plane.stall_passes),
+            grace_minutes: layer
+                .flow_plane
+                .as_ref()
+                .and_then(|flow_plane| flow_plane.grace_minutes),
+        },
     }
 }
 

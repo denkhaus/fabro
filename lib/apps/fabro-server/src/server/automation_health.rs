@@ -47,10 +47,17 @@ pub(crate) struct HealthAlarmNotice {
 
 /// Sink for health-alarm notifications. The production implementation
 /// posts one aggregated Slack lifecycle message; tests install a
-/// capturing sink.
+/// capturing sink. Two facilities post through this one path: the
+/// automation triggers' declared-policy alarms (denkhaus/work#1931)
+/// and the flow plane's pass-age alarm (denkhaus/work#2170).
 #[async_trait]
 pub(crate) trait AutomationHealthNotifier: Send + Sync {
     async fn notify_health_alarm(&self, notice: &HealthAlarmNotice);
+
+    /// The flow plane's pass-age alarm (denkhaus/work#2170): the same
+    /// one-aggregated-message-per-episode discipline, for the server
+    /// loop the trigger facility cannot see.
+    async fn notify_flow_plane_alarm(&self, notice: &super::line_health::FlowPlaneAlarmNotice);
 }
 
 /// Episode-latched health evaluation over the automation set: one alarm
@@ -266,6 +273,30 @@ impl AutomationHealthNotifier for SlackHealthNotifier {
                 automation_id = %notice.automation_id,
                 error = ?err,
                 "Failed to post automation health alarm notification",
+            );
+        }
+    }
+
+    async fn notify_flow_plane_alarm(&self, notice: &super::line_health::FlowPlaneAlarmNotice) {
+        let Some(channel) = self.service.default_channel.clone() else {
+            tracing::info!(
+                component = notice.component,
+                "Slack has no default channel; flow plane alarm not posted",
+            );
+            return;
+        };
+        let blocks = slack_blocks::flow_plane_alarm_blocks(&slack_blocks::FlowPlaneAlarmBlocks {
+            component:            notice.component,
+            state:                &notice.state.to_string(),
+            last_pass:            notice.last_pass_at,
+            pass_age:             notice.pass_age_minutes,
+            stall_window_minutes: notice.stall_window_minutes,
+        });
+        if let Err(err) = self.service.post_breaker_message(&channel, &blocks).await {
+            error!(
+                component = notice.component,
+                error = ?err,
+                "Failed to post flow plane alarm notification",
             );
         }
     }

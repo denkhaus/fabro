@@ -616,3 +616,236 @@ async fn get_system_stats_serves_filesystems_and_last_reap_pass() {
         "no reap pass ran in this fresh test server"
     );
 }
+
+/// The line-health door (denkhaus/work#2170): the flow plane's verdict
+/// reads a fresh test server (grace — booted, no pass yet) beside the
+/// declared windows, and the landing-gate metrics read the seeded NEW
+/// flow: the blocked column counts the seeded parks, the zero-work
+/// park metric subtracts the runs the claim ledger ever held, a fresh
+/// awaiting_merge claim is not yet starved, and a merged-in-window PR
+/// contributes its created→merged sample.
+#[tokio::test]
+async fn get_system_line_health_serves_the_verdict_and_the_landing_gate_metrics() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use fabro_store::platform_records::{
+        PlatformRecord, PullRequestCreatedRecord, PullRequestMergedRecord,
+    };
+    use fabro_types::{
+        BlockedReason, RunGraph, RunLifecycleKind, RunLifecycleRecord, RunProjection, RunSpec,
+        RunStatus, SuccessReason, WorkflowSettings,
+    };
+    use fabro_work::{GrantOutcome, GrantRequest, WorkProject};
+
+    /// Seed one run row the projector's way, under an explicit status
+    /// (the orchestration seed's shape, narrowed to what the door reads).
+    async fn seed_run(store: &Arc<fabro_store::Database>, run_id: &RunId, status: RunStatus) {
+        let mut projection = RunProjection::new(
+            "line-health seed".to_string(),
+            RunSpec {
+                run_id:              *run_id,
+                settings:            WorkflowSettings::default(),
+                graph:               RunGraph::new("test"),
+                graph_source:        None,
+                workflow_slug:       Some("develop".to_string()),
+                workflow_version_id: None,
+                target:              None,
+                automation:          None,
+                source_directory:    None,
+                labels:              HashMap::new(),
+                provenance:          fabro_types::test_support::test_run_provenance(),
+                definition_blob:     None,
+                spec_blob:           None,
+                git:                 None,
+                fork_source_ref:     None,
+                admission:           fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.status = status;
+        let pool = store.run_summary_store().pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            run_id,
+            &projection,
+        )
+        .await
+        .expect("seed run row");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, positions_json, \
+             stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("seed projection row");
+        tx.commit().await.expect("seed commit");
+    }
+
+    /// Seed the run's BLOCKED transition (the park) the window reads.
+    async fn park_record(store: &Arc<fabro_store::Database>, run_id: &RunId) {
+        store
+            .run_summary_store()
+            .platform_records()
+            .append(
+                run_id,
+                &PlatformRecord::RunLifecycle(
+                    RunLifecycleRecord::new(RunLifecycleKind::Blocked).with_status(
+                        RunStatus::Blocked {
+                            blocked_reason: BlockedReason::HumanInputRequired,
+                        },
+                    ),
+                ),
+                None,
+            )
+            .await
+            .expect("seed park record");
+    }
+
+    let (store, artifact_store) = fabro_server::test_support::test_store_bundle();
+    let settings = test_settings();
+    let state = fabro_server::test_support::TestAppStateBuilder::new()
+        .runtime_settings(settings.server_settings, settings.manifest_run_defaults)
+        .max_concurrent_runs(5)
+        .store_bundle(store.clone(), artifact_store)
+        .work_projects([WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              Some("denkhaus/fabro".to_string()),
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "fabro:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        }])
+        .build();
+    let app = fabro_server::test_support::build_test_router(Arc::clone(&state));
+
+    // The claims ledger rides the app's pool (a store beside the runs
+    // store, the retention gate's split): this handle seeds through
+    // the app's pool, the run seeds ride the bundle above, and the
+    // metric's set difference spans both.
+    let work = fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+
+    // `zero_work`: parked in the window, never claimed — the metric's
+    // one count.
+    let zero_work = RunId::new();
+    seed_run(&store, &zero_work, RunStatus::Blocked {
+        blocked_reason: BlockedReason::HumanInputRequired,
+    })
+    .await;
+    park_record(&store, &zero_work).await;
+
+    // `claimed`: parked in the window too, but the ledger held a claim
+    // for it (it worked) — subtracted from the zero-work count.
+    let claimed = RunId::new();
+    seed_run(&store, &claimed, RunStatus::Blocked {
+        blocked_reason: BlockedReason::HumanInputRequired,
+    })
+    .await;
+    park_record(&store, &claimed).await;
+    let GrantOutcome::Granted(claim) = work
+        .grant(&GrantRequest {
+            project_id: "fabro".to_string(),
+            item_key:   "denkhaus/work#1".to_string(),
+            run_id:     claimed,
+            lane:       "loop".to_string(),
+        })
+        .await
+        .expect("grant")
+    else {
+        panic!("the grant must win");
+    };
+    work.activate(&claim.claim_id).await.expect("activate");
+    work.await_merge(&claim.claim_id, "https://github.com/denkhaus/fabro/pull/1")
+        .await
+        .expect("await merge");
+
+    // `merged`: its PR merged in the window — one latency sample.
+    let merged = RunId::new();
+    seed_run(&store, &merged, RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    })
+    .await;
+    let records = store.run_summary_store().platform_records();
+    records
+        .append(
+            &merged,
+            &PlatformRecord::PullRequestCreated(PullRequestCreatedRecord {
+                number:    1,
+                owner:     "denkhaus".to_string(),
+                repo:      "fabro".to_string(),
+                html_url:  "https://github.com/denkhaus/fabro/pull/1".to_string(),
+                head_sha:  None,
+                draft:     false,
+                operation: None,
+            }),
+            None,
+        )
+        .await
+        .expect("seed pr created");
+    records
+        .append(
+            &merged,
+            &PlatformRecord::PullRequestMerged(PullRequestMergedRecord {
+                merge_commit_sha: None,
+            }),
+            None,
+        )
+        .await
+        .expect("seed pr merged");
+
+    let request = Request::builder()
+        .method("GET")
+        .uri(api("/system/line-health"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let body = response_json(response, StatusCode::OK, "GET /api/v1/system/line-health").await;
+
+    // The flow plane's half: a fresh test server is in grace (booted,
+    // the reconciler's first pass still ahead), beside the declared
+    // windows derived from the reconciler's constants.
+    let flow = &body["flow_plane"];
+    assert_eq!(flow["component"], "work_reconciler");
+    assert_eq!(flow["state"], "grace");
+    assert_eq!(flow["stall_window_seconds"], 300, "10 passes × 30 s");
+    assert_eq!(
+        flow["grace_seconds"], 600,
+        "5-minute boot delay + one window"
+    );
+    assert!(flow["last_pass_at"].is_null());
+    assert!(flow["pass_age_seconds"].is_null());
+
+    // The metrics half.
+    let metrics = &body["metrics"];
+    assert_eq!(
+        metrics["zero_work_parks_24h"], 1,
+        "the never-claimed park counts; the claimed park does not"
+    );
+    assert_eq!(
+        metrics["starved_claims"], 0,
+        "the fresh awaiting_merge claim is inside the escalation bound"
+    );
+    let latency = &metrics["merge_latency_p50_p95_hours"];
+    assert_eq!(latency["sample_count"], 1);
+    let p50 = latency["p50_hours"].as_f64().expect("p50 is a number");
+    let p95 = latency["p95_hours"].as_f64().expect("p95 is a number");
+    assert!(
+        (0.0..0.05).contains(&p50) && (0.0..0.05).contains(&p95),
+        "the sample's created→merged gap is milliseconds: {p50}/{p95}"
+    );
+    assert_eq!(
+        metrics["blocked_count"], 2,
+        "the blocked column holds both seeded parks"
+    );
+}

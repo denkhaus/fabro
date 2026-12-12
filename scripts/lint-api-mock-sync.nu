@@ -23,6 +23,18 @@
 #      (missing -> RED); a REMOVED field must appear in none (stale ->
 #      RED). RED names the files to update.
 #
+# The sibling and the field are grepped as QUOTED WIRE KEYS (`"name":`),
+# not bare identifiers: a mock builder writes the schema's wire keys,
+# while a bare snake_case key collides with everyday code symbols (the
+# ServerNamespace `run_channel` collision, denkhaus/work#2170: 26
+# production files mentioning the run-channel module were named as
+# "mock builders"). CamelCase keys keep working — their wire form is
+# the same quoted string the work#1552 incident grepped. `vendor/` is
+# excluded from the default scan: the vendored forks carry their own
+# wire protocols (the sandbox-driver compat suite's own `"auth"`
+# detail), and a fabro schema's mock builders never live in a fork
+# snapshot.
+#
 # Red findings exit 1. Skips (no delta, new spec file, schema without an
 # identifier-safe sibling, no mock mentioning any sibling) print as
 # advisories and stay green — the lint never invents work.
@@ -91,16 +103,26 @@ def required-deltas [base: list<any>, head: list<any>]: nothing -> list<any> {
 }
 
 # The most distinctive identifier-safe sibling property of the changed
-# schema and the files mentioning it (the mock JSON builders).
-def pick-sibling [f: record, search_root: string, glob: string]: nothing -> record<ok: bool, sibling: string, files: list<string>, reason: string> {
+# schema and the files mentioning it (the mock JSON builders). A
+# sibling that names a property of ANY OTHER schema in the same spec is
+# no candidate: a shared key cannot identify which schema a hand-written
+# mock was written for (the ServerNamespace class, denkhaus/work#2170 —
+# every sibling of the settings namespace collides with another
+# schema's or another protocol's JSON).
+def pick-sibling [
+    f: record,
+    shared: list<string>,
+    search_root: string,
+    glob: string,
+]: nothing -> record<ok: bool, sibling: string, files: list<string>, reason: string> {
     let cands = ($f.props | where {|p|
-        ($p != $f.field) and ($p =~ '^[A-Za-z0-9_-]+$')
+        ($p != $f.field) and ($p =~ '^[A-Za-z0-9_-]+$') and ($p not-in $shared)
     })
     if ($cands | is-empty) {
         return {ok: false, sibling: '', files: [], reason: 'no identifier-safe sibling property — grep mock builders by hand'}
     }
-    let pattern = ('(' + ($cands | str join '|') + ')')
-    let res = (do { ^rg -o --no-filename --glob $glob -e $pattern $search_root } | complete)
+    let pattern = ('"' + '(' + ($cands | str join '|') + ')' + '"[[:space:]]*:')
+    let res = (do { ^rg -o --no-filename --glob $glob --glob '!vendor/**' -e $pattern $search_root } | complete)
     if ($res.exit_code >= 2) {
         return {ok: false, sibling: '', files: [], reason: 'rg sibling scan failed'}
     }
@@ -109,7 +131,7 @@ def pick-sibling [f: record, search_root: string, glob: string]: nothing -> reco
         return {ok: true, sibling: ($cands | sort | first), files: [], reason: 'no file mentions any sibling property'}
     }
     let sib = ($counts | first).value
-    let fres = (do { ^rg -l --glob $glob -e $sib $search_root } | complete)
+    let fres = (do { ^rg -l --glob $glob --glob '!vendor/**' -e $sib $search_root } | complete)
     if ($fres.exit_code >= 2) {
         return {ok: false, sibling: $sib, files: [], reason: 'rg sibling file list failed'}
     }
@@ -118,8 +140,13 @@ def pick-sibling [f: record, search_root: string, glob: string]: nothing -> reco
 
 # One delta -> one verdict record. Offenders are files mentioning the
 # sibling but missing an ADDED field (or still carrying a REMOVED one).
-def check-delta [f: record, search_root: string, glob: string]: nothing -> record<status: string, sibling: string, files: list<string>, offenders: list<string>, detail: string> {
-    let pick = (pick-sibling $f $search_root $glob)
+def check-delta [
+    f: record,
+    shared: list<string>,
+    search_root: string,
+    glob: string,
+]: nothing -> record<status: string, sibling: string, files: list<string>, offenders: list<string>, detail: string> {
+    let pick = (pick-sibling $f $shared $search_root $glob)
     if (not $pick.ok) {
         return {status: 'skip', sibling: '', files: [], offenders: [], detail: $pick.reason}
     }
@@ -127,8 +154,12 @@ def check-delta [f: record, search_root: string, glob: string]: nothing -> recor
         return {status: 'skip', sibling: $pick.sibling, files: [], offenders: [], detail: $pick.reason}
     }
     mut offenders = []
+    # The wire key's shape — `"field":` — never a bare string that
+    # merely shares the name (the `RunGraph::new("retention")`
+    # workflow-title shape, denkhaus/work#2170).
+    let field_key = ('"' + $f.field + '":')
     for file in $pick.files {
-        let has_field = ((open --raw $file) | str contains $f.field)
+        let has_field = ((open --raw $file) | str contains $field_key)
         let guilty = (if $f.direction == 'added' { (not $has_field) } else { $has_field })
         if $guilty {
             $offenders = ($offenders | append $file)
@@ -168,13 +199,19 @@ def main [
         return
     }
     mut red = false
+    # Property keys two or more head schemas share: they cannot
+    # fingerprint a mock's schema (the pick-sibling rule).
+    let all_props = ($head_tbl | get props | flatten)
+    let shared = ($all_props | group-by | items {|key, group|
+        if (($group | length) > 1) { $key } else { null }
+    } | compact)
     for f in $deltas {
         let head = $"api-mock-sync: [($f.direction)] required field '($f.field)' \(schema ($f.schema)\)"
         if ($f.direction == 'added' and $f.new) {
             print $"($head) — SKIPPED: schema is new in the head spec — no prior mock builders to sync"
             continue
         }
-        let r = (check-delta $f $search_root $glob)
+        let r = (check-delta $f $shared $search_root $glob)
         if $r.status == 'skip' {
             print $"($head) — SKIPPED: ($r.detail)"
         } else if (($r.offenders | is-not-empty)) {
