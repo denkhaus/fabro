@@ -144,8 +144,13 @@ fn the_adjudicate_prompt_carries_the_blocked_review_in_order() {
     let verify = review
         .find("Verify per criterion, against the tree")
         .expect("the review verifies per criterion");
-    let mark = review
-        .find("merge=verified")
+    // The confirmed arm's OWN mark sentence: the section's intro names
+    // the settle rule (work#958) BEFORE the procedure, so the first
+    // bare `merge=verified` sits above the verify heading — the order
+    // pin reads the procedure step, not the intro.
+    let mark = review[verify..]
+        .find("fabro_run_mark` the run `merge=verified`")
+        .map(|at| verify + at)
         .expect("the review marks the verified verdict");
     let close = review
         .find("Close the item with `fabro_work_close`")

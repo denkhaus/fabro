@@ -121,10 +121,12 @@ const SMOKES = [
     # packets, the filtered record re-serves in the feed's order, the
     # drained and batch-end routes carry no re-serve, unqualified notes
     # settle nothing — through the shim. work#1953 adds the stale-park
-    # sweep arms: the open-item park untouched, the closed-item
-    # already-landed park refused with its records settled no_filing,
-    # the real-question park refused with records riding the triager,
-    # the sweep-only lap, the lap dedupe, the item-less park.
+    # sweep arms: the open-item park untouched, the closed-item park
+    # refused with the run resolved (the records ride the triager,
+    # work#2171 retired the no_filing triage arm and its grant), the
+    # verdict door's settled answer as the benign settled-skip
+    # (work#2171), the sweep-only lap, the lap dedupe, the item-less
+    # park.
     '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
     # Lap-transport round-trip battery (denkhaus/work#2126, arch review
     # STRONG 2/3): every writer-to-reader round-trip of the shared

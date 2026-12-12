@@ -64,6 +64,18 @@ def contract-arms []: nothing -> list<any> {
             needle: 'settles `merge=verified`, NOT `parked`',
             why: 'the blocked review states the settle rule over its packets (work#2165)'
         }
+        {
+            needle: 'a refusal NEVER reasons from',
+            why: 'the content-only refusal rule: the mechanical no-PR shape belongs to the plane, never the agent (work#2171)'
+        }
+        {
+            needle: 'refused with `verdict_settled`',
+            why: 'the verdict door settled answer is named in the prompt (work#2171)'
+        }
+        {
+            needle: 'never retry the mark, never re-mark with a different verdict',
+            why: 'the settled answer ends the mark - the retry-loop is forbidden (work#2171)'
+        }
     ]
 }
 
@@ -81,5 +93,5 @@ def main []: nothing -> nothing {
     if $failed {
         error make {msg: 'adjudicate-contract-smoke: the adjudicate prompt no longer carries the pinned-facet re-contract rule (denkhaus/work#2022)'}
     }
-    print 'adjudicate-contract-smoke: ok — the pinned-facet re-contract rule stays in the adjudicate prompt: named, engine-extended, refused without the same-merge re-contract, verified arm unconfirmed without it (work#2022); the already-landed settle rule stays: merge=verified, never a repeated parked (work#2165)'
+    print 'adjudicate-contract-smoke: ok — the pinned-facet re-contract rule stays in the adjudicate prompt: named, engine-extended, refused without the same-merge re-contract, verified arm unconfirmed without it (work#2022); the already-landed settle rule stays: merge=verified, never a repeated parked (work#2165); the content-only refusal rule and the verdict-door settled answer stay (work#2171)'
 }
