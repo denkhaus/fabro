@@ -13,7 +13,10 @@
 #
 # This module is the ONE home of that grammar:
 #   - HEADS: the registry of note heads (the enum) — a new head joins
-#     HERE, once, and every reader sees it.
+#     HERE, once, and every reader sees it. work#2176 adds the
+#     recommendation-mode heads: `recommend:` (the agent's proposal
+#     evidence, never settling) and `dispose-refused:` (the dispose
+#     stage's operator disposition, settling for the lap).
 #   - ROUTED_NOTE_FACTS: the routed note classes (work#1146) — a new
 #     class joins HERE plus the recording stage's `fact=<name>` head,
 #     never in a consumer's local list.
@@ -66,12 +69,28 @@ const HEADS = {
     # The planner's already-landed evidence note (work#1419), a
     # prompt-mandated prefix: `already landed: <item key> — ...`
     already_landed: 'already landed:'
+    # The adjudicate pass's recommendation note (work#2176, ADR-0061
+    # decision 5): `recommend: <run> <field>=<value> because ...` — the
+    # agent's evidence record for the proposal it handed the dispose
+    # stage. NOT a settling head: a proposal alone never settles, the
+    # dispose stage's mark does.
+    recommend: 'recommend:'
+    # The dispose stage's operator disposition (work#2176): a proposal
+    # that failed its structural/consistency validation —
+    # `dispose-refused: <run> — <rule>: <detail>`. NO mark rode it; the
+    # packet routes to the operator disposition through the established
+    # onward edges, and the reason note drops the packet for THIS lap
+    # (the settle filter's qualifying set below).
+    dispose_refused: 'dispose-refused:'
 }
 
-# The note heads that SETTLE a packet (the settle filter's qualifying
-# set, work#1906): every mark or park response the adjudicate prompt
-# records, plus the sweep's settlement notes.
-const SETTLING_HEADS = [$HEADS.verdict $HEADS.parked_fork]
+# The note heads that drop a packet in the settle filter (work#1906,
+# work#2176): every verdict the dispose stage wrote or the sweep
+# settled (`verdict:`), every park question (`parked-fork:`), and every
+# dispose refusal (a proposal that failed validation — the operator
+# disposition; the packet never re-serves THIS lap, the run re-enters
+# as a packet next lap where the failure note rides its context).
+const SETTLING_HEADS = [$HEADS.verdict $HEADS.parked_fork $HEADS.dispose_refused]
 
 # The routed note classes (work#1146): note FACT names (the machine
 # head's `fact=` token) that deterministically escalate a run to the
@@ -103,6 +122,18 @@ export def resolved-note [
     why: string
 ]: nothing -> record<category: string, text: string> {
     {category: 'note', text: ($HEADS.park_resolved + ' ' + $run_id + ' — ' + $why)}
+}
+
+# Render the dispose stage's operator-disposition note (work#2176):
+# `dispose-refused: <run> — <rule>: <detail> (proposed <verdict>)` — the
+# validation failure recorded as the reason, NO mark riding it.
+export def dispose-refused-note [
+    run_id: string,
+    rule: string,
+    detail: string,
+    verdict: string
+]: nothing -> record<category: string, text: string> {
+    {category: 'note', text: ($HEADS.dispose_refused + ' ' + $run_id + ' — ' + $rule + ': ' + $detail + ' (proposed ' + $verdict + ')')}
 }
 
 # Render the packet worklist note (work#1615): the run ids the agent
@@ -167,6 +198,28 @@ export def resolutions [observations: list<any>]: nothing -> list<string> {
     | each {|t| (first-ulid $t)}
     | where {|id| $id != null}
     | uniq
+}
+
+# The run ids the lap's notes parked with a fork question (work#2176):
+# the `parked-fork:` head only — the dispose stage's parked rule reads
+# it (a parked proposal needs its operator question on the lap before
+# the park writes).
+export def parked-fork-runs [observations: list<any>]: nothing -> list<string> {
+    $observations
+    | where {|o| ($o.category? == 'note')}
+    | each {|o| ($o.text | str trim)}
+    | where {|t| ($t | str starts-with $HEADS.parked_fork)}
+    | each {|t| (first-ulid $t)}
+    | where {|id| $id != null}
+    | uniq
+}
+
+# Whether a token is ULID-shaped (26 chars, Crockford base32 — no
+# I/L/O/U): the note-embedded run id grammar. work#2176 exports it for
+# the dispose stage's recommendation-present rule — the grammar lives
+# here, never a private regex copy.
+export def is-ulid [token: string]: nothing -> bool {
+    ($token =~ $ULID_RE)
 }
 
 # The packet run ids off the lap's OWN observations (work#1615): the

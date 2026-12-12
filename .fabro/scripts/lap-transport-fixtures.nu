@@ -22,6 +22,10 @@
 #      capture, mention-only never matches (work#1419)
 #   7. routed notes: `fact=lane-drained` escalates, unregistered facts
 #      and headless prose never do (work#1146)
+#   7b. the work#2176 heads: dispose-refused-note -> settled-runs (the
+#       operator disposition drops its packet for the lap), the
+#       recommendation note never settles, parked-fork-runs isolates
+#       the park questions, is-ulid answers rule 1
 #   8. the one-home property: the head registry lives in the module and
 #      NO consumer script carries its own copy — the repo-shape arm
 #      (release-sha-fixtures' pattern) pinning that a new routed class
@@ -37,7 +41,8 @@ const DIR = (path self | path dirname)
 use lib/lap_transport.nu [
     verdict-note, resolved-note, packets-note, reconcile-truth-note,
     settled-runs, packets, resolutions,
-    already-landed-note-of, has-already-landed-note, routed-notes
+    already-landed-note-of, has-already-landed-note, routed-notes,
+    dispose-refused-note, parked-fork-runs, is-ulid
 ]
 
 def fail [what: string]: nothing -> nothing {
@@ -125,6 +130,23 @@ expect (routed-notes [
     (obs "prose with no head at all")
 ]) ["fact=lane-drained lane=develop\nthe develop lane holds no open item"] "a registered fact head escalates; unregistered facts and prose never"
 
+# --- 7b. the work#2176 heads: the dispose stage's disposition note
+# settles its packet for the lap, the recommendation note never
+# settles, the parked-fork reader isolates the park questions, and the
+# ULID grammar answers the recommendation-present rule.
+let refused_rec = (dispose-refused-note $RUN_C 'criteria-cited' 'the proposal cites no criteria' 'enabled')
+let refused_want = ('dispose-refused: ' + $RUN_C + ' — criteria-cited: the proposal cites no criteria (proposed enabled)')
+expect $refused_rec {category: 'note', text: $refused_want} "dispose-refused-note renders the work#2176 disposition bytes"
+expect (settled-runs [(obs $refused_rec.text)]) [$RUN_C] "the dispose refusal drops its packet for the lap (the settling set)"
+expect (settled-runs [(obs $"recommend: ($RUN_D) merge=enabled because the criteria checked out")]) [] "the recommendation note never settles — the dispose mark does"
+expect (parked-fork-runs [
+    (obs $"parked-fork: ($RUN_A) the scope call is the operator's")
+    (obs $"verdict: ($RUN_B) merge=refused — the item closed")
+]) [$RUN_A] "parked-fork-runs isolates the park questions from the verdict notes"
+expect (is-ulid $RUN_A) true "the ULID grammar accepts the Crockford alphabet"
+expect (is-ulid "01BADILLOU000000000000000X") false "I, L, O and U are not in the grammar"
+expect (is-ulid "too-short") false "a token that is not 26 chars never passes"
+
 # --- 8. the one-home property (repo-shape arm): the head registry
 # lives in the module — no consumer script carries its own copy. This
 # is the pin behind the item's "a new routed class touches exactly one
@@ -143,6 +165,7 @@ let consumers = [
     '.fabro/workflows/adjudicator/scripts/settle.nu'
     '.fabro/workflows/adjudicator/scripts/reconcile.nu'
     '.fabro/workflows/adjudicator/scripts/fast-path.nu'
+    '.fabro/workflows/adjudicator/scripts/dispose.nu'
 ]
 # Consumers resolve relative to the repo root (the battery runs from
 # the repo root per the battery-runner contract; path self names

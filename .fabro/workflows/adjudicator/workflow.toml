@@ -61,6 +61,13 @@ fabro_tools = true
 # with the settle sweep's no_filing triage arm — record dispositions
 # are the triager's jurisdiction (ADR-0044), and run deletion stays the
 # operator's (ADR-0057, ADR-0061 decision 6).
+#
+# work#2176 (ADR-0061 decision 5): these RUN-LEVEL grants serve the
+# DETERMINISTIC writers only — the dispose stage's validated marks,
+# the settle sweep's refused marks and resolves, the closing pass's
+# closes. The agent pass (adjudicate) holds no mark and no close: it
+# proposes, the dispose stage writes (the node-level x.fabro_tools
+# list is the grant-trimmed recommendation toolbox).
 [run.grants]
 verdict_fields = ["merge"]
 work_item_close = true
