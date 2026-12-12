@@ -9,10 +9,12 @@
 #     merged — the close is merge-complete;
 #   - `merge = verified` (work#1968, decision 6's second arm): the
 #     agent pass's blocked review verified the run's park as already
-#     landed or stale. The agent pass closes the item in the same
-#     response; this sweep is the retry — a close the radius deferred,
-#     or one the pass never reached (a failed response), would
-#     otherwise strand a run that already left the queue.
+#     landed or stale. work#2176 (ADR-0061 decision 5): the verdict
+#     write is the dispose stage's (the agent proposes, dispose marks),
+#     so this sweep is the close's primary path — the agent can no
+#     longer vouch and close in one breath. A close the radius or the
+#     proof guard deferred, or one a failed lap never reached, retries
+#     here every lap as before.
 #
 # A verified run whose item is already closed answers
 # [close_no_live_claim]: done, like every other settled entry.

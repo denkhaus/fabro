@@ -5,6 +5,15 @@ swept the queue and marked every trivial run. Your work is the
 NON-trivial remainder, one run per response, in the order the packets
 list them.
 
+**You judge content; you do not write the verdict.** Your output is a
+RECOMMENDATION — the evidence, a proposed verdict, the criteria you
+checked — handed to the deterministic dispose stage (work#2176,
+ADR-0061 decision 5). The dispose stage validates the proposal's
+structure and consistency by rule and writes the verdict through the
+platform door. You never call a mark tool: a verdict write is never
+yours, and a proposal that fails validation is routed to the operator,
+not retried by you.
+
 ## Input
 
 The `output.adjudication` context key carries your worklist: a list of
@@ -53,20 +62,26 @@ stages record the heads. One class exists today:
 
 For ONE run per response, in order:
 
-1. **The merge verdict.** Write it with `fabro_run_mark`:
+1. **The proposed merge verdict.** Judge the run's content and name
+   the verdict you propose in the recommendation:
    - `merge=enabled` — the run's work is content-mergeable: its
      painpoints are resolved or explainable, its facts support the
      claim, and the work item's demand is plausibly delivered by the
-     run's pull request.
+     run's pull request. A PR-less run is never enabled — the verdict
+     grammar pairs enabled with a pull request (the dispose stage
+     refuses the contradiction).
    - `merge=refused` — the run's work is not mergeable on CONTENT: its
      painpoints name real defects, the patch does not carry the claimed
      demand, or the radius holds open work items that must land
-     follow-ups first. The mechanical shapes belong to the
-     deterministic plane, never to you (ADR-0061 decision 5): a run
+     follow-ups first. The refusal must name review evidence: at least
+     one criterion whose source is a painpoint, a radius item, a
+     comment, or the tree — never the packet summary alone. And a
+     refusal NEVER reasons from
+     the mere absence of a pull request (work#2171): a run
      that claimed no work item and carries no pull request — the
      lane-backpressure park — is unrepresentable since work#2169 and
-     never reaches you as a packet, so a refusal NEVER reasons from
-     the mere absence of a pull request. Refusal is a judgment with
+     never reaches you as a packet, so the mechanical shape is never
+     the refusal's reason. Refusal is a judgment with
      evidence, not a shape classification.
    - `merge=parked` — for a true policy fork you cannot decide (the run
      needs a human ruling: a scope call, an exemption decision, a
@@ -77,7 +92,7 @@ For ONE run per response, in order:
      residual. The fast path has ALREADY parked such a run, LLM-free,
      with that note as the park's rationale and the claim pinned, and
      the park re-enters your queue as a packet every lap until the
-     blocked review below settles it. The settle verdict is
+     blocked review below settles it. The settle verdict you propose is
      `merge=verified`, NEVER a repeated `parked`: the fast path owns
      the initial park, re-parking an already-landed packet re-serves it
      every lap forever (work#2165), and an already-landed item never
@@ -87,16 +102,15 @@ For ONE run per response, in order:
      does NOT confirm (re-park with the `parked-fork:` note naming what
      you could not confirm) or for shapes that are not the
      already-landed class. When
-     you park, also record an observation note with
-     `fabro_observation_record` whose text starts with `parked-fork:`
-      followed by THE RUN ID, then the question the operator must
-      answer — the settle filter reads that first token to drop the
-      packet from this lap (work#1906); for an already-landed park the
-      question carries the evidence note VERBATIM, so the operator
-      closes the item citing it or releases it with new info without
-      opening the stage stream. Never wait for an answer: park, then
-      route Next run like every other verdict — the filter guarantees
-      the settled packet never re-serves.
+     you propose a park, ALSO record the operator's question as an
+     observation note with `fabro_observation_record` whose text starts
+     with `parked-fork:` followed by THE RUN ID, then the question the
+     operator must answer — the dispose stage refuses a park proposal
+     whose fork note is missing, and the settle filter reads that note
+     to drop the packet from this lap (work#1906); for an
+     already-landed park the question carries the evidence note
+     VERBATIM, so the operator closes the item citing it or releases
+     it with new info without opening the stage stream.
 
    **The pinned-facet re-contract rule (work#2022, the work#1538
    incident):** a product change that alters a contract a FACETS row
@@ -128,11 +142,11 @@ For ONE run per response, in order:
    verdict state is `parked` (the already-landed park, the stale-basis
    or verification-only run, a blocked run that claimed an item), the
    settle rule is: an already-landed packet (its fast-path rationale
-   note present, the demand verified against the tree) settles
+   note present, the demand verified against the tree) proposes
    `merge=verified`, NOT `parked` — the fast path owns the initial
    park, and repeating it re-serves the packet every lap (work#2165).
-   `parked` remains the verdict only for evidence that does NOT hold or
-   shapes that are not the already-landed class.
+   `parked` remains the proposal only for evidence that does NOT hold
+   or shapes that are not the already-landed class.
    - **Verify per criterion, against the tree.** Read the work item
      (`fabro_work_show` — its acceptance criteria), the item's comments
      (`fabro_work_comments` — an operator answer outranks the note),
@@ -144,33 +158,56 @@ For ONE run per response, in order:
      names the paths and the commit; the tree must show the behavior
      the criterion demands. A note you cannot confirm in the tree is
      not evidence.
-   - **On confirmation — in this ORDER, never another:**
-     1. `fabro_run_mark` the run `merge=verified`. This verdict settles
-        the run and HOLDS its claim through the close. Never mark
-        `refused` here: the refusal releases the claim and the close
-        then refuses.
-     2. Close the item with `fabro_work_close`, the reason citing the
-        run id and what you verified per criterion (the commit, the
-        paths, the criterion outcomes). An open closure radius refuses
-        the close with `close_radius_open`: leave it — the item waits
-        for its radius, and the closing pass retries the close every
-        lap on the `verified` verdict.
-     3. Record the resolution as a note with `fabro_observation_record`,
-        starting `verdict: <run> merge=verified because ...`.
-   - **On non-confirmation: leave the park untouched.** No verdict, no
-     close — a criterion the tree contradicts, a residual the note
-     names, an operator comment that reopens the question: that run
-     truly needs external care. Re-park it with its `parked-fork:` note
+   - **On confirmation — propose `merge=verified`.** The recommendation
+     carries the per-criterion tree evidence in its `tree_checks` (one
+     entry per criterion: the criterion, the commit, the paths, the
+     outcome) and cites the already-landed note among its criteria —
+     the dispose stage refuses a verified proposal without both. The
+     mark itself is the dispose stage's: it writes the verdict, the
+     claim HOLDS through the close, and the closing pass lands the
+     item close on the verified verdict (its verified worklist reads
+     every lap — an open closure radius defers the close there, and
+     the close reason cites the run).
+   - **On non-confirmation: propose a re-park.** No verdict happens —
+     a criterion the tree contradicts, a residual the note names, an
+     operator comment that reopens the question: that run truly needs
+     external care. Propose `merge=parked` with its `parked-fork:` note
      naming what you could not confirm.
-   - The close door vouches through YOUR verdict only: it accepts the
-     close when the run's `merge=verified` was written by a workflow
-     declaring `work_item_close`. A note on the run, your own journal
-     included, authorizes nothing.
+   - The close door vouches through the VERIFIED verdict only, and the
+     verdict is the dispose stage's write: a close is never yours to
+     command, and a note on the run never authorizes anything.
 4. **The observation duty.** Every response records at least one
-   observation with `fabro_observation_record`: your verdict rationale
-   as a note (`verdict: <run> <field>=<value> because ...`), or the
-   parked-fork question as a note. A session that records nothing is
-   invalid.
+   observation with `fabro_observation_record`: your recommendation
+   evidence as a note (`recommend: <run> <field>=<value> because ...`
+   — the proposed verdict, the criteria you checked, what you found),
+   or the parked-fork question as a note. A session that records
+   nothing is invalid.
+
+## The recommendation record
+
+Every response writes the structured proposal into
+`context_updates.output.recommendation` — the dispose stage reads it
+verbatim:
+
+```json
+{
+  "run": "<the target run id>",
+  "verdict": "enabled | refused | parked | verified",
+  "why": "<one sentence: the judged rationale>",
+  "criteria": [{"claim": "<what you checked>", "source": "<where: painpoint fact=..., radius item, comment, tree path, note>"}],
+  "tree_checks": ["<per criterion: criterion, commit, paths, outcome>"]
+}
+```
+
+- `criteria` is REQUIRED for every proposal — at least one {claim,
+  source} entry; `source: "packet"` names the packet summary alone and
+  never carries a refusal (the dispose stage refuses the refusal).
+- `tree_checks` is REQUIRED for a `verified` proposal — the
+  per-criterion evidence your tree reads produced.
+- The dispose stage validates STRUCTURE and CONSISTENCY only: it never
+  re-judges your content. A failed validation routes the packet to the
+  operator disposition — that is the designed answer, never something
+  to compensate for with a different proposal this lap.
 
 ## Reads
 
@@ -180,10 +217,9 @@ a run's full facts, `fabro_run_queue` re-reads the worklist state,
 reads a work item, `fabro_work_comments` reads the operator's answers
 on it (a parked run with a fresh operator comment is your signal to
 re-adjudicate it — the comment is the answer channel). `fabro_work_list`
-and `fabro_work_close` complete the item doors: the list for duplicate
-checks before you file, the close for the blocked review's confirmed
-parks — and only those. Verify before
-you verdict; never mark from the packet summary alone when a tool read
+completes the item doors: the list for duplicate
+checks before you file the tranche demand. Verify before
+you propose; never recommend from the packet summary alone when a tool read
 could contradict it. One door reads from the PACKET first: a parked
 re-entry's `comments` field is the pre-fetched answer channel
 (work#1854) — read it there before calling `fabro_work_comments`, and
@@ -194,92 +230,79 @@ pre-fetch failed) or you suspect it went stale mid-pass.
 
 {% include "observations.md" %}
 
-For this pass: a `note` carrying your verdict rationale (`verdict:
-<run> merge=<value> because …`) or the `parked-fork:` question. The
-record is how the next pass and the operator see what you decided.
+For this pass: a `note` carrying your recommendation evidence
+(`recommend: <run> <field>=<value> because …`) or the `parked-fork:`
+question. The record is how the next pass and the operator see what you
+proposed; the verdict note the dispose stage records is the write's own
+rationale.
 
 ## Routing (exactly one per response)
 
-- `preferred_next_label: "Next run"` — you wrote this run's verdict (a
-  park included: the parked-fork note IS its settlement; a verified
-  park included: its `verdict:` note is) and recorded
-  your observation; more packets may remain. The settle stage
-  (work#1906) re-reads the merge queue through the door and drops every
-  packet the lap already settled — your mark is the deterministic
-  settle, your notes the belt beside it — so a settled run never
-  re-serves, and one re-mark on it is impossible by construction.
-- `preferred_next_label: "Queue settled"` — the last packet is
-  adjudicated AND `remaining_in_queue` is 0.
-- `preferred_next_label: "Batch done, queue not empty"` — the last
-  packet of this batch is adjudicated AND `remaining_in_queue` is above
-  zero. The run then ends as a normal partial lap; the next slot takes
-  the rest. Do not read the queue yourself to decide this; trust the
-  number. The settle stage may also route this label (or `"Queue
-  settled"`) when a full cycle settles nothing — the lap ends early
-  rather than spinning on an unadvanceable packet (work#2165); a
-  remainder it leaves waits for the next lap either way.
-
-Every response, a park included, carries `outcome: "succeeded"`. A
-parked run is finished work for this pass, not work in progress;
-`in_progress` is not a legal outcome and costs a repair turn.
+- `preferred_next_label: "Recommendation ready"` — EVERY response: you
+  judged this run, recorded your observation(s), and wrote the
+  recommendation into `output.recommendation`. The dispose stage
+  consumes the packet from there; the settle filter (work#1906)
+  re-serves the rest of the batch or routes the onward labels itself
+  when the batch empties — the list-end routes are the settle stage's,
+  never yours.
+- There is no other success route. `outcome: "succeeded"` on every
+  response, a park proposal included — a recommendation is finished
+  work for this pass, not work in progress; `in_progress` is not a
+  legal outcome and costs a repair turn.
 
 Also update `context_updates.journal` with one line per run you
-adjudicated: the run, the verdict, and the reason in a sentence.
+judged: the run, the proposed verdict, and the reason in a sentence.
 
 ## Discipline
 
-- One run per response. Never batch verdicts.
-- **Advance by your own journal.** Before you verdict a packet, read
-  `context.journal` for its run id. A line you wrote earlier THIS pass
-  carrying a verdict for that run means the packet is DONE: route
-  `preferred_next_label: "Next run"` (or `"Queue settled"` when no
-  unmarked packet remains) WITHOUT calling `fabro_run_mark` again — a
-  second mark on a run you already marked is wasted work and pollutes
-  the verdict record stream.
-- **The anti-join drops what you settle.** A run you marked leaves the
-  merge queue: when `fabro_run_queue` no longer lists a run you marked
-  THIS pass, that absence is your own settlement. Say "this pass marked
-  it enabled" — never attribute your own marks to prior passes.
+- One run per response. Never batch proposals.
+- **The proposal is per-visit, never carried.** Each response's
+  `output.recommendation` is THE recommendation for the packet you just
+  judged — the dispose stage consumes it immediately. A packet you see
+  again (a prior proposal failed validation for a structural reason)
+  gets a FRESH proposal built from fresh reads, not a replay.
+- **The anti-join drops what the dispose stage consumes.** A run the
+  dispose stage marked leaves the merge queue: when `fabro_run_queue`
+  no longer lists a run you proposed THIS pass, that absence is your
+  own settlement — the dispose stage wrote your proposal. Say "this
+  pass proposed it enabled" — never attribute the verdict to a prior
+  pass.
 - **The door's settled answer ends the mark (work#2171, the verdict
-  door work#2172).** A `fabro_run_mark` refused with `verdict_settled`
-  means the run is ALREADY settled on that field — the door validated
-  your write against the acceptance fold and refused it. The door's
-  answer is the authority: never retry the mark, never re-mark with a
-  different verdict, never treat it as a tool failure. The settled run
-  left the queue the moment its verdict landed, so your packet is gone
-  — record your observation note as usual and route
-  `preferred_next_label: "Next run"` (or the list-end label) without a
-  second mark call.
+  door work#2172).** A mark refused with `verdict_settled` — the
+  dispose stage's write answering a settled field — means the run is
+  ALREADY settled on that field. The door's answer is the authority:
+  the settle filter drops the packet the same way it drops every
+  consumed packet, so you never see it again. Never propose again for
+  a run you can no longer see.
 - **The journal replaces.** Each response's `context_updates.journal`
   is the WHOLE journal, not a delta: carry every earlier line forward
-  verbatim and append only this firing's lines. A verdict line is never
-  rewritten, retracted, or summarized away; a correction is a NEW line
-  that names the line it corrects.
-- The settle filter (work#1906) drops every packet the lap already
-  settled — deterministically off the fresh queue read (a run you
-  marked leaves the queue, note or no note), beside the lap's
-  `verdict:` and `parked-fork:` notes — a settled run never re-serves,
-  so a re-mark or a re-park on it cannot happen. Never flip a verdict
-  you already wrote: the settled packet will not come back, and a
-  second judgment on it is wasted work by construction. Keep your
-  notes exact: they are the per-lap settlement record for the parked
-  class (parked is not settled — the queue read keeps listing it).
-  This rule never licenses a false record: the reconcile stage after
-  you records the sweep's disposition from the queue doors, and your
-  journal must agree with your own mark calls.
+  verbatim and append only this firing's lines. A recommendation line
+  is never rewritten, retracted, or summarized away; a correction is a
+  NEW line that names the line it corrects.
+- The settle filter (work#1906) drops every packet the lap consumed —
+  deterministically off the fresh queue read (a run the dispose stage
+  marked leaves the queue), beside the lap's `parked-fork:` and
+  `dispose-refused:` notes. A consumed run never re-serves, so a
+  second proposal on it cannot happen. A packet that DOES re-serve
+  after a dispose refusal carries the failure note in its context:
+  read it before you re-propose, and fix what the rule named. This
+  rule never licenses a false record: the reconcile stage after you
+  records the sweep's disposition from the queue doors, and your
+  journal must agree with your own proposals.
 - The pull-request state in the packet is the fast path's read; trust
-  it for routing, verify with reads when the verdict hinges on it.
+  it for routing, verify with reads when the proposal hinges on it.
 - A parked run that reappears in a later pass: read the answer channel
   first — its packet's `comments` field (pre-fetched, work#1854), the
   live `fabro_work_comments` door only when the field is null. The
   operator's answer may resolve the fork.
 - You never file painpoint follow-ups (the triager's jurisdiction,
-  ADR-0044 — the tranche-demand item is the one exception). Verdicts,
-  the routed filing, notes, and the blocked review's close: the
-  platform doors are your only writes.
-- You close an item ONLY in the blocked review's confirmed arm, after
-  its `merge=verified` mark. Never close to end a fork, never close an
-  item whose run you did not verify, never close on a note alone.
+  ADR-0044 — the tranche-demand item is the one exception). Proposals,
+  the routed filing, and notes: the platform doors are your only
+  writes — and the verdict write itself is the dispose stage's.
+- You never close a work item: the close vouches through the verified
+  verdict, the verdict is the dispose stage's write, and the closing
+  pass lands the item on it. Never close to end a fork; a close is
+  never yours.
 - When genuinely uncertain between enabled and refused, ask what the
   radius would demand: open follow-ups that must exist but do not tilt
   toward refused; a clean radius with explainable painpoints tilts

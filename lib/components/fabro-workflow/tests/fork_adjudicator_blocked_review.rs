@@ -1,18 +1,28 @@
 //! Prompt-content and toolbox pins for the adjudicator's blocked review
-//! (denkhaus/work#1968): the close arm exists only when FOUR remote
-//! artifacts agree, and nothing in the engine ties them together —
+//! in RECOMMENDATION MODE (denkhaus/work#2176, ADR-0061 decision 5):
+//! the adjudicate stage JUDGES CONTENT and proposes; the deterministic
+//! dispose stage validates the proposal and writes the verdict through
+//! the mark door. Nothing in the engine ties the four remote artifacts
+//! together, so the pins hold the seam here —
 //!
-//! - the graph's `x.fabro_tools` grants `fabro_work_close` (without it the
-//!   registry skips the name and the agent pass silently loses the close: the
-//!   fabro-43cf silent-loss class);
-//! - the workflow declares `work_item_close` (ADR-0052: the declaration IS the
-//!   capability; a grant the lint's row does not admit is a HARD finding there,
-//!   an ungranted tool here is a denial mid-stage);
-//! - the named run-tools registry resolves the name (door symmetry);
-//! - the prompt carries the procedure in its decided ORDER — verify per
-//!   criterion, mark `merge=verified` (the claim holds), close with the
-//!   citation, record the note — and the non-confirmation arm leaves the park
-//!   untouched.
+//! - the adjudicate stage holds NO mark grant: `fabro_run_mark` left its
+//!   `x.fabro_tools` with the verdict authorship (the LLM proposes, it never
+//!   writes). The deterministic writers keep their paths (the fast path's
+//!   trivial marks, the settle sweep, the run-level `[run.grants]` the stage
+//!   scripts flow through);
+//! - the adjudicate stage holds NO close grant either: the close vouches
+//!   through a `merge=verified` verdict only, and the verdict now lands AFTER
+//!   the agent's turn — the closing pass lands the close on its verified
+//!   worklist (its retry became the primary path);
+//! - the workflow declaration keeps the run-level grants the deterministic
+//!   writers consume (`verdict_fields`, `work_item_close`, `run_resolve`);
+//! - the graph declares the dispose stage between adjudicate and settle (the
+//!   recommendation loop's new shape);
+//! - the prompt carries the recommendation contract: the role statement, the
+//!   structured proposal in `output.recommendation`, the `Recommendation ready`
+//!   route, the per-criterion verify duty, the already-landed settle rule
+//!   (`merge=verified`, never a repeated `parked`), and the pinned-facet
+//!   re-contract rule.
 //!
 //! The prompt is the composite the agent sees (the file plus its
 //! includes), so the pins read the checked-in files the way
@@ -22,7 +32,10 @@
 use std::sync::Arc;
 
 use fabro_tool::fabro_client::ClientBackend;
-use fabro_tool::{FABRO_RUN_MARK_TOOL_NAME, FABRO_WORK_CLOSE_TOOL_NAME, tool_definitions};
+use fabro_tool::{
+    FABRO_OBSERVATION_RECORD_TOOL_NAME, FABRO_RUN_MARK_TOOL_NAME, FABRO_WORK_CLOSE_TOOL_NAME,
+    FABRO_WORK_SHOW_TOOL_NAME, tool_definitions,
+};
 use fabro_types::RunId;
 use fabro_workflow::run_tools::register_named_fabro_run_tools;
 use fabro_workflow::services::FabroRunToolServices;
@@ -50,6 +63,7 @@ fn adjudicate_toolbox() -> Vec<String> {
             }
             if let Some(list) = attribute.strip_prefix("x.fabro_tools=\"") {
                 return list
+                    .trim_end_matches(',')
                     .trim_end_matches('"')
                     .split(',')
                     .map(str::trim)
@@ -73,109 +87,182 @@ fn services() -> FabroRunToolServices {
     }
 }
 
-/// The toolbox carries the close arm, and the declaration carries the
-/// grant the door reads: the tool without the grant denies at call time
-/// (`close_not_adjudicator`), the grant without the tool never reaches
-/// the agent.
+/// RECOMMENDATION MODE (denkhaus/work#2176, ADR-0061 decision 5): the
+/// adjudicate stage produces a RECOMMENDATION, not a mark — the verdict
+/// write is the dispose stage's deterministic act. The mark and close
+/// grants left the LLM toolbox; the deterministic writers (the fast
+/// path's trivial marks, the settle sweep, the dispose stage itself)
+/// flow through the run-level `[run.grants]` and the CLI, never through
+/// this node's tool catalog.
 #[test]
-fn the_adjudicate_toolbox_and_the_declaration_carry_the_close_arm() {
+fn the_adjudicate_stage_holds_no_mark_grant() {
     let toolbox = adjudicate_toolbox();
+    assert!(
+        !toolbox.iter().any(|tool| tool == FABRO_RUN_MARK_TOOL_NAME),
+        "the adjudicate stage proposes verdicts and never writes them — \
+         {FABRO_RUN_MARK_TOOL_NAME} must not sit in its toolbox: {toolbox:?}"
+    );
+    assert!(
+        !toolbox
+            .iter()
+            .any(|tool| tool == FABRO_WORK_CLOSE_TOOL_NAME),
+        "the close vouches through a verified verdict the agent no longer \
+         writes — {FABRO_WORK_CLOSE_TOOL_NAME} rides the closing pass, not \
+         this toolbox: {toolbox:?}"
+    );
+    // The reads and the observation recorder stay: the recommendation
+    // judges from the doors, and the presence contract holds.
+    assert!(
+        toolbox.iter().any(|tool| tool == FABRO_WORK_SHOW_TOOL_NAME),
+        "the recommendation verifies per criterion through the read doors: {toolbox:?}"
+    );
     assert!(
         toolbox
             .iter()
-            .any(|tool| tool == FABRO_WORK_CLOSE_TOOL_NAME),
-        "the adjudicate node must grant {FABRO_WORK_CLOSE_TOOL_NAME}: {toolbox:?}"
+            .any(|tool| tool == FABRO_OBSERVATION_RECORD_TOOL_NAME),
+        "the observation presence contract needs the recorder: {toolbox:?}"
     );
+}
+
+/// The run-level declaration keeps every grant the deterministic
+/// writers consume: the dispose stage and the settle sweep mark merge
+/// verdicts through the CLI over the same door, the closing pass closes
+/// on the verified verdict, the sweep resolves settled parks.
+#[test]
+fn the_declaration_keeps_the_deterministic_writers_grants() {
     assert!(
-        toolbox.iter().any(|tool| tool == FABRO_RUN_MARK_TOOL_NAME),
-        "the blocked review marks its verdict before the close: {toolbox:?}"
+        WORKFLOW_TOML.contains("verdict_fields = [\"merge\"]"),
+        "the workflow's deterministic writers mark merge verdicts (ADR-0052)"
     );
     assert!(
         WORKFLOW_TOML.contains("work_item_close = true"),
-        "the workflow must declare the close grant under [run.grants] (ADR-0052)"
+        "the closing pass lands the verified close through the run-level grant"
     );
     assert!(
-        WORKFLOW_TOML.contains("verdict_fields = [\"merge\"]"),
-        "the blocked review's verdict is the merge verdict"
+        WORKFLOW_TOML.contains("run_resolve = true"),
+        "the settle sweep resolves settled parks through the run-level grant"
     );
 }
 
-/// Door symmetry: the granted name resolves through the named run-tools
-/// registry and the catalog (the silent-loss guard).
+/// The graph declares the dispose stage between adjudicate and settle:
+/// the agent routes its proposal to dispose, dispose routes the
+/// consumed packet to the settle filter, and the old direct edges
+/// (adjudicate → settle `Next run`, adjudicate → reconcile list ends)
+/// are gone — the loop's list-end detection is settle's alone now.
 #[test]
-fn the_close_arm_resolves_through_the_named_registry() {
-    let names = [FABRO_WORK_CLOSE_TOOL_NAME];
-    let tools = register_named_fabro_run_tools(&services(), &names);
-    assert_eq!(
-        tools.len(),
-        names.len(),
-        "{FABRO_WORK_CLOSE_TOOL_NAME} must resolve through the named run-tools registry"
+fn the_graph_declares_the_dispose_stage_in_the_loop() {
+    assert!(
+        GRAPH.contains("adjudicate -> dispose"),
+        "the adjudicate stage routes its recommendation to the dispose stage"
     );
     assert!(
-        tool_definitions()
-            .iter()
-            .any(|definition| definition.name == FABRO_WORK_CLOSE_TOOL_NAME),
-        "{FABRO_WORK_CLOSE_TOOL_NAME} must be in the fabro tool catalog"
+        GRAPH.contains("dispose -> settle"),
+        "the dispose stage hands the consumed packet to the settle filter"
+    );
+    assert!(
+        !GRAPH.contains("adjudicate -> settle"),
+        "the agent no longer advances the loop itself — every visit goes \
+         through dispose"
+    );
+    assert!(
+        !GRAPH.contains("adjudicate -> reconcile"),
+        "the list-end routes are settle's alone (settle routes onward when \
+         the batch empties)"
+    );
+    assert!(
+        GRAPH.contains("scripts/dispose.nu"),
+        "the dispose stage's script is the recommendation validator"
     );
 }
 
-/// The procedure, in its decided order. The prompt is the only place
-/// the agent reads the order, and the order is the contract: a refusal
-/// first releases the claim and the close then refuses.
+/// The prompt carries the recommendation contract, honestly stated:
+/// the agent judges content and proposes; it does not write the
+/// verdict. The needles are the contract's load-bearing sentences.
 #[test]
-fn the_adjudicate_prompt_carries_the_blocked_review_in_order() {
-    assert!(
-        ADJUDICATE_PROMPT.contains(FABRO_WORK_CLOSE_TOOL_NAME),
-        "the prompt must name the close tool it grants"
-    );
-    let review = ADJUDICATE_PROMPT
-        .find("**The blocked review**")
-        .expect("the prompt carries the blocked review section");
-    let review = &ADJUDICATE_PROMPT[review..];
-    let duty = review
-        .find("**The observation duty.**")
-        .expect("the review section ends at the next decision");
-    // Prose wraps at the column; the pins match words, never wrapping.
-    let review = review[..duty]
+fn the_adjudicate_prompt_carries_the_recommendation_contract() {
+    // Prose wraps at the column, so needles may straddle line breaks:
+    // collapse every whitespace run to one space before matching (the
+    // adjudicate-contract-smoke's approach).
+    let prompt = ADJUDICATE_PROMPT
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // The role statement, verbatim.
+    assert!(
+        prompt.contains("You judge content; you do not write the verdict."),
+        "the prompt states the recommendation role honestly"
+    );
+    // The structured proposal surface and the route label.
+    assert!(
+        prompt.contains("output.recommendation"),
+        "the proposal travels in the context key the dispose stage reads"
+    );
+    assert!(
+        prompt.contains("Recommendation ready"),
+        "every response routes the proposal to the dispose stage"
+    );
+    // The proposal grammar: proposed verdict, cited criteria, and the
+    // per-verdict evidence duties.
+    assert!(
+        prompt.contains("criteria"),
+        "the proposal cites the criteria it checked"
+    );
+    assert!(
+        prompt.contains("tree_checks"),
+        "a verified proposal carries the per-criterion tree evidence"
+    );
+    // The blocked review's settle rule survives unchanged (work#2165):
+    // an already-landed packet proposes verified, never a repeated
+    // parked.
+    assert!(
+        prompt
+            .contains("settle verdict you propose is `merge=verified`, NEVER a repeated `parked`"),
+        "the already-landed settle rule stays the agent's proposal contract"
+    );
+    // The pinned-facet re-contract rule (work#2022) survives unchanged.
+    assert!(
+        prompt.contains("The pinned-facet re-contract rule"),
+        "the re-contract rule is named and findable in the prompt"
+    );
+    assert!(
+        prompt.contains("the verdict is `merge=refused` naming the missing re-contract"),
+        "the refusal arm: no re-contract in the same merge, no enable"
+    );
+    // The content-only refusal rule (work#2171) survives unchanged.
+    assert!(
+        prompt.contains("a refusal NEVER reasons from"),
+        "the mechanical no-PR shape belongs to the plane, never the proposal"
+    );
+    // The close arm is GONE from the agent's procedure: the closing
+    // pass lands it on the verified verdict.
+    assert!(
+        !prompt.contains("fabro_work_close"),
+        "the prompt must not command a tool the toolbox no longer grants"
+    );
+    assert!(
+        !prompt.contains("fabro_run_mark"),
+        "the prompt must not command a tool the toolbox no longer grants"
+    );
+}
 
-    let verify = review
-        .find("Verify per criterion, against the tree")
-        .expect("the review verifies per criterion");
-    // The confirmed arm's OWN mark sentence: the section's intro names
-    // the settle rule (work#958) BEFORE the procedure, so the first
-    // bare `merge=verified` sits above the verify heading — the order
-    // pin reads the procedure step, not the intro.
-    let mark = review[verify..]
-        .find("fabro_run_mark` the run `merge=verified`")
-        .map(|at| verify + at)
-        .expect("the review marks the verified verdict");
-    let close = review
-        .find("Close the item with `fabro_work_close`")
-        .expect("the review closes the item");
-    let note = review
-        .find("Record the resolution as a note")
-        .expect("the review records its note");
-    assert!(
-        verify < mark && mark < close && close < note,
-        "the order is verify, mark, close, note"
+/// Door symmetry survives the reshape: every name the trimmed toolbox
+/// grants resolves through the named run-tools registry and the catalog
+/// (the silent-loss guard, fabro-43cf class).
+#[test]
+fn every_granted_tool_resolves_through_the_named_registry() {
+    let toolbox = adjudicate_toolbox();
+    let names: Vec<&str> = toolbox.iter().map(String::as_str).collect();
+    let tools = register_named_fabro_run_tools(&services(), &names);
+    assert_eq!(
+        tools.len(),
+        toolbox.len(),
+        "every granted name must resolve through the named run-tools registry: {toolbox:?}"
     );
-    assert!(
-        review.contains("Never mark `refused` here"),
-        "the review forbids the refusal: it releases the claim before the close"
-    );
-    assert!(
-        review.contains("HOLDS its claim through the close"),
-        "the review states why the verdict holds the claim"
-    );
-    assert!(
-        review.contains("**On non-confirmation: leave the park untouched.**"),
-        "an unconfirmed park is never settled"
-    );
-    assert!(
-        review.contains("your own journal included, authorizes nothing"),
-        "the lap's own note is never the marker"
-    );
+    let catalog = tool_definitions();
+    for name in &toolbox {
+        assert!(
+            catalog.iter().any(|definition| definition.name == name),
+            "{name} must be in the fabro tool catalog"
+        );
+    }
 }

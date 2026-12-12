@@ -128,6 +128,17 @@ const SMOKES = [
     # (work#2171), the sweep-only lap, the lap dedupe, the item-less
     # park.
     '.fabro/workflows/adjudicator/scripts/settle-smoke.nu'
+    # The dispose stage (work#2176, ADR-0061 decision 5): the
+    # deterministic validator between the agent pass's recommendation
+    # and the verdict write — the rule table's every arm (the
+    # recommendation present and in grammar, criteria cited, the
+    # verified tree-check/landed-note/merged-PR arms, the refused
+    # named-evidence and no-PR-reasoning arms, the parked fork-note
+    # arm, the enabled pull-request and landed-note arms), the pass
+    # paths marking exactly once, the verdict door's settled answer as
+    # the benign settled-skip, the hard door failure failing the stage
+    # — through the shim.
+    '.fabro/workflows/adjudicator/scripts/dispose-smoke.nu'
     # Lap-transport round-trip battery (denkhaus/work#2126, arch review
     # STRONG 2/3): every writer-to-reader round-trip of the shared
     # lap-transport module — the cross-lap note grammar's ONE home —

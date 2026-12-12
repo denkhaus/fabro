@@ -8,9 +8,12 @@ digraph Adjudicator {
         // full page without tripping the default watchdog mid-pass.
         stall_timeout="31m",
         // work#1906: the settle stage doubles the loop's node visits
-        // (one filter visit per agent visit); a full batch page of 25
-        // packets needs 50 visits plus margin.
-        max_node_visits=60,
+        // (one filter visit per agent visit); work#2176 (ADR-0061
+        // decision 5) adds the dispose stage — the loop's cycle is
+        // adjudicate + dispose + settle, three visits per packet: a
+        // full batch page of 25 packets needs 75 visits plus the
+        // final onward route and margin.
+        max_node_visits=90,
         x.preamble_budget_kb=24,
     ]
 
@@ -73,15 +76,23 @@ digraph Adjudicator {
     // evidence pipe lands the fast path's packets in ## Context, and
     // the parity tools (fabro_run_queue, fabro_observation_list,
     // fabro_work_radius, fabro_work_comments) fetch whatever the
-    // packets summarize. Judgments: merge verdicts through
-    // fabro_run_mark (enabled / refused / parked), follow-up work
-    // items through fabro_work_create, the fork question as an
-    // observation note on THIS run when parking (the verdict record's
-    // by_run links the next pass to it). The pass NEVER waits on the
-    // operator: a policy fork parks and the sweep continues; the
-    // terminal notification names the parked count for the operator.
+    // packets summarize.
+    // work#2176 (ADR-0061 decision 5): the pass is a RECOMMENDATION
+    // giver. It judges content — evidence, proposed verdict, the
+    // criteria checked — and hands the proposal to the dispose stage
+    // (output.recommendation); it does NOT write verdicts.
+    // fabro_run_mark left its toolbox (the dispose stage marks
+    // deterministically), and fabro_work_close left with it (the close
+    // vouches through a verified verdict the agent no longer writes —
+    // the closing pass lands it on its verified worklist). Follow-up
+    // work items ride fabro_work_create (the tranche-demand class),
+    // the fork question rides an observation note on THIS run, and the
+    // verdict record's by_run links the next pass to the dispose
+    // stage's marks. The pass NEVER waits on the operator: a policy
+    // fork proposes parked and the sweep continues; the terminal
+    // notification names the parked count for the operator.
     adjudicate [
-        label="Adjudicate: verdicts, follow-ups, parks",
+        label="Adjudicate: content judgment, proposed verdicts",
         prompt="@prompts/adjudicate.md",
         output_schema="routing",
         output_retries=2,
@@ -96,25 +107,69 @@ digraph Adjudicator {
         fidelity="summary:high",
         x.preamble_stages_ignore="adjudicate",
         x.preamble_allow_keys="output.adjudication",
-        x.context_allow_keys="output.adjudication,journal",
+        x.context_allow_keys="output.adjudication,output.recommendation,journal",
         // Read-only over the tree: the adjudicator judges runs, it
         // never edits the repository. Every write goes through the
-        // platform doors.
+        // platform doors — and the verdict write is the dispose
+        // stage's (work#2176), never this pass's.
         x.tools="read_file,grep,glob",
         x.fs_write="",
-        // The pass-one toolbox: verdicts (fabro_run_mark), the read
-        // doors' tool twins (door symmetry), follow-up filings, the
-        // observation recorder (the presence contract — every agent
-        // session records its observations through the tool), and the
-        // close arm (work#1968): the blocked review verifies a parked
-        // run's already-landed or stale basis per criterion, marks the
-        // run merge=verified (the claim HOLDS through the close), and
-        // closes the item with its citation. The door accepts that
-        // verdict only from a workflow declaring work_item_close —
-        // this workflow's [run.grants] declaration, the grant lint's
-        // row. A park the review does not confirm stays untouched.
-        x.fabro_tools="fabro_run_mark,fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_work_close,fabro_observation_record",
+        // The recommendation toolbox (work#2176): the read doors' tool
+        // twins (door symmetry), the follow-up filing, the observation
+        // recorder (the presence contract — every agent session
+        // records its observations through the tool). The verdict
+        // write (fabro_run_mark) and the close (fabro_work_close)
+        // left with the verdict authorship: the dispose stage marks,
+        // the closing pass closes. The blocked review (work#1968)
+        // stays the pass's judgment: an already-landed park's
+        // per-criterion verification proposes merge=verified — the
+        // dispose stage validates and writes it, the claim HOLDS
+        // through the close, and the closing pass lands the item on
+        // the verified verdict.
+        x.fabro_tools="fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_observation_record",
         x.observations="required"
+    ]
+
+    // The dispose stage (work#2176, ADR-0061 decision 5): the
+    // DETERMINISTIC validator between the agent pass's recommendation
+    // and the verdict write. The LLM proposes — this stage validates
+    // STRUCTURE and CONSISTENCY by rule and never re-decides content:
+    // the proposal parses and names its target; the verdict is one of
+    // the door's four; the criteria are cited; the mechanical
+    // consistency arms hold (verified carries the tree checks and the
+    // already-landed note and never rides a merged PR — the fold says
+    // landed work exists; refused names review evidence beyond the
+    // packet summary and never reasons from the missing pull request;
+    // parked's operator question is on the lap; enabled carries a pull
+    // request and never lands on already-landed work). The rules live
+    // in ONE module (scripts/dispose.nu) with the rule table as data —
+    // dispose-smoke.nu pins every arm. On pass: ONE mark through the
+    // verdict door (the transition table, work#2172, stays the final
+    // legality net — a verdict_settled answer drops the packet
+    // benignly, the #965 tolerance), the proposal's why riding the
+    // verdict-note channel. On fail: NO mark, NO retry loop — the
+    // packet routes to the operator disposition through the established
+    // onward edges, the dispose-refused note recording the validation
+    // failure as the reason (the settle filter drops the packet for
+    // this lap; the run re-enters next lap with the note riding its
+    // context). The verified mark needs no close here: the closing
+    // pass lands it on its verified worklist (the work#2122 retry
+    // became the primary path — the agent can no longer vouch and
+    // close in one breath). The 5m ceiling covers the queue and
+    // observation reads plus the mark per visit.
+    dispose [
+        label="Dispose: validate the proposal, mark on pass",
+        shape=parallelogram,
+        script="nu .fabro/workflows/adjudicator/scripts/dispose.nu",
+        output_schema="routing",
+        stdin_source="context.output.recommendation",
+        // The recommendation is per-visit — consumed after the stdin
+        // delivery so no stale proposal renders into later preambles.
+        x.context_consume_keys="output.recommendation",
+        x.context_allow_keys="output.dispose",
+        timeout="5m",
+        max_retries=1,
+        max_visits=30
     ]
 
     // The settle stage (work#1906, the 2026-12-03 re-park incident):
@@ -123,8 +178,10 @@ digraph Adjudicator {
     // advance rule (the work#1615 shape) did not hold for parks. This
     // stage makes the per-lap settle mechanical: stdin_source feeds the
     // fast path's adjudication record; the stage reads its own lap's
-    // `verdict:` / `parked-fork:` notes through the door (the settled
-    // run is each note's first ULID token), drops every settled packet,
+    // `verdict:` / `parked-fork:` / `dispose-refused:` notes through
+    // the door (the settled run is each note's first ULID token; the
+    // dispose-refused head is the work#2176 operator disposition),
+    // drops every settled packet,
     // and re-serves the filtered record. The agent can no longer SEE a
     // settled packet. Since work#2165 the filter is ALSO deterministic
     // on settled verdicts: a fresh merge-queue read through the door
@@ -134,7 +191,8 @@ digraph Adjudicator {
     // cannot re-serve a settled packet. Parked runs still list (parked
     // is not settled) and keep the note-based drop. Since work#2165 the
     // loop's EXIT is deterministic too: the re-served record carries
-    // settle_visit, and a full cycle (one agent firing + one filter
+    // settle_visit, and a full cycle (one agent firing + one dispose
+    // visit + one filter
     // visit) that settles nothing routes the onward labels itself — the
     // remainder waits for the next lap. A batch of 25 consumed packets
     // needs at most 26 adjudicate firings (the one no-progress cycle
@@ -143,7 +201,8 @@ digraph Adjudicator {
     // normal exit (the 2026-12-12 lap died at node 4's budget of 30
     // re-adjudicating one settled batch). When the filter
     // empties the batch, it routes
-    // onward itself (the same labels the agent's list-end routes use).
+    // onward itself (the list end left the agent node with the verdict
+    // authorship, work#2176).
     // Queue-level behavior untouched: parked runs re-enter NEXT lap
     // (the notes live on this run only); the reconcile stage stays the
     // truth record.
@@ -235,13 +294,20 @@ digraph Adjudicator {
     // or they never settle. The sweep then routes onward itself.
     fast_path -> settle [label="Parks pending sweep", condition="preferred_label=\"Parks pending sweep\""]
 
-    // The pass works packets serially; a verdict on one run routes the
-    // next visit THROUGH the settle filter (work#1906) — the filter
-    // drops every packet the lap settled and re-serves the rest.
-    adjudicate -> settle [label="Next run", condition="preferred_label=\"Next run\""]
+    // The pass works packets serially; a proposal routes the next
+    // visit THROUGH dispose (work#2176): the validator consumes the
+    // packet (marks on pass, dispositions on fail) and hands it to the
+    // settle filter, which re-serves the rest or routes onward itself
+    // — the list-end labels are settle's alone now.
+    adjudicate -> dispose [label="Recommendation ready", condition="preferred_label=\"Recommendation ready\""]
+    dispose -> settle [label="Disposed, next", condition="preferred_label=\"Disposed, next\""]
+    // Unconditional safety net (the engine requires one): an unrouted
+    // dispose outcome exits softly — the queue stays, the next pass
+    // re-enters (the anti-join is gap-safe).
+    dispose -> exit [x.kind="soft", label="Unrouted dispose outcome (queue stays)"]
     settle -> adjudicate [label="Settled, next", condition="preferred_label=\"Settled, next\""]
-    // The filter emptied the batch: it routes onward itself, the same
-    // labels the agent's list-end routes use.
+    // The filter emptied the batch: it routes onward itself (the list
+    // end left the agent node with the verdict authorship, work#2176).
     settle -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
     settle -> reconcile [label="Batch done, queue not empty", condition="preferred_label=\"Batch done, queue not empty\""]
     // work#1953: the sweep-only lap (the fast path sent a parked-only
@@ -252,26 +318,22 @@ digraph Adjudicator {
     // settle outcome exits softly — the queue stays, the next pass
     // re-enters (the anti-join is gap-safe).
     settle -> exit [x.kind="soft", label="Unrouted settle outcome (queue stays)"]
-    adjudicate -> reconcile [label="Queue settled", condition="preferred_label=\"Queue settled\""]
-    // The batch end (work#1778): every packet of this batch is
-    // adjudicated and the fast path reported more runs in the queue.
-    // The run is a normal partial lap — the reconcile checks this
-    // batch, the closing pass runs, the next slot takes the rest.
-    adjudicate -> reconcile [label="Batch done, queue not empty", condition="preferred_label=\"Batch done, queue not empty\""]
     // The reconcile's two doors: a settled sweep continues to the
-    // closing pass; a hole (a packet run the agent pass left pending)
-    // takes the SOFT exit — the queue stays, the next pass re-enters,
-    // the truth observation names the hole for the operator.
+    // closing pass; a hole (a packet run the pass left pending — a
+    // failed recommendation included) takes the SOFT exit — the queue
+    // stays, the next pass re-enters, the truth observation names the
+    // hole for the operator.
     reconcile -> closing_pass [label="Reconciled", condition="preferred_label=\"Reconciled\""]
     reconcile -> exit [x.kind="soft", label="Holes remain (queue stays, next pass re-enters)", condition="preferred_label=\"Holes remain\""]
     reconcile -> exit [x.kind="soft", label="Reconcile failed (queue stays, next pass re-enters)", condition="outcome=failed"]
     reconcile -> exit [x.kind="soft", label="Unrouted reconcile outcome"]
-    // A policy fork parks the run and CONTINUES through the settle
-    // filter (work#1906): the same "Next run" edge as every verdict —
-    // the park's note settles the packet mechanically. The sweep never
-    // waits on a human. The next pass re-adjudicates a parked run the
-    // operator resolved through the tracker.
-    // Structural guards: the worklist loop (adjudicate + settle) is
+    // A policy fork proposes parked and CONTINUES through dispose and
+    // the settle filter (work#1906, work#2176): the park's note is the
+    // settle filter's drop — the sweep never waits on a human. The
+    // next pass re-adjudicates a parked run the operator resolved
+    // through the tracker.
+    // Structural guards: the worklist loop (adjudicate + dispose +
+    // settle) is
     // bounded by max_visits (a full page of packets) and outcome=failed — a
     // GENERATION guard would cut a healthy long pass mid-worklist
     // (every packet visit increments it), so none sits here. The
