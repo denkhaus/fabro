@@ -24,6 +24,9 @@ import type { ServerArtifactsSettings } from './server-artifacts-settings';
 import type { ServerAuthSettings } from './server-auth-settings';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ServerFlowPlaneSettings } from './server-flow-plane-settings';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ServerIntegrationsSettings } from './server-integrations-settings';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -69,4 +72,8 @@ export interface ServerNamespace {
     'run_channel': ServerRunChannelSettings;
     'logging': ServerLoggingSettings;
     'integrations': ServerIntegrationsSettings;
+    /**
+     * The deterministic flow plane\'s liveness declaration (ADR-0061 decision 7).
+     */
+    'flow_plane': ServerFlowPlaneSettings;
 }

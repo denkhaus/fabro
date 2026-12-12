@@ -388,6 +388,71 @@ pub struct AutomationHealthAlarmBlocks<'a> {
     pub lap_age:          Option<i64>,
 }
 
+/// Data needed to render the flow plane's liveness alarm notification
+/// (ADR-0061 decision 7, denkhaus/work#2170): the same aggregated
+/// one-per-episode shape as the automation alarm, for the server loop
+/// the automation facility cannot see — the reconciler watches its own
+/// pass clock, this message names what stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowPlaneAlarmBlocks<'a> {
+    /// The watched server loop's name (`work_reconciler`).
+    pub component:            &'a str,
+    /// The alarm state's name (`stalled`).
+    pub state:                &'a str,
+    /// When the loop last completed its work, if ever.
+    pub last_pass:            Option<chrono::DateTime<chrono::Utc>>,
+    /// The age of that completion in minutes at detection.
+    pub pass_age:             Option<i64>,
+    /// The declared stall window in minutes the alarm tripped past.
+    pub stall_window_minutes: i64,
+}
+
+/// The ONE aggregated notification emitted when the flow plane's
+/// pass-age verdict trips (denkhaus/work#2170): names the wedged
+/// component and the facts a human needs to decide — the facility
+/// never auto-repairs (needs-user, ADR-0019).
+pub fn flow_plane_alarm_blocks(details: &FlowPlaneAlarmBlocks<'_>) -> Vec<Value> {
+    let last_pass = details
+        .last_pass
+        .map_or_else(|| "never".to_string(), |at| at.to_rfc3339());
+    let mut blocks = vec![
+        json!({
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": "Fabro flow plane alarm",
+                "emoji": true
+            }
+        }),
+        text_block(&format!(
+            "*{}* health state `{}`: no pass completed within the declared \
+             stall window ({}m) — the deterministic plane is dark (last pass \
+             {last_pass}{}).",
+            lifecycle_field(details.component),
+            lifecycle_field(details.state),
+            details.stall_window_minutes,
+            details
+                .pass_age
+                .map(|age| format!(", age {age}m"))
+                .unwrap_or_default(),
+        )),
+    ];
+    blocks.push(json!({
+        "type": "section",
+        "fields": vec![
+            lifecycle_mrkdwn_field(
+                "Component",
+                &format!("`{}`", lifecycle_field(details.component)),
+            ),
+            lifecycle_mrkdwn_field("Health state", lifecycle_field(details.state).as_str()),
+        ]
+    }));
+    blocks.push(text_block(
+        "No action was taken: the health facility surfaces, it never repairs (ADR-0019 — a human decides).",
+    ));
+    blocks
+}
+
 /// The ONE aggregated notification emitted when a declared health
 /// policy trips (denkhaus/work#1931): names the alarm state and the
 /// facts a human needs to decide — the facility never auto-repairs
@@ -809,6 +874,46 @@ mod tests {
             "names the hung run: {text}"
         );
         assert!(text.contains("131m"), "names the lap age: {text}");
+    }
+
+    /// The flow plane's alarm notification (denkhaus/work#2170) names
+    /// the wedged component, the state, the declared window and the
+    /// last pass; with no pass ever completed it says so; it says NO
+    /// action was taken (needs-user, ADR-0019).
+    #[test]
+    fn flow_plane_alarm_blocks_name_the_component_and_disclaim_repair() {
+        let never = super::flow_plane_alarm_blocks(&super::FlowPlaneAlarmBlocks {
+            component:            "work_reconciler",
+            state:                "stalled",
+            last_pass:            None,
+            pass_age:             None,
+            stall_window_minutes: 5,
+        });
+        let text = lifecycle_text(&never);
+        assert!(
+            text.contains("work_reconciler"),
+            "names the component: {text}"
+        );
+        assert!(text.contains("stalled"), "names the state: {text}");
+        assert!(text.contains("(5m)"), "names the window: {text}");
+        assert!(
+            text.contains("last pass never"),
+            "names the dark loop: {text}"
+        );
+        assert!(
+            text.contains("never repairs"),
+            "the needs-user disclaimer rides the alarm: {text}"
+        );
+
+        let aged = super::flow_plane_alarm_blocks(&super::FlowPlaneAlarmBlocks {
+            component:            "work_reconciler",
+            state:                "stalled",
+            last_pass:            Some(chrono::Utc::now() - chrono::Duration::minutes(12)),
+            pass_age:             Some(12),
+            stall_window_minutes: 5,
+        });
+        let text = lifecycle_text(&aged);
+        assert!(text.contains("age 12m"), "names the pass age: {text}");
     }
 
     #[test]

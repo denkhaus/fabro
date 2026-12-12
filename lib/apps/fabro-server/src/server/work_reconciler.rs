@@ -71,7 +71,10 @@ use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use crate::server::AppState;
 
-const PASS_INTERVAL: Duration = Duration::seconds(30);
+/// The reconciler's pass cadence — the heartbeat the flow plane's
+/// liveness verdict measures against (denkhaus/work#2170: the stall
+/// window is declared as a multiple of this, never a prose constant).
+pub(crate) const PASS_INTERVAL: Duration = Duration::seconds(30);
 /// How long the first pass waits after boot (denkhaus/work#1607):
 /// tokio's `interval` fires its first tick immediately, so without the
 /// delay the boot pass — the outbox drain, marker healing, and every
@@ -84,8 +87,10 @@ const PASS_INTERVAL: Duration = Duration::seconds(30);
 /// check stayed green). The delay mirrors the sibling supervisors'
 /// startup wait (the run-stall watchdog's five minutes): healing is
 /// idempotent and holds by default, so a later first pass only shifts
-/// WHEN the boot burst runs, never what it does.
-const RECONCILER_BOOT_DELAY: Duration = Duration::minutes(5);
+/// WHEN the boot burst runs, never what it does. Also the flow plane's
+/// default grace anchor (denkhaus/work#2170): the first pass cannot
+/// precede it, so the fresh-startup grace derives from it.
+pub(crate) const RECONCILER_BOOT_DELAY: Duration = Duration::minutes(5);
 const ORPHAN_GRACE: Duration = Duration::minutes(30);
 const OUTBOX_BATCH: u32 = 20;
 /// How many stranded runs the publish arm offers to a re-drive at most
@@ -270,6 +275,11 @@ pub(crate) fn spawn_with_boot_delay(state: Arc<AppState>, boot_delay: Duration) 
                 break;
             }
             let report = run_pass(&state).await;
+            // The flow plane's heartbeat stamp (denkhaus/work#2170): a
+            // COMPLETED pass is the liveness fact the pass-age verdict
+            // measures. A pass that hangs or a loop that dies leaves
+            // the clock frozen — exactly the wedge the verdict alarms.
+            state.flow_plane_clock.record_pass(Utc::now());
             tracing::debug!(?report, "work reconciler pass");
         }
     })

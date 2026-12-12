@@ -441,6 +441,31 @@ the HTTP API kept answering. Not a crash (no error path fires), not a
 pause (nobody paused anything) — the discriminating signal is silence
 against an ENABLED schedule.
 
+## Line health
+
+The deterministic flow plane's health surface (ADR-0061 decision 7,
+denkhaus/work#2170). Two halves, one read door (`GET /system/line-health`):
+
+- **Flow-plane liveness**: the work reconciler's pass-age verdict in
+  the ADR-0060 alarm shape — `healthy` (a pass within the declared
+  window), `grace` (fresh startup, no pass yet), `stalled` (no pass
+  within the window: the wedge reading ok is the failure class). One
+  WARN event plus exactly ONE aggregated Slack notification per
+  episode, latched per component, re-armed on recovery. The thresholds
+  are declared in `[server.flow_plane]` with defaults derived from the
+  reconciler's own constants (the pass interval and the boot delay).
+  The `awaiting_merge_stalled` escalation rides INSIDE the reconciler
+  pass, so the pass-age verdict covers it — there is no second
+  escalation liveness.
+- **Landing-gate metrics**, on NEW flow only (a swept backlog never
+  moves them): `zero_work_parks_24h` (runs parked in the window whose
+  run claimed no item — post-#2169 it reads 0, the metric keeps it
+  there), `starved_claims` (awaiting_merge claims past the escalation
+  bound still unresolved), `merge_latency_p50_p95_hours` (PR created →
+  PR merged on runs whose PR merged in the trailing 24 h), and
+  `blocked_count` (the blocked column's current size). Computed
+  server-side from the existing tables — no new state.
+
 ## Workflow version
 
 The immutable package of one workflow — the entrypoint graph, its
