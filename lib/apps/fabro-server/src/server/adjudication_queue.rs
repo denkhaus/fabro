@@ -516,4 +516,189 @@ mod tests {
             );
         }
     }
+
+    /// A registered project to grant against (the grant validates the
+    /// project row exists).
+    async fn state_with_project() -> (
+        std::sync::Arc<crate::server::AppState>,
+        fabro_work::WorkStore,
+    ) {
+        let state = crate::test_support::TestAppStateBuilder::new().build();
+        let store = fabro_work::WorkStore::new(state.db_pool.clone());
+        store
+            .upsert_project(&fabro_work::WorkProject {
+                project_id:               "fabro".to_string(),
+                display_name:             "Fabro".to_string(),
+                tracker_provider:         "github".to_string(),
+                tracker_repo:             "denkhaus/work".to_string(),
+                target_repo:              None,
+                project_label:            "project:fabro".to_string(),
+                lane_labels:              [("develop".to_string(), "lane:develop".to_string())]
+                    .into_iter()
+                    .collect(),
+                claim_label_prefix:       "fabro:run:".to_string(),
+                claim_comment_enabled:    false,
+                backpressure_open_pr_cap: 0,
+            })
+            .await
+            .expect("project upserts");
+        (state, store)
+    }
+
+    /// Seed one terminal run whose runs row carries the open pull
+    /// request (the summary copy the pool walk's candidate listing
+    /// reads), plus the petri projection row the fold reads.
+    async fn seed_terminal_pr_run(state: &crate::server::AppState, run_id: fabro_types::RunId) {
+        let mut projection = fabro_types::RunProjection::new(
+            "the pool candidate".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("test"),
+                graph_source: None,
+                workflow_slug: Some("develop".to_string()),
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels: std::collections::HashMap::new(),
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.status = fabro_types::RunStatus::Succeeded {
+            reason: fabro_types::SuccessReason::Completed,
+        };
+        projection.pull_request = Some(fabro_types::PullRequestLink {
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           4242,
+            state:            Some(fabro_types::PullRequestState::Open),
+            merge_commit_sha: None,
+        });
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+    }
+
+    /// THE POOL ARM'S SHAPE PIN (denkhaus/work#2168 clause 2, ADR-0061
+    /// decision 4: every terminal run with an open pull request is
+    /// reachable by at least one worklist): the pool re-admission walk
+    /// END TO END — a terminal run with an open pull request, its claim
+    /// RELEASED (the run-exit release shape), the item open, and a
+    /// `refused` merge verdict. The refusal is SETTLED, so the plain
+    /// anti-join drops the run — only the pool arm can list it, and
+    /// this pin proves the walk does, on the SCOPED read the queue's
+    /// declared consumers use (`--workflow develop`; the adjudicator's
+    /// fast path, the closing-pass smoke). The merger-worklist shape
+    /// (an enabled run kept by the fold's PR copy despite a stale
+    /// summary) is work#2167's regression test
+    /// (`closable_queue_keeps_an_enabled_run_when_only_the_fold_carries_the_pr`,
+    /// fabro-store `run_summary_store.rs`); together the two pins close
+    /// clause 2's worklists.
+    ///
+    /// Found while pinning, left for a follow-up item: the walk's
+    /// candidate filter compares `run.workflow.slug.as_deref() ==
+    /// workflow` — an UNFILTERED read (`workflow = None`) keeps only
+    /// slug-less runs, so the pool arm silently admits nothing there.
+    /// No declared worklist reads the pool arm unfiltered (every
+    /// production caller scopes the workflow), so this is not a clause-2
+    /// hole — but the walk's own doc names no workflow carve-out, and
+    /// the plain unfiltered merge sweep under-serves pool candidates.
+    /// Residual gap, documented as work#2167's fix direction item 2
+    /// (unlanded): the walk's candidate listing reads the SUMMARY PR
+    /// copy — a stale summary hides a pool candidate the petri fold
+    /// carries.
+    #[tokio::test]
+    async fn the_pool_readmission_walk_reaches_a_refused_pr_carrying_run() {
+        let (state, store) = state_with_project().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: format!("denkhaus/work/{run_id}"),
+                run_id,
+                lane: "develop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("the grant wins");
+        };
+        // The run-exit release: the claim leaves the ledger, the run
+        // stays behind with its open pull request.
+        store
+            .release(&claim.claim_id, "run failed pre-verdict")
+            .await
+            .expect("release");
+        seed_terminal_pr_run(&state, run_id).await;
+        // The settled refusal that drops the run from the anti-join.
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunOrchestration(
+                    fabro_store::platform_records::RunOrchestrationRecord {
+                        field:   fabro_types::OrchestrationField::Merge,
+                        verdict: fabro_types::OrchestrationVerdict::Refused,
+                        by_run:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("verdict seed");
+
+        // The merge field's PLAIN sweep, workflow-scoped (the declared
+        // consumers' shape: the adjudicator's fast path reads
+        // `--workflow develop`).
+        let page = queue(
+            &state,
+            &AdjudicationQueueQuery {
+                field:       OrchestrationField::Merge,
+                workflow:    Some("develop".to_string()),
+                verdict:     None,
+                requirement: None,
+            },
+            10,
+        )
+        .await
+        .expect("the queue reads");
+
+        assert!(
+            page.entries.iter().any(|entry| entry.run.id == run_id),
+            "the pool arm re-admits the refused PR-carrying run: the settled \
+             refusal must not strand a terminal run's open pull request \
+             outside every worklist (work#2168 clause 2); got {:?}",
+            page.entries
+                .iter()
+                .map(|entry| entry.run.id)
+                .collect::<Vec<_>>()
+        );
+    }
 }
