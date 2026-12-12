@@ -117,6 +117,12 @@ supervisor shapes but named the wrong principal requirement — a plain
 run worker was refused with `worker_supervisor_scope_required` on its
 own run, which the run 01M8J7ARNM933J51MMYP6962JG incident proved.
 
+Amended 2026-12-12 (ADR-0061 decision 3, landed — PRs #958–#965): the
+fields remain projections; the mark door is their single validated
+writer, and the non-gear-principal rule above now reads: every
+principal flows the guarded door, which enforces the transition table
+(`fabro_types::verdict_grammar`).
+
 ## Consequences
 
 - `ASK_FABRO_SUPERVISOR_RUN_TOOL_NAMES` (`handler/sessions.rs`) loses

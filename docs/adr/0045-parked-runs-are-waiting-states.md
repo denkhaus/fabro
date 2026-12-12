@@ -50,6 +50,11 @@ depends on the engine-side automation health (work#1931, landed).
 Wire history keeps the `failed(soft_stop)` value as a
 deserialization-only legacy shape (the work#1908 precedent for old
 rows).
+Amended 2026-12-12 (ADR-0061 decision 2, landed — PRs #958–#965,
+work#2169): admission is a state predicate — the fire-time pool read
+walks each lane through the same grant guards the claim door applies —
+so a run that never worked cannot exist, and "nothing to do" reads as
+scheduler idle, never as a park.
 
 ## Context
 
