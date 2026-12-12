@@ -121,7 +121,23 @@ digraph Adjudicator {
     // `verdict:` / `parked-fork:` notes through the door (the settled
     // run is each note's first ULID token), drops every settled packet,
     // and re-serves the filtered record. The agent can no longer SEE a
-    // settled packet. When the filter empties the batch, it routes
+    // settled packet. Since work#2165 the filter is ALSO deterministic
+    // on settled verdicts: a fresh merge-queue read through the door
+    // drops every packet whose run a mark already settled — the
+    // note-shape drift that let the 2026-12-12 lap re-verdict one run
+    // eleven times (and flip it to refused after its item closed)
+    // cannot re-serve a settled packet. Parked runs still list (parked
+    // is not settled) and keep the note-based drop. Since work#2165 the
+    // loop's EXIT is deterministic too: the re-served record carries
+    // settle_visit, and a full cycle (one agent firing + one filter
+    // visit) that settles nothing routes the onward labels itself — the
+    // remainder waits for the next lap. A batch of 25 consumed packets
+    // needs at most 26 adjudicate firings (the one no-progress cycle
+    // included), so the loop ends on the consumed list long before
+    // max_visits; the firing budget stays the safety net, never the
+    // normal exit (the 2026-12-12 lap died at node 4's budget of 30
+    // re-adjudicating one settled batch). When the filter
+    // empties the batch, it routes
     // onward itself (the same labels the agent's list-end routes use).
     // Queue-level behavior untouched: parked runs re-enter NEXT lap
     // (the notes live on this run only); the reconcile stage stays the

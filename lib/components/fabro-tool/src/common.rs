@@ -881,7 +881,12 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              an operator escalation the next pass resumes, and `verified` is `merge` only: \
              the adjudicator verified the target's park (its demand is already satisfied or \
              its basis stale), so the target leaves the queue while its claim HOLDS until the \
-             close lands it (a `refused` verdict would release the claim first). The server \
+             close lands it (a `refused` verdict would release the claim first). The settle \
+             rule (work#1968): an already-landed park — its notes carry the planner's \
+             `already landed:` evidence note and the tree verifies it — settles \
+             `merge=verified`, NEVER a repeated `parked`; a re-park re-serves the packet \
+             every lap. `parked` stays for evidence that fails verification or shapes that \
+             are not the already-landed class. The server \
              refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
              `run` is the target's full run id; blank is refused. The server refuses a field \
              this run's workflow did not declare under `[run.grants]`, and a run marking \

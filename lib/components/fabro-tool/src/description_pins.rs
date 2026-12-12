@@ -169,6 +169,10 @@ fn pins() -> Pins {
                 "verified hold",
                 "its claim HOLDS until the close lands it".to_string(),
             ),
+            (
+                "already-landed settle",
+                "settles merge=verified, NEVER a repeated parked".to_string(),
+            ),
             ("target", "full run id".to_string()),
             ("grant", "refuses a field".to_string()),
             ("self", "marking itself".to_string()),

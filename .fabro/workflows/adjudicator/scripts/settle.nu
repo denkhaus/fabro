@@ -16,6 +16,20 @@
 # stays the truth record — a hole (a packet the agent left unsettled)
 # still takes the soft exit.
 #
+# The fresh-verdict filter (work#2165, operator evidence 2026-12-12):
+# the note filter fails open per drifted note, and the live lap burned
+# ELEVEN verdict notes on ONE run the pass had already settled —
+# including a flip to merge=refused after the item had closed. The
+# stage therefore ALSO re-reads the merge queue through the door (the
+# same field/workflow the fast path froze the batch from) and drops
+# every packet whose run no longer lists: a run the pass settled
+# leaves the queue the moment its mark lands, so the drop is
+# deterministic and note-independent. The dangerous shape dies with it:
+# a wrong verdict on an already-settled run cannot be written, because
+# the settled packet is no longer served. Parked runs still list and
+# re-serve — their drop stays the parked-fork note (parked is not
+# settled).
+#
 # The stale-park sweep (work#1953): the pre-settle-era parks are
 # ORPHANED — a parked run outside the iteration set (the work#1523 gate
 # excluded it, or its frozen question predates the machinery) never
@@ -47,9 +61,14 @@
 # filter reads.
 #
 # Routing (GRAPH CONTRACT, byte-for-byte): "Settled, next" re-serves
-# the filtered record to the agent pass; "Queue settled" and "Batch
-# done, queue not empty" route onward when the filter emptied the
-# batch, re-serving nothing (no reader of an empty list); "Queue
+# the filtered record to the agent pass — the record now carries
+# settle_visit (this visit's remaining count); when a FULL cycle
+# settles nothing (the count unchanged at the next visit), the stage
+# routes the onward labels itself and the loop ends BEFORE the firing
+# budget (work#2165: the budget is the safety net, never the exit).
+# "Queue settled" and "Batch done, queue not empty" route onward when
+# the filter emptied the batch (or a cycle made no progress), re-serving
+# nothing (no reader of an empty list); "Queue
 # empty" routes the sweep-only lap (the fast path sent a parked-only
 # queue — zero packets; the closing pass continues, the reconcile has
 # no packets note to read).
@@ -75,10 +94,13 @@
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv,
     observation-feed-argv, observation-manage-argv, run-mark-argv,
-    run-resolve-argv, work-claims-argv, work-show-argv, emit-envelope
+    run-resolve-argv, work-claims-argv, work-show-argv, read-queue-hard,
+    emit-envelope
 ]
 
 const CALLER = 'adjudicator-settle'
+const FIELD = 'merge'
+const WORKFLOW = 'develop'
 
 # The lap-transport module (work#2126) owns the cross-lap note grammar:
 # the settling/park-resolved head registry, the ULID extraction, and
@@ -361,8 +383,25 @@ def main [--smoke]: nothing -> nothing {
     }
     let packets = ($record | get -o packets | default [])
     let had_packets = (not ($packets | is-empty))
+    # The fresh-verdict filter (work#2165): the queue door is the
+    # deterministic truth about which packets are still unsettled. The
+    # note filter above fails open per drifted note — the live lap of
+    # 2026-12-12 burned ELEVEN verdict notes on ONE run the pass had
+    # already settled, including a flip to merge=refused after the
+    # item had closed. A run the pass settled leaves the merge queue
+    # the moment its mark lands (the queue lists pending and parked
+    # only), so a packet whose run no longer lists — settled
+    # enabled/refused/verified, or the run gone — drops HERE, note or
+    # no note. A parked run still lists and re-serves: its parked-fork
+    # note is this stage's drop for that class, and the 2026-12-03
+    # re-park guard stays note-based (parked is not settled).
+    let fresh = (read-queue-hard $CALLER $FIELD $WORKFLOW)
+    let fresh_ids = ($fresh | each {|e| $e | get -o run | default {} | get -o id | default '' })
     let drop = ($settled | append $swept)
-    let remaining = ($packets | where {|p| (($p | get -o run_id | default '') not-in $drop)})
+    let remaining = ($packets | where {|p|
+        let rid = ($p | get -o run_id | default '')
+        (($rid not-in $drop) and ($rid in $fresh_ids))
+    })
     if ($remaining | is-empty) {
         # The batch is fully settled: route onward, re-serve nothing —
         # no reader of an empty list. The sweep-only lap (the fast path
@@ -380,6 +419,30 @@ def main [--smoke]: nothing -> nothing {
         {preferred_next_label: $label} | to json --raw | print
         return
     }
-    let updated = ($record | reject packets | insert packets $remaining)
+    # The no-progress exit (work#2165, the failed lap of 2026-12-12:
+    # node 4 burned its firing budget of 30 re-adjudicating packets the
+    # pass had already settled). The re-served record carries
+    # settle_visit — this visit's remaining count; when a FULL cycle
+    # (one agent firing + this filter) settles nothing — the count is
+    # unchanged — the loop ends HERE, on the onward labels, and the
+    # remainder waits for the next lap. The loop's normal exit is the
+    # consumed packet list (this guard + the fresh-verdict filter
+    # above); max_visits stays the safety net, never the exit.
+    let prior = ($record | get -o settle_visit | default {})
+    let prior_remaining = ($prior | get -o remaining | default (-1))
+    if ($prior_remaining == ($remaining | length)) {
+        let label = (if (($record | get -o remaining_in_queue | default 0) > 0) {
+            "Batch done, queue not empty"
+        } else {
+            "Queue settled"
+        })
+        print $"($CALLER): a full cycle settled nothing \(($remaining | length) packet\(s\) remain\) — the loop ends early, the remainder waits for the next lap \(work#2165\)"
+        {preferred_next_label: $label} | to json --raw | print
+        return
+    }
+    let updated = ($record | reject packets | upsert settle_visit {
+        visits: (($prior | get -o visits | default 0) + 1),
+        remaining: ($remaining | length),
+    } | insert packets $remaining)
     emit-envelope 'Settled, next' 'adjudication' $updated $smoke
 }

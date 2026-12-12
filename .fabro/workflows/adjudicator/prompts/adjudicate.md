@@ -64,16 +64,23 @@ For ONE run per response, in order:
      work items that must land follow-ups first.
    - `merge=parked` — for a true policy fork you cannot decide (the run
      needs a human ruling: a scope call, an exemption decision, a
-     conflict between facts), AND for the already-landed class
-     (work#1419): a note opening `already landed:` among the packet's
-     notes is the planner's evidence that the demand is already
-     satisfied on trunk — it names the fix commit, the per-criterion
-     verification, and the residual. Such an item PARKS with its claim
-     pinned, never refuses (a refusal releases the claim back into the
-     queue and the lap re-claims the item) and never enables (there is
-     nothing to merge). The fast path parks these runs before they
-     reach you; the park re-enters your queue as a packet every lap
-     until the blocked review below settles it. When
+     conflict between facts). For the already-landed class (work#1419):
+     a note opening `already landed:` among the packet's notes is the
+     planner's evidence that the demand is already satisfied on trunk —
+     it names the fix commit, the per-criterion verification, and the
+     residual. The fast path has ALREADY parked such a run, LLM-free,
+     with that note as the park's rationale and the claim pinned, and
+     the park re-enters your queue as a packet every lap until the
+     blocked review below settles it. The settle verdict is
+     `merge=verified`, NEVER a repeated `parked`: the fast path owns
+     the initial park, re-parking an already-landed packet re-serves it
+     every lap forever (work#2165), and an already-landed item never
+     refuses (a refusal releases the claim back into the queue and the
+     lap re-claims the item) and never enables (there is nothing to
+     merge). `parked` stays yours only for evidence the blocked review
+     does NOT confirm (re-park with the `parked-fork:` note naming what
+     you could not confirm) or for shapes that are not the
+     already-landed class. When
      you park, also record an observation note with
      `fabro_observation_record` whose text starts with `parked-fork:`
       followed by THE RUN ID, then the question the operator must
@@ -113,7 +120,13 @@ For ONE run per response, in order:
 3. **The blocked review** (work#1968). Whether something really landed is
    YOUR step — the line never certifies itself. For every packet whose
    verdict state is `parked` (the already-landed park, the stale-basis
-   or verification-only run, a blocked run that claimed an item):
+   or verification-only run, a blocked run that claimed an item), the
+   settle rule is: an already-landed packet (its fast-path rationale
+   note present, the demand verified against the tree) settles
+   `merge=verified`, NOT `parked` — the fast path owns the initial
+   park, and repeating it re-serves the packet every lap (work#2165).
+   `parked` remains the verdict only for evidence that does NOT hold or
+   shapes that are not the already-landed class.
    - **Verify per criterion, against the tree.** Read the work item
      (`fabro_work_show` — its acceptance criteria), the item's comments
      (`fabro_work_comments` — an operator answer outranks the note),
@@ -185,16 +198,20 @@ record is how the next pass and the operator see what you decided.
   park included: the parked-fork note IS its settlement; a verified
   park included: its `verdict:` note is) and recorded
   your observation; more packets may remain. The settle stage
-  (work#1906) reads your verdict and parked-fork notes and drops every
-  settled packet from the list before your next visit — a settled run
-  never re-serves, and one re-mark on it is impossible by construction.
+  (work#1906) re-reads the merge queue through the door and drops every
+  packet the lap already settled — your mark is the deterministic
+  settle, your notes the belt beside it — so a settled run never
+  re-serves, and one re-mark on it is impossible by construction.
 - `preferred_next_label: "Queue settled"` — the last packet is
   adjudicated AND `remaining_in_queue` is 0.
 - `preferred_next_label: "Batch done, queue not empty"` — the last
   packet of this batch is adjudicated AND `remaining_in_queue` is above
   zero. The run then ends as a normal partial lap; the next slot takes
   the rest. Do not read the queue yourself to decide this; trust the
-  number.
+  number. The settle stage may also route this label (or `"Queue
+  settled"`) when a full cycle settles nothing — the lap ends early
+  rather than spinning on an unadvanceable packet (work#2165); a
+  remainder it leaves waits for the next lap either way.
 
 Every response, a park included, carries `outcome: "succeeded"`. A
 parked run is finished work for this pass, not work in progress;
@@ -222,10 +239,15 @@ adjudicated: the run, the verdict, and the reason in a sentence.
   verbatim and append only this firing's lines. A verdict line is never
   rewritten, retracted, or summarized away; a correction is a NEW line
   that names the line it corrects.
-- The settle filter (work#1906) drops every packet whose run carries a
-  `verdict:` or `parked-fork:` note from THIS lap — a settled run never
-  re-serves, so a re-mark or a re-park on it cannot happen. Keep your
-  notes exact: the filter reads them as the per-lap settlement record.
+- The settle filter (work#1906) drops every packet the lap already
+  settled — deterministically off the fresh queue read (a run you
+  marked leaves the queue, note or no note), beside the lap's
+  `verdict:` and `parked-fork:` notes — a settled run never re-serves,
+  so a re-mark or a re-park on it cannot happen. Never flip a verdict
+  you already wrote: the settled packet will not come back, and a
+  second judgment on it is wasted work by construction. Keep your
+  notes exact: they are the per-lap settlement record for the parked
+  class (parked is not settled — the queue read keeps listing it).
   This rule never licenses a false record: the reconcile stage after
   you records the sweep's disposition from the queue doors, and your
   journal must agree with your own mark calls.
