@@ -25,14 +25,17 @@
 //!   the next pass UNLESS the parked run carries an open pull request — that
 //!   claim stays for the merge ladder (the work#2147 carve-out)
 //!   (denkhaus/work#2091: "next run re-enters" is true by construction, the
-//!   park record stays for the human); a claim whose run is terminal moves to
-//!   `awaiting_merge` (PR open) or releases (no PR — the failed family
-//!   pre-verdict, denkhaus/work#1620, otherwise the verdict arms) — run status
-//!   is the truth, wall-clock age is not (no 6-hour timer). An `awaiting_merge`
-//!   claim whose integration evidence is recorded (the `closable` verdict, an
-//!   observed-merged PR) LANDS (denkhaus/work#2071): a merged PR can no longer
-//!   pin the lane while a closing pass that never runs holds the only land
-//!   path.
+//!   park record stays for the human); a claim whose run is terminal releases
+//!   on the acceptance fold's release arms — a refused verdict or a stuck
+//!   window fires IN THE SAME PASS whatever pull request the projection
+//!   carries, the verdict outranking the awaiting-merge routing
+//!   (denkhaus/work#2168 clause 1) — and otherwise moves to `awaiting_merge`
+//!   (PR open) or holds for the adjudicator (no PR — the failed family releases
+//!   pre-verdict, denkhaus/work#1620) — run status is the truth, wall-clock age
+//!   is not (no 6-hour timer). An `awaiting_merge` claim whose integration
+//!   evidence is recorded (the `closable` verdict, an observed-merged PR) LANDS
+//!   (denkhaus/work#2071): a merged PR can no longer pin the lane while a
+//!   closing pass that never runs holds the only land path.
 //! - **Label GC**: run-id labels with no issue are deleted — per project, when
 //!   a clear was recorded since the last collection, otherwise at most hourly.
 //! - **Stale-mirror refresh** (denkhaus/work#2130): the project's linked items
@@ -411,44 +414,21 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                     continue;
                                 }
                             };
-                            match fold {
-                                fabro_work::AcceptanceState::MergeRefused => {
-                                    match state
-                                        .work_store()
-                                        .release(
-                                            &claim.claim_id,
-                                            "merge refused: the adjudicator rejected the run",
-                                        )
-                                        .await
+                            match reconciler_disposition(fold) {
+                                ReconcilerDisposition::Release(reason) => {
+                                    match state.work_store().release(&claim.claim_id, reason).await
                                     {
                                         Ok(_released) => report.orphans_released += 1,
                                         Err(error) => tracing::warn!(
                                             claim_id = %claim.claim_id,
+                                            release = %reason,
                                             error = ?error,
-                                            "work reconciler: refused-verdict release failed"
+                                            "work reconciler: fold release failed"
                                         ),
                                     }
                                     continue;
                                 }
-                                fabro_work::AcceptanceState::ClosedUnlanded => {
-                                    match state
-                                        .work_store()
-                                        .release(
-                                            &claim.claim_id,
-                                            "item closed: healing the claim hold the close left behind",
-                                        )
-                                        .await
-                                    {
-                                        Ok(_released) => report.orphans_released += 1,
-                                        Err(error) => tracing::warn!(
-                                            claim_id = %claim.claim_id,
-                                            error = ?error,
-                                            "work reconciler: stuck-window release failed"
-                                        ),
-                                    }
-                                    continue;
-                                }
-                                fabro_work::AcceptanceState::ClosableLanded => {
+                                ReconcilerDisposition::Land => {
                                     // The claim's integration evidence is
                                     // recorded (denkhaus/work#2071): the
                                     // merger integrated (a `closable`
@@ -498,7 +478,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                         ),
                                     }
                                 }
-                                _ => {
+                                ReconcilerDisposition::CloseInput | ReconcilerDisposition::None => {
                                     // The lane-backpressure escalation
                                     // (denkhaus/work#2141): a claim that
                                     // has HELD here past the bound — the
@@ -1099,6 +1079,55 @@ async fn escalate_awaiting_merge_stall(state: &AppState, claim: &fabro_work::Wor
     }
 }
 
+/// The reconciler's ONE disposition per acceptance state
+/// (denkhaus/work#2168 clause 3): every fold state names exactly one
+/// action — the release reasons included — and BOTH claim arms consume
+/// this table, so the arms and the totality test cannot drift. The
+/// match is exhaustive with no wildcard: a new
+/// [`fabro_work::AcceptanceState`] variant breaks the build here
+/// instead of falling through an arm unnamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReconcilerDisposition {
+    /// Release the claim with the named reason — the fold's release
+    /// arms (`merge_refused`, `closed_unlanded`, the work#1555
+    /// contract).
+    Release(&'static str),
+    /// Land the claim (denkhaus/work#2071): the integration evidence
+    /// is recorded (`closable_landed`) and no closing pass consumed
+    /// it.
+    Land,
+    /// The closing pass's input (`verified_awaiting_close`,
+    /// denkhaus/work#1968): the reconciler only keeps the stall
+    /// visible; the close lands the chain.
+    CloseInput,
+    /// No reconciler action: the state's own owner acts — the
+    /// adjudicator for the waiting verdicts, the merger for
+    /// `waiting_for_closable`, the pool for the no-claim states, and
+    /// `landed_closed` is done.
+    None,
+}
+
+/// The disposition table over all nine acceptance states.
+pub(crate) fn reconciler_disposition(fold: fabro_work::AcceptanceState) -> ReconcilerDisposition {
+    use fabro_work::AcceptanceState;
+
+    match fold {
+        AcceptanceState::MergeRefused => {
+            ReconcilerDisposition::Release("merge refused: the adjudicator rejected the run")
+        }
+        AcceptanceState::ClosedUnlanded => ReconcilerDisposition::Release(
+            "item closed: healing the claim hold the close left behind",
+        ),
+        AcceptanceState::ClosableLanded => ReconcilerDisposition::Land,
+        AcceptanceState::VerifiedAwaitingClose => ReconcilerDisposition::CloseInput,
+        AcceptanceState::WaitingForClosable
+        | AcceptanceState::WaitingForMergeVerdict
+        | AcceptanceState::NoClaimOpenItem
+        | AcceptanceState::NoClaimClosedItem
+        | AcceptanceState::LandedClosed => ReconcilerDisposition::None,
+    }
+}
+
 async fn reconcile_run_state(
     state: &AppState,
     project: &fabro_work::WorkProject,
@@ -1164,6 +1193,34 @@ async fn reconcile_run_state(
     if !projection.status.is_terminal() {
         return;
     }
+    // The acceptance fold FIRST (denkhaus/work#2168 clause 1): the
+    // fold's release arms fire in THIS pass, whatever pull request the
+    // projection carries. Reading them only after the awaiting-merge
+    // routing deferred every refused release to a second pass through
+    // the awaiting-merge arm — a releaser that needs the next pass
+    // never fires when the pass cadence breaks (the per-project tracker
+    // gate skips whole passes; the 2026-12-10 pileup held claims ~36 h
+    // past their verdicts). `merge_refused` and `closed_unlanded`
+    // release (the work#1555 contract); every other state keeps the
+    // routing below.
+    let fold =
+        match super::acceptance::live_claim_fold(state, claim, verdicts, Some(projection.as_ref()))
+            .await
+        {
+            Ok(fold) => fold,
+            Err(error) => {
+                tracing::warn!(
+                    claim_id = %claim.claim_id,
+                    error = ?error,
+                    "work reconciler: acceptance fold read failed; claim holds"
+                );
+                return;
+            }
+        };
+    if let ReconcilerDisposition::Release(reason) = reconciler_disposition(fold) {
+        release_verdict(state, claim, reason, report).await;
+        return;
+    }
     let pr_url = projection
         .pull_request
         .as_ref()
@@ -1180,73 +1237,36 @@ async fn reconcile_run_state(
         }
         return;
     }
-    // A terminal run WITHOUT a pull request: the acceptance fold names
-    // the chain state; its release arms fire, the hold seam names the
-    // hold.
-    let fold =
-        match super::acceptance::live_claim_fold(state, claim, verdicts, Some(projection.as_ref()))
-            .await
-        {
-            Ok(fold) => fold,
-            Err(error) => {
-                tracing::warn!(
-                    claim_id = %claim.claim_id,
-                    error = ?error,
-                    "work reconciler: acceptance fold read failed; claim holds"
-                );
-                return;
-            }
+    // A terminal run WITHOUT a pull request: the fold's release arms
+    // already fired above; the hold seam names the hold, and the failed
+    // family (denkhaus/work#1620) releases pre-verdict.
+    if let Some(reason) = fabro_work::hold_reason(
+        claim,
+        projection.status,
+        verdicts.0.get(&claim.run_id).copied(),
+    ) {
+        tracing::debug!(
+            claim_id = %claim.claim_id,
+            run_id = %claim.run_id,
+            acceptance = %fold,
+            hold = %reason,
+            "work reconciler: terminal run without a pull request holds its claim"
+        );
+    } else {
+        // work#1620: `None` names whichever release fired — the failed
+        // family's pre-verdict release (no verdict yet, the run never
+        // reaches the adjudicator) or the refused verdict (the hold
+        // seam is fold-blind: integration evidence can land the row in
+        // `closable_landed` while the raw refusal still releases).
+        let reason = if fabro_work::failed_pre_verdict(
+            projection.status,
+            verdicts.0.get(&claim.run_id).copied(),
+        ) {
+            "run failed pre-verdict"
+        } else {
+            "merge refused: the adjudicator rejected the run"
         };
-    match fold {
-        fabro_work::AcceptanceState::MergeRefused => {
-            release_verdict(
-                state,
-                claim,
-                "merge refused: the adjudicator rejected the run",
-                report,
-            )
-            .await;
-        }
-        fabro_work::AcceptanceState::ClosedUnlanded => {
-            release_verdict(
-                state,
-                claim,
-                "item closed: healing the claim hold the close left behind",
-                report,
-            )
-            .await;
-        }
-        other => {
-            if let Some(reason) = fabro_work::hold_reason(
-                claim,
-                projection.status,
-                verdicts.0.get(&claim.run_id).copied(),
-            ) {
-                tracing::debug!(
-                    claim_id = %claim.claim_id,
-                    run_id = %claim.run_id,
-                    acceptance = %other,
-                    hold = %reason,
-                    "work reconciler: terminal run without a pull request holds its claim"
-                );
-            } else {
-                // work#1620: `None` names whichever release fired — the
-                // failed family's pre-verdict release (no verdict yet,
-                // the run never reaches the adjudicator) or the refused
-                // verdict (the fold's closable evidence can outrank a
-                // stale refusal, landing the row here instead of the
-                // fold's refused arm above).
-                let reason = if fabro_work::failed_pre_verdict(
-                    projection.status,
-                    verdicts.0.get(&claim.run_id).copied(),
-                ) {
-                    "run failed pre-verdict"
-                } else {
-                    "merge refused: the adjudicator rejected the run"
-                };
-                release_verdict(state, claim, reason, report).await;
-            }
-        }
+        release_verdict(state, claim, reason, report).await;
     }
 }
 
@@ -1726,6 +1746,223 @@ mod tests {
         .await
         .expect("projection row seed");
         tx.commit().await.expect("seed commit");
+    }
+
+    /// Seed one run's committed projection carrying a pull request link
+    /// (the finished-lap shape the merger ladder serves): the status and
+    /// the PR link are the inputs under test, nothing else.
+    async fn seed_run_row_with_pr(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        status: fabro_types::RunStatus,
+        pr_state: Option<fabro_types::PullRequestState>,
+    ) {
+        let mut projection = fabro_types::RunProjection::new(
+            "test run".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("test"),
+                graph_source: None,
+                workflow_slug: Some("develop".to_string()),
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels: std::collections::HashMap::new(),
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            chrono::Utc::now(),
+        );
+        projection.status = status;
+        projection.pull_request = Some(fabro_types::PullRequestLink {
+            owner:            "denkhaus".to_string(),
+            repo:             "fabro".to_string(),
+            number:           4242,
+            state:            pr_state,
+            merge_commit_sha: None,
+        });
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+    }
+
+    /// THE VERDICT-FIRST RELEASE (denkhaus/work#2168 clause 1, the
+    /// red-first totality test, ADR-0061 decision 4): a granted claim
+    /// whose terminal run carries a pull request and a refused verdict
+    /// RELEASES IN ONE PASS. The hold seam names refusal as a releaser
+    /// for every terminal-run shape ([`fabro_work::hold_reason`]), but
+    /// the release arms used to live behind the awaiting-merge routing:
+    /// the terminal arm's PR branch moved the claim to `awaiting_merge`
+    /// and returned, deferring the verdict consult to a SECOND pass
+    /// through the awaiting-merge arm — and every pass sits behind the
+    /// per-project tracker gate (the tracker-unavailable `continue`
+    /// skips whole project passes). A releaser that needs the next pass
+    /// never fires when the cadence breaks: the 2026-12-10 pileup held
+    /// live claims ~36 h past their verdicts.
+    ///
+    /// Boundary (the live-verified five-run shape): a NON-terminal
+    /// parked run's claim still holds — the hold seam's RunActive pin
+    /// precedes the verdict arms for non-terminal runs by design, and
+    /// the parked run's releaser is the operator's park disposition,
+    /// not the reconciler's verdict ladder.
+    #[tokio::test]
+    async fn a_refused_verdict_releases_a_pr_carrying_terminal_run_s_claim_in_one_pass() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: format!("denkhaus/work/{run_id}"),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+        // The finished lap: terminal, its open pull request recorded on
+        // the stored projection (the fold's own PR anchor).
+        seed_run_row_with_pr(
+            &state,
+            run_id,
+            fabro_types::RunStatus::Succeeded {
+                reason: fabro_types::SuccessReason::Completed,
+            },
+            Some(fabro_types::PullRequestState::Open),
+        )
+        .await;
+
+        // The adjudicator refused the run.
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunOrchestration(
+                    fabro_store::platform_records::RunOrchestrationRecord {
+                        field:   fabro_types::OrchestrationField::Merge,
+                        verdict: fabro_types::OrchestrationVerdict::Refused,
+                        by_run:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("verdict seed");
+
+        // ONE pass — the release must not wait for a second one.
+        let _ = run_pass(&state).await;
+
+        assert!(
+            store
+                .active_claim_for_run(&run_id)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the refused verdict released the claim in the SAME pass \
+             (work#2168 clause 1: the named releaser fires)"
+        );
+        let released = store
+            .released_claims_of_run(&run_id)
+            .await
+            .expect("released claims read");
+        assert!(
+            released.iter().any(|claim| claim.release_reason.as_deref()
+                == Some("merge refused: the adjudicator rejected the run")),
+            "the release carries the verdict's own reason: {released:?}"
+        );
+    }
+
+    /// THE DISPOSITION TABLE (denkhaus/work#2168 clause 3): every
+    /// acceptance state names EXACTLY ONE reconciler disposition —
+    /// release, land, close-input, or none — over the same table the
+    /// claim arms consume, so the mapping cannot drift from the
+    /// behavior. The table is exhaustive with no wildcard: a new
+    /// acceptance state breaks the compile of
+    /// [`reconciler_disposition`] itself, and this test pins the nine
+    /// names against their dispositions. The fold-side half of the
+    /// invariant (every reachable input combination folds to a defined
+    /// state, and the answers cover all nine) lives beside the fold
+    /// (fabro-work `acceptance.rs`).
+    #[test]
+    fn every_acceptance_state_names_exactly_one_reconciler_disposition() {
+        use fabro_work::AcceptanceState;
+
+        const RELEASE: &str = "release";
+        const LAND: &str = "land";
+        const CLOSE_INPUT: &str = "close-input";
+        const NONE: &str = "none";
+        let table = [
+            (AcceptanceState::NoClaimOpenItem, NONE),
+            (AcceptanceState::NoClaimClosedItem, NONE),
+            (AcceptanceState::WaitingForMergeVerdict, NONE),
+            (AcceptanceState::MergeRefused, RELEASE),
+            (AcceptanceState::WaitingForClosable, NONE),
+            (AcceptanceState::VerifiedAwaitingClose, CLOSE_INPUT),
+            (AcceptanceState::ClosableLanded, LAND),
+            (AcceptanceState::ClosedUnlanded, RELEASE),
+            (AcceptanceState::LandedClosed, NONE),
+        ];
+        assert_eq!(
+            table.len(),
+            9,
+            "the disposition table covers all nine acceptance states"
+        );
+        let name = |disposition| match disposition {
+            ReconcilerDisposition::Release(_) => RELEASE,
+            ReconcilerDisposition::Land => LAND,
+            ReconcilerDisposition::CloseInput => CLOSE_INPUT,
+            ReconcilerDisposition::None => NONE,
+        };
+        for (state, expected) in table {
+            assert_eq!(
+                name(reconciler_disposition(state)),
+                expected,
+                "{state} names exactly one disposition: {expected}"
+            );
+        }
+        // The release arms carry their reasons (the strings the ledger
+        // records), shared by every consuming arm.
+        assert_eq!(
+            match reconciler_disposition(AcceptanceState::MergeRefused) {
+                ReconcilerDisposition::Release(reason) => reason,
+                _ => unreachable!("the table above pins the release"),
+            },
+            "merge refused: the adjudicator rejected the run"
+        );
+        assert_eq!(
+            match reconciler_disposition(AcceptanceState::ClosedUnlanded) {
+                ReconcilerDisposition::Release(reason) => reason,
+                _ => unreachable!("the table above pins the release"),
+            },
+            "item closed: healing the claim hold the close left behind"
+        );
     }
 
     /// THE BENCH-ROUNDTRIP SWEEP (denkhaus/work#2023): a filing of a

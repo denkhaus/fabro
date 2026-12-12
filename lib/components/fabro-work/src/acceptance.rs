@@ -626,4 +626,112 @@ mod tests {
             );
         }
     }
+
+    /// THE TOTALITY TABLE (denkhaus/work#2168 clause 3, ADR-0061
+    /// decision 4): every (claim state × merge verdict × closable
+    /// verdict × PR state × item open) combination REACHABLE at the
+    /// fold answers a DEFINED state — exactly one of the nine named
+    /// values, never a silent default — and the answers over the
+    /// reachable inputs cover ALL NINE states, so no fold state is
+    /// unreachable by construction. The parked pin the hold seam names
+    /// ([`crate::hold_reason`]'s `ParkPinned`) is the hold seam's
+    /// vocabulary over (claim, run status): the fold is status-blind,
+    /// its live-claim input is the state enumerated here. The
+    /// reconciler-side half of the invariant — exactly one named
+    /// disposition per state — lives beside the reconciler's arms
+    /// (fabro-server `work_reconciler.rs`).
+    #[test]
+    fn every_reachable_input_combination_folds_to_one_defined_named_state() {
+        const NAMED: [AcceptanceState; 9] = [
+            AcceptanceState::NoClaimOpenItem,
+            AcceptanceState::NoClaimClosedItem,
+            AcceptanceState::WaitingForMergeVerdict,
+            AcceptanceState::MergeRefused,
+            AcceptanceState::WaitingForClosable,
+            AcceptanceState::VerifiedAwaitingClose,
+            AcceptanceState::ClosableLanded,
+            AcceptanceState::ClosedUnlanded,
+            AcceptanceState::LandedClosed,
+        ];
+        let live_states = [
+            ClaimState::Granted,
+            ClaimState::Active,
+            ClaimState::AwaitingMerge,
+        ];
+        let verdicts = [
+            None,
+            Some(OrchestrationVerdict::Parked),
+            Some(OrchestrationVerdict::Enabled),
+            Some(OrchestrationVerdict::Refused),
+            Some(OrchestrationVerdict::Verified),
+        ];
+        let pr_states = [
+            None,
+            Some(PullRequestState::Open),
+            Some(PullRequestState::Merged),
+            Some(PullRequestState::Closed),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let mut combinations = 0u32;
+        for state in live_states {
+            for merge in verdicts {
+                for closable in verdicts {
+                    for pr in pr_states {
+                        for item_open in [true, false] {
+                            let row = claim(state, "31");
+                            let answer =
+                                acceptance_fold(item_open, &[fold_with(&row, merge, closable, pr)]);
+                            // A DEFINED answer: exactly one of the nine
+                            // named states (the enumeration has no
+                            // wildcard — a tenth state fails here
+                            // instead of passing silently).
+                            assert_eq!(
+                                NAMED.iter().filter(|named| **named == answer).count(),
+                                1,
+                                "the fold answered outside the nine named states \
+                                 (claim {state:?}, merge {merge:?}, closable {closable:?}, \
+                                 pr {pr:?}, item open {item_open})"
+                            );
+                            seen.insert(answer);
+                            combinations += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            combinations, 600,
+            "the live-claim cross product: 3 states × 5 merge × 5 closable × 4 PR × 2 open"
+        );
+        // The chain-history shapes (arms 1 and 3): no claim at all, a
+        // released claim, a landed claim, and landed-then-released —
+        // each with the item open and closed.
+        let released = claim(ClaimState::Released, "32");
+        let landed = claim(ClaimState::Landed, "33");
+        let histories: Vec<(Vec<ClaimFold<'_>>, &str)> = vec![
+            (Vec::new(), "no claim"),
+            (vec![fold(&released)], "released"),
+            (vec![fold(&landed)], "landed"),
+            (vec![fold(&landed), fold(&released)], "landed then released"),
+        ];
+        for (claims, label) in histories {
+            for item_open in [true, false] {
+                let answer = acceptance_fold(item_open, &claims);
+                assert_eq!(
+                    NAMED.iter().filter(|named| **named == answer).count(),
+                    1,
+                    "the fold answered outside the nine named states \
+                     ({label}, item open {item_open})"
+                );
+                seen.insert(answer);
+            }
+        }
+        // The output side is total too: the reachable inputs cover ALL
+        // nine named states — none is unreachable by construction.
+        let missing: Vec<_> = NAMED.iter().filter(|named| !seen.contains(named)).collect();
+        assert!(
+            missing.is_empty(),
+            "the fold's reachable answers must cover all nine states; missing: {missing:?}"
+        );
+    }
 }
