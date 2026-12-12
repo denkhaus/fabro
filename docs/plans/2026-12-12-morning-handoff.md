@@ -33,3 +33,9 @@ Delete this file (`git rm` + branch door PR) once its demands are consumed.
 - PRs carry `Refs work#N`, never `Closes` — the manager closes through the facade.
 - Irreversible actions (delete, reset, fork pushes) go through the question tool with the audit list first. Deletion checklist: blockers, claims, untriaged observations, AND the `fabro:run` label criterion.
 - Metric first: blocked count vs baseline (80) after every deploy; two stationary adjudicator laps = escalate.
+
+## Overnight additions (2026-12-12, after shutdown decision)
+
+- **PR #958** (open, pushed): work#2165 complete — settle rule taught (prompt + pins), deterministic within-lap skip (settle reads fresh verdicts), graph loop ends on consumed packet list (25 packets <= 26 firings), no second verdict write on settled runs. Two-lap smoke pins the chain. Merge tomorrow, then deploy, then measure blocked vs 80.
+- **PR #959** (open, pushed): work#2154 Part E complete — the work#1065 rule (lane move user-only) is rewritten with the operator exception (2026-12-12): runs may re-lane an UNAMBIGUOUS misroute to unlaned+ops, lock wins, audit comment on the item, evidence mandatory. Door enforces lock/target/audit; the ambiguity judgment stays prompt-side (honest split, pinned).
+- Merge order tomorrow: #956 (this handoff, consume+delete) first, then #958 and #959 after evidence review, then one window.
