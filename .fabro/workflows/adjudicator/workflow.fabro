@@ -152,7 +152,14 @@ digraph Adjudicator {
     // onward edges, the dispose-refused note recording the validation
     // failure as the reason (the settle filter drops the packet for
     // this lap; the run re-enters next lap with the note riding its
-    // context). The verified mark needs no close here: the closing
+    // context). A TRANSPORT failure — no recommendation on stdin (the
+    // wiring bug class: the agent must write the FLAT context_updates
+    // key `output.recommendation`, run 01M9NY44G8R0QVV357Y5GYXEFM
+    // taught it nested and the proposal never arrived), a failed door
+    // read, a hard mark failure — fails the stage, and the outcome=failed
+    // edge below soft-exits the lap with the queue intact (nothing to
+    // disposition; the next pass re-enters gap-safe). The verified mark
+    // needs no close here: the closing
     // pass lands it on its verified worklist (the work#2122 retry
     // became the primary path — the agent can no longer vouch and
     // close in one breath). The 5m ceiling covers the queue and
@@ -301,6 +308,15 @@ digraph Adjudicator {
     // — the list-end labels are settle's alone now.
     adjudicate -> dispose [label="Recommendation ready", condition="preferred_label=\"Recommendation ready\""]
     dispose -> settle [label="Disposed, next", condition="preferred_label=\"Disposed, next\""]
+    // The transport-failure route, stated explicitly (work#2176, run
+    // 01M9NY44G8R0QVV357Y5GYXEFM): a dispose stage that failed — no
+    // recommendation on its stdin, a failed door call — exits the lap
+    // softly with the queue intact. The packets stay pending and the
+    // next pass re-enters (gap-safe, the anti-join holds). This is NOT
+    // the operator-disposition route: a rule-failed proposal carries
+    // its dispose-refused note and routes "Disposed, next" like every
+    // consumed packet; only a stage failure lands here.
+    dispose -> exit [x.kind="soft", label="Dispose failed (queue stays, next pass re-enters)", condition="outcome=failed"]
     // Unconditional safety net (the engine requires one): an unrouted
     // dispose outcome exits softly — the queue stays, the next pass
     // re-enters (the anti-join is gap-safe).
