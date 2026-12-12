@@ -601,6 +601,52 @@ WHERE claim_id = ?
             .ok_or_else(|| Error::WorkClaimNotFound(claim_id.to_string()))
     }
 
+    /// How many live `awaiting_merge` claims entered the state before
+    /// `entered_before` and are still unresolved (denkhaus/work#2170,
+    /// the ADR-0061 landing-gate starvation count). The entry time is
+    /// read off the transition history, not `updated_at_ms`: the
+    /// escalation marker write (denkhaus/work#2145) bumps
+    /// `updated_at_ms` to the escalation instant, which would hide a
+    /// claim escalated hours ago. A claim enters `awaiting_merge`
+    /// exactly once (`can_transition`), so the events join yields one
+    /// row per claim. One COUNT over the ledger, no new state.
+    pub async fn count_starved_awaiting_merge_claims(
+        &self,
+        entered_before: DateTime<Utc>,
+    ) -> Result<u64> {
+        let row = sqlx::query(
+            r"
+SELECT COUNT(DISTINCT c.claim_id) AS starved
+FROM work_claims c
+JOIN work_claim_events e
+  ON e.claim_id = c.claim_id AND e.to_state = 'awaiting_merge'
+WHERE c.state = 'awaiting_merge'
+  AND e.at_ms < ?
+",
+        )
+        .bind(entered_before.timestamp_millis())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.try_get::<i64, _>("starved")?.max(0).cast_unsigned())
+    }
+
+    /// Every run id that ever holds or held a claim, live or terminal
+    /// (denkhaus/work#2170): the zero-work-park metric subtracts this
+    /// set from the runs that parked in the window, so a run that
+    /// claimed, released and then parked never reads as zero-work. One
+    /// DISTINCT over the ledger, no new state.
+    pub async fn claimed_run_ids(&self) -> Result<std::collections::HashSet<RunId>> {
+        let rows = sqlx::query("SELECT DISTINCT run_id FROM work_claims")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let value: String = row.try_get("run_id")?;
+                parse_run_id(&value)
+            })
+            .collect()
+    }
+
     /// The item's latest landed claim that carries a pull-request URL —
     /// the merged signal (denkhaus/work#1298): an item whose closure
     /// rode a merged PR (the ADR-0040 happy path: the PR merged, then
@@ -1553,6 +1599,94 @@ mod tests {
                 .unwrap(),
             GrantOutcome::Granted(_)
         ));
+    }
+
+    /// The starvation count (denkhaus/work#2170) counts only live
+    /// `awaiting_merge` claims whose ENTRY (the transition event, not
+    /// `updated_at_ms` — the escalation marker bumps that) lies past
+    /// the cutoff; landed and released claims never count.
+    #[tokio::test]
+    async fn starved_awaiting_merge_count_reads_the_entry_event() {
+        async fn granted(store: &WorkStore, item: &str) -> WorkClaim {
+            let run_id = fabro_types::RunId::new();
+            let GrantOutcome::Granted(claim) = store.grant(&request(item, run_id)).await.unwrap()
+            else {
+                panic!("grant must win");
+            };
+            claim
+        }
+        let (_directory, store) = store().await;
+        let pool = store.clone_pool_for_test();
+        let starved = granted(&store, "denkhaus/work#1").await;
+        let fresh = granted(&store, "denkhaus/work#2").await;
+        let landed = granted(&store, "denkhaus/work#3").await;
+        for claim in [&starved, &fresh, &landed] {
+            store.activate(&claim.claim_id).await.unwrap();
+            store
+                .await_merge(&claim.claim_id, "https://github.com/denkhaus/fabro/pull/1")
+                .await
+                .unwrap();
+        }
+        store.land(&landed.claim_id, None).await.unwrap();
+        // Backdate the starved claim's awaiting-merge entry past any
+        // cutoff the test asks about; the fresh claim stays recent.
+        let cutoff = Utc::now() - Duration::hours(2);
+        sqlx::query(
+            "UPDATE work_claim_events SET at_ms = ? WHERE claim_id = ? AND to_state = \
+             'awaiting_merge'",
+        )
+        .bind((Utc::now() - Duration::hours(5)).timestamp_millis())
+        .bind(&starved.claim_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            store
+                .count_starved_awaiting_merge_claims(cutoff)
+                .await
+                .unwrap(),
+            1,
+            "only the past-bound awaiting_merge claim counts"
+        );
+        assert_eq!(
+            store
+                .count_starved_awaiting_merge_claims(Utc::now())
+                .await
+                .unwrap(),
+            2,
+            "the fresh and starved claims are both past a now cutoff"
+        );
+    }
+
+    /// The claimed-run set (denkhaus/work#2170) covers every claim
+    /// state — live and terminal: a run that claimed, released and then
+    /// parked never reads as zero-work.
+    #[tokio::test]
+    async fn claimed_run_ids_cover_live_and_terminal_claims() {
+        let (_directory, store) = store().await;
+        let released_run = fabro_types::RunId::new();
+        let live_run = fabro_types::RunId::new();
+        let GrantOutcome::Granted(released) = store
+            .grant(&request("denkhaus/work#1", released_run))
+            .await
+            .unwrap()
+        else {
+            panic!("grant must win");
+        };
+        let GrantOutcome::Granted(_live) = store
+            .grant(&request("denkhaus/work#2", live_run))
+            .await
+            .unwrap()
+        else {
+            panic!("grant must win");
+        };
+        store.release(&released.claim_id, "test").await.unwrap();
+
+        let claimed = store.claimed_run_ids().await.unwrap();
+        assert_eq!(claimed.len(), 2, "live and released claims both count");
+        assert!(claimed.contains(&released_run));
+        assert!(claimed.contains(&live_run));
     }
 
     #[tokio::test]

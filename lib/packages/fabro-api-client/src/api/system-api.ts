@@ -26,6 +26,8 @@ import type { DiskUsageResponse } from '../models';
 // @ts-ignore
 import type { ErrorResponse } from '../models';
 // @ts-ignore
+import type { LineHealthResponse } from '../models';
+// @ts-ignore
 import type { PruneRunsRequest } from '../models';
 // @ts-ignore
 import type { PruneRunsResponse } from '../models';
@@ -170,6 +172,42 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
          */
         getSystemIntegrations: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/v1/system/integrations`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * @summary Retrieve Line Health
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getSystemLineHealth: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/system/line-health`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -407,6 +445,18 @@ export const SystemApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * @summary Retrieve Line Health
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getSystemLineHealth(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LineHealthResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getSystemLineHealth(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SystemApi.getSystemLineHealth']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Lists cataloged runs that cannot be loaded from durable storage.
          * @summary List Run Repair Issues
          * @param {*} [options] Override http request option.
@@ -503,6 +553,15 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.getSystemIntegrations(options).then((request) => request(axios, basePath));
         },
         /**
+         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * @summary Retrieve Line Health
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getSystemLineHealth(options?: RawAxiosRequestConfig): AxiosPromise<LineHealthResponse> {
+            return localVarFp.getSystemLineHealth(options).then((request) => request(axios, basePath));
+        },
+        /**
          * Lists cataloged runs that cannot be loaded from durable storage.
          * @summary List Run Repair Issues
          * @param {*} [options] Override http request option.
@@ -586,6 +645,16 @@ export class SystemApi extends BaseAPI {
      */
     public getSystemIntegrations(options?: RawAxiosRequestConfig) {
         return SystemApiFp(this.configuration).getSystemIntegrations(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+     * @summary Retrieve Line Health
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getSystemLineHealth(options?: RawAxiosRequestConfig) {
+        return SystemApiFp(this.configuration).getSystemLineHealth(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

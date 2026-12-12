@@ -17,12 +17,12 @@ use tokio::time::timeout;
 use super::super::{
     AggregateUsage, AggregateUsageTotals, ApiError, AppState, DfParams, FABRO_VERSION,
     GithubIntegrationStrategy, IntegrationConnectionState, IntegrationProvider, IntegrationStatus,
-    IntoResponse, Json, Path, PrunePlan, PruneRunsRequest, PruneRunsResponse, Query, RequiredUser,
-    Response, Router, RunId, RunStatus, State, StatusCode, SystemInfoResponse,
+    IntoResponse, Json, LineHealthResponse, Path, PrunePlan, PruneRunsRequest, PruneRunsResponse,
+    Query, RequiredUser, Response, Router, RunId, RunStatus, State, StatusCode, SystemInfoResponse,
     SystemIntegrationStatus, SystemIntegrationsResponse, SystemRepairRunIssue,
     SystemRepairRunsResponse, SystemRunCounts, SystemStatsResponse, UsageByModel,
     build_disk_usage_response, build_prune_plan, counts_toward_scheduler_capacity,
-    delete_run_internal, diagnostics, fork_system_stats, get, post, resource_sampler,
+    delete_run_internal, diagnostics, fork_system_stats, get, line_health, post, resource_sampler,
     spawn_blocking, system_sandbox_provider, to_i64,
 };
 use super::deletion;
@@ -40,6 +40,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/system/resources", get(get_system_resources))
         .route("/system/df", get(get_system_df))
         .route("/system/stats", get(get_system_stats))
+        .route("/system/line-health", get(get_system_line_health))
         .route("/system/repair/runs", get(get_system_repair_runs))
         .route("/system/prune/runs", post(prune_runs))
         .route("/usage", get(get_aggregate_usage))
@@ -371,6 +372,37 @@ async fn get_system_repair_runs(
         Json(SystemRepairRunsResponse { runs, total_count }),
     )
         .into_response()
+}
+
+/// The line-health door (ADR-0061 decision 7, denkhaus/work#2170):
+/// the flow plane's liveness verdict beside the landing-gate metrics.
+/// Both halves evaluate on request — no cached verdict, no stored
+/// metric.
+async fn get_system_line_health(
+    _auth: RequiredUser,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let now = chrono::Utc::now();
+    let settings = state.server_settings().server.flow_plane;
+    let flow_plane = line_health::flow_plane_view(&state.flow_plane_clock, &settings, now);
+    match line_health::line_metrics(&state, now).await {
+        Ok(metrics) => (
+            StatusCode::OK,
+            Json(LineHealthResponse {
+                flow_plane,
+                metrics,
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = ?error, "line metrics read failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "line metrics read failed",
+            )
+            .into_response()
+        }
+    }
 }
 
 async fn prune_runs(
