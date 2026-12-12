@@ -33,6 +33,7 @@ use fabro_store::platform_records::{
 };
 use fabro_types::queue_grammar::{self, QueueGrammarCode};
 use fabro_types::settings::run::{MergeStrategy, RunGrantsSettings};
+use fabro_types::verdict_grammar::{VERDICT_SETTLED_WIRE_CODE, verdict_transition};
 use fabro_types::{
     FailureReason, OrchestrationField, OrchestrationVerdict, Principal, PullRequestLink,
     PullRequestState, RunId, SuccessReason,
@@ -838,6 +839,41 @@ async fn mark_orchestration(
             "orchestration_verified_not_closable",
         ));
     }
+
+    // The transition table (denkhaus/work#2172): the door reads the
+    // target's LATEST verdict for (target, field) off the materialized
+    // side table and refuses every write a settled field cannot take —
+    // the same value included. This is the ONE production verdict
+    // writer: the agent tool (`fabro_run_mark`), the CLI twin
+    // (`fabro run mark`), and every gear's fast path flow through here,
+    // so the table holds for every principal at one seat. The store's
+    // record append stays the raw journal door (test seeds, the
+    // migration backfill); the rule lives at the mark door, where the
+    // classifier (`fabro_types::verdict_grammar::verdict_transition`)
+    // is shared. The read-then-refuse shape mirrors the relane door's
+    // `item_locked` 409: a concurrent double mark is outside the
+    // evidence class (sequential laps), and the append's journal keeps
+    // whatever landed last regardless.
+    let current = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .latest_verdict_of_run(request.field, &target)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = ?err, target_run_id = %target, "latest verdict read failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Reading the target's latest verdict failed.",
+            )
+        })?;
+    verdict_transition(request.field, current, request.verdict).map_err(|error| {
+        ApiError::with_code(
+            StatusCode::CONFLICT,
+            error.to_string(),
+            VERDICT_SETTLED_WIRE_CODE,
+        )
+    })?;
 
     // The target must exist; `require_projection` settles the projector
     // so the response reflects the verdict this call writes.

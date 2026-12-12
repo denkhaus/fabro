@@ -732,10 +732,11 @@ macro_rules! description {
 static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
     use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
+    use fabro_types::verdict_grammar::VERDICT_SETTLED_WIRE_CODE;
     use fabro_types::{
         BENCH_ORIGIN_LABEL_KEY, MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS,
         MAX_WORKFLOW_VERSION_BYTES, MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES,
-        RUN_FILE_READ_MAX_BYTES, RunStatusKind,
+        OrchestrationVerdict, RUN_FILE_READ_MAX_BYTES, RunStatusKind,
     };
     use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
@@ -876,21 +877,33 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         ),
         tool_definition::<crate::FabroRunMarkParams>(
             FABRO_RUN_MARK_TOOL_NAME,
-            "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
-             `closable`, verdict `enabled`, `refused`, `parked`, or `verified` — `parked` is \
-             an operator escalation the next pass resumes, and `verified` is `merge` only: \
-             the adjudicator verified the target's park (its demand is already satisfied or \
-             its basis stale), so the target leaves the queue while its claim HOLDS until the \
-             close lands it (a `refused` verdict would release the claim first). The settle \
-             rule (work#1968): an already-landed park — its notes carry the planner's \
-             `already landed:` evidence note and the tree verifies it — settles \
-             `merge=verified`, NEVER a repeated `parked`; a re-park re-serves the packet \
-             every lap. `parked` stays for evidence that fails verification or shapes that \
-             are not the already-landed class. The server \
-             refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
-             `run` is the target's full run id; blank is refused. The server refuses a field \
-             this run's workflow did not declare under `[run.grants]`, and a run marking \
-             itself.",
+            description!(
+                "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
+                 `closable`, verdict `enabled`, `refused`, `parked`, or `verified` — `parked` is \
+                 an operator escalation the next pass resumes, and `verified` is `merge` only: \
+                 the adjudicator verified the target's park (its demand is already satisfied or \
+                 its basis stale), so the target leaves the queue while its claim HOLDS until the \
+                 close lands it (a `refused` verdict would release the claim first). The settle \
+                 rule (work#1968): an already-landed park — its notes carry the planner's \
+                 `already landed:` evidence note and the tree verifies it — settles \
+                 `merge=verified`, NEVER a repeated `parked`; a re-park re-serves the packet \
+                 every lap. `parked` stays for evidence that fails verification or shapes that \
+                 are not the already-landed class. The server \
+                 refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
+                 The write is a transition table: a field whose latest verdict is settled \
+                 ({}) accepts NO further write, the same value included — a re-mark answers \
+                 409 `{VERDICT_SETTLED_WIRE_CODE}`. Pending (no verdict yet) and parked fields \
+                 accept any verdict (park evidence updates, park resolution); the table is per \
+                 field. \
+                 `run` is the target's full run id; blank is refused. The server refuses a field \
+                 this run's workflow did not declare under `[run.grants]`, and a run marking \
+                 itself.",
+                OrchestrationVerdict::SETTLED
+                    .into_iter()
+                    .map(|verdict| format!("`{verdict}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
         ),
         tool_definition::<crate::FabroRunQueueParams>(
             FABRO_RUN_QUEUE_TOOL_NAME,

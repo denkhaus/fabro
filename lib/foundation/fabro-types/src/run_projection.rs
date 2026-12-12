@@ -173,12 +173,20 @@ pub enum OrchestrationVerdict {
 }
 
 impl OrchestrationVerdict {
+    /// The settled set (denkhaus/work#2172): the verdicts that close a
+    /// field against further writes — the exact set the adjudication
+    /// queue's anti-join drops ([`Self::is_settled`]) and the verdict
+    /// transition table refuses re-marks on. One slice for the
+    /// classifier, the tool description and its description pin, so
+    /// prose and refusal cannot drift apart.
+    pub const SETTLED: [Self; 3] = [Self::Enabled, Self::Refused, Self::Verified];
+
     /// Whether the verdict settles the run on its field: a settled run
     /// leaves the adjudication queue and never re-enters it. `parked`
     /// is the one unsettled verdict — an open escalation.
     #[must_use]
     pub fn is_settled(self) -> bool {
-        matches!(self, Self::Enabled | Self::Refused | Self::Verified)
+        Self::SETTLED.contains(&self)
     }
 }
 

@@ -12,10 +12,11 @@
 
 use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
 use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
+use fabro_types::verdict_grammar::VERDICT_SETTLED_WIRE_CODE;
 use fabro_types::{
     MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
-    MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
-    RunStatusKind,
+    MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, OrchestrationVerdict,
+    RUN_FILE_READ_MAX_BYTES, RunStatusKind,
 };
 use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
@@ -169,9 +170,34 @@ fn pins() -> Pins {
                 "verified hold",
                 "its claim HOLDS until the close lands it".to_string(),
             ),
+            // The already-landed settle rule (denkhaus/work#2165, PR
+            // #958) and the transition table (denkhaus/work#2172) pin
+            // different layers of the same door: the settle rule is the
+            // adjudicator's WHEN-to-write discipline, the table is what
+            // the door accepts. Both survive.
             (
                 "already-landed settle",
                 "settles merge=verified, NEVER a repeated parked".to_string(),
+            ),
+            // The transition table (denkhaus/work#2172): the settled set
+            // is formatted from [`OrchestrationVerdict::SETTLED`] — the
+            // classifier refuses on `is_settled`, so prose and refusal
+            // read one predicate. Pin fragments match the description
+            // with its backticks removed, so the fragment carries none.
+            (
+                "settled set",
+                OrchestrationVerdict::SETTLED
+                    .into_iter()
+                    .map(|verdict| verdict.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            ("settled writes", "accepts NO further write".to_string()),
+            ("settled re-mark", "the same value included".to_string()),
+            ("settled code", VERDICT_SETTLED_WIRE_CODE.to_string()),
+            (
+                "legal writes",
+                "Pending (no verdict yet) and parked".to_string(),
             ),
             ("target", "full run id".to_string()),
             ("grant", "refuses a field".to_string()),
