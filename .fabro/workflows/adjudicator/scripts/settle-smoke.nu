@@ -157,9 +157,45 @@ if $none_runs != [$RUN_A, $RUN_C] {
     fail $"with no qualifying note every packet must re-serve: ($none_runs | to json -r)"
 }
 
+# --- work#2176: the dispose stage's operator disposition drops its
+# packet for THIS lap. A proposal that failed its structural or
+# consistency validation recorded `dispose-refused: <run> — <rule> ...`
+# on the lap — the head joined the settling set, so the filter drops
+# the packet with NO mark: the packet never re-serves this lap (NO
+# retry loop), and the run re-enters as a packet next lap where the
+# failure note rides its context. The refused run still lists on the
+# fresh queue read (nothing settled), so the note IS the dropper.
+const RUN_DISPO = "01PCKTRNGGGG00000000000006"
+let dispo_state = (mktemp -t adjudicator-settle-dispo.XXXXXX.json)
+write-shim-state $dispo_state {
+    items: [], claims: [], nextKey: 9405, log: [],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $RUN_DISPO, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_C, workflowSlug: "develop", status: "succeeded"}
+    ],
+    observations: [
+        {runId: $SETTLE_RUN, seq: 1, category: "note", text: ('dispose-refused: ' + $RUN_DISPO + ' — criteria-cited: the proposal cites no criteria (proposed enabled)')}
+    ],
+}
+let stdin_dispo = ({packets: [(packet $RUN_DISPO), (packet $RUN_C)], batch_size: 25, remaining_in_queue: 2} | to json --raw)
+let dispo = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $dispo_state [] $SETTLE_RUN $"($stdin_dispo)\n")
+if $dispo.exit_code != 0 {
+    fail $"the dispose-disposition lap must exit green: ($dispo.stderr | str substring 0..300)"
+}
+if ($dispo.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"the dispose-disposition lap keeps serving the untouched packets: ($dispo.envelope | get -o preferred_next_label)"
+}
+let dispo_served = ($dispo.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [] | each {|p| $p.run_id})
+if $dispo_served != [$RUN_C] {
+    fail $"the dispositioned packet must drop WITHOUT a mark, the untouched packet re-serves: ($dispo_served | to json -r)"
+}
+if (((open --raw $dispo_state | from json) | get -o marks | default []) | is-not-empty) {
+    fail "the dispose disposition writes no verdict — NO mark rides a failed validation (work#2176)"
+}
+
 # --- work#2165: the fresh-verdict filter (the deterministic within-lap
-# skip). The live lap of 2026-12-12 re-verdicted one run ELEVEN times —
-# the note filter fails open per drifted note, and the agent even
+# skip). The live lap of 2026-12-12 re-verdicted one run ELEVEN times —# the note filter fails open per drifted note, and the agent even
 # NOTICED the settle ("already settled by an earlier firing") and
 # continued anyway. The queue door is the truth: a run the pass settled
 # leaves the merge queue the moment its mark lands, so its packet drops
@@ -549,11 +585,13 @@ if (($loop_v2.envelope | get -o context_updates | default {}) != {}) {
     fail $"the no-progress exit re-serves nothing: ($loop_v2.envelope | to json -r | str substring 0..300)"
 }
 
-# Arm 13 (the consumption lap): N packets, one agent firing each — the
+# Arm 13 (the consumption lap): N packets, one consumption each — the
 # settle stage sees at most N+1 visits and routes onward on the
-# CONSUMED list. The agent's firings ride the shim as verify marks
+# CONSUMED list. The consuming marks ride the shim as verify marks
 # between visits (exactly one per packet — the flip-flop shape needs a
-# second firing on a settled run, and its packet is gone by then).
+# second write on a settled run, and its packet is gone by then).
+# work#2176: the writer behind these marks is the dispose stage (the
+# agent proposes, dispose marks); the filter's contract is unchanged.
 let agent_mark_loop = {|run: string| do {
     with-env (shim-env $SHIM $loop_state) {
         with-env {FABRO_RUN_ID: $SETTLE_RUN} {

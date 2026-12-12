@@ -11,18 +11,19 @@
 #
 #   nu .fabro/workflows/adjudicator/scripts/adjudicate-contract-smoke.nu
 #
-# Contract (each needle is the rule's own wording, drift-checked):
-#   1. the rule is NAMED — 'The pinned-facet re-contract rule' heading;
-#   2. the extension arm — the workflow-asset bench-surface rule
-#      extends to engine changes that move a pinned facet;
-#   3. the refusal arm — the verdict is merge=refused naming the
-#      missing re-contract;
-#   4. the verified arm — an already-landed change that reds a pinned
-#      facet without its re-contract is NOT confirmed.
-# work#2165 adds the settle rule's arms: an already-landed packet
-# settles merge=verified, NEVER a repeated parked (the loop the agent's
-# re-park produced), and the blocked review states the rule over its
-# packets.
+# work#2176 (ADR-0061 decision 5) reshapes the contract to RECOMMENDATION
+# MODE, and the arms follow it: the role statement (the agent judges
+# content; it never writes the verdict), the structured proposal surface
+# (output.recommendation) and its required evidence fields, the route to
+# the dispose stage, the blocked review's per-criterion verify duty with
+# its verified proposal grammar, the already-landed settle rule
+# (merge=verified, NEVER a repeated parked — work#2165), the content-only
+# refusal rule (work#2171), and the pinned-facet re-contract rule
+# (work#2022). The verdict-write disciplines (the mark grant, the close
+# arm) left the prompt WITH the authorship — their absence is pinned by
+# the fork test (fork_adjudicator_blocked_review.rs), the behavioral rule
+# arms by dispose-smoke.nu.
+#
 # The closing-when proof guard's own pin (the RED-first bench waiter)
 # lives in closing-pass-smoke.nu — this battery owns the merge-verdict
 # half of the item only.
@@ -37,7 +38,31 @@ const PROMPT = ($SCRIPTS_DIR | path join '../prompts/adjudicate.md')
 def contract-arms []: nothing -> list<any> {
     [
         {
-            needle: 'The pinned-facet re-contract rule',
+            needle: 'You judge content; you do not write the verdict.'
+            why: 'the recommendation role, stated honestly (work#2176)'
+        }
+        {
+            needle: 'output.recommendation'
+            why: 'the structured proposal travels in the key the dispose stage reads (work#2176)'
+        }
+        {
+            needle: 'Recommendation ready'
+            why: 'every response routes the proposal to the dispose stage (work#2176)'
+        }
+        {
+            needle: 'criteria'
+            why: 'the proposal cites the criteria it checked — the dispose rule reads them (work#2176)'
+        }
+        {
+            needle: 'tree_checks'
+            why: 'a verified proposal carries the per-criterion tree evidence (work#2176)'
+        }
+        {
+            needle: 'source: "packet"'
+            why: 'the packet summary alone never carries a refusal (work#2176)'
+        }
+        {
+            needle: 'The pinned-facet re-contract rule'
             why: 'the rule is named and findable in the prompt'
         }
         {
@@ -53,7 +78,7 @@ def contract-arms []: nothing -> list<any> {
             why: 'the verified arm: an already-landed red facet is not confirmed'
         }
         {
-            needle: 'settle verdict is `merge=verified`, NEVER a repeated `parked`',
+            needle: 'settle verdict you propose is `merge=verified`, NEVER a repeated `parked`',
             why: 'the already-landed settle rule: the re-entry settles, it never re-parks (work#2165)'
         }
         {
@@ -61,20 +86,20 @@ def contract-arms []: nothing -> list<any> {
             why: 'the loop consequence that names the settle as the only agent-side exit (work#2165)'
         }
         {
-            needle: 'settles `merge=verified`, NOT `parked`',
-            why: 'the blocked review states the settle rule over its packets (work#2165)'
-        }
-        {
             needle: 'a refusal NEVER reasons from',
             why: 'the content-only refusal rule: the mechanical no-PR shape belongs to the plane, never the agent (work#2171)'
         }
         {
-            needle: 'refused with `verdict_settled`',
-            why: 'the verdict door settled answer is named in the prompt (work#2171)'
+            needle: 'Verify per criterion, against the tree',
+            why: 'the blocked review verifies the already-landed evidence itself (work#1968)'
         }
         {
-            needle: 'never retry the mark, never re-mark with a different verdict',
-            why: 'the settled answer ends the mark - the retry-loop is forbidden (work#2171)'
+            needle: 'parked-fork:'
+            why: 'the park proposal must carry the operator question on the lap (work#1906, work#2176)'
+        }
+        {
+            needle: 'recommend: <run> <field>=<value> because',
+            why: 'the recommendation note grammar — the evidence record the lap reads (work#2176)'
         }
     ]
 }
@@ -90,8 +115,17 @@ def main []: nothing -> nothing {
             $failed = true
         }
     }
-    if $failed {
-        error make {msg: 'adjudicate-contract-smoke: the adjudicate prompt no longer carries the pinned-facet re-contract rule (denkhaus/work#2022)'}
+    # The authorship is GONE: the prompt must not command the write
+    # tools the toolbox no longer grants (the fork test pins the
+    # toolbox side; this pin holds the prompt side).
+    for gone in ['fabro_run_mark' 'fabro_work_close'] {
+        if ($text | str contains $gone) {
+            print -e $"adjudicate-contract-smoke: prompt still names \($gone\) — the verdict write and the close left the agent with the authorship (work#2176)"
+            $failed = true
+        }
     }
-    print 'adjudicate-contract-smoke: ok — the pinned-facet re-contract rule stays in the adjudicate prompt: named, engine-extended, refused without the same-merge re-contract, verified arm unconfirmed without it (work#2022); the already-landed settle rule stays: merge=verified, never a repeated parked (work#2165); the content-only refusal rule and the verdict-door settled answer stay (work#2171)'
+    if $failed {
+        error make {msg: 'adjudicate-contract-smoke: the adjudicate prompt no longer carries the recommendation contract (denkhaus/work#2176) or the pinned-facet re-contract rule (denkhaus/work#2022)'}
+    }
+    print 'adjudicate-contract-smoke: ok — the recommendation contract stays in the adjudicate prompt: the role statement, the output.recommendation proposal, the Recommendation-ready route, the cited criteria and tree checks, the blocked review per criterion, the already-landed settle rule (merge=verified, never a repeated parked), the content-only refusal rule, the pinned-facet re-contract rule; and the verdict write plus the close stay out of the prompt (work#2176)'
 }
