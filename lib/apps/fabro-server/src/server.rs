@@ -304,6 +304,7 @@ mod validate_endpoint_tests;
 #[cfg(test)]
 mod web_auth_tests;
 mod work_claim_pool;
+pub(crate) mod work_pool_scan;
 pub(crate) mod work_reconciler;
 #[cfg(test)]
 mod worker_answer_transport_tests;
