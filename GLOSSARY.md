@@ -121,7 +121,10 @@ without a pull request. Only directly linked items count: every run
 protects its own records while a directly linked item is open, and a
 later run that works that item protects its reasons in turn. Deleting is
 an explicit operator action on a deletable run; the delete door checks
-every blocker itself and refuses a blocked run with its codes.
+every blocker itself and refuses a blocked run with its codes. An
+automatic second caller of the same door (a "reference-obligation"
+reaper) was considered in the first ADR-0061 draft and is EXPLICITLY
+DEFERRED (ADR-0061 decision 6): the operator remains the only reaper.
 
 ## Run retention
 
@@ -191,6 +194,15 @@ declared operator park door was considered and deferred (ADR-0054).
   an item can carry several runs.
 - Not a **bool**: `false` cannot say "refused" apart from "not yet
   decided".
+- Not an **unvalidated write slot**: the verdict mark door classifies
+  every proposed write against the field's latest verdict — the
+  transition table (`fabro_types::verdict_grammar`, work#2172) — and
+  refuses a settled field's overwrite with HTTP 409 `verdict_settled`
+  (last-write-wins retired, ADR-0061 decision 3, landed 2026-12-12).
+  The one legal re-open is the evidence-gated pool-repair flip
+  (`merge` from `refused` to `enabled` when the run carries the pool
+  re-admission shape, work#2115/#2125); pending and parked fields
+  take any write.
 
 ## Automation
 
@@ -216,7 +228,17 @@ observations of all runs one after another, watches the closure
 radius, asks the operator for policy decisions (park + resume), marks
 `merge` on the run record, and — in its second pass, once the merger
 marked `closable` — closes the work item. The ONLY closer; a mechanical
-fast path handles the trivial case without an LLM call. Painpoint
+fast path handles the trivial case without an LLM call. The ADR-0061
+shrink to content judgment LANDED (2026-12-12, work#2171): the
+mechanical classes live in the deterministic flow plane (zero-work
+parks are unrepresentable since work#2169 and never reach a packet,
+an already-landed run parks LLM-free and settles deterministically,
+work#2165), and the LLM pass judges only content — refusal is a
+judgment with evidence, never a shape classification. Its verdict
+writes are disposed by rule (the mark door's transition table), but
+the pass still AUTHORS content verdicts: decision 5's full
+recommendation-giver split — proposals only, another authority
+deciding — is PLANNED, not landed. Painpoint
 filings are NOT its work (ADR-0044): the triager owns every painpoint's
 disposition globally; the adjudicator reads painpoints as VERDICT
 input (the lane-drained tranche-demand filing is the one routed
@@ -255,6 +277,35 @@ merge-enabled run of a repo/project — serializes, merges, resolves
 conflicts — and marks `closable` on the run record. Owns technical
 integration, never the content verdict; parks (operator escalation)
 on unresolvable conflicts.
+
+## Flow kernel
+
+The name for the DETERMINISTIC FLOW PLANE that already exists — the
+acceptance fold, the claim hold seam, the work reconciler, the
+declarative fire-time admission and the grant walk (ADR-0061:
+consolidation, not a new component). Agents and gears read this
+plane's derived state and propose transitions through its doors;
+mechanical classes never reach an LLM. Not a **gear** (not
+scheduled), not a **workflow**. Whether the plane is extracted into
+its own crate is an open re-grill (ADR-0061 decision 1); the shared
+admission predicate (work#2169), the verdict-door transition guard
+(work#2172) and the totality invariant (work#2168) LANDED with the
+ADR-0061 wave on 2026-12-12.
+
+## Item acceptance state
+
+The derived lifecycle the acceptance fold computes per work item
+(work#1555, nine states from `NoClaimOpenItem` to `LandedClosed`),
+folded over tracker state, claims, verdicts and PR state — NEVER
+STORED (ADR-0061 keeps this principle; a stored item-carried
+lifecycle was considered and rejected). Runs are ephemeral
+executions a claim references; a verdict is an input to the fold,
+not a persistent owner of item state.
+
+- Not a **run status**: the run's lifecycle (starting → running →
+  terminal) is the engine's, orthogonal to the item's.
+- Not the **orchestration fields**: those are projections feeding
+  the fold, not the state itself.
 
 ## Reporter
 
@@ -297,7 +348,15 @@ capacity (work#2072): `counts_toward_scheduler_capacity` counts only
 `Starting | Running | Paused`, so a parked run never consumes a
 `max_concurrent_runs` slot — capacity divides compute power, and a
 park's worker has concluded; a resumed park re-enters the queue like
-any runnable run.
+any runnable run. ADR-0061's reservation of the park for disorder
+discovered during real work LANDED (2026-12-12, work#2169): the
+fire-time pool read walks each lane through the SAME grant guards the
+claim door applies — operator locks, blocked-by edges, live-claim
+holds, prior-claim chain locks, stale-basis — so a lane whose every
+free item fails a grant guard reads as empty, the scheduler idles
+instead of firing a doomed lap, and a run that never worked is
+unrepresentable: "nothing to do" reads as scheduler idle, never as a
+park.
 
 ## Soft stop
 
