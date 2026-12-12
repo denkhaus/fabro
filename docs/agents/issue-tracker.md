@@ -50,7 +50,16 @@ migrated items keep a `seeds:fabro-xxxx` label as their legacy anchor
   human-triage backlog; `lane:develop` = the develop line's candidate
   pool; `lane:loop` = the loop line. The user moves items between lanes
   or closes them — that is the veto. Agents file unlaned unless told
-  otherwise; the line only works its own lane.
+  otherwise; the line only works its own lane. Lane moves stay a USER
+  operation with ONE narrow run exception (operator decision
+  2026-12-12, denkhaus/work#2154): a run may move an item that is
+  UNAMBIGUOUSLY misrouted — the item's own text or the repo's declared
+  facts establish that its fix surface is outside this repository or
+  the demand waits on a deploy/live observation — to the operator's
+  unlaned `ops` queue (`fabro_work_relane`, audited on the item). A run
+  never moves an item to any other lane, never moves a locked item, and
+  never re-lanes on a judgment call; a general lane move remains the
+  user's `fabro work lane`.
 - **Lane admission is vetted, one item at a time** (user directive
   2026-10-29): an item joins a lane only after an individual relevance
   check against the CURRENT codebase passes — its cited path or

@@ -57,8 +57,9 @@ use crate::{
     FABRO_RUN_WAIT_TOOL_NAME, FABRO_SESSION_READ_TOOL_NAME, FABRO_SESSION_SEARCH_TOOL_NAME,
     FABRO_WORK_CLOSE_TOOL_NAME, FABRO_WORK_COMMENT_CREATE_TOOL_NAME, FABRO_WORK_COMMENTS_TOOL_NAME,
     FABRO_WORK_CREATE_TOOL_NAME, FABRO_WORK_LIST_TOOL_NAME, FABRO_WORK_NEXT_TOOL_NAME,
-    FABRO_WORK_RADIUS_TOOL_NAME, FABRO_WORK_RELEASE_TOOL_NAME, FABRO_WORK_SHOW_TOOL_NAME,
-    FABRO_WORK_UPDATE_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
+    FABRO_WORK_RADIUS_TOOL_NAME, FABRO_WORK_RELANE_TOOL_NAME, FABRO_WORK_RELEASE_TOOL_NAME,
+    FABRO_WORK_SHOW_TOOL_NAME, FABRO_WORK_UPDATE_TOOL_NAME,
+    FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
 };
 
 /// One row: the tool name, then `(what is limited, the fragment the
@@ -459,6 +460,21 @@ fn pins() -> Pins {
         (FABRO_WORK_RELEASE_TOOL_NAME, vec![
             ("claim", "claim id".to_string()),
             ("reason", "reason is refused".to_string()),
+        ]),
+        (FABRO_WORK_RELANE_TOOL_NAME, vec![
+            ("fixed placement", "the placement is FIXED".to_string()),
+            ("ops label", fabro_work::OPS_TOPIC_LABEL.to_string()),
+            ("no lane parameter", "the call names no lane".to_string()),
+            (
+                "blank values",
+                "a blank value of either is refused".to_string(),
+            ),
+            ("lock wins", "the lock always wins".to_string()),
+            ("ambiguity", "The door cannot judge ambiguity".to_string()),
+            ("release-only arm", "stays release-only".to_string()),
+            ("audit trace", "lands an audit comment".to_string()),
+            ("user door", "the operator's door".to_string()),
+            ("project", "project to use this run's project".to_string()),
         ]),
         (FABRO_ASK_TOOL_NAME, vec![
             ("question chars", format!("at most {MAX_QUESTION_CHARS}")),

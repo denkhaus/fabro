@@ -15,6 +15,15 @@ use chrono::{DateTime, Utc};
 use fabro_types::SortDirection;
 use serde::{Deserialize, Serialize};
 
+/// The routing truth for out-of-repo and deploy-conditioned demand
+/// (denkhaus/work#2154): the free-form topic label that marks an item as
+/// the operator's queue — an item carries it UNLANED, served by no
+/// gear. The filing door derives it on create-through-`labels`; the
+/// run re-lane door (the misroute fix, operator decision 2026-12-12)
+/// adds it on the move. Docs and prompts name the same label
+/// (docs/agents/triage-labels.md).
+pub const OPS_TOPIC_LABEL: &str = "ops";
+
 /// One work item as its forge sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkItem {
@@ -253,6 +262,21 @@ pub trait TrackerProvider: Send + Sync {
     ) -> anyhow::Result<WorkItem> {
         let _ = (project, item_key, lane);
         anyhow::bail!("this tracker provider does not support lane assignment")
+    }
+
+    /// Add free-form topic labels to an item in place (denkhaus/work#2154):
+    /// the run re-lane door's second half — after the lane labels come
+    /// off, the `ops` topic label goes on. Labels already present stay
+    /// untouched (adding is idempotent per label). Providers return the
+    /// updated item.
+    async fn add_labels(
+        &self,
+        project: &crate::WorkProject,
+        item_key: &str,
+        labels: &[String],
+    ) -> anyhow::Result<WorkItem> {
+        let _ = (project, item_key, labels);
+        anyhow::bail!("this tracker provider does not support adding labels")
     }
 
     async fn close(

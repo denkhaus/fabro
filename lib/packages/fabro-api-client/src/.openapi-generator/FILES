@@ -690,6 +690,7 @@ models/work-item-lock-request.ts
 models/work-item-radius-response.ts
 models/work-item-refresh-request.ts
 models/work-item-refresh-response.ts
+models/work-item-relane-request.ts
 models/work-item-runs-list.ts
 models/work-item-update-request.ts
 models/work-item.ts

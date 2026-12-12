@@ -38,7 +38,13 @@ Notes:
   unlaned `ops` queue is the operator's — read it with
   `list --project fabro --label ops`; no gear serves it, by design.
   The triager names the lane in `fabro_work_create`'s `lane` parameter
-  and omits it for this class.
+  and omits it for this class. An ALREADY-FILED misroute (an item of
+  this class that sits in `lane:develop` or `lane:loop`) is re-routed
+  by the develop planner's `fabro_work_relane` run door (operator
+  decision 2026-12-12): the placement is fixed server-side (every lane
+  label off, `ops` on), the evidence sentence is mandatory and lands
+  as the item's audit comment, an operator-locked item is refused, and
+  a judgment-call misroute stays release-only (denkhaus/work#2154).
 - A wontfix is a closed item with the reason, not an open item carrying a
   label — open-but-dead does not exist on this tracker.
 - Free-form labels (`needs-triage`, `needs-info`) exist only once

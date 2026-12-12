@@ -2944,6 +2944,33 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// Re-lane an unambiguously misrouted work item to the operator
+    /// queue (denkhaus/work#2154, operator decision 2026-12-12): the
+    /// run re-lane door — the placement is fixed server-side (no lane,
+    /// the `ops` topic label on), a locked item is refused, and the
+    /// mandatory `evidence` sentence lands as the audit comment.
+    pub async fn relane_work_item(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        evidence: &str,
+    ) -> Result<types::WorkItem> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .relane_work_item()
+                    .project_id(project_id.to_string())
+                    .body(types::WorkItemRelaneRequest {
+                        item_key: item_key.to_string(),
+                        evidence: evidence.to_string(),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// Place the operator lock on a work item (denkhaus/work#1420): a
     /// locked item is not grantable by the claim pool or the grant door;
     /// the lane stays untouched.

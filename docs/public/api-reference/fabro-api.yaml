@@ -9143,8 +9143,12 @@ paths:
         item between the project's declared lanes or removes it from every
         lane (`lane` omitted/null). The lane name is validated against the
         project's laneLabels like `lane` on create. User-only: a run
-        worker principal is refused — lane moves are the human surface,
-        never an agent-run capability.
+        worker principal is refused — general lane moves are the human
+        surface. The ONE narrow exception is the run's re-lane door
+        (`relaneWorkItem`): since the operator decision of 2026-12-12
+        (denkhaus/work#2154) a run may move an unambiguously misrouted
+        item to the declared no-lane + ops placement, never to any other
+        lane.
       requestBody:
         required: true
         content:
@@ -9165,13 +9169,80 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Caller is not a user (run workers may not move lanes)
+          description: Caller is not a user (run workers may not move lanes; the narrow run exception is relaneWorkItem)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{projectId}/work-items/relane:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    post:
+      operationId: relaneWorkItem
+      tags: [Work Items]
+      summary: Re-lane an unambiguously misrouted work item to the operator queue
+      description: >-
+        The run re-lane door (denkhaus/work#2154, operator decision
+        2026-12-12 — the narrow exception to the lane-move posture of
+        denkhaus/work#1065): moves a misrouted item to the ONE declared
+        placement — every lane label comes off and the free-form `ops`
+        topic label goes on, the same route an out-of-repo or
+        deploy-conditioned follow-on files with. The placement is fixed:
+        the request names no lane. An operator-locked item is refused
+        with 409 (`item_locked`) — the lock always wins. The `evidence`
+        sentence is mandatory and lands as the provenance-marked audit
+        comment on the item, naming the old lane, the new placement and
+        the evidence. The door cannot judge ambiguity: whether the
+        misroute is unambiguous from the item's own text or the repo's
+        declared facts is the calling workflow prompt's judgment rule —
+        a judgment-call item stays release-only. General lane moves
+        remain the user door (`laneWorkItem`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemRelaneRequest"
+      responses:
+        "200":
+          description: Work item re-laned to the operator queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Malformed request body (blank itemKey or evidence)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The item carries an operator lock (item_locked) — the lock always wins
           content:
             application/json:
               schema:
@@ -23584,6 +23655,25 @@ components:
         body:
           type: string
           description: New body, wholesale (the caller re-emits the full corrected body); omitted leaves it unchanged.
+
+    WorkItemRelaneRequest:
+      description: >-
+        Re-lane an unambiguously misrouted work item to the declared
+        no-lane + `ops` placement (denkhaus/work#2154, operator decision
+        2026-12-12). The evidence sentence is mandatory: it lands as the
+        audit comment on the item.
+      type: object
+      required:
+        - itemKey
+        - evidence
+      properties:
+        itemKey:
+          type: string
+        evidence:
+          type: string
+          description: >-
+            The evidence sentence naming why the misroute is unambiguous
+            from the item's own text or the repo's declared facts.
 
     WorkItemLaneRequest:
       description: >-

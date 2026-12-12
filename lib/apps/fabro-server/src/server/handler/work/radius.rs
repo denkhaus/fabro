@@ -133,8 +133,9 @@ pub(in crate::server::handler) async fn create_work_item_comment(
 /// account for every comment this door lands, so the body itself must
 /// name the actor behind it — humans and gears read the author from the
 /// comment text. Server-stamped by construction: no caller-supplied
-/// body reaches the tracker without the block.
-fn provenance_marked_body(body: &str, principal: &fabro_types::Principal) -> String {
+/// body reaches the tracker without the block. The run re-lane door
+/// (items.rs) stamps its audit comment with the same block.
+pub(super) fn provenance_marked_body(body: &str, principal: &fabro_types::Principal) -> String {
     let actor = match principal {
         fabro_types::Principal::User(user) => format!("fabro user {}", user.login),
         fabro_types::Principal::Worker { run_id } => {
