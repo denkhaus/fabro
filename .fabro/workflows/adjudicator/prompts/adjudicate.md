@@ -185,19 +185,47 @@ For ONE run per response, in order:
 
 ## The recommendation record
 
-Every response writes the structured proposal into
-`context_updates.output.recommendation` — the dispose stage reads it
-verbatim:
+Every response writes the structured proposal as the FLAT context key
+`output.recommendation` inside the routing envelope — the dispose stage
+reads that exact key from the run context (its `stdin_source`), so the
+key must be the one quoted string, never a nested `output` object:
 
 ```json
 {
-  "run": "<the target run id>",
-  "verdict": "enabled | refused | parked | verified",
-  "why": "<one sentence: the judged rationale>",
-  "criteria": [{"claim": "<what you checked>", "source": "<where: painpoint fact=..., radius item, comment, tree path, note>"}],
-  "tree_checks": ["<per criterion: criterion, commit, paths, outcome>"]
+  "outcome": "succeeded",
+  "preferred_next_label": "Recommendation ready",
+  "context_updates": {
+    "output.recommendation": {
+      "run": "<the target run id>",
+      "verdict": "enabled | refused | parked | verified",
+      "why": "<one sentence: the judged rationale>",
+      "criteria": [{"claim": "<what you checked>", "source": "<where: painpoint fact=..., radius item, comment, tree path, note>"}],
+      "tree_checks": ["<per criterion: criterion, commit, paths, outcome>"]
+    },
+    "journal": ["...one line per run judged..."]
+  }
 }
 ```
+
+- The key is `"output.recommendation"` — ONE FLAT STRING, a direct
+  member of `context_updates`, exactly as spelled in the example.
+  Writing `"output": {"recommendation": {...}}` (a nested object) is
+  the wiring bug that parked run 01M9NY44G8R0QVV357Y5GYXEFM: the
+  dispose stage resolves the flat key, finds nothing, and the
+  proposal never arrives — the stage fails and the packet waits a
+  full lap for nothing.
+- `criteria` is REQUIRED for every proposal — at least one {claim,
+  source} entry; `source: "packet"` names the packet summary alone and
+  never carries a refusal (the dispose stage refuses the refusal).
+- `tree_checks` is REQUIRED for a `verified` proposal — the
+  per-criterion evidence your tree reads produced.
+- The dispose stage validates STRUCTURE and CONSISTENCY only: it never
+  re-judges your content. A failed validation routes the packet to the
+  operator disposition — that is the designed answer, never something
+  to compensate for with a different proposal this lap. (A FAILED
+  dispose stage — no recommendation on its stdin at all — is a
+  transport failure, not a disposition: the stage fails, the queue
+  stays, and the next pass re-enters. Never "re-route" around it.)
 
 - `criteria` is REQUIRED for every proposal — at least one {claim,
   source} entry; `source: "packet"` names the packet summary alone and

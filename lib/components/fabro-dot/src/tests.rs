@@ -330,6 +330,20 @@ fn checked_in_workflows(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The checked-in workflow BUNDLES (`.fabro/workflows/*/workflow.fabro`):
+/// the graphs whose stage files (prompts, scripts) exist beside them, the
+/// only scope the stdin_source contract test can read producer files in.
+fn checked_in_workflow_bundles(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(root.join(".fabro/workflows")).sort_by_file_name() {
+        let entry = entry.expect("workflow directory entries should be readable");
+        if entry.path().file_name().and_then(|name| name.to_str()) == Some("workflow.fabro") {
+            files.push(entry.into_path());
+        }
+    }
+    files
+}
+
 /// The walker's output over every checked-in workflow bundle. A change here
 /// means the bundler will see a different version closure for one of Fabro's
 /// own workflows: read the diff as that.
@@ -371,4 +385,210 @@ fn checked_in_workflows_keep_their_shape_and_references() {
         }
     }
     insta::assert_snapshot!(report);
+}
+
+/// The stdin_source ↔ output-contract class guard (denkhaus/work#2176,
+/// the run 01M9NY44G8R0QVV357Y5GYXEFM incident): every checked-in node
+/// that reads `stdin_source="context.<key>"` must have an UPSTREAM
+/// producer that DECLARES the key, or the stage reads an empty stdin in
+/// production — exactly what parked the incident run (the adjudicate
+/// stage taught its proposal as a nested `output` object, the dispose
+/// stage's flat `output.recommendation` key resolved to nothing, and
+/// the lap soft-exited with the packet still pending).
+///
+/// The declaration source per producer kind — the strongest statically
+/// checkable form, and its honest limit:
+///
+/// - a COMMAND producer (`script=`) declares the key when its script emits it:
+///   an `emit-envelope` call carrying the key as the quoted second argument, or
+///   the `output.<key>` literal inside a `context_updates` object (the two
+///   shapes every pass script uses);
+/// - an AGENT producer (`prompt=`) declares the key when its prompt (plus its
+///   `{% include %}`s) teaches the ENVELOPE: the word `context_updates` and the
+///   key as a QUOTED JSON key — the form the develop planner prompt has taught
+///   since the preflight packet flowed (`"current_item_json": {...}` inside a
+///   `context_updates` example). A path-prose mention
+///   (`context_updates.output.key`, unquoted) is precisely the ambiguity that
+///   produced the incident, so it does NOT count.
+///
+/// The limit, stated: an agent's emission is never statically provable
+/// — the model can still misshape a well-taught key (the engine-side
+/// declaration contract is the filed follow-up). This guard pins the
+/// TEACHING: a producer whose prompt never states the flat key as a
+/// context_updates key is a wiring bug waiting for its lap.
+///
+/// Scope: the checked-in workflow bundles (`.fabro/workflows`) — the
+/// graphs whose stage files exist beside them. Producers are the node's
+/// transitive ancestors (run context is run-global, but the wiring
+/// convention the guard enforces is producer-feeds-consumer);
+/// `parallel.results` is skipped (the fan-in's engine-internal surface,
+/// never a stage-emitted key).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "unit test reads the checked-in workflow bundles and their stage files synchronously"
+)]
+#[test]
+fn checked_in_stdin_sources_read_a_declared_output_key() {
+    let root = repository_root();
+    let mut findings = Vec::new();
+    for path in checked_in_workflow_bundles(&root) {
+        let relative = path
+            .strip_prefix(&root)
+            .expect("workflow paths sit under the repository root");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let graph = WorkflowGraph::parse(&relative.display().to_string(), &text)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let workflow_dir = path
+            .parent()
+            .expect("a workflow bundle sits in its directory")
+            .to_path_buf();
+
+        let edges: Vec<(String, String)> = graph
+            .edge_pairs()
+            .map(|(from, to)| (from.to_string(), to.to_string()))
+            .collect();
+        let upstream = |node: &str| {
+            // Transitive ancestors over the expanded edges.
+            let mut seen = std::collections::HashSet::from([node.to_string()]);
+            let mut queue = vec![node.to_string()];
+            let mut producers = Vec::new();
+            while let Some(current) = queue.pop() {
+                for (from, to) in &edges {
+                    if to == &current && seen.insert(from.clone()) {
+                        queue.push(from.clone());
+                        producers.push(from.clone());
+                    }
+                }
+            }
+            producers
+        };
+
+        for node in graph.node_ids() {
+            let node_id = node.to_string();
+            let Some(source) = graph.node_attr(&node_id, "stdin_source") else {
+                continue;
+            };
+            let key = source
+                .strip_prefix("context.")
+                .unwrap_or(&source)
+                .trim()
+                .to_string();
+            if key.is_empty() || key == "parallel.results" {
+                continue;
+            }
+            let declared = upstream(&node_id)
+                .iter()
+                .any(|producer| declares_output(&root, &workflow_dir, &graph, producer, &key));
+            if !declared {
+                findings.push(format!(
+                    "{}: node `{}` reads stdin_source=\"context.{key}\" — no upstream producer \
+                     declares the key (command scripts must emit it via emit-envelope or an \
+                     output-key context_updates literal; agent prompts must teach the \
+                     context_updates envelope with the quoted flat key)",
+                    relative.display(),
+                    node_id
+                ));
+            }
+        }
+    }
+    assert!(
+        findings.is_empty(),
+        "broken stdin_source wiring (the class that parked run 01M9NY44G8R0QVV357Y5GYXEFM):\n  - {}",
+        findings.join("\n  - ")
+    );
+}
+
+/// Whether `producer` declares the emitted context key `key`: a command
+/// producer via its script's emission shapes, an agent producer via the
+/// envelope its prompt (and the prompt's includes) teaches. The files
+/// come from the graph's own reference resolution (the script token and
+/// the `@`-prompt), never a re-parse of the attribute text. See the
+/// guard's doc comment for the forms and their limit.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the guard reads the checked-in bundles and their stage files synchronously, like the walker test beside it"
+)]
+fn declares_output(
+    root: &Path,
+    workflow_dir: &Path,
+    graph: &WorkflowGraph,
+    producer: &str,
+    key: &str,
+) -> bool {
+    // The emitted key is "output.<suffix>" (emit-envelope prefixes its
+    // key argument); the declaration shapes are the quoted SUFFIX as
+    // emit-envelope's key argument, or the full literal inside a
+    // context_updates object.
+    let suffix = key.strip_prefix("output.").unwrap_or(key).to_string();
+    let quoted_suffix = format!("'{suffix}'");
+    let quoted_full = format!("\"{key}\"");
+    let literal_full = format!("\"output.{suffix}\"");
+    let mut declared = false;
+    for reference in graph
+        .references(GraphPosition::Entrypoint)
+        .expect("the bundle parses; its references resolve")
+    {
+        if reference.node != Some(producer) {
+            continue;
+        }
+        match reference.kind {
+            GraphReferenceKind::Script { reference } => {
+                let text = std::fs::read_to_string(root.join(reference));
+                declared |= text.is_ok_and(|text| {
+                    text.contains(&quoted_suffix)
+                        || text.contains(&quoted_full)
+                        || text.contains(&literal_full)
+                });
+            }
+            // An argument-position package path a pass script may emit
+            // through (the shared writers live in .fabro/scripts/lib).
+            GraphReferenceKind::ScriptArgument { reference } => {
+                let text = std::fs::read_to_string(root.join(reference));
+                declared |= text.is_ok_and(|text| {
+                    text.contains(&quoted_suffix)
+                        || text.contains(&quoted_full)
+                        || text.contains(&literal_full)
+                });
+            }
+            GraphReferenceKind::FileInline {
+                key: "prompt",
+                reference,
+            } => {
+                let prompt_path = workflow_dir.join(reference);
+                let Ok(main) = std::fs::read_to_string(&prompt_path) else {
+                    continue;
+                };
+                // The composite the agent sees: the prompt plus its
+                // includes, one level (the lint-tool-grants walk's shape,
+                // cycle-flat). Includes resolve beside the prompt file.
+                let prompt_dir = prompt_path
+                    .parent()
+                    .map_or_else(|| workflow_dir.to_path_buf(), Path::to_path_buf);
+                let mut composite = main.clone();
+                for line in main.lines() {
+                    let trimmed = line.trim_start();
+                    let Some((head, _)) = trimmed
+                        .strip_prefix("{% include \"")
+                        .and_then(|rest| rest.split_once("\" %}"))
+                    else {
+                        continue;
+                    };
+                    if let Ok(included) = std::fs::read_to_string(prompt_dir.join(head)) {
+                        composite.push('\n');
+                        composite.push_str(&included);
+                    }
+                }
+                // The taught envelope: the routing envelope is named and
+                // the flat key appears as a QUOTED JSON key inside it.
+                declared |=
+                    composite.contains("context_updates") && composite.contains(&quoted_full);
+            }
+            GraphReferenceKind::InlinePrompt { content } => {
+                declared |= content.contains("context_updates") && content.contains(&quoted_full);
+            }
+            _ => {}
+        }
+    }
+    declared
 }

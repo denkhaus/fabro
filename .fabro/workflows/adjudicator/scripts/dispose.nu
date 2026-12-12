@@ -122,6 +122,20 @@
 # to the settle filter, which re-serves the remaining batch or routes
 # onward itself (the list-end labels are settle's alone now).
 #
+# ROUTING (the two failure classes, decided 2026-12-12 after run
+# 01M9NY44G8R0QVV357Y5GYXEFM):
+#   - TRANSPORT/door failures — no recommendation on stdin, a failed
+#     door read, a hard mark failure — fail the STAGE (exit 1). The
+#     graph's `outcome=failed` edge soft-exits the lap; the queue stays
+#     and the next pass re-enters (gap-safe). There is nothing to
+#     disposition: a dispose-refused note needs a proposal, and the
+#     packet's content is intact and pending.
+#   - RULE failures — a proposal that ARRIVED and failed validation —
+#     never fail the stage: the dispose-refused note is the operator
+#     disposition, the packet drops for this lap, the sweep continues.
+# The design text and the pins (dispose-smoke, the fork pin) carry both
+# classes; the graph states the failed route explicitly.
+#
 # Fact-failure discipline: a failed door read/write or a missing stdin
 # record fails the stage (exit 1, the engine retries); a malformed
 # RECOMMENDATION is rule 1's disposition, never a stage failure.
@@ -358,7 +372,7 @@ def main [--smoke]: nothing -> nothing {
     }
     let raw = (cat | str join | str trim)
     if ($raw | is-empty) {
-        print -e $"($CALLER): stdin carried no recommendation — the engine's stdin_source must feed output.recommendation"
+        print -e $"($CALLER): stdin carried no recommendation — the adjudicate stage must write the FLAT context_updates key `output.recommendation` \(a nested `output` object resolves to nothing here; run 01M9NY44G8R0QVV357Y5GYXEFM taught it nested and the proposal never arrived\)"
         exit 1
     }
     # A malformed recommendation is rule 1's disposition, never a
@@ -383,6 +397,10 @@ def main [--smoke]: nothing -> nothing {
     } else {
         ''
     })
+    # The parsed proposal, echoed for the timeline: this line carries the
+    # target ONLY when the flat context_updates key arrived — the wiring
+    # proof the incident run's lap never printed (work#2176).
+    print $"($CALLER): recommendation for ($run) — proposed ($verdict)"
     let needs_target_observations = $verdict in ['verified' 'enabled']
     let target_observations = (if ($run | is-empty) or (not $needs_target_observations) {
         []

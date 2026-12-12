@@ -125,9 +125,15 @@ if $no_run.exit_code == 0 {
 # --- Arm 2: EMPTY stdin is the transport failure, not a rule failure —
 # the engine's stdin_source must feed the recommendation (exit 1, the
 # engine retries; the settle stage's missing-stdin arm is the precedent).
+# The refusal names the FLAT-key contract — the wiring class run
+# 01M9NY44G8R0QVV357Y5GYXEFM exposed (the agent taught its proposal as a
+# nested `output` object and the flat key resolved to nothing).
 let empty = (drive ($SCRIPTS_DIR | path join "dispose.nu") (mktemp -t adjudicator-dispose.XXXXXX.json) [] $LAP_RUN "\n")
 if $empty.exit_code == 0 {
     fail "an absent recommendation is a transport failure — the engine must retry, the stage must exit 1"
+}
+if not (($empty.stderr | str contains "output.recommendation")) or not (($empty.stderr | str contains "FLAT")) {
+    fail $"the missing-stdin refusal names the flat-key contract \(the wiring class\): ($empty.stderr | str substring 0..300)"
 }
 
 # --- Arm 3 (rule: recommendation-present): a malformed recommendation
@@ -190,6 +196,17 @@ if ($enabled_marks | length) != 1 {
 }
 if ($enabled_marks | get 0 | get verdict) != "enabled" {
     fail $"the proposed verdict is the written verdict: ($enabled_marks | to json -r)"
+}
+# The wiring proof line: the parsed target echoed BEFORE any door write —
+# the line the incident run's lap never printed (the proposal never
+# arrived). The echo carries the target and the proposed verdict. A
+# second drive against a FRESH state reads the raw stdout (the envelope
+# drive drops it) without double-writing the lap's notes.
+let echo_state = (mktemp -t adjudicator-dispose-echo.XXXXXX.json)
+write-shim-state $echo_state (base-state [(run-entry $RUN_ENABLED {state: "open"})] [])
+let echo = (drive ($SCRIPTS_DIR | path join "dispose.nu") $echo_state [] $LAP_RUN (rec $RUN_ENABLED "enabled" (good-criteria) []))
+if not (($echo.stdout | str contains $"recommendation for ($RUN_ENABLED) — proposed enabled")) {
+    fail $"the parsed proposal echoes for the timeline \(the wiring proof\): ($echo.stdout | str substring 0..300)"
 }
 let verdict_notes = ((open --raw $enabled_state | from json) | get -o observations | default [] | where {|o|
     $o.runId == $LAP_RUN and ($o.text | str starts-with $"verdict: ($RUN_ENABLED) merge=enabled — ")
