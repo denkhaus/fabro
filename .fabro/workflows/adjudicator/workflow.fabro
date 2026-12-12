@@ -51,9 +51,14 @@ digraph Adjudicator {
     // concluded, the claim held. The arms decide per shape: an
     // already-landed note parks with the note as the rationale and
     // re-enters next lap for the blocked review; a park with a pull
-    // request packets (never the LLM-free enabled); one without
-    // refuses. Before that admission ~30 parks piled up under blocked
-    // while this worklist read 0.
+    // request packets (never the LLM-free enabled).
+    // work#2171 (ADR-0061 decision 5): the ZERO-WORK shape — no claimed
+    // item, no pull request, no routed marker — neither packets nor
+    // refuses: the shape is unrepresentable on new flow since work#2169
+    // (the fire-time pool read applies the grant guards), the
+    // lane-backpressure painpoints that once packeted it are echoes the
+    // deterministic plane owns, and the backlog parks stand for the
+    // operator's doors.
     fast_path [
         label="Fast path: sweep the queue, mark the trivial mass",
         shape=parallelogram,
@@ -145,14 +150,16 @@ digraph Adjudicator {
     //
     // The stale-park sweep (work#1953, the pre-settle-era orphans): the
     // record's `parked_sweep` surface — every parked entry the queue
-    // holds, with the claim's item/project and the already-landed shape
-    // signal — is swept here with a context-dependent decision per run:
+    // holds, with the claim's item/project — is swept here with a
+    // context-dependent decision per run:
     // item OPEN -> untouched; item CLOSED -> merge=refused (the
     // automatic unpark/unblock, the item's close disposition IS the
-    // answer) and, for the already-landed shape, the run's untriaged
-    // records settle no_filing so the run is deletable immediately
-    // (the real-question shape's records ride the triager). The 5m
-    // ceiling covers a parked-only backlog's door reads.
+    // answer) and the run resolves through the run-resolve door.
+    // work#2171: the sweep's no_filing triage arm retired — record
+    // dispositions ride the triager (ADR-0044), deletion stays the
+    // operator's (ADR-0057); the mark tolerates the verdict door's
+    // `verdict_settled` answer as the benign settled-skip (work#2172's
+    // contract). The 5m ceiling covers a parked-only backlog's door reads.
     settle [
         label="Settle: sweep the stale parks, drop the settled packets",
         shape=parallelogram,

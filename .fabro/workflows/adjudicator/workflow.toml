@@ -54,19 +54,15 @@ fabro_tools = true
 
 # The engine doors this workflow's runs may use (ADR-0052): it writes the
 # `merge` verdict and closes work items through the close door. The
-# project's grant lint (scripts/lint-workflow-grants.nu) holds the
+# project's grant lint (scripts/lint-tool-grants.nu) holds the
 # allow-list of this block.
 #
-# observation_triage (work#1953, the operator's sharpened design
-# 2026-12-05): the settle stage's stale-park sweep settles the
-# already-landed closed-item parks' untriaged records no_filing through
-# the manage door — the run produced nothing and is deletable
-# immediately; no triage detour. The triager stays the owner of every
-# other record's disposition (ADR-0044) — the sweep's decisions are
-# bounded to parks whose item closed.
+# work#2171 (ADR-0061 decision 5): the `observation_triage` grant left
+# with the settle sweep's no_filing triage arm — record dispositions
+# are the triager's jurisdiction (ADR-0044), and run deletion stays the
+# operator's (ADR-0057, ADR-0061 decision 6).
 [run.grants]
 verdict_fields = ["merge"]
-observation_triage = true
 work_item_close = true
 # The run-resolve door (denkhaus/work#2081): the settle stage's
 # stale-park sweep resolves a settled park's RUN — a resumable park

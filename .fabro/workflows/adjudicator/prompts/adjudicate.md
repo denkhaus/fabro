@@ -58,10 +58,16 @@ For ONE run per response, in order:
      painpoints are resolved or explainable, its facts support the
      claim, and the work item's demand is plausibly delivered by the
      run's pull request.
-   - `merge=refused` — the run's work is not mergeable: the run failed
-     without a pull request, its painpoints name real defects, the
-     patch does not carry the claimed demand, or the radius holds open
-     work items that must land follow-ups first.
+   - `merge=refused` — the run's work is not mergeable on CONTENT: its
+     painpoints name real defects, the patch does not carry the claimed
+     demand, or the radius holds open work items that must land
+     follow-ups first. The mechanical shapes belong to the
+     deterministic plane, never to you (ADR-0061 decision 5): a run
+     that claimed no work item and carries no pull request — the
+     lane-backpressure park — is unrepresentable since work#2169 and
+     never reaches you as a packet, so a refusal NEVER reasons from
+     the mere absence of a pull request. Refusal is a judgment with
+     evidence, not a shape classification.
    - `merge=parked` — for a true policy fork you cannot decide (the run
      needs a human ruling: a scope call, an exemption decision, a
      conflict between facts). For the already-landed class (work#1419):
@@ -234,6 +240,16 @@ adjudicated: the run, the verdict, and the reason in a sentence.
   merge queue: when `fabro_run_queue` no longer lists a run you marked
   THIS pass, that absence is your own settlement. Say "this pass marked
   it enabled" — never attribute your own marks to prior passes.
+- **The door's settled answer ends the mark (work#2171, the verdict
+  door work#2172).** A `fabro_run_mark` refused with `verdict_settled`
+  means the run is ALREADY settled on that field — the door validated
+  your write against the acceptance fold and refused it. The door's
+  answer is the authority: never retry the mark, never re-mark with a
+  different verdict, never treat it as a tool failure. The settled run
+  left the queue the moment its verdict landed, so your packet is gone
+  — record your observation note as usual and route
+  `preferred_next_label: "Next run"` (or the list-end label) without a
+  second mark call.
 - **The journal replaces.** Each response's `context_updates.journal`
   is the WHOLE journal, not a delta: carry every earlier line forward
   verbatim and append only this firing's lines. A verdict line is never

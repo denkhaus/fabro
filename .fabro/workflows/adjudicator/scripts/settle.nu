@@ -35,7 +35,7 @@
 # excluded it, or its frozen question predates the machinery) never
 # re-enters, so no lap ever settles it and it blocks its own deletion
 # (ADR-0057: parks are never deletable, force ignored). The fast path
-# now rides every parked entry the queue holds on the record's
+# rides every parked entry the queue holds on the record's
 # `parked_sweep` surface; THIS stage sweeps it with a context-dependent
 # decision per run, LLM-free (no manual disposition):
 #
@@ -43,22 +43,29 @@
 #   2. The claimed item CLOSED    -> the run settles: merge=refused (the
 #      automatic unpark/unblock — the refusal frees the queue and the
 #      work reconciler releases the claim; the item's close disposition
-#      IS the answer), and by the park's shape:
-#        - the ALREADY-LANDED shape (the park was the already-landed
-#          verdict — the planner's `already landed:` note, the run
-#          produced nothing): the run's untriaged records settle no_filing
-#          along (derived reviewed) so the run is DELETABLE immediately —
-#          no triage detour for a run whose whole meaning was "this was
-#          already done".
-#        - the real-question shape: the records may carry meaning — they
-#          ride the triager as today, untouched.
+#      IS the answer), and the run resolves through the run-resolve door
+#      (idempotent on terminal targets).
 #   3. No claimed item -> no signal, untouched.
 #
+#   work#2171 (ADR-0061 decision 5) retired the sweep's no_filing triage
+#   arm (work#1953's second half): the already-landed shape's records no
+#   longer settle no_filing through the manage door. The arm existed to
+#   make the parks of runs that produced nothing deletable immediately —
+#   deletion is the OPERATOR's action (ADR-0057, ADR-0061 decision 6
+#   defers the reaper), and record dispositions are the triager's
+#   jurisdiction (ADR-0044's one-owner rule, unbroken now). The
+#   observation_triage grant left the workflow's [run.grants] with the
+#   arm; the refusal and the resolve stay (the close disposition IS the
+#   answer, and the resolve is the only door that un-blocks the run).
+#
 # The sweep is idempotent per lap: each settlement records its
-# `verdict:` rationale note LAST (after the mark and the record
-# decisions — a retry before the note re-sweeps, and every door write
-# is an upsert), and the note is the same lap-dedupe head the packet
-# filter reads.
+# `verdict:` rationale note LAST (after the mark and the resolve — a
+# retry before the note re-sweeps, and every door write is an upsert),
+# and the note is the same lap-dedupe head the packet filter reads.
+# The mark rides mark-run-hard's verdict-door contract (work#2171): a
+# `verdict_settled` refusal — the door judging the run already settled
+# (work#2172, in review) — is the benign settled-skip, never a stage
+# failure and never a retry-loop.
 #
 # Routing (GRAPH CONTRACT, byte-for-byte): "Settled, next" re-serves
 # the filtered record to the agent pass — the record now carries
@@ -93,9 +100,8 @@
 
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv,
-    observation-feed-argv, observation-manage-argv, run-mark-argv,
     run-resolve-argv, work-claims-argv, work-show-argv, read-queue-hard,
-    emit-envelope
+    mark-run-hard, emit-envelope
 ]
 
 const CALLER = 'adjudicator-settle'
@@ -115,13 +121,6 @@ use ../../../scripts/lib/lap_transport.nu [settled-runs, resolutions, verdict-no
 # transport failure. The sweep skips those runs; every other failure is
 # the stage's (exit 1, the engine retries).
 const RESOLVE_SKIP_CODES = ['resolve_not_a_park' 'resolve_engine_running' 'resolve_no_recorded_verdict']
-
-# The settle disposition's no_filing reason (work#1953): one wording,
-# plain concatenation (the note names item keys and per-criterion
-# prose — never an interpolated string over unreviewed text).
-def no-filing-reason [work_item: string]: nothing -> string {
-    ('the park was the already-landed verdict and item ' + $work_item + ' closed — the run produced nothing; the settle disposition (work#1953)')
-}
 
 def read-own-notes [own_run: string]: nothing -> list<any> {
     let srv = (server $CALLER)
@@ -157,36 +156,6 @@ def read-item-state [project: any, work_item: any]: nothing -> any {
         exit 1
     }
     $parsed | get -o state | default null
-}
-
-# One parked run's untriaged records through the feed door (the
-# already-landed shape's record list, work#1953). HARD: a failed read
-# fails the stage.
-def read-untriaged [run_id: string]: nothing -> list<any> {
-    let srv = (server $CALLER)
-    let res = (cli $CALLER (observation-feed-argv $srv --run-id $run_id --triage 'untriaged' --sort-by 'recorded' --limit 100 --page 1))
-    if $res.exit_code != 0 {
-        print -e $"($CALLER): observation feed read failed for ($run_id): ($res.stderr | str trim | str substring 0..240)"
-        exit 1
-    }
-    let parsed = (try { $res.stdout | from json } catch { null })
-    if not ($parsed | describe | str starts-with "record") {
-        print -e $"($CALLER): observation feed stdout is not the GlobalObservationList record"
-        exit 1
-    }
-    $parsed | get -o observations | default []
-}
-
-# One record's no_filing decision through the manage door (work#1953).
-# HARD: a failed decision fails the stage (the idempotent retry
-# re-writes it; the door upserts).
-def settle-record [run_id: string, seq: int, reason: string]: nothing -> nothing {
-    let srv = (server $CALLER)
-    let res = (cli $CALLER (observation-manage-argv $srv $run_id $seq 'no-filing' $reason))
-    if $res.exit_code != 0 {
-        print -e $"($CALLER): observation manage failed for ($run_id) seq ($seq): ($res.stderr | str trim | str substring 0..240)"
-        exit 1
-    }
 }
 
 # The run ids THIS lap's notes already resolved through the door: the
@@ -302,16 +271,19 @@ def sweep-parks [parked_sweep: list<any>, settled: list<string>]: nothing -> lis
         if ($run_id | is-empty) or ($run_id in $settled) or ($run_id in $swept) { continue }
         let state = (read-item-state ($entry | get -o project | default null) $work_item)
         if $state != 'closed' { continue }
-        let srv = (server $CALLER)
         # The automatic unpark/unblock: the refused verdict settles the
         # run (it leaves the merge queue) and releases the claim (the
         # reconciler's refused arm) — the item's close disposition IS
-        # the answer, no manual disposition.
-        let mark = (cli $CALLER (run-mark-argv $srv $run_id 'merge' 'refused'))
-        if $mark.exit_code != 0 {
-            print -e $"($CALLER): run mark failed for ($run_id) \(refused\): ($mark.stderr | str trim | str substring 0..240)"
-            exit 1
-        }
+        # the answer, no manual disposition. The mark rides
+        # mark-run-hard: a `verdict_settled` refusal (the verdict door,
+        # work#2172) is the benign settled-skip — the door's answer is
+        # the authority, never a retry-loop (work#2171). When the door
+        # refused the write the run was ALREADY settled by another
+        # writer's verdict: the sweep records NO settlement note (the
+        # note's merge=refused story would be false — the other verdict
+        # is the record) and the run still joins the swept list (it left
+        # the queue; its packet drops; the fresh-verdict filter agrees).
+        let wrote = (mark-run-hard $CALLER 'merge' $run_id 'refused')
         # The run resolves too (work#2081): the sweep does not stop at
         # the verdict — a target that still stands in a park settles to
         # its recorded terminal verdict through the door. A terminal
@@ -319,28 +291,20 @@ def sweep-parks [parked_sweep: list<any>, settled: list<string>]: nothing -> lis
         # refusal is the door judging the shape — a skip, never a stage
         # failure.
         let _ = (resolve-park $run_id)
-        # The shape arm: the already-landed park's records settle
-        # no_filing along (the run produced nothing — deletable
-        # immediately); the real-question park's records ride the
-        # triager untouched.
-        mut settled_records = 0
-        let landed = ($entry | get -o already_landed | default false)
-        if $landed {
-            let reason = (no-filing-reason $work_item)
-            for record in (read-untriaged $run_id) {
-                settle-record $run_id ($record.seq | into int) $reason
-                $settled_records = ($settled_records + 1)
-            }
+        if not $wrote {
+            print ($CALLER + ': skipped settled park ' + $run_id + ' — the door refused the write, the verdict on record is the answer (work#2171)')
+            $swept = ($swept | append $run_id)
+            continue
         }
         # The settlement note — the lap dedupe AND the operator's
         # record — recorded LAST (retry-safe, see the header). Plain
         # concatenation: the note carries item keys and prose tails.
-        let why = (if $landed {
-            ('the claimed item ' + $work_item + ' is closed and the park was the already-landed verdict — merge=refused; ' + ($settled_records | into string) + ' record(s) settled no_filing, the run is deletable (work#1953)')
-        } else {
-            ('the claimed item ' + $work_item + ' is closed — merge=refused; the records ride the triager (work#1953)')
-        })
+        # work#2171: one wording for every shape — the no_filing triage
+        # arm and its already-landed split retired with the grant; the
+        # records ride the triager (ADR-0044).
+        let why = ('the claimed item ' + $work_item + ' is closed — merge=refused; the records ride the triager (work#1953)')
         let note = ((verdict-note $run_id 'merge' 'refused' $why).text)
+        let srv = (server $CALLER)
         let res = (cli $CALLER (observation-record-argv $srv 'note' $note))
         if $res.exit_code != 0 {
             print -e $"($CALLER): settlement note failed for ($run_id): ($res.stderr | str trim | str substring 0..240)"
