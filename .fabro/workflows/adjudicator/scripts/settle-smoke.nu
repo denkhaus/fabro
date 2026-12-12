@@ -15,12 +15,18 @@
 # first ULID-shaped token (26 chars, Crockford base32 — no I/L/O/U).
 # Every other note settles nothing (fail-open per note: the reconcile
 # stage stays the truth record).
+#
+# work#2165 adds the fresh-verdict filter: the notes fail open, so the
+# stage ALSO re-reads the merge queue through the door and drops every
+# packet whose run a mark already settled — the deterministic within-lap
+# skip that ends the eleven-fold re-verdict (and the refused flip-flop
+# on the already-closed item) the 2026-12-12 lap produced.
 
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
     start-fail-log, fail, end-fail-gate, write-shim-state, drive,
-    drive-envelope, refuses-missing-server
+    drive-envelope, refuses-missing-server, shim-env, SHIM
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-settle-smoke')}
 
@@ -38,7 +44,17 @@ const RUN_STRAY = "01STRAYRNDDDD0000000000004"
 let state = (mktemp -t adjudicator-settle.XXXXXX.json)
 write-shim-state $state {
     items: [], claims: [], nextKey: 9401, log: [],
-    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        # The packet runs exist as terminal develop runs (the fresh
+        # verdict filter, work#2165, reads the merge queue: a packet
+        # whose run does not list drops — these carry no marks, so all
+        # four list and the note filter stays the dropper here).
+        {runId: $RUN_A, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_B, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_C, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_D, workflowSlug: "develop", status: "succeeded"}
+    ],
     observations: [
         {runId: $SETTLE_RUN, seq: 1, category: "note", text: $"verdict: ($RUN_A) merge=enabled because the facts support the claim"}
         {runId: $SETTLE_RUN, seq: 2, category: "note", text: $"parked-fork: ($RUN_B) the scope call is the operator's: republish or archive?"}
@@ -118,7 +134,11 @@ if ($batch.envelope | get -o preferred_next_label) != "Batch done, queue not emp
 let no_state = (mktemp -t adjudicator-settle-none.XXXXXX.json)
 write-shim-state $no_state {
     items: [], claims: [], nextKey: 9402, log: [],
-    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $RUN_A, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_C, workflowSlug: "develop", status: "succeeded"}
+    ],
     observations: [
         {runId: $SETTLE_RUN, seq: 1, category: "note", text: $"note: the stray run ($RUN_STRAY) was mentioned in passing"}
         {runId: $SETTLE_RUN, seq: 2, category: "note", text: $"verdict: ($RUN_STRAY) merge=refused because not a packet run this lap"}
@@ -135,6 +155,60 @@ if ($none.envelope | get -o preferred_next_label) != "Settled, next" {
 let none_runs = ($none.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [] | each {|p| $p.run_id})
 if $none_runs != [$RUN_A, $RUN_C] {
     fail $"with no qualifying note every packet must re-serve: ($none_runs | to json -r)"
+}
+
+# --- work#2165: the fresh-verdict filter (the deterministic within-lap
+# skip). The live lap of 2026-12-12 re-verdicted one run ELEVEN times —
+# the note filter fails open per drifted note, and the agent even
+# NOTICED the settle ("already settled by an earlier firing") and
+# continued anyway. The queue door is the truth: a run the pass settled
+# leaves the merge queue the moment its mark lands, so its packet drops
+# WITHOUT any note; a parked run still lists (parked is not settled) and
+# re-serves; an untouched run keeps serving. The flip-flop shape (a
+# wrong verdict on a settled run whose item already closed) dies here:
+# the settled packet is never served again.
+const RUN_SETTLED_MARK = "01PCKTRNEEEE00000000000004"
+const RUN_PARKED_MARK = "01PCKTRNFFFF00000000000005"
+let fresh_state = (mktemp -t adjudicator-settle-fresh.XXXXXX.json)
+write-shim-state $fresh_state {
+    items: [], claims: [], nextKey: 9403, log: [],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $RUN_SETTLED_MARK, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_PARKED_MARK, workflowSlug: "develop", status: "succeeded"}
+        {runId: $RUN_C, workflowSlug: "develop", status: "succeeded"}
+    ],
+    marks: [
+        # The agent's settle — the mark IS the settle, no note recorded
+        # (the drifted-note shape: the old filter saw nothing here).
+        {runId: $RUN_SETTLED_MARK, field: "merge", verdict: "verified", byRun: $SETTLE_RUN}
+        # A parked re-park: still queued, the note filter's class.
+        {runId: $RUN_PARKED_MARK, field: "merge", verdict: "parked", byRun: $SETTLE_RUN}
+    ],
+    observations: [
+        # The drift: prose mentioning the settled run settles nothing.
+        {runId: $SETTLE_RUN, seq: 1, category: "note", text: $"note: the settled run ($RUN_SETTLED_MARK) needs no re-mark — yet the old filter kept serving it"}
+    ],
+}
+let stdin_fresh = ({packets: [(packet $RUN_SETTLED_MARK), (packet $RUN_PARKED_MARK), (packet $RUN_C)], batch_size: 25, remaining_in_queue: 3} | to json --raw)
+let fresh = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $fresh_state [] $SETTLE_RUN $"($stdin_fresh)\n")
+if $fresh.exit_code != 0 {
+    fail $"the fresh-verdict lap must exit green: ($fresh.stderr | str substring 0..300)"
+}
+if ($fresh.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"the fresh-verdict lap keeps serving the unsettled packets: ($fresh.envelope | get -o preferred_next_label)"
+}
+let fresh_served = ($fresh.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default {} | get -o packets | default [] | each {|p| $p.run_id})
+if $fresh_served != [$RUN_PARKED_MARK, $RUN_C] {
+    fail $"the settled run's packet must drop WITHOUT a note \(the queue read is the deterministic skip\), the parked and untouched packets re-serve: ($fresh_served | to json -r)"
+}
+# The drop rode the queue door: exactly one fresh merge-queue read for
+# the filter (field=merge, workflow=develop — the batch's own scope).
+let fresh_queue_log = ((open --raw $fresh_state | from json | get -o log | default []) | where {|l|
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'queue') and (($l.flags?.field? | default '') == 'merge') and (($l.flags?.workflow? | default '') == 'develop')
+})
+if ($fresh_queue_log | length) != 1 {
+    fail $"the fresh-verdict filter reads the merge queue once: ($fresh_queue_log | to json -r)"
 }
 
 # --- work#1953: the stale-park sweep ---------------------------------------
@@ -157,7 +231,12 @@ write-shim-state $sweep_state {
         {itemKey: "denkhaus/work#12", title: "The closed real-question item", body: "the item body", state: "closed", labels: []}
     ],
     claims: [], nextKey: 9410, log: [],
-    runs: [{runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        # The packet run the arms 6/9 laps keep serving (work#2165: it
+        # must list on the fresh merge-queue read).
+        {runId: $RUN_C, workflowSlug: "develop", status: "succeeded"}
+    ],
     observations: [
         {runId: $PARK_LANDED, seq: 1, category: "note", text: "already landed: denkhaus/work#11 — fix in 0a07bacd9; per criterion: c1 PASS; residual: none"}
         {runId: $PARK_LANDED, seq: 2, category: "painpoint", text: "fact=patch-visibility verdict=not-visible base=abc1234"}
@@ -387,6 +466,107 @@ let resolve_log_after = (open --raw $resolve_state | from json | get -o log | de
 })
 if (($resolve_log_after | where {|l| ($l.argv | get -o 2 | default '') == $RESOLVE_PARK_GREEN} | length) != 1) {
     fail $"a park the lap already resolved is never re-driven: ($resolve_log_after | to json -r)"
+}
+
+# --- work#2165: the loop's deterministic termination. The failed lap
+# of 2026-12-12 died at node 4's firing budget of 30: the agent
+# re-adjudicated the same frozen packets for 30 firings because the
+# note filter never dropped the settled ones. The loop now ends on the
+# CONSUMED packet list: the fresh-verdict filter drops every settled
+# packet, and the re-served record carries settle_visit — a full cycle
+# that settles nothing routes the onward labels itself. The budget
+# stays the safety net, never the exit.
+const LOOP_C = "01PCKTRNCCCC00000000000003"
+const LOOP_D = "01PCKTRNDDDD00000000000005"
+let loop_state = (mktemp -t adjudicator-settle-loop.XXXXXX.json)
+write-shim-state $loop_state {
+    items: [], claims: [], nextKey: 9404, log: [],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $LOOP_C, workflowSlug: "develop", status: "succeeded"}
+        {runId: $LOOP_D, workflowSlug: "develop", status: "succeeded"}
+    ],
+    observations: [],
+}
+def loop-stdin [record: any]: nothing -> string {
+    $record | to json --raw
+}
+def loop-served [envelope: any]: nothing -> any {
+    $envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null
+}
+
+# Arm 12 (the no-progress exit): a full cycle that settles nothing ends
+# the loop on the SECOND settle visit — the agent cannot spin to the
+# firing budget. N=2 packets, no marks, no notes: visit 1 re-serves,
+# visit 2 sees the unchanged count and routes onward.
+let stdin_loop = ({packets: [(packet $LOOP_C), (packet $LOOP_D)], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let loop_v1 = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $loop_state [] $SETTLE_RUN $"($stdin_loop)\n")
+if $loop_v1.exit_code != 0 {
+    fail $"loop visit 1 must exit green: ($loop_v1.stderr | str substring 0..300)"
+}
+if ($loop_v1.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"loop visit 1 re-serves the fresh batch: ($loop_v1.envelope | get -o preferred_next_label)"
+}
+let loop_rec1 = (loop-served $loop_v1.envelope)
+if $loop_rec1 == null {
+    fail "loop visit 1 must re-serve the record"
+}
+if (($loop_rec1 | get -o settle_visit | default {}) != {visits: 1, remaining: 2}) {
+    fail $"the re-served record carries the visit marker: ($loop_rec1 | to json -r | str substring 0..300)"
+}
+let loop_v2 = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $loop_state [] $SETTLE_RUN $"((loop-stdin $loop_rec1))\n")
+if $loop_v2.exit_code != 0 {
+    fail $"loop visit 2 must exit green: ($loop_v2.stderr | str substring 0..300)"
+}
+if ($loop_v2.envelope | get -o preferred_next_label) != "Queue settled" {
+    fail $"a full cycle that settled nothing must END the loop \(remaining_in_queue=0 → the onward label\), never spin: ($loop_v2.envelope | get -o preferred_next_label)"
+}
+if (($loop_v2.envelope | get -o context_updates | default {}) != {}) {
+    fail $"the no-progress exit re-serves nothing: ($loop_v2.envelope | to json -r | str substring 0..300)"
+}
+
+# Arm 13 (the consumption lap): N packets, one agent firing each — the
+# settle stage sees at most N+1 visits and routes onward on the
+# CONSUMED list. The agent's firings ride the shim as verify marks
+# between visits (exactly one per packet — the flip-flop shape needs a
+# second firing on a settled run, and its packet is gone by then).
+let agent_mark_loop = {|run: string| do {
+    with-env (shim-env $SHIM $loop_state) {
+        with-env {FABRO_RUN_ID: $SETTLE_RUN} {
+            ^nu $SHIM run mark $run merge=verified --server "http://127.0.0.1:1"
+        }
+    }
+} | complete }
+let m1 = (do $agent_mark_loop $LOOP_C)
+if $m1.exit_code != 0 {
+    fail $"the loop lap's first agent firing must mark: ($m1.stderr | str substring 0..200)"
+}
+let loop_c1 = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $loop_state [] $SETTLE_RUN $"((loop-stdin $loop_rec1))\n")
+if ($loop_c1.envelope | get -o preferred_next_label) != "Settled, next" {
+    fail $"one packet settled, one remains — the loop continues: ($loop_c1.envelope | get -o preferred_next_label)"
+}
+let loop_rec2 = (loop-served $loop_c1.envelope)
+let loop_served2 = ($loop_rec2 | get -o packets | default [] | each {|p| $p.run_id})
+if $loop_served2 != [$LOOP_D] {
+    fail $"the settled packet is gone from the frozen list \(the fresh-verdict filter\): ($loop_served2 | to json -r)"
+}
+if (($loop_rec2 | get -o settle_visit | default {}) != {visits: 2, remaining: 1}) {
+    fail $"the visit marker advances: ($loop_rec2 | to json -r | str substring 0..300)"
+}
+let m2 = (do $agent_mark_loop $LOOP_D)
+if $m2.exit_code != 0 {
+    fail $"the loop lap's second agent firing must mark: ($m2.stderr | str substring 0..200)"
+}
+let loop_c2 = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $loop_state [] $SETTLE_RUN $"((loop-stdin $loop_rec2))\n")
+if ($loop_c2.envelope | get -o preferred_next_label) != "Queue settled" {
+    fail $"the consumed list routes onward — the loop ends on the packet list, not the budget: ($loop_c2.envelope | get -o preferred_next_label)"
+}
+# Two packets, two agent firings, three settle visits: no third firing
+# on a settled run was ever possible — each packet left the frozen list
+# at the visit after its mark.
+let loop_marks = ((open --raw $loop_state | from json | get -o marks | default []) | where {|m| $m.runId in [$LOOP_C, $LOOP_D] })
+if ($loop_marks | length) != 2 {
+    fail $"exactly one verdict per packet — no flip-flop \(work#2165\): ($loop_marks | to json -r)"
 }
 
 end-fail-gate

@@ -12,7 +12,7 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs, shim-env, SHIM
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-fast-path-smoke')}
 
@@ -552,8 +552,11 @@ rm -f $landed_reentry_state
 # merger's worklist keeps the terminal set) — it packets; a park
 # without one refuses like every empty run; an active block never
 # lists. LAP 2: the park re-enters UNGATED (work#1968) as a packet for
-# the blocked review, whose merge=verified settles it — the closing
-# pass then closes the item and releases the claim (its own smoke).
+# the blocked review, whose merge=verified settles it — and the settle
+# chain closes here (work#2165): the agent's verified verdict rides the
+# verdict door, the closing pass closes the item and releases the
+# claim, and the park resolves off the blocked column. No third lap: a
+# settled run is out of the merge queue.
 const BLOCKED_LANDED_NOTE = "already landed: denkhaus/work#9 — fix in 0a07bacd9; per criterion: c1 PASS (worktree); residual: none"
 const blocked_fixture = {
     items: [
@@ -646,6 +649,55 @@ if ((($lap2_marks | where {|m| $m.runId == "01BLOCKEDLANDED0000000000"}) | lengt
 }
 if ("01BLOCKEDNOPR000000000000000" in ($lap2_packets | get -o run_id | default [])) {
     fail "the refused park left the queue"
+}
+
+# --- work#2165: the settle closes the loop. Lap 2's packet is the agent
+# pass's work: the blocked review verifies the planner's note against
+# the tree and the agent's verdict choice is merge=verified, NEVER a
+# repeated parked (the prompt and the verdict-tool pins teach the rule —
+# the adjudicate-contract smoke owns those needles). The shim carries
+# the mark exactly as fabro_run_mark would (the agent pass's writer run
+# id rides the mark), the closing pass then reads the verified
+# worklist, closes the item on the verdict (the claim lands through the
+# door), and resolves the finished park off the blocked column. NO third
+# lap: the verified verdict settles the run out of the merge queue, so
+# the packet cannot re-serve.
+let agent_settle = (do {
+    with-env (shim-env $SHIM $blocked_state) {
+        with-env {FABRO_RUN_ID: $ADJUDICATOR_RUN} {
+            ^nu $SHIM run mark "01BLOCKEDLANDED0000000000" merge=verified --server "http://127.0.0.1:1"
+        }
+    }
+} | complete)
+if $agent_settle.exit_code != 0 {
+    fail $"the agent pass's settle mark must record through the verdict door: ($agent_settle.stderr | str substring 0..300)"
+}
+let chain_marks = ((open --raw $blocked_state | from json | get -o marks | default []) | where {|m| $m.runId == "01BLOCKEDLANDED0000000000" })
+if (($chain_marks | where {|m| $m.verdict == "parked"}) | length) != 1 {
+    fail $"the fast path's lap-1 park is the run's ONLY parked mark — the agent never repeats it \(work#2165\): ($chain_marks | to json -r)"
+}
+if (($chain_marks | where {|m| $m.field == "merge" and $m.verdict == "verified" and $m.byRun == $ADJUDICATOR_RUN }) | length) != 1 {
+    fail $"the agent pass settles the packet merge=verified: ($chain_marks | to json -r)"
+}
+let chain_closing = (drive-envelope ($SCRIPTS_DIR | path join "closing-pass.nu") $blocked_state [] $ADJUDICATOR_RUN)
+if $chain_closing.exit_code != 0 {
+    fail $"the closing pass must land the settled park's item: ($chain_closing.stderr | str substring 0..300)"
+}
+let chain_rec = ($chain_closing.envelope | get -o context_updates | default {} | get -o "output.closing" | default null)
+if ($chain_rec | get -o landed | default []) != ["denkhaus/work#9"] {
+    fail $"the settled park's item closes on the verdict: ($chain_rec | to json -r)"
+}
+if ($chain_rec | get -o resolved_parks | default []) != ["01BLOCKEDLANDED0000000000"] {
+    fail $"the settled park resolves off the blocked column — the claim landed, nothing holds it: ($chain_rec | to json -r)"
+}
+let chain_state = (open --raw $blocked_state | from json)
+let chain_item = ($chain_state | get -o items | default [] | where {|it| $it.itemKey == "denkhaus/work#9"} | get -o 0 | default {})
+if ($chain_item | get -o state | default '') != "closed" {
+    fail $"the item closed on the verdict: ($chain_state | get -o items | to json -r)"
+}
+let chain_status = ($chain_state | get -o runs | default [] | where {|r| $r.runId == "01BLOCKEDLANDED0000000000"} | get -o 0 | default {} | get -o status | default '')
+if ($chain_status | str starts-with "blocked") {
+    fail $"the settled park left the blocked column: ($chain_status)"
 }
 rm -f $blocked_state
 
@@ -766,7 +818,7 @@ rm -f $graph_ok $graph_none
 
 rm -f $state $empty_state
 end-fail-gate
-print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), fact-head dedupe, filter, routing envelope"
+print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), the settle chain lands: agent verdict merge=verified, item closes, park resolves, no third lap (work#2165), fact-head dedupe, filter, routing envelope"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

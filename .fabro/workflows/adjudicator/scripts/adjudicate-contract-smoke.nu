@@ -19,6 +19,10 @@
 #      missing re-contract;
 #   4. the verified arm — an already-landed change that reds a pinned
 #      facet without its re-contract is NOT confirmed.
+# work#2165 adds the settle rule's arms: an already-landed packet
+# settles merge=verified, NEVER a repeated parked (the loop the agent's
+# re-park produced), and the blocked review states the rule over its
+# packets.
 # The closing-when proof guard's own pin (the RED-first bench waiter)
 # lives in closing-pass-smoke.nu — this battery owns the merge-verdict
 # half of the item only.
@@ -48,6 +52,18 @@ def contract-arms []: nothing -> list<any> {
             needle: 'without its re-contract is NOT confirmed',
             why: 'the verified arm: an already-landed red facet is not confirmed'
         }
+        {
+            needle: 'settle verdict is `merge=verified`, NEVER a repeated `parked`',
+            why: 'the already-landed settle rule: the re-entry settles, it never re-parks (work#2165)'
+        }
+        {
+            needle: 're-parking an already-landed packet re-serves it every lap forever',
+            why: 'the loop consequence that names the settle as the only agent-side exit (work#2165)'
+        }
+        {
+            needle: 'settles `merge=verified`, NOT `parked`',
+            why: 'the blocked review states the settle rule over its packets (work#2165)'
+        }
     ]
 }
 
@@ -65,5 +81,5 @@ def main []: nothing -> nothing {
     if $failed {
         error make {msg: 'adjudicate-contract-smoke: the adjudicate prompt no longer carries the pinned-facet re-contract rule (denkhaus/work#2022)'}
     }
-    print 'adjudicate-contract-smoke: ok — the pinned-facet re-contract rule stays in the adjudicate prompt: named, engine-extended, refused without the same-merge re-contract, verified arm unconfirmed without it (work#2022)'
+    print 'adjudicate-contract-smoke: ok — the pinned-facet re-contract rule stays in the adjudicate prompt: named, engine-extended, refused without the same-merge re-contract, verified arm unconfirmed without it (work#2022); the already-landed settle rule stays: merge=verified, never a repeated parked (work#2165)'
 }
