@@ -18,7 +18,7 @@ use fabro_types::{
     MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, OrchestrationVerdict,
     RUN_FILE_READ_MAX_BYTES, RunStatusKind,
 };
-use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
+use fabro_work::{AcceptanceState, LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
 use crate::ask::MAX_QUESTION_CHARS;
 use crate::ask_operator::{
@@ -198,6 +198,22 @@ fn pins() -> Pins {
             (
                 "legal writes",
                 "Pending (no verdict yet) and parked".to_string(),
+            ),
+            // The evidence-based exception (operator decision of
+            // 2026-12-12): the pool repair flip, gated on the fold state
+            // named from [`AcceptanceState::NoClaimOpenItem`] — the same
+            // shape the queue's walk decides on.
+            ("repair pair", "from refused to enabled".to_string()),
+            (
+                "repair shape",
+                format!(
+                    "terminal, unarchived, an OPEN pull request, a released claim, item fold {}",
+                    AcceptanceState::NoClaimOpenItem
+                ),
+            ),
+            (
+                "repair gate",
+                "without that evidence the flip answers".to_string(),
             ),
             ("target", "full run id".to_string()),
             ("grant", "refuses a field".to_string()),

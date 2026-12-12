@@ -294,8 +294,10 @@ async fn pool_readmission(
 /// — nothing landed), and a latest `merge` verdict that is not already
 /// `enabled` (re-admitting an enabled run would re-mark it every lap).
 /// Every other fold state — a live claim's waiting states, a closed
-/// item, landed work — keeps the candidate out.
-fn readmits_pool_run(
+/// item, landed work — keeps the candidate out. Shared verbatim with
+/// the mark door's repair-flip evidence check (denkhaus/work#2172), so
+/// the queue arm and the door cannot drift.
+pub(in crate::server) fn readmits_pool_run(
     claim: Option<&WorkClaim>,
     merge_verdict: Option<OrchestrationVerdict>,
     item_fold: AcceptanceState,
@@ -317,6 +319,67 @@ fn readmits_pool_run(
             item_fold == AcceptanceState::NoClaimOpenItem
         }
     }
+}
+
+/// The mark door's repair-flip evidence check (denkhaus/work#2172):
+/// whether ONE target run qualifies as a pool re-admission candidate —
+/// the row-resolved form of the walk above, for the one repair flip the
+/// transition table admits (`merge` from `refused` to `enabled`).
+/// The projection carries the run half (terminal, unarchived, an OPEN
+/// pull request), the work store the claim half (a latest claim that no
+/// longer holds the item), and the item fold the chain half
+/// ([`AcceptanceState::NoClaimOpenItem`] — nothing landed, nothing
+/// live). The pure decision is [`readmits_pool_run`], shared verbatim
+/// with the queue walk, so the door and the queue read the same
+/// evidence shape. `current_merge_verdict` is the target's materialized
+/// latest `merge` verdict as the door read it — the walk's
+/// not-already-enabled arm.
+pub(in crate::server) async fn pool_readmission_evidence(
+    state: &AppState,
+    target: &RunId,
+    current_merge_verdict: Option<OrchestrationVerdict>,
+) -> Result<bool> {
+    let Some(projection) = state
+        .stores
+        .run_summaries
+        .load_petri_projection(target)
+        .await
+        .context("reading the target run's stored projection")?
+    else {
+        // No projection: no run half to anchor a chain on.
+        return Ok(false);
+    };
+    if !RunStatusKind::TERMINAL_KINDS.contains(&projection.status.kind()) {
+        return Ok(false);
+    }
+    if projection.archived_at.is_some() {
+        return Ok(false);
+    }
+    if projection.pull_request.as_ref().and_then(|link| link.state) != Some(PullRequestState::Open)
+    {
+        return Ok(false);
+    }
+    let claim = state
+        .work_store()
+        .latest_claims_of_runs(std::slice::from_ref(target))
+        .await
+        .context("reading the target run's latest claim")?
+        .into_iter()
+        .next();
+    let Some(claim) = claim else {
+        // Never claimed: no item chain to re-anchor.
+        return Ok(false);
+    };
+    let verdicts = acceptance::verdict_maps(state).await?;
+    let fold = acceptance::item_fold(
+        state,
+        &claim.project_id,
+        &claim.item_key,
+        (&verdicts.0, &verdicts.1),
+    )
+    .await
+    .context("folding the claimed item")?;
+    Ok(readmits_pool_run(Some(&claim), current_merge_verdict, fold))
 }
 
 /// The fold-once item memo (denkhaus/work#2125): one queue read folds

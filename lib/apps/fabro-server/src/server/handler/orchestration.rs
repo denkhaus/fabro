@@ -867,13 +867,42 @@ async fn mark_orchestration(
                 "Reading the target's latest verdict failed.",
             )
         })?;
-    verdict_transition(request.field, current, request.verdict).map_err(|error| {
-        ApiError::with_code(
-            StatusCode::CONFLICT,
-            error.to_string(),
-            VERDICT_SETTLED_WIRE_CODE,
-        )
-    })?;
+    // The repair flip's evidence flag (denkhaus/work#2172, operator
+    // decision of 2026-12-12): `merge` refused -> enabled is the ONE
+    // legal settled write, and only when the run carries the pool
+    // re-admission shape — the same inputs the queue's walk checks,
+    // resolved here so the exception is deterministic from the run's
+    // evidence, never from call-site context. Every other pair skips
+    // the evidence read entirely.
+    let repair_eligible = if request.field == OrchestrationField::Merge
+        && request.verdict == OrchestrationVerdict::Enabled
+        && current == Some(OrchestrationVerdict::Refused)
+    {
+        super::super::adjudication_queue::pool_readmission_evidence(&state, &target, current)
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = ?err,
+                    target_run_id = %target,
+                    "repair-flip evidence read failed"
+                );
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Reading the run's pool re-admission evidence failed.",
+                )
+            })?
+    } else {
+        false
+    };
+    verdict_transition(request.field, current, request.verdict, repair_eligible).map_err(
+        |error| {
+            ApiError::with_code(
+                StatusCode::CONFLICT,
+                error.to_string(),
+                VERDICT_SETTLED_WIRE_CODE,
+            )
+        },
+    )?;
 
     // The target must exist; `require_projection` settles the projector
     // so the response reflects the verdict this call writes.

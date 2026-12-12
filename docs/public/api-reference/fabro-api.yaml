@@ -4662,9 +4662,18 @@ paths:
         included (a second mark pollutes the verdict record stream).
         `pending` (no verdict yet) and `parked` (an open operator
         escalation: evidence updates, park resolution) accept any
-        verdict. The refusal answers `409` with code
-        `verdict_settled`. The table is per field: a settled `merge`
-        never closes `closable`.
+        verdict. The table is per field: a settled `merge` never
+        closes `closable`.
+
+        The one settled exception is the pool re-admission repair flip
+        (denkhaus/work#2115/#2125, operator decision of 2026-12-12):
+        `merge` from `refused` to `enabled` lands only while the target
+        carries the pool re-admission evidence shape — terminal,
+        unarchived, an OPEN pull request, a released claim, and its
+        item fold reading `no_claim_open_item` (the same inputs the
+        merge queue's re-admission walk checks). Without that evidence
+        the flip answers `409` with code `verdict_settled` like every
+        other settled write.
       parameters:
         - $ref: "#/components/parameters/RunId"
       requestBody:

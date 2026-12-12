@@ -54,8 +54,10 @@ impl fmt::Display for VerdictTransitionError {
             f,
             "the target's `{}` verdict is settled at `{}` — a settled field accepts no \
              further write, the same value included (a second mark pollutes the verdict \
-             record stream). Legal writes: the first mark on a pending field, and any \
-             verdict on a parked field (park evidence updates, park resolution)",
+             record stream). Legal writes: the first mark on a pending field, any verdict \
+             on a parked field (park evidence updates, park resolution), and the pool \
+             repair flip (`merge` from `refused` to `enabled`) when the run carries the \
+             pool re-admission evidence shape",
             self.field, self.current,
         )
     }
@@ -70,14 +72,28 @@ impl std::error::Error for VerdictTransitionError {}
 /// ([`OrchestrationVerdict::is_settled`]) takes nothing — the same
 /// value included; pending and parked take any verdict.
 ///
+/// The ONE exception is evidence-based, never context-based (operator
+/// decision of 2026-12-12): `merge` from `refused` to `enabled` — the
+/// pool re-admission repair flip (denkhaus/work#2115/#2125) — passes
+/// exactly when `repair_eligible` is true. The CALLER computes that
+/// flag from the run's evidence, and the evidence contract is the pool
+/// re-admission shape, nothing vaguer: the run is terminal and
+/// unarchived, carries an OPEN pull request, its latest claim no
+/// longer holds the item, and the item folds to
+/// `no_claim_open_item` (nothing landed, nothing live). The mark door
+/// derives the flag with the queue's own decision
+/// (`readmits_pool_run`); every other caller passes `false`, and a
+/// `true` for any other (field, current, proposed) pair is ignored.
+///
 /// # Errors
 ///
 /// [`VerdictTransitionError`] when the field's latest verdict is
-/// settled.
+/// settled and the write is not the evidence-gated repair flip.
 pub fn verdict_transition(
     field: OrchestrationField,
     current: Option<OrchestrationVerdict>,
     proposed: OrchestrationVerdict,
+    repair_eligible: bool,
 ) -> Result<(), VerdictTransitionError> {
     match current {
         // Pending (absence) takes the first mark; parked is the open
@@ -86,6 +102,17 @@ pub fn verdict_transition(
         // still serves them, so the door still writes them.
         None => Ok(()),
         Some(verdict) if !verdict.is_settled() => Ok(()),
+        // The pool repair flip: refused -> enabled on `merge`, gated on
+        // the run's re-admission evidence the caller verified. One
+        // write, one direction, one field — everything else settled
+        // refuses below.
+        Some(OrchestrationVerdict::Refused)
+            if field == OrchestrationField::Merge
+                && proposed == OrchestrationVerdict::Enabled
+                && repair_eligible =>
+        {
+            Ok(())
+        }
         Some(settled) => Err(VerdictTransitionError {
             field,
             current: settled,
@@ -102,7 +129,7 @@ mod tests {
         current: Option<OrchestrationVerdict>,
         proposed: OrchestrationVerdict,
     ) -> Result<(), VerdictTransitionError> {
-        verdict_transition(OrchestrationField::Merge, current, proposed)
+        verdict_transition(OrchestrationField::Merge, current, proposed, false)
     }
 
     /// The full table: pending (absence) and parked take every verdict;
@@ -148,6 +175,68 @@ mod tests {
         }
     }
 
+    /// The pool repair flip (operator decision of 2026-12-12): refused
+    /// → enabled on `merge` passes ONLY with the re-admission evidence
+    /// flag, only on `merge`, and only in that direction — a caller
+    /// that passes `true` for any other pair gains nothing.
+    #[test]
+    fn the_repair_flip_is_gated_on_the_evidence_flag_direction_and_field() {
+        // The flip with the evidence verified.
+        assert!(
+            verdict_transition(
+                OrchestrationField::Merge,
+                Some(OrchestrationVerdict::Refused),
+                OrchestrationVerdict::Enabled,
+                true,
+            )
+            .is_ok(),
+            "the evidence-backed repair flip is the one legal settled write"
+        );
+        // Without the evidence the flip is an ordinary settled write.
+        let error = verdict_transition(
+            OrchestrationField::Merge,
+            Some(OrchestrationVerdict::Refused),
+            OrchestrationVerdict::Enabled,
+            false,
+        )
+        .expect_err("no evidence, no flip");
+        assert_eq!(error.current, OrchestrationVerdict::Refused);
+        // The flag opens ONE pair: other directions, other fields and
+        // other settled verdicts refuse even with `true`.
+        for (field, current, proposed) in [
+            (
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Refused,
+                OrchestrationVerdict::Parked,
+            ),
+            (
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Refused,
+                OrchestrationVerdict::Verified,
+            ),
+            (
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Enabled,
+                OrchestrationVerdict::Refused,
+            ),
+            (
+                OrchestrationField::Merge,
+                OrchestrationVerdict::Verified,
+                OrchestrationVerdict::Enabled,
+            ),
+            (
+                OrchestrationField::Closable,
+                OrchestrationVerdict::Refused,
+                OrchestrationVerdict::Enabled,
+            ),
+        ] {
+            assert!(
+                verdict_transition(field, Some(current), proposed, true).is_err(),
+                "the repair flag never widens {current} -> {proposed} on {field}"
+            );
+        }
+    }
+
     /// The refusal teaches the table: it names the settled verdict the
     /// write hit and the shapes that stay legal.
     #[test]
@@ -169,6 +258,10 @@ mod tests {
         assert!(
             message.contains("parked field"),
             "the refusal teaches the legal parked writes: {message}"
+        );
+        assert!(
+            message.contains("pool repair flip"),
+            "the refusal names the one settled exception: {message}"
         );
 
         // The wire code is a named constant — the door's refusal, the

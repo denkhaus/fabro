@@ -738,7 +738,7 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         MAX_WORKFLOW_VERSION_BYTES, MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES,
         OrchestrationVerdict, RUN_FILE_READ_MAX_BYTES, RunStatusKind,
     };
-    use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
+    use fabro_work::{AcceptanceState, LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
     use crate::ask::MAX_QUESTION_CHARS;
     use crate::ask_operator::{
@@ -894,7 +894,11 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                  ({}) accepts NO further write, the same value included — a re-mark answers \
                  409 `{VERDICT_SETTLED_WIRE_CODE}`. Pending (no verdict yet) and parked fields \
                  accept any verdict (park evidence updates, park resolution); the table is per \
-                 field. \
+                 field. The one settled exception is the pool repair flip: `merge` from \
+                 `refused` to `enabled` lands only while the target carries the pool \
+                 re-admission evidence shape (terminal, unarchived, an OPEN pull request, a \
+                 released claim, item fold `{}`); without that evidence the flip answers \
+                 `{VERDICT_SETTLED_WIRE_CODE}` like every settled write. \
                  `run` is the target's full run id; blank is refused. The server refuses a field \
                  this run's workflow did not declare under `[run.grants]`, and a run marking \
                  itself.",
@@ -903,6 +907,7 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
                     .map(|verdict| format!("`{verdict}`"))
                     .collect::<Vec<_>>()
                     .join(", "),
+                AcceptanceState::NoClaimOpenItem,
             ),
         ),
         tool_definition::<crate::FabroRunQueueParams>(
