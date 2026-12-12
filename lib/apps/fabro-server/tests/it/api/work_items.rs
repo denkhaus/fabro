@@ -392,6 +392,11 @@ mod next_item {
         /// The comment write door's record (denkhaus/work#1753): every
         /// (item key, body) the `comment` write landed, in order.
         written:  AsyncMutex<Vec<(String, String)>>,
+        /// Every item key a `get` read, in order — the read half of the
+        /// refusal-before-any-tracker-call shapes (the relane door's
+        /// LOCK WINS and blank-value gates answer before the tracker is
+        /// touched at all).
+        gets:     AsyncMutex<Vec<String>>,
     }
 
     impl FakeTracker {
@@ -446,6 +451,7 @@ mod next_item {
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(Vec::new()),
                 written:  AsyncMutex::new(Vec::new()),
+                gets:     AsyncMutex::new(Vec::new()),
             })
         }
 
@@ -464,6 +470,7 @@ mod next_item {
                 filters:  AsyncMutex::new(Vec::new()),
                 comments: Mutex::new(comments),
                 written:  AsyncMutex::new(Vec::new()),
+                gets:     AsyncMutex::new(Vec::new()),
             })
         }
     }
@@ -530,6 +537,7 @@ mod next_item {
             _project: &WorkProject,
             item_key: &str,
         ) -> anyhow::Result<Option<WorkItem>> {
+            self.gets.lock().await.push(item_key.to_string());
             Ok(self
                 .items
                 .lock()
@@ -610,6 +618,30 @@ mod next_item {
             entry.labels.retain(|label| !declared.contains(label));
             if let Some(label) = lane.and_then(|lane| project.lane_labels.get(lane)) {
                 entry.labels.push(label.clone());
+            }
+            Ok(entry.clone())
+        }
+
+        /// The re-lane door's second half (denkhaus/work#2154): topic
+        /// labels go on in place; an already-present label dedups.
+        async fn add_labels(
+            &self,
+            _project: &WorkProject,
+            item_key: &str,
+            labels: &[String],
+        ) -> anyhow::Result<WorkItem> {
+            let mut items = self
+                .items
+                .lock()
+                .expect("work-item test step should succeed");
+            let entry = items
+                .iter_mut()
+                .find(|item| item.item_key == item_key)
+                .ok_or_else(|| anyhow::anyhow!("work item {item_key} not found"))?;
+            for label in labels {
+                if !entry.labels.contains(label) {
+                    entry.labels.push(label.clone());
+                }
             }
             Ok(entry.clone())
         }
@@ -1927,9 +1959,11 @@ mod next_item {
         let app = build_test_router(state.clone());
         put_project(&app).await;
 
-        // Even the run-tools capability must not move lanes: lane
-        // assignment is the user's tranche surface (work#1065), never an
-        // agent-run capability.
+        // The GENERAL lane move stays user-only (work#1065): lane
+        // assignment is the user's tranche surface. The one narrow run
+        // exception is the relane door (operator decision 2026-12-12,
+        // work#2154) — fixed placement, lock-refused, audited; a worker
+        // choosing an arbitrary lane is still refused here.
         let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
         let tools = state.test_issue_worker_token_with_run_tools(&run_id);
         let refused = app
@@ -1951,6 +1985,271 @@ mod next_item {
             .await
             .expect("response");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// The run re-lane door (denkhaus/work#2154, operator decision
+    /// 2026-12-12): a run CAN move an unambiguously misrouted item — to
+    /// the FIXED placement. The lane label comes off, the `ops` topic
+    /// label goes on, and the audit comment names the item, the old
+    /// lane, the new placement, the evidence and the run (the
+    /// provenance block).
+    #[tokio::test]
+    async fn a_run_moves_a_misrouted_item_to_the_operator_queue() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target,
+        };
+
+        let tracker = FakeTracker::with_items(vec![WorkItem {
+            item_key:   "denkhaus/work#1".to_string(),
+            title:      "Bake the toolchain image".to_string(),
+            body:       "the fix surface is the tofu repository".to_string(),
+            state:      "open".to_string(),
+            labels:     vec!["project:fabro".to_string(), "lane:loop".to_string()],
+            priority:   2,
+            url:        "https://github.com/denkhaus/work/issues/1".to_string(),
+            updated_at: Some(Utc::now()),
+            created_at: None,
+            closed_at:  None,
+        }]);
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/relane"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {tools}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#1",
+                            "evidence": "the fix lands in the tofu repository"
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let moved = response_json(response, StatusCode::OK, "the run re-lane").await;
+        let labels = moved["labels"].as_array().expect("the label list");
+        assert!(
+            !labels.contains(&json!("lane:loop")),
+            "the lane label comes off: {labels:?}"
+        );
+        assert!(
+            labels.contains(&json!("ops")),
+            "the ops topic label goes on — the fixed placement: {labels:?}"
+        );
+        assert!(
+            labels.contains(&json!("project:fabro")),
+            "the project label survives: {labels:?}"
+        );
+
+        // The audit trace: the item's comment channel carries the move,
+        // provenance-marked with the acting run.
+        let written = tracker.written.lock().await;
+        let (item_key, body) = written.last().expect("the audit comment");
+        assert_eq!(item_key, "denkhaus/work#1");
+        assert!(
+            body.contains("lane(s) loop"),
+            "the comment names the old lane: {body}"
+        );
+        assert!(
+            body.contains("no lane + `ops` label"),
+            "the comment names the new placement: {body}"
+        );
+        assert!(
+            body.contains("the fix lands in the tofu repository"),
+            "the comment carries the evidence verbatim: {body}"
+        );
+        assert!(
+            body.contains(&format!("worker run {run_id}")),
+            "the provenance block names the acting run: {body}"
+        );
+    }
+
+    /// LOCK WINS: a run cannot move an operator-locked item — 409 with
+    /// the lock code, before any tracker read or write; the item's
+    /// labels stay untouched.
+    #[tokio::test]
+    async fn a_run_cannot_move_a_locked_item() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target,
+        };
+
+        let tracker = FakeTracker::with_items(vec![item(1, 2)]);
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+        // The lock is placed through the operator lock door (user-only,
+        // work#1420): the injected test user locks the item exactly as
+        // an operator would — through the HTTP door, not a store back
+        // door.
+        let lock_app = fabro_server::test_support::with_test_user(build_test_router(state.clone()));
+        let locked = lock_app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/lock"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({"itemKey": "denkhaus/work#1"}))
+                            .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(locked.status(), StatusCode::OK);
+        // The lock door itself reads the tracker (it 404s an unknown
+        // key and stamps the lock onto the response item) — the LOCK
+        // WINS pin below counts reads from HERE, so it proves the
+        // RELANE refusal added none.
+        let gets_before_relane = tracker.gets.lock().await.len();
+
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/relane"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {tools}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#1",
+                            "evidence": "the fix is outside this repository"
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let refused = response_json(response, StatusCode::CONFLICT, "the locked refusal").await;
+        assert_eq!(refused["errors"][0]["code"], json!("item_locked"));
+        assert!(
+            tracker.written.lock().await.is_empty(),
+            "no audit comment lands on a refused move"
+        );
+        assert!(
+            tracker.gets.lock().await.len() == gets_before_relane,
+            "LOCK WINS refuses before any tracker read of its own, let alone write"
+        );
+        let items = tracker.items.lock().expect("items lock");
+        assert!(
+            items[0]
+                .labels
+                .iter()
+                .all(|label| !label.starts_with("lane:") && label != "ops"),
+            "the locked item's labels are untouched: {:?}",
+            items[0].labels
+        );
+    }
+
+    /// The evidence sentence is the audit trace's substance: a blank
+    /// value is refused 400 before any store or tracker call.
+    #[tokio::test]
+    async fn a_relane_without_evidence_is_refused_at_the_boundary() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target,
+        };
+
+        let tracker = FakeTracker::with_items(vec![item(1, 2)]);
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        for evidence in ["", "   \n"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(api("/projects/fabro/work-items/relane"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("authorization", format!("Bearer {tools}"))
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "itemKey": "denkhaus/work#1",
+                                "evidence": evidence
+                            }))
+                            .expect("fixture serializes"),
+                        ))
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(
+            tracker.written.lock().await.is_empty(),
+            "no comment lands without evidence"
+        );
+        assert!(
+            tracker.gets.lock().await.is_empty(),
+            "the blank-value gate answers 400 before any tracker call"
+        );
+    }
+
+    /// An unknown item answers 404 — the door names a real item, never
+    /// a comment into the void.
+    #[tokio::test]
+    async fn a_relane_of_an_unknown_item_answers_not_found() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target,
+        };
+
+        let tracker = FakeTracker::with_items(vec![item(1, 2)]);
+        let state = TestAppStateBuilder::new()
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let tools = state.test_issue_worker_token_with_run_tools(&run_id);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items/relane"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {tools}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "itemKey": "denkhaus/work#999",
+                            "evidence": "whatever the body says"
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let gets = tracker.gets.lock().await;
+        assert_eq!(
+            gets.as_slice(),
+            ["denkhaus/work#999"],
+            "the 404 names a real tracker read — the gates answered before it"
+        );
     }
 
     #[tokio::test]

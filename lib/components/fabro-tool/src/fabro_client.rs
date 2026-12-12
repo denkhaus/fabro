@@ -667,6 +667,20 @@ impl FabroToolBackend for ClientBackend {
         self.client.release_work_claim(claim_id, reason).await
     }
 
+    /// `fabro_work_relane` (denkhaus/work#2154): the run re-lane door —
+    /// the server owns the placement, the lock refusal and the audit
+    /// comment; the tool carries only the item key and the evidence.
+    async fn work_relane(
+        &self,
+        project: &str,
+        item_key: &str,
+        evidence: &str,
+    ) -> anyhow::Result<types::WorkItem> {
+        self.client
+            .relane_work_item(project, item_key, evidence)
+            .await
+    }
+
     async fn start_run(&self, run_id: &RunId, resume: bool) -> anyhow::Result<Run> {
         self.ensure_run_scope(run_id)?;
         self.client.start_run(run_id, resume).await

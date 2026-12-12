@@ -29,7 +29,7 @@ use fabro_work::{TrackerProvider, WorkClaim, WorkItem, WorkProject};
 pub(super) use items::{
     block_work_item, close_work_item, create_work_item, get_work_item, get_work_item_runs,
     lane_work_item, list_work_item_edges, list_work_items, lock_work_item, refresh_work_item_view,
-    retrieve_work_item, unblock_work_item, unlock_work_item, update_work_item,
+    relane_work_item, retrieve_work_item, unblock_work_item, unlock_work_item, update_work_item,
 };
 pub(super) use projects::{delete_project, list_projects, retrieve_project, upsert_project};
 pub(super) use radius::{
@@ -87,6 +87,9 @@ fn store_error(error: fabro_work::Error) -> ApiError {
 
 /// The link surface is a USER operation: a worker principal is refused
 /// before any store call (the lane-move posture, denkhaus/work#1065).
+/// Note (operator decision 2026-12-12, work#2154): the posture's lane
+/// arm gained ONE narrow run exception — the `relane_work_item` door —
+/// the link surface keeps the full refusal.
 fn refuse_worker(auth: &RequiredRunManagementActor, action: &str) -> Result<(), ApiError> {
     if let fabro_types::Principal::Worker { run_id } = &auth.0 {
         return Err(ApiError::new(

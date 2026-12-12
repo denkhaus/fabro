@@ -66,6 +66,8 @@ import type { WorkItemRefreshRequest } from '../models';
 // @ts-ignore
 import type { WorkItemRefreshResponse } from '../models';
 // @ts-ignore
+import type { WorkItemRelaneRequest } from '../models';
+// @ts-ignore
 import type { WorkItemRunsList } from '../models';
 // @ts-ignore
 import type { WorkItemUpdateRequest } from '../models';
@@ -486,7 +488,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — lane moves are the human surface, never an agent-run capability.
+         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
@@ -915,6 +917,51 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(workItemRefreshRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
+         * @summary Re-lane an unambiguously misrouted work item to the operator queue
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemRelaneRequest} workItemRelaneRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        relaneWorkItem: async (projectId: string, workItemRelaneRequest: WorkItemRelaneRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'projectId' is not null or undefined
+            assertParamExists('relaneWorkItem', 'projectId', projectId)
+            // verify required parameter 'workItemRelaneRequest' is not null or undefined
+            assertParamExists('relaneWorkItem', 'workItemRelaneRequest', workItemRelaneRequest)
+            const localVarPath = `/api/v1/projects/{projectId}/work-items/relane`
+                .replace(`{${"projectId"}}`, encodeURIComponent(String(projectId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication SessionCookie required
+
+            // authentication BearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(workItemRelaneRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -1497,7 +1544,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — lane moves are the human surface, never an agent-run capability.
+         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
@@ -1626,6 +1673,20 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.refreshWorkItemView(projectId, workItemRefreshRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.refreshWorkItemView']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
+         * @summary Re-lane an unambiguously misrouted work item to the operator queue
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemRelaneRequest} workItemRelaneRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async relaneWorkItem(projectId: string, workItemRelaneRequest: WorkItemRelaneRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItem>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.relaneWorkItem(projectId, workItemRelaneRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.relaneWorkItem']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -1873,7 +1934,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.grantWorkClaim(projectId, workClaimGrantRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — lane moves are the human surface, never an agent-run capability.
+         * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
@@ -1976,6 +2037,17 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          */
         refreshWorkItemView(projectId: string, workItemRefreshRequest: WorkItemRefreshRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemRefreshResponse> {
             return localVarFp.refreshWorkItemView(projectId, workItemRefreshRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
+         * @summary Re-lane an unambiguously misrouted work item to the operator queue
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {WorkItemRelaneRequest} workItemRelaneRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        relaneWorkItem(projectId: string, workItemRelaneRequest: WorkItemRelaneRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkItem> {
+            return localVarFp.relaneWorkItem(projectId, workItemRelaneRequest, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -2199,7 +2271,7 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — lane moves are the human surface, never an agent-run capability.
+     * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
      * @summary Assign a work item to a lane, or clear its lane
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemLaneRequest} workItemLaneRequest
@@ -2310,6 +2382,18 @@ export class WorkItemsApi extends BaseAPI {
      */
     public refreshWorkItemView(projectId: string, workItemRefreshRequest: WorkItemRefreshRequest, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).refreshWorkItemView(projectId, workItemRefreshRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
+     * @summary Re-lane an unambiguously misrouted work item to the operator queue
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {WorkItemRelaneRequest} workItemRelaneRequest
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public relaneWorkItem(projectId: string, workItemRelaneRequest: WorkItemRelaneRequest, options?: RawAxiosRequestConfig) {
+        return WorkItemsApiFp(this.configuration).relaneWorkItem(projectId, workItemRelaneRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

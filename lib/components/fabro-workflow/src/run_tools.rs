@@ -525,6 +525,12 @@ pub(crate) async fn execute_fabro_run_tool(
             let summary = fabro_tool::work_release_text(&result);
             render_fabro_tool_result(&summary, &result)
         }
+        fabro_tool::FABRO_WORK_RELANE_TOOL_NAME => {
+            let params = parse_fabro_tool_args::<fabro_tool::FabroWorkRelaneParams>(name, args)?;
+            let result = fabro_tool::work_relane(Arc::clone(&services.backend), params).await?;
+            let summary = fabro_tool::work_relane_text(&result);
+            render_fabro_tool_result(&summary, &result)
+        }
         fabro_tool::FABRO_ASK_TOOL_NAME => {
             let params = parse_fabro_tool_args::<fabro_tool::FabroAskParams>(name, args)?;
             let result =

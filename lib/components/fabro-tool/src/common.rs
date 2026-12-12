@@ -391,6 +391,18 @@ pub trait FabroToolBackend: Send + Sync {
         Err(work_tool_unavailable_error(FABRO_WORK_RELEASE_TOOL_NAME))
     }
 
+    /// `fabro_work_relane` (denkhaus/work#2154): the run re-lane door —
+    /// the fixed no-lane + ops placement, lock-refused, audit-commented
+    /// server-side.
+    async fn work_relane(
+        &self,
+        _project: &str,
+        _item_key: &str,
+        _evidence: &str,
+    ) -> anyhow::Result<types::WorkItem> {
+        Err(work_tool_unavailable_error(FABRO_WORK_RELANE_TOOL_NAME))
+    }
+
     /// `fabro_observation_record` (ADR-0038): append one
     /// `observation.recorded` platform record for the run, tied to the
     /// stage `position` names, and return the record's `seq` (the
@@ -704,6 +716,7 @@ pub const FABRO_WORK_CREATE_TOOL_NAME: &str = "fabro_work_create";
 pub const FABRO_WORK_CLOSE_TOOL_NAME: &str = "fabro_work_close";
 pub const FABRO_WORK_UPDATE_TOOL_NAME: &str = "fabro_work_update";
 pub const FABRO_WORK_RELEASE_TOOL_NAME: &str = "fabro_work_release";
+pub const FABRO_WORK_RELANE_TOOL_NAME: &str = "fabro_work_relane";
 pub const FABRO_RUN_QUEUE_TOOL_NAME: &str = "fabro_run_queue";
 pub const FABRO_RUN_MERGE_TOOL_NAME: &str = "fabro_run_merge";
 pub const FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME: &str = "fabro_run_push_resolution";
@@ -1188,6 +1201,25 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
              skip): `claim` is the claim id fabro_work_next returned; a blank claim or a blank \
              reason is refused.",
         ),
+        tool_definition::<crate::FabroWorkRelaneParams>(
+            FABRO_WORK_RELANE_TOOL_NAME,
+            description!(
+                "Move an UNAMBIGUOUSLY misrouted work item to the operator's queue: the \
+                 placement is FIXED — every lane label comes off and the free-form `{}` topic \
+                 label goes on (the same route an out-of-repo or deploy-conditioned follow-on \
+                 files with); the call names no lane, so no other move is possible. `itemKey` \
+                 and `evidence` are required; a blank value of either is refused. An \
+                 operator-locked item is refused with item_locked — the lock always wins. The \
+                 door cannot judge ambiguity: the misroute must be unambiguous from the item's \
+                 own text or the repo's declared facts (PROJECT_FACTS); a judgment-call item \
+                 stays release-only (fabro_work_release). Every accepted move lands an audit \
+                 comment on the item naming the old lane, the new placement and your evidence \
+                 sentence — write the evidence a human triager needs. General lane moves stay \
+                 the operator's door; this tool is the one narrow exception (operator decision \
+                 2026-12-12, work#2154). Omit `project` to use this run's project.",
+                fabro_work::OPS_TOPIC_LABEL,
+            ),
+        ),
         tool_definition::<crate::FabroAskParams>(
             FABRO_ASK_TOOL_NAME,
             description!(
@@ -1468,6 +1500,7 @@ mod tests {
             FABRO_WORK_CLOSE_TOOL_NAME,
             FABRO_WORK_UPDATE_TOOL_NAME,
             FABRO_WORK_RELEASE_TOOL_NAME,
+            FABRO_WORK_RELANE_TOOL_NAME,
             FABRO_ASK_TOOL_NAME,
             FABRO_SESSION_SEARCH_TOOL_NAME,
             FABRO_SESSION_READ_TOOL_NAME,

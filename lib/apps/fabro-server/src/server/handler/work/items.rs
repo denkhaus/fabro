@@ -15,7 +15,7 @@ use fabro_api::types::{
     WorkItem as ApiWorkItem, WorkItemBlockRequest, WorkItemCloseRequest, WorkItemCloseResponse,
     WorkItemCreateRequest, WorkItemEdge as ApiWorkItemEdge, WorkItemEdgeListResponse,
     WorkItemLaneRequest, WorkItemListResponse, WorkItemLockRequest, WorkItemRefreshRequest,
-    WorkItemRefreshResponse, WorkItemRunsList, WorkItemUpdateRequest,
+    WorkItemRefreshResponse, WorkItemRelaneRequest, WorkItemRunsList, WorkItemUpdateRequest,
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
 use fabro_types::{RunId, SortDirection};
@@ -787,10 +787,13 @@ pub(in crate::server::handler) async fn update_work_item(
     Ok(Json(api_item(item)).into_response())
 }
 
-/// The lane move is a USER operation (denkhaus/work#1065): the tranche
-/// model's session move, never an agent-run capability — a worker
-/// principal is refused before any store or tracker call, so the run
-/// tools never carry lane assignment.
+/// The general lane move is a USER operation (denkhaus/work#1065): the
+/// tranche model's session move. A worker principal is refused before
+/// any store or tracker call, so the run tools never carry general lane
+/// assignment. The ONE narrow exception lives in [`relane_work_item`]
+/// below: since the operator decision of 2026-12-12 (denkhaus/work#2154)
+/// a run may move an unambiguously misrouted item — but only to the
+/// fixed no-lane + ops placement, never to a lane of its choosing.
 pub(in crate::server::handler) async fn lane_work_item(
     auth: RequiredRunManagementActor,
     State(state): State<Arc<AppState>>,
@@ -823,6 +826,130 @@ pub(in crate::server::handler) async fn lane_work_item(
         .await
         .map_err(tracker_failed)?;
     Ok(Json(api_item(item)).into_response())
+}
+
+/// The run re-lane door (denkhaus/work#2154, operator decision
+/// 2026-12-12 — the narrow exception to the lane-move posture of
+/// denkhaus/work#1065): a run may move an UNAMBIGUOUSLY misrouted item,
+/// but the placement is fixed — every lane label comes off and the
+/// free-form `ops` topic label goes on, the same route an out-of-repo
+/// or deploy-conditioned follow-on files with (PR #955). The request
+/// names no lane, so the door cannot become a general lane-move
+/// capability: the general surface stays the user's `lane_work_item`.
+///
+/// What the door enforces, and what it cannot:
+/// - LOCK WINS: an operator-locked item answers 409 (`item_locked`) before any
+///   tracker write.
+/// - TARGET VALIDITY: the placement is the door's constant, not a parameter — a
+///   lane typo or an arbitrary lane move is impossible.
+/// - AUDIT: the mandatory `evidence` sentence lands as the provenance-marked
+///   comment on the item (the write door's marking, denkhaus/work#1753), naming
+///   the item, the old lane, the new placement and the evidence.
+/// - AMBIGUITY is prompt-side: the door cannot judge whether the item's own
+///   text establishes the misroute — that judgment rule lives in the calling
+///   workflow's planner prompt; a judgment-call item stays release-only
+///   (`fabro_work_release`).
+pub(in crate::server::handler) async fn relane_work_item(
+    auth: RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<WorkItemRelaneRequest>,
+) -> Result<Response, ApiError> {
+    let item_key = request.item_key.trim();
+    if item_key.is_empty() {
+        return Err(ApiError::bad_request(
+            "itemKey must not be blank; name the misrouted item",
+        ));
+    }
+    let evidence = request.evidence.trim();
+    if evidence.is_empty() {
+        return Err(ApiError::bad_request(
+            "evidence must not be blank: the audit comment needs the sentence that \
+             establishes the misroute",
+        ));
+    }
+    let project = resolve_project(&state, &auth.0, &project_id).await?;
+    // LOCK WINS: the operator lock is checked before any tracker read
+    // or write — a locked item is the operator's disposition, never a
+    // run's (the lock door's posture, denkhaus/work#1420).
+    if state
+        .work_store()
+        .locked_items(&project.project_id)
+        .await
+        .map_err(store_error)?
+        .iter()
+        .any(|locked| locked == item_key)
+    {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "item {item_key} carries an operator lock — a run never re-lanes a locked \
+                 item; the lock always wins"
+            ),
+            "item_locked",
+        ));
+    }
+    let tracker = tracker_for(&state, &project).await?;
+    let item = tracker
+        .get(&project, item_key)
+        .await
+        .map_err(tracker_failed)?
+        .ok_or_else(|| not_found("work item", item_key))?;
+    // The old lane, for the audit comment: every declared lane label
+    // the item currently carries (an item carries at most one, but the
+    // sentence names what it saw).
+    let old_lanes: Vec<&str> = project
+        .lane_labels
+        .iter()
+        .filter(|(_, label)| item.labels.contains(label))
+        .map(|(lane, _)| lane.as_str())
+        .collect();
+    let old_lane_text = if old_lanes.is_empty() {
+        "none".to_string()
+    } else {
+        old_lanes.join(", ")
+    };
+    // The move: lane labels off (`set_lane(None)`), then the ops topic
+    // label on when the item does not carry it yet.
+    let mut moved = tracker
+        .set_lane(&project, item_key, None)
+        .await
+        .map_err(tracker_failed)?;
+    if !moved
+        .labels
+        .iter()
+        .any(|label| label == fabro_work::OPS_TOPIC_LABEL)
+    {
+        moved = tracker
+            .add_labels(&project, item_key, &[
+                fabro_work::OPS_TOPIC_LABEL.to_string()
+            ])
+            .await
+            .map_err(tracker_failed)?;
+    }
+    // The audit trace: the item's comment channel carries the move —
+    // who (the provenance block names the run), what (item, old lane,
+    // new placement), why (the caller's evidence sentence).
+    let audit = format!(
+        "Re-laned to the operator queue: lane(s) {old_lane_text} -> no lane + `{}` label. \
+         Evidence: {evidence}",
+        fabro_work::OPS_TOPIC_LABEL
+    );
+    tracker
+        .comment(
+            &project,
+            item_key,
+            &super::radius::provenance_marked_body(&audit, &auth.0),
+        )
+        .await
+        .map_err(tracker_failed)?;
+    tracing::info!(
+        project = %project.project_id,
+        item_key = %item_key,
+        old_lane = %old_lane_text,
+        "run re-lane: item moved to the operator queue (work#2154)"
+    );
+    Ok(Json(api_item(moved)).into_response())
 }
 
 /// The operator lock door (denkhaus/work#1420): `lock` places the lock,

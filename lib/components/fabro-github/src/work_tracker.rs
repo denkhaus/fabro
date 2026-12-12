@@ -804,6 +804,25 @@ impl TrackerProvider for GitHubTracker {
             .ok_or_else(|| anyhow::anyhow!("GitHub did not return an issue"))
     }
 
+    async fn add_labels(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+        labels: &[String],
+    ) -> anyhow::Result<WorkItem> {
+        let number = Self::issue_number(item_key)?;
+        // Each label is ensured (color-safe create) then attached; a
+        // label the item already carries is a GitHub no-op on add, so
+        // the loop is idempotent per label.
+        for label in labels {
+            self.ensure_label(label).await?;
+            self.add_label(number, label).await?;
+        }
+        let value = self.list_issue_json(project, number).await?;
+        self.json_item(&value)
+            .ok_or_else(|| anyhow::anyhow!("GitHub did not return an issue"))
+    }
+
     async fn close(
         &self,
         _project: &WorkProject,
