@@ -606,6 +606,193 @@ async fn the_mark_door_refuses_user_principals() {
     );
 }
 
+/// The verdict transition table at the door (denkhaus/work#2172): a
+/// field whose LATEST verdict is settled takes no further write — the
+/// same value included (a second mark pollutes the verdict record
+/// stream) and any flip included. The failed adjudicator lap of
+/// 2026-12-12 re-verdicted one settled run ELEVEN times inside a lap
+/// and flipped it to refused after its item had closed (work#2165);
+/// five refused verdicts overwrote verified ones minutes after the
+/// settle (PR #958's operator-attention section) — both rode the
+/// last-write-wins door this table closes. The table is per field: the
+/// settled `merge` never closes `closable` (the merger's closing pass
+/// writes its FIRST verdict there on merge-settled runs).
+#[tokio::test]
+async fn a_settled_field_refuses_every_further_mark_including_the_same_value() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let merger = RunId::new();
+    let target = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        merger,
+        "merger",
+        fabro_server::test_support::test_grants_integrator(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let adjudicator_token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+    let merger_token = state.test_issue_worker_token_with_run_tools(&merger);
+
+    // The first mark settles the field.
+    let response = mark_call(
+        &app,
+        &adjudicator_token,
+        &target,
+        json!({"field": "merge", "verdict": "enabled"}),
+    )
+    .await;
+    response_json(response, StatusCode::OK, "the first mark settles merge").await;
+
+    // Every further write refuses — the same value, the flips, the
+    // park: the settled field is closed to every principal.
+    for verdict in ["enabled", "refused", "verified", "parked"] {
+        let response = mark_call(
+            &app,
+            &adjudicator_token,
+            &target,
+            json!({"field": "merge", "verdict": verdict}),
+        )
+        .await;
+        let body = response_json(
+            response,
+            StatusCode::CONFLICT,
+            &format!("the settled merge field refuses {verdict}"),
+        )
+        .await;
+        assert_eq!(
+            body["errors"][0]["code"].as_str(),
+            Some("verdict_settled"),
+            "the settled-field refusal carries the wire code: {body}"
+        );
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .expect("refusal detail")
+                .contains("settled at `enabled`"),
+            "the refusal names the verdict the field settled under: {body}"
+        );
+    }
+
+    // Per-field independence: `closable` is still pending — the
+    // merger's first write goes through on the merge-settled run (the
+    // closing pass's shape), and only the SECOND closable write
+    // refuses.
+    let response = mark_call(
+        &app,
+        &merger_token,
+        &target,
+        json!({"field": "closable", "verdict": "enabled"}),
+    )
+    .await;
+    response_json(response, StatusCode::OK, "closable takes its first mark").await;
+    let response = mark_call(
+        &app,
+        &merger_token,
+        &target,
+        json!({"field": "closable", "verdict": "enabled"}),
+    )
+    .await;
+    let body = response_json(
+        response,
+        StatusCode::CONFLICT,
+        "the settled closable field refuses the re-mark",
+    )
+    .await;
+    assert_eq!(
+        body["errors"][0]["code"].as_str(),
+        Some("verdict_settled"),
+        "the table is per field and closes each settled one: {body}"
+    );
+}
+
+/// Parked stays writable — the open escalation re-parks every pass
+/// (evidence updates) and the park resolution settles it: the
+/// `parked → verified` settle of PR #958's flow is the canonical legal
+/// transition. The settling mark closes the field like any other.
+#[tokio::test]
+async fn a_parked_field_stays_writable_until_the_settling_mark() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let target = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    seed_run(
+        &store,
+        target,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+
+    let mark = |verdict: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        let run = target;
+        async move {
+            let response = mark_call(
+                &app,
+                &token,
+                &run,
+                json!({"field": "merge", "verdict": verdict}),
+            )
+            .await;
+            let context = format!("merge={verdict} lands");
+            response_json(response, StatusCode::OK, &context).await
+        }
+    };
+
+    // The park, then the re-park (the fast path's evidence update —
+    // parked stays queued and writable), then the park resolution.
+    mark("parked").await;
+    mark("parked").await;
+    mark("verified").await;
+
+    // The settling mark closed the field: the next write refuses.
+    let response = mark_call(
+        &app,
+        &token,
+        &target,
+        json!({"field": "merge", "verdict": "refused"}),
+    )
+    .await;
+    let body = response_json(
+        response,
+        StatusCode::CONFLICT,
+        "the settled verified field refuses",
+    )
+    .await;
+    assert_eq!(
+        body["errors"][0]["code"].as_str(),
+        Some("verdict_settled"),
+        "the park resolution settles the field against further writes: {body}"
+    );
+}
+
 /// The queue's anti-join over HTTP: terminal runs without a verdict on
 /// the field, minus the verdicted, minus the non-terminal — and the
 /// marked run leaves the merge queue while the closable field stays
@@ -3250,12 +3437,19 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
 /// PR-creation race shape (run 01M9EBHM…/PR #921: the fast path
 /// refused the run between `pull_request.requested` and
 /// `pull_request.created`, the refusal released the claim, and the PR
-/// starved outside every door). The re-admitted entry reaches the
-/// verdict door, the enabled verdict hands it to the merger's
-/// worklist, and the merge queue then drops it (no re-mark churn while
-/// the merger owns it).
+/// starved outside every door).
+///
+/// The repair flip is EVIDENCE-BASED legal (operator decision of
+/// 2026-12-12, denkhaus/work#2172): `refused -> enabled` on `merge`
+/// passes the transition table exactly when the run carries the pool
+/// re-admission shape — terminal, unarchived, an OPEN pull request, a
+/// released claim, and its item fold reading `no_claim_open_item` (the
+/// same inputs `readmits_pool_run` checks for the queue arm). The
+/// flipped `enabled` settles the field like any first mark: the
+/// re-admission ends, the run reaches the merger's worklist, and a
+/// further mark refuses.
 #[tokio::test]
-async fn the_merge_queue_re_admits_pool_runs_with_an_open_pull_request() {
+async fn the_pool_re_admitted_refused_run_takes_its_repair_flip() {
     let (app, state, store) = orchestration_app();
     let adjudicator = RunId::new();
     let starved = RunId::new();
@@ -3367,8 +3561,10 @@ async fn the_merge_queue_re_admits_pool_runs_with_an_open_pull_request() {
         "the ordinary pending run stays queued: {merge_queue}"
     );
 
-    // The verdict door still serves the re-admitted run: the fast path
-    // (or its agent pass) marks it against the PR it now carries.
+    // The repair flip: the adjudicator marks the re-admitted run
+    // against the PR it now carries — the evidence shape makes
+    // refused -> enabled the one legal settled write (operator decision
+    // of 2026-12-12, denkhaus/work#2172).
     let response = mark_call(
         &app,
         &token,
@@ -3376,7 +3572,7 @@ async fn the_merge_queue_re_admits_pool_runs_with_an_open_pull_request() {
         json!({"field": "merge", "verdict": "enabled"}),
     )
     .await;
-    response_json(response, StatusCode::OK, "mark the re-admitted run").await;
+    response_json(response, StatusCode::OK, "the repair flip lands").await;
 
     // The merger's worklist (closable anti-join restricted to
     // merge=enabled) now holds the starved run — the PR the merger
@@ -3406,6 +3602,132 @@ async fn the_merge_queue_re_admits_pool_runs_with_an_open_pull_request() {
         !after_ids.contains(&starved.to_string()),
         "the enabled verdict leaves the merge queue to the merger: {after_ids:?}"
     );
+
+    // The flipped enabled settled the field like any first mark: the
+    // next write refuses — the exception is one write, not a license.
+    let response = mark_call(
+        &app,
+        &token,
+        &starved,
+        json!({"field": "merge", "verdict": "refused"}),
+    )
+    .await;
+    let body = response_json(
+        response,
+        StatusCode::CONFLICT,
+        "the second mark after the repair flip refuses",
+    )
+    .await;
+    assert_eq!(
+        body["errors"][0]["code"].as_str(),
+        Some("verdict_settled"),
+        "the flipped enabled is settled against further writes: {body}"
+    );
+}
+
+/// The repair flip's negative shapes (denkhaus/work#2172, operator
+/// decision of 2026-12-12): `refused -> enabled` is legal ONLY under
+/// the pool re-admission evidence shape, so a refused run outside the
+/// shape answers 409 `verdict_settled` — no open pull request (the PR
+/// anchor is gone), an item whose chain holds LANDED work (the fold is
+/// `closable_landed`, not `no_claim_open_item`), and a run whose claim
+/// still HOLDS the item (the reconciler's refused arm owns that
+/// release, never a repair flip).
+#[tokio::test]
+async fn a_refused_run_outside_the_pool_shape_refuses_the_repair_flip() {
+    let (app, state, store) = orchestration_app();
+    let adjudicator = RunId::new();
+    let pr_less = RunId::new();
+    let landed_item = RunId::new();
+    let lander = RunId::new();
+    let live_claim = RunId::new();
+    seed_run(
+        &store,
+        adjudicator,
+        "adjudicator",
+        fabro_server::test_support::test_grants_verdict_writer(),
+        true,
+    )
+    .await;
+    for run in [&pr_less, &landed_item, &lander, &live_claim] {
+        seed_run(
+            &store,
+            *run,
+            "develop",
+            fabro_types::settings::run::RunGrantsSettings::default(),
+            true,
+        )
+        .await;
+    }
+    seed_work_project(&state).await;
+    let work_store =
+        fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+
+    // The landed fold: the target claimed the item, released, and an
+    // earlier lap's claim LANDED — the item's chain holds work, so the
+    // fold is not the pool's.
+    let landed_target_claim = seed_claim(&state, &landed_item, "denkhaus/work#11").await;
+    work_store
+        .release(&landed_target_claim, "merge refused: superseded")
+        .await
+        .expect("the target's claim releases");
+    let landed_claim = seed_claim(&state, &lander, "denkhaus/work#11").await;
+    work_store
+        .activate(&landed_claim)
+        .await
+        .expect("the lander's claim activates");
+    work_store
+        .land(
+            &landed_claim,
+            Some("https://github.com/denkhaus/fabro/pull/12"),
+        )
+        .await
+        .expect("the item's work lands");
+
+    // The live claim: still granted on its item — the plain anti-join
+    // owns this run, never the pool arm.
+    seed_claim(&state, &live_claim, "denkhaus/work#12").await;
+
+    let token = state.test_issue_worker_token_with_run_tools(&adjudicator);
+    // Each shape takes its FIRST mark (refused) — the race's refusal is
+    // a first write and stays legal whatever the shape.
+    for target in [&pr_less, &landed_item, &live_claim] {
+        let response = mark_call(
+            &app,
+            &token,
+            target,
+            json!({"field": "merge", "verdict": "refused"}),
+        )
+        .await;
+        response_json(response, StatusCode::OK, "the first mark settles").await;
+    }
+
+    // The flips refuse: none of the three runs carries the pool
+    // evidence shape (no open PR / landed item fold / holding claim).
+    for (target, why) in [
+        (&pr_less, "no open pull request"),
+        (&landed_item, "the item fold holds landed work"),
+        (&live_claim, "the claim still holds the item"),
+    ] {
+        let response = mark_call(
+            &app,
+            &token,
+            target,
+            json!({"field": "merge", "verdict": "enabled"}),
+        )
+        .await;
+        let body = response_json(
+            response,
+            StatusCode::CONFLICT,
+            &format!("the repair flip refuses: {why}"),
+        )
+        .await;
+        assert_eq!(
+            body["errors"][0]["code"].as_str(),
+            Some("verdict_settled"),
+            "outside the pool shape the flip is an ordinary settled write ({why}): {body}"
+        );
+    }
 }
 
 /// The manage door (ADR-0044): the triage decision's keyed home. A

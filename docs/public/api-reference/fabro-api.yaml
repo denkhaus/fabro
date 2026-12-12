@@ -4653,6 +4653,27 @@ paths:
         caller's workflow is not on the allowlist; or the field is not
         the caller's to write; or the caller is not a workflow run at
         all), `404` (`run not found`), `400` (invalid field or verdict).
+
+        The write is a transition table, not last-write-wins
+        (denkhaus/work#2172): the door reads the target's latest verdict
+        on the field and refuses a write a settled field cannot take.
+        A field whose latest verdict is settled — `enabled`, `refused`,
+        or `verified` — accepts no further write, the same value
+        included (a second mark pollutes the verdict record stream).
+        `pending` (no verdict yet) and `parked` (an open operator
+        escalation: evidence updates, park resolution) accept any
+        verdict. The table is per field: a settled `merge` never
+        closes `closable`.
+
+        The one settled exception is the pool re-admission repair flip
+        (denkhaus/work#2115/#2125, operator decision of 2026-12-12):
+        `merge` from `refused` to `enabled` lands only while the target
+        carries the pool re-admission evidence shape — terminal,
+        unarchived, an OPEN pull request, a released claim, and its
+        item fold reading `no_claim_open_item` (the same inputs the
+        merge queue's re-admission walk checks). Without that evidence
+        the flip answers `409` with code `verdict_settled` like every
+        other settled write.
       parameters:
         - $ref: "#/components/parameters/RunId"
       requestBody:
@@ -4688,6 +4709,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The field's latest verdict is settled — the transition table takes no further write on it, the same value included (code `verdict_settled`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
