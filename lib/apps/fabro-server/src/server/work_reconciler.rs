@@ -25,10 +25,13 @@
 //!   the next pass UNLESS the parked run carries an open pull request — that
 //!   claim stays for the merge ladder (the work#2147 carve-out)
 //!   (denkhaus/work#2091: "next run re-enters" is true by construction, the
-//!   park record stays for the human); a claim whose run is terminal releases
-//!   on the acceptance fold's release arms — a refused verdict or a stuck
-//!   window fires IN THE SAME PASS whatever pull request the projection
-//!   carries, the verdict outranking the awaiting-merge routing
+//!   park record stays for the human); a refused verdict releases a FINISHED
+//!   park's claim too (denkhaus/work#2225: the queue admits finished parks,
+//!   work#2155, so the adjudicator can refuse a non-terminal run — the refusal
+//!   outranks the park, the open item returns to the queue); a claim whose run
+//!   is terminal releases on the acceptance fold's release arms — a refused
+//!   verdict or a stuck window fires IN THE SAME PASS whatever pull request the
+//!   projection carries, the verdict outranking the awaiting-merge routing
 //!   (denkhaus/work#2168 clause 1) — and otherwise moves to `awaiting_merge`
 //!   (PR open) or holds for the adjudicator (no PR — the failed family releases
 //!   pre-verdict, denkhaus/work#1620) — run status is the truth, wall-clock age
@@ -1311,6 +1314,51 @@ async fn reconcile_run_state(
         .await;
         return;
     }
+    // The refused release outranks the park (denkhaus/work#2225): the
+    // adjudication queue admits FINISHED parks (work#2155 — parked,
+    // soft_stop, owner_pending), so the adjudicator can refuse a run
+    // that is NOT terminal. A park nothing re-enters but the operator
+    // once held that claim forever against a settled judgment: the
+    // refusal says this lap will not deliver, so the claim releases and
+    // the OPEN item returns to the queue re-claimable (the 2026-12-13
+    // live burn on work#1648: the claim sat `granted` 1 h 40 past a
+    // 14:35 refusal while re-serve laps burned adjudication on the same
+    // item). The verdict guard keeps every OTHER park shape pinned —
+    // no verdict, `enabled`, `verified` — the operator's park
+    // disposition stays their releaser (work#2168's boundary, held).
+    // The fold keeps its own ordering: integration evidence (a
+    // `closable` enabled verdict, an observed-merged PR) outranks the
+    // refusal and falls through to the ordinary routing below, so a
+    // claim the merge ladder still owes a verdict for never releases
+    // here. Terminal runs keep the full ladder below — this arm is the
+    // finished parks' only verdict door.
+    if projection.status.is_finished_park()
+        && verdicts.0.get(&claim.run_id).copied()
+            == Some(fabro_types::OrchestrationVerdict::Refused)
+    {
+        let fold = match super::acceptance::live_claim_fold(
+            state,
+            claim,
+            verdicts,
+            Some(projection.as_ref()),
+        )
+        .await
+        {
+            Ok(fold) => fold,
+            Err(error) => {
+                tracing::warn!(
+                    claim_id = %claim.claim_id,
+                    error = ?error,
+                    "work reconciler: acceptance fold read failed; claim holds"
+                );
+                return;
+            }
+        };
+        if let ReconcilerDisposition::Release(reason) = reconciler_disposition(fold) {
+            release_verdict(state, claim, reason, report).await;
+            return;
+        }
+    }
     if !projection.status.is_terminal() {
         return;
     }
@@ -1965,11 +2013,13 @@ mod tests {
     /// never fires when the cadence breaks: the 2026-12-10 pileup held
     /// live claims ~36 h past their verdicts.
     ///
-    /// Boundary (the live-verified five-run shape): a NON-terminal
-    /// parked run's claim still holds — the hold seam's RunActive pin
-    /// precedes the verdict arms for non-terminal runs by design, and
-    /// the parked run's releaser is the operator's park disposition,
-    /// not the reconciler's verdict ladder.
+    /// Boundary (the live-verified five-run shape, RETIRED by
+    /// denkhaus/work#2225): a NON-terminal parked run's refused claim
+    /// used to hold — the parked run's releaser was the operator's park
+    /// disposition. Since work#2155 the queue admits finished parks, so
+    /// refusals land on non-terminal runs and the reconciler now
+    /// releases them (see
+    /// [`a_refused_verdict_releases_a_finished_parks_claim`]).
     #[tokio::test]
     async fn a_refused_verdict_releases_a_pr_carrying_terminal_run_s_claim_in_one_pass() {
         let tracker = Arc::new(ScriptedTracker::default());
@@ -2038,6 +2088,225 @@ mod tests {
                 == Some("merge refused: the adjudicator rejected the run")),
             "the release carries the verdict's own reason: {released:?}"
         );
+    }
+
+    /// THE FINISHED-PARK REFUSED RELEASE (denkhaus/work#2225, the
+    /// 2026-12-13 claim-deadlock): the queue admits finished parks
+    /// (work#2155), so the adjudicator can refuse a run that is NOT
+    /// terminal — and the release arms used to live behind the
+    /// terminal gate, so a parked run's refused claim held forever
+    /// while nothing re-entered the run (live burn: work#1648's claim
+    /// sat `granted` 1 h 40 past a 14:35 refusal, re-serve laps
+    /// burning adjudication on the same item). Every finished-park
+    /// reason releases on the refusal, the item returns to the queue
+    /// (the re-grant wins), and the release carries the verdict's own
+    /// reason.
+    #[tokio::test]
+    async fn a_refused_verdict_releases_a_finished_parks_claim() {
+        for blocked_reason in [
+            fabro_types::BlockedReason::Parked,
+            fabro_types::BlockedReason::OwnerPending,
+        ] {
+            let tracker = Arc::new(ScriptedTracker::default());
+            let (state, store) = state_with(Arc::clone(&tracker)).await;
+            let run_id = fabro_types::RunId::new();
+            let item_key = format!("denkhaus/work/{run_id}");
+            let granted = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key: item_key.clone(),
+                    run_id,
+                    lane: "loop".to_string(),
+                })
+                .await
+                .expect("grant");
+            assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+            // The worker concluded, the park pins the claim: NOT terminal.
+            seed_run_row(
+                &state,
+                run_id,
+                fabro_types::RunStatus::Blocked { blocked_reason },
+                std::collections::HashMap::new(),
+            )
+            .await;
+            append_verdict(
+                &state,
+                &run_id,
+                fabro_types::OrchestrationField::Merge,
+                fabro_types::OrchestrationVerdict::Refused,
+            )
+            .await;
+
+            // ONE pass releases the claim (the item is open: no view row).
+            let _ = run_pass(&state).await;
+
+            assert!(
+                store
+                    .active_claim_for_run(&run_id)
+                    .await
+                    .expect("claim read")
+                    .is_none(),
+                "{blocked_reason:?}: the refused verdict released the finished park's claim"
+            );
+            let released = store
+                .released_claims_of_run(&run_id)
+                .await
+                .expect("released read");
+            assert!(
+                released.iter().any(|claim| claim.release_reason.as_deref()
+                    == Some("merge refused: the adjudicator rejected the run")),
+                "{blocked_reason:?}: the release carries the verdict's own reason: {released:?}"
+            );
+            // The queue return: the item re-grants to a fresh lap with no
+            // manual release — the deadlock's whole damage healed.
+            let reclaimed = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key:   item_key.clone(),
+                    run_id:     fabro_types::RunId::new(),
+                    lane:       "loop".to_string(),
+                })
+                .await
+                .expect("re-grant");
+            assert!(
+                matches!(reclaimed, fabro_work::GrantOutcome::Granted(_)),
+                "{blocked_reason:?}: the released item is re-claimable"
+            );
+        }
+    }
+
+    /// The closed-item half of the smoke arm (denkhaus/work#2225): a
+    /// refused finished park on a CLOSED item releases as today — the
+    /// fold reads the closed view row and the claim leaves the ledger
+    /// in the same pass (the tracker-gated closed-item arm stays the
+    /// live-read authority when its interval is due; this pin proves
+    /// the fold arm covers the shape between checks).
+    #[tokio::test]
+    async fn a_refused_finished_park_on_a_closed_item_releases_as_today() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#2225".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+        seed_run_row(
+            &state,
+            run_id,
+            fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            },
+            std::collections::HashMap::new(),
+        )
+        .await;
+        append_verdict(
+            &state,
+            &run_id,
+            fabro_types::OrchestrationField::Merge,
+            fabro_types::OrchestrationVerdict::Refused,
+        )
+        .await;
+        state
+            .stores
+            .work_item_views
+            .put("fabro", &fabro_work::WorkItem {
+                item_key:   "denkhaus/work#2225".to_string(),
+                title:      "the deadlock item".to_string(),
+                body:       String::new(),
+                state:      "closed".to_string(),
+                labels:     Vec::new(),
+                priority:   0,
+                url:        "https://github.com/denkhaus/work/issues/2225".to_string(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  Some(chrono::Utc::now()),
+            })
+            .await
+            .expect("closed view row seed");
+
+        let _ = run_pass(&state).await;
+
+        assert!(
+            store
+                .active_claim_for_run(&run_id)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the closed item's refused finished-park claim released"
+        );
+    }
+
+    /// The unchanged shapes (denkhaus/work#2225): an `enabled` verdict
+    /// on a finished park keeps the claim pinned (the merger's
+    /// worklist, not a release), and integration evidence — an
+    /// observed-merged PR — outranks the refusal on a finished park
+    /// exactly as it does on every other shape (the fold answers
+    /// `closable_landed`, never a release; the claim the merge ladder
+    /// still owes a verdict for holds).
+    #[tokio::test]
+    async fn enabled_and_integration_evidence_shapes_hold_a_finished_parks_claim() {
+        for (merge, pr_state) in [
+            (
+                fabro_types::OrchestrationVerdict::Enabled,
+                None::<fabro_types::PullRequestState>,
+            ),
+            (
+                fabro_types::OrchestrationVerdict::Refused,
+                Some(fabro_types::PullRequestState::Merged),
+            ),
+        ] {
+            let tracker = Arc::new(ScriptedTracker::default());
+            let (state, store) = state_with(Arc::clone(&tracker)).await;
+            let run_id = fabro_types::RunId::new();
+            let granted = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key: format!("denkhaus/work/{run_id}"),
+                    run_id,
+                    lane: "loop".to_string(),
+                })
+                .await
+                .expect("grant");
+            assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+            let status = fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            };
+            match pr_state {
+                Some(pr_state) => {
+                    seed_run_row_with_pr(&state, run_id, status, Some(pr_state)).await;
+                }
+                None => {
+                    seed_run_row(&state, run_id, status, std::collections::HashMap::new()).await;
+                }
+            }
+            append_verdict(
+                &state,
+                &run_id,
+                fabro_types::OrchestrationField::Merge,
+                merge,
+            )
+            .await;
+
+            let _ = run_pass(&state).await;
+
+            assert!(
+                store
+                    .active_claim_for_run(&run_id)
+                    .await
+                    .expect("claim read")
+                    .is_some(),
+                "merge={merge:?}, pr={pr_state:?}: the finished park's claim stays held"
+            );
+        }
     }
 
     // ── The tracker-unavailable gate (denkhaus/work#2167) ──────────────
