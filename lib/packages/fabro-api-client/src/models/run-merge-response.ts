@@ -15,7 +15,7 @@
 
 
 /**
- * The merger\'s merge result (ADR-0039 stage E): the door merged the run\'s pull request (or found it already merged — the sweep is idempotent, a re-drive of a merged run answers 200).
+ * The merger\'s merge result: the door merged the run\'s pull request (or found it already merged — the sweep is idempotent, a re-drive of a merged run answers 200).
  */
 export interface RunMergeResponse {
     /**

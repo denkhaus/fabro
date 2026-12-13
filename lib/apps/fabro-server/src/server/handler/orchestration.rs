@@ -23,9 +23,10 @@ use axum::{Json, Router};
 use axum_extra::extract::Query as ExtraQuery;
 use fabro_api::types::{
     GlobalObservation, GlobalObservationList, ObservationManageRequest,
-    ObservationManageRequestAction, ObservationManageResponse, ObservationWorkItemLink,
-    PaginationMeta, RunMergeResponse, RunObservation, RunObservationList,
-    RunOrchestrationMarkRequest, RunOrchestrationMarkResponse, RunQueueList, RunResolveResponse,
+    ObservationManageRequestAction, ObservationManageResponse, ObservationRemoveRequest,
+    ObservationRemoveResponse, ObservationWorkItemLink, PaginationMeta, RunMergeResponse,
+    RunObservation, RunObservationList, RunOrchestrationMarkRequest, RunOrchestrationMarkResponse,
+    RunQueueList, RunResolveResponse,
 };
 use fabro_store::platform_records::{
     ObservationRecordedRecord, ObservationState, PlatformRecord, PlatformRecordKind,
@@ -67,6 +68,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/{id}/observations", get(list_observations))
         .route("/observations", get(list_global_observations))
         .route("/observations/manage", post(manage_observation))
+        .route("/observations/remove", post(remove_observation))
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -682,6 +684,76 @@ async fn manage_observation(
         decided_at: stored_decision.decided_at,
         by_run:     stored_decision.by_run.map(|run| run.to_string()),
         item_key:   None,
+    })
+    .into_response())
+}
+
+/// The per-row removal door (denkhaus/work#1550): one observation
+/// record, by its append-only `(runId, seq)` identity, deleted after
+/// the UI's explicit confirmation — the record row and its
+/// MATERIALIZED triage state go together. Destructive and
+/// unrecoverable. User-only (the link/unlink posture): a run worker
+/// principal is refused — a workflow never erases observation history.
+/// Work-store rows keyed to the identity (links, decisions) stay
+/// behind as inert rows, the same state a link written for a
+/// not-yet-appended seq sits in.
+async fn remove_observation(
+    RequiredRunManagementActor(principal): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<ObservationRemoveRequest>,
+) -> Result<Response, ApiError> {
+    // User-only (the link/unlink posture): a workflow never erases
+    // observation history — the door is the operator's, on the UI the
+    // confirmation guards.
+    if !matches!(principal, Principal::User(_)) {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Removing observation records is a user operation — run workers may not erase \
+             observation history (denkhaus/work#1550, the link/unlink posture)."
+                .to_string(),
+            "observation_remove_not_allowed",
+        ));
+    }
+    let run_id: RunId = request.run_id.parse().map_err(|err| {
+        ApiError::bad_request(format!("invalid runId '{}': {err}", request.run_id))
+    })?;
+    let seq = u64::try_from(request.seq).map_err(|_| {
+        ApiError::bad_request(format!(
+            "seq must be a record's non-negative per-run seq, not {}",
+            request.seq
+        ))
+    })?;
+    let removed = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .remove_observation(&run_id, seq)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = ?err, run_id = %run_id, seq, "observation removal failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Removing the observation record failed.",
+            )
+        })?;
+    if !removed {
+        return Err(ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            format!(
+                "No observation record {seq} on run {run_id} — the door keys on the record's \
+                 append-only identity."
+            ),
+            "observation_not_found",
+        ));
+    }
+    info!(
+        run_id = %run_id,
+        seq,
+        "observation record removed by the operator"
+    );
+    Ok(Json(ObservationRemoveResponse {
+        run_id: run_id.to_string(),
+        seq:    request.seq,
     })
     .into_response())
 }

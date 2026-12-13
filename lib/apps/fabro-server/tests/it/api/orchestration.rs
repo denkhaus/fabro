@@ -5159,3 +5159,132 @@ async fn the_resolve_door_refuses_live_and_conclusionless_shapes() {
         "the verdict-less refusal never invents a verdict: {body}"
     );
 }
+
+/// The per-row removal door (denkhaus/work#1550): a user removes one
+/// observation record by its append-only identity — the record row AND
+/// its materialized triage state go together, the run's other records
+/// stay, a worker principal is refused (the link/unlink posture — a
+/// workflow never erases observation history), and an absent identity
+/// is the manage door's 404 with its teaching code.
+#[tokio::test]
+async fn the_removal_door_deletes_one_record_for_a_user_only() {
+    let (app, state, store) = orchestration_app();
+    let run = RunId::new();
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let records = store.run_summary_store().platform_records();
+    let observation = |text: &str| {
+        fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+            fabro_store::platform_records::ObservationRecordedRecord {
+                category:  fabro_types::ObservationCategory::Painpoint,
+                text:      text.to_owned(),
+                execution: 1,
+                firing:    1,
+            },
+        )
+    };
+    let noise = records
+        .append(&run, &observation("noise to clear"), None)
+        .await
+        .expect("noise seed");
+    let signal = records
+        .append(&run, &observation("signal to keep"), None)
+        .await
+        .expect("signal seed");
+    let remove = |app: &axum::Router, token: &str, run: RunId, seq: i64| {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(api("/observations/remove"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "runId": run.to_string(),
+                    "seq": seq,
+                }))
+                .expect("remove body serializes"),
+            ))
+            .expect("remove request builds");
+        let app = app.clone();
+        async move { app.oneshot(request).await.expect("remove request runs") }
+    };
+
+    // A worker principal is refused: the door is the operator's, the
+    // link/unlink posture — run workers never erase observation history.
+    let worker_token = state.test_issue_worker_token_with_run_tools(&run);
+    let response = remove(&app, &worker_token, run, noise.seq.cast_signed()).await;
+    let body = response_json(response, StatusCode::FORBIDDEN, "worker refused").await;
+    assert_eq!(
+        body["errors"][0]["code"].as_str().expect("code"),
+        "observation_remove_not_allowed",
+        "the refusal carries its teaching code: {body}"
+    );
+
+    // The user removes the noise record: the response echoes the
+    // identity, and BOTH halves of the stored record go.
+    let user_token = fabro_server::test_support::TEST_DEV_TOKEN;
+    let response = remove(&app, user_token, run, noise.seq.cast_signed()).await;
+    let body = response_json(response, StatusCode::OK, "user removes").await;
+    assert_eq!(body["runId"].as_str(), Some(run.to_string().as_str()));
+    assert_eq!(body["seq"].as_i64(), Some(noise.seq.cast_signed()));
+    let remaining = records
+        .read_kind(
+            &run,
+            fabro_store::platform_records::PlatformRecordKind::ObservationRecorded,
+        )
+        .await
+        .expect("records read")
+        .iter()
+        .map(|stored| stored.seq)
+        .collect::<Vec<_>>();
+    assert_eq!(remaining, vec![signal.seq], "only the signal record stays");
+    assert_eq!(
+        records
+            .observation_triage_state(&run, noise.seq)
+            .await
+            .expect("the removed state reads"),
+        None,
+        "the materialized triage state dies with the record"
+    );
+    assert!(
+        records
+            .observation_triage_state(&run, signal.seq)
+            .await
+            .expect("the kept state reads")
+            .is_some(),
+        "the kept record keeps its materialized state"
+    );
+
+    // The per-run observations read serves the survivor only — the row
+    // disappeared from every surface.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api(&format!("/runs/{run}/observations")))
+        .header(header::AUTHORIZATION, format!("Bearer {user_token}"))
+        .body(Body::empty())
+        .expect("observations request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "observations read").await;
+    let observations = body["observations"].as_array().expect("observations");
+    assert_eq!(observations.len(), 1, "the removed row is gone: {body}");
+    assert!(
+        observations[0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("signal to keep")
+    );
+
+    // An absent identity is the manage door's 404, teaching code and all.
+    let response = remove(&app, user_token, run, noise.seq.cast_signed()).await;
+    let body = response_json(response, StatusCode::NOT_FOUND, "absent record refuses").await;
+    assert_eq!(
+        body["errors"][0]["code"].as_str().expect("code"),
+        "observation_not_found"
+    );
+}

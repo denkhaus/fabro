@@ -15,7 +15,7 @@
 
 
 /**
- * One observation record by its append-only identity: the run and the per-run seq (ADR-0038).
+ * One observation record by its append-only identity: the run and the per-run seq.
  */
 export interface ObservationRef {
     'runId': string;
