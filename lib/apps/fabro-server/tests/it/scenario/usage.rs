@@ -1,10 +1,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 use crate::helpers::{
-    MINIMAL_DOT, POLL_ATTEMPTS, POLL_INTERVAL, api, create_and_start_run_from_intent,
+    CONVERGENCE_BUDGET, MINIMAL_DOT, POLL_INTERVAL, api, create_and_start_run_from_intent,
     minimal_intent_json, minimal_intent_json_with_dry_run, test_app_state_with_options,
     test_app_with_scheduler, test_settings, wait_for_run_status,
 };
@@ -41,27 +41,36 @@ async fn aggregate_usage_increments_after_run_completes() {
     let status = wait_for_run_status(&app, &run_id, &["succeeded", "failed"]).await;
     assert_eq!(status, "succeeded");
 
+    // The poll keys on the wall-clock `CONVERGENCE_BUDGET` (work#2028, and
+    // work#2085 for this waiter): an attempt-count budget shrinks under the
+    // full-parallel IT tier, where load stretches every iteration.
     let mut total_runs = 0;
-    for _ in 0..POLL_ATTEMPTS {
-        let req = Request::builder()
-            .method("GET")
-            .uri(api("/usage"))
-            .body(Body::empty())
-            .unwrap();
+    timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let req = Request::builder()
+                .method("GET")
+                .uri(api("/usage"))
+                .body(Body::empty())
+                .unwrap();
 
-        let response = app.clone().oneshot(req).await.unwrap();
-        let body = crate::helpers::response_json(
-            response,
-            StatusCode::OK,
-            format!("{}:{}", file!(), line!()),
-        )
-        .await;
-        total_runs = body["totals"]["runs"].as_i64().unwrap();
-        if total_runs == 1 {
-            break;
+            let response = app.clone().oneshot(req).await.unwrap();
+            let body = crate::helpers::response_json(
+                response,
+                StatusCode::OK,
+                format!("{}:{}", file!(), line!()),
+            )
+            .await;
+            total_runs = body["totals"]["runs"].as_i64().unwrap();
+            if total_runs == 1 {
+                return;
+            }
+            sleep(POLL_INTERVAL).await;
         }
-        sleep(POLL_INTERVAL).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("usage totals did not converge to runs=1 within {CONVERGENCE_BUDGET:?}; last total_runs={total_runs}")
+    });
     assert_eq!(total_runs, 1);
 }
 
