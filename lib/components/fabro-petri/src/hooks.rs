@@ -723,7 +723,7 @@ impl FabroHooks {
             warn!(
                 run_id = %self.run_id,
                 node,
-                error = %error,
+                error = ?error,
                 "the stage envelope quarantine notice was not recorded"
             );
         }
@@ -820,7 +820,7 @@ impl FabroHooks {
             .clone()
             .unwrap_or_else(|| snapshot.sha.clone());
         if let Err(error) = self.record_branch(key, workspace, base_sha).await {
-            warn!(run_id = %self.run_id, error = %error.render(), "the run branch was not recorded");
+            warn!(run_id = %self.run_id, error = ?error, "the run branch was not recorded");
         }
     }
 
@@ -990,7 +990,7 @@ impl FabroHooks {
                     run_id = %self.run_id,
                     workspace,
                     sha,
-                    error = %error.render(),
+                    error = ?error,
                     "the checkpoint's diff was not computed"
                 );
                 (None, None)
@@ -1153,7 +1153,7 @@ impl FabroHooks {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => continue,
                 Err(error) => {
-                    warn!(run_id = %self.run_id, path, error = %error, "an artifact could not be read");
+                    warn!(run_id = %self.run_id, path, error = ?error, "an artifact could not be read");
                     continue;
                 }
             };
@@ -1439,7 +1439,7 @@ impl ExecutionHooks for FabroHooks {
                             execution = key.execution,
                             firing = key.firing,
                             attempt = key.attempt,
-                            error = %problem,
+                            error = ?problem,
                             "the failed attempt's checkpoint record was not written"
                         );
                     }
@@ -1454,7 +1454,7 @@ impl ExecutionHooks for FabroHooks {
                     execution = key.execution,
                     firing = key.firing,
                     attempt = key.attempt,
-                    error = %message,
+                    error = ?error,
                     "checkpoint failed; the run ends"
                 );
                 self.fail_run(&message);
@@ -1496,7 +1496,7 @@ impl ExecutionHooks for FabroHooks {
                 node,
                 execution = key.execution,
                 firing = key.firing,
-                error = %problem,
+                error = ?problem,
                 "the checkpoint record was not written"
             );
             problems.push(problem.render());
@@ -1519,7 +1519,7 @@ impl ExecutionHooks for FabroHooks {
                     node,
                     execution = key.execution,
                     firing = key.firing,
-                    error = %problem,
+                    error = ?problem,
                     "artifact collection failed"
                 );
                 problems.push(format!("artifact collection failed: {}", problem.render()));
@@ -1538,7 +1538,7 @@ impl ExecutionHooks for FabroHooks {
             "Petri run finished; recording the run's diff and running the run-end hooks"
         );
         if let Err(error) = self.record_run_diff().await {
-            warn!(run_id = %self.run_id, error = %error.render(), "the run's diff was not recorded");
+            warn!(run_id = %self.run_id, error = ?error, "the run's diff was not recorded");
         }
         self.inner.run_finished(context, finished).await
     }

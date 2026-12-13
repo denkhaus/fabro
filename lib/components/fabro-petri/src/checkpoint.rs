@@ -1218,7 +1218,7 @@ impl RunWorkspaces {
                 "backfilled the snapshot repository's ancestry from the platform worktree"
             ),
             Err(error) => tracing::warn!(
-                error = %error,
+                error = ?error,
                 worktree = %worktree,
                 "could not backfill the snapshot repository's ancestry from the platform worktree"
             ),

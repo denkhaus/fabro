@@ -402,7 +402,7 @@ impl Projector {
                     Err(error) => {
                         warn!(
                             run_id = %run_id,
-                            error = %collect_chain(&error).join(": "),
+                            error = ?error,
                             "Petri projection pass failed; the next signal retries it"
                         );
                         false
@@ -505,7 +505,7 @@ impl Projector {
                 Err(error) => {
                     warn!(
                         run_id = %run_id,
-                        error = %collect_chain(&error).join(": "),
+                        error = ?error,
                         "Petri projection pass failed at startup; the next signal retries it"
                     );
                     report.failed += 1;
@@ -738,7 +738,7 @@ impl Projector {
             }
             Err(error) => {
                 let chain = collect_chain(&error).join(": ");
-                warn!(run_id = %run_id, error = %chain, "Petri run does not replay; the view holds");
+                warn!(run_id = %run_id, error = ?error, "Petri run does not replay; the view holds");
                 Ok(NewEvents {
                     replay_failure: Some(chain),
                     ..nothing

@@ -553,7 +553,7 @@ fn asked_question(request: &InterviewRequest, stage: String) -> AskedQuestion {
             };
             ReviewTarget::new(&reference.label, &reference.url, kind)
                 .inspect_err(|error| {
-                    warn!(error = %error, "review target could not be shown");
+                    warn!(error = ?error, "review target could not be shown");
                 })
                 .ok()
         }),
