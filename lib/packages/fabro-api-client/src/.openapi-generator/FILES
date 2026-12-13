@@ -293,6 +293,8 @@ models/object-store-settings.ts
 models/observation-manage-request.ts
 models/observation-manage-response.ts
 models/observation-ref.ts
+models/observation-remove-request.ts
+models/observation-remove-response.ts
 models/observation-triage-decision.ts
 models/observation-work-item-link.ts
 models/operator-question-ask-request.ts

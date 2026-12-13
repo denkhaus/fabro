@@ -1,9 +1,28 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { createElement } from "react";
 import TestRenderer from "react-test-renderer";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import type { GlobalObservationList } from "@qltysh/fabro-api-client";
 
 let currentFeed: GlobalObservationList | undefined;
+
+// The ConfirmDialog's host (denkhaus/work#1550): headlessui's
+// transition machinery needs DOM refs react-test-renderer cannot
+// pass through, so the dialog renders as a plain tree here (the
+// automations test's pattern) — open renders, closed renders null.
+mock.module("@headlessui/react", () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: unknown }) =>
+    open ? createElement("div", { role: "dialog" }, children as never) : null,
+  DialogPanel: ({ children, ...props }: { children?: unknown }) =>
+    createElement("div", props, children as never),
+  DialogTitle: ({ children, ...props }: { children?: unknown }) =>
+    createElement("h2", props, children as never),
+}));
+
+/// The remove calls the confirmation dialog issues (the per-row remove
+/// action, denkhaus/work#1550): each entry is the payload the API
+/// client received.
+const removeCalls: Array<{ runId: string; seq: number }> = [];
 
 // Partial-mock (the run-observations test's pattern): spread the REAL
 // module so every export stays available to later files in the same
@@ -15,6 +34,18 @@ mock.module("../lib/api-client", () => ({
     listObservations: async () => ({
       data: currentFeed,
     }),
+    removeObservation: async (request: { runId: string; seq: number }) => {
+      removeCalls.push(request);
+      // The server-side state the revalidation reads back: the removed
+      // record is gone, the others stay.
+      currentFeed = {
+        ...currentFeed,
+        observations: (currentFeed?.observations ?? []).filter(
+          (item) => !(item.run_id === request.runId && item.seq === request.seq),
+        ),
+      } as GlobalObservationList;
+      return { data: { run_id: request.runId, seq: request.seq } };
+    },
   },
 }));
 
@@ -97,9 +128,45 @@ function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { cla
   return anchor!;
 }
 
+
+/// Finds a rendered button node by aria-label, or by its rendered text
+/// when no label is given — the remove-action pins click through the
+/// real rendered nodes instead of re-finding by position.
+function findButtonNode(
+  node: unknown,
+  ariaLabel?: string,
+  text?: string,
+): { props?: { onClick?: () => void } } | undefined {
+  function walk(node: unknown): { props?: { onClick?: () => void } } | undefined {
+    if (!node || typeof node !== "object") return undefined;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = walk(child);
+        if (hit) return hit;
+      }
+      return undefined;
+    }
+    const element = node as {
+      type?: unknown;
+      props?: { "aria-label"?: string; onClick?: () => void; children?: unknown };
+      children?: unknown;
+    };
+    if (element.type === "button") {
+      const label = element.props?.["aria-label"];
+      const buttonText = textFromNode(node as ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>);
+      if ((ariaLabel != null && label === ariaLabel) || (text != null && buttonText === text)) {
+        return element as { props?: { onClick?: () => void } };
+      }
+    }
+    return walk(element.children) ?? walk(element.props?.children);
+  }
+  return walk(node);
+}
+
 describe("ObservationsFeedView", () => {
   afterEach(() => {
     currentFeed = undefined;
+    removeCalls.length = 0;
     // Unmount AND distinct `?page=` per test: the DataTable's SWR key is
     // fixed otherwise, and SWR dedupes an identical key within two
     // seconds — the next test would read this test's cached rows.
@@ -440,10 +507,12 @@ describe("ObservationsFeedView triage decision drawer (work#2031)", () => {
     const renderer = await flushRows(renderFeed([DECIDED], "/observations?page=31"));
     const text = textFromNode(renderer.toJSON());
     expect(text).not.toContain("the friction is the run-end hook's own noise");
-    // No new column: the headers stay the seven the feed named before
-    // the drawer (When, Run, Stage, Type, State, Observation, Work items).
+    // No reason column: the headers stay the seven the feed named
+    // before the drawer (When, Run, Stage, Type, State, Observation,
+    // Work items) — plus the remove action's icon column
+    // (denkhaus/work#1550), which carries no header text.
     const headers = renderer.root.findAll((node) => node.type === "th");
-    expect(headers).toHaveLength(7);
+    expect(headers).toHaveLength(8);
     expect(text).not.toContain("Reason");
   });
 
@@ -548,4 +617,87 @@ describe("ObservationsFeedView decision bar (work#2057)", () => {
     expect(className).toContain("border-l-transparent");
     expect(className).not.toContain("border-l-orange-500");
   });
+
+  /// The per-row remove action (denkhaus/work#1550): every row carries
+  /// a trash icon that only ARMS an explicit confirmation — the delete
+  /// fires on the dialog's confirm alone, carries the row's (run id,
+  /// seq) identity, and the row disappears once the feed revalidates.
+  test("the remove action deletes a record only after the confirmation", async () => {
+    const renderer = await flushRows(renderFeed([
+      {
+        run_id: "01M6SGVZ4V1D",
+        seq: 2,
+        category: "note",
+        state: "none",
+        text: "noise to clear",
+        recorded_at: "2026-12-11T10:38:44Z",
+        linked_work_items: [],
+      },
+      {
+        run_id: "01M6SGVZ4V1D",
+        seq: 3,
+        category: "painpoint",
+        state: "untriaged",
+        text: "signal to keep",
+        recorded_at: "2026-12-11T10:39:44Z",
+        linked_work_items: [],
+      },
+    ], "/observations?page=41", 2));
+
+    // The trash icon is the row's remove control, labeled by the
+    // record's identity.
+    function buttons(node: unknown): Array<{ label?: string; text: string }> {
+      const found: Array<{ label?: string; text: string }> = [];
+      function walk(node: unknown): void {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const child of node) walk(child);
+          return;
+        }
+        const element = node as {
+          type?: unknown;
+          props?: { "aria-label"?: string };
+          children?: unknown;
+        };
+        if (element.type === "button") {
+          found.push({
+            label: element.props?.["aria-label"],
+            text: textFromNode(node as ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>),
+          });
+        }
+        walk(element.children);
+      }
+      walk(node);
+      return found;
+    }
+    const trash = buttons(renderer.toJSON()).find(
+      (button) => button.label === "Remove observation 01M6SGVZ4V1D 2",
+    );
+    expect(trash).toBeDefined();
+
+    // Clicking the icon arms the confirmation dialog — nothing is
+    // deleted yet.
+    const json = renderer.toJSON();
+    expect(textFromNode(json)).not.toContain("Remove observation record?");
+    const trashNode = findButtonNode(renderer.toJSON(), "Remove observation 01M6SGVZ4V1D 2");
+    await TestRenderer.act(async () => {
+      trashNode?.props?.onClick?.();
+    });
+    expect(textFromNode(renderer.toJSON())).toContain("Remove observation record?");
+    expect(removeCalls).toHaveLength(0);
+
+    // The confirm fires the delete with the row's identity; the row
+    // disappears once the feed revalidates against the served state.
+    const confirm = findButtonNode(renderer.toJSON(), undefined, "Remove record");
+    expect(confirm).toBeDefined();
+    await TestRenderer.act(async () => {
+      confirm?.props?.onClick?.();
+    });
+    expect(removeCalls).toEqual([{ runId: "01M6SGVZ4V1D", seq: 2 }]);
+    await flushRows(renderer);
+    const text = textFromNode(renderer.toJSON());
+    expect(text).not.toContain("noise to clear");
+    expect(text).toContain("signal to keep");
+  });
 });
+

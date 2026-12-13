@@ -8386,6 +8386,56 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/observations/remove:
+    post:
+      operationId: removeObservation
+      tags: [Observations]
+      summary: Remove an observation record
+      description: >-
+        The operator's per-row removal door (denkhaus/work#1550):
+        deletes one observation record by its append-only (runId, seq)
+        identity — the record row and its materialized triage state go
+        together, and the row disappears from every observations
+        surface (the global feed, the per-run read, the observation
+        counts). Destructive and unrecoverable: the UI confirms before
+        the call. User-only (the link/unlink posture): a run worker
+        principal is refused — a workflow never erases observation
+        history. Links and decisions keyed to the removed identity stay
+        behind as inert rows, the same state a link written for a
+        not-yet-appended seq sits in. Removing an absent record is a
+        404, the manage door's posture.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObservationRemoveRequest"
+      responses:
+        "200":
+          description: The removed record's identity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObservationRemoveResponse"
+        "400":
+          description: Malformed body or invalid run id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Caller is not a user (run workers may not remove records)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The observation record does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{projectId}/work-items/update:
     parameters:
       - $ref: "#/components/parameters/WorkProjectId"
@@ -23824,6 +23874,32 @@ components:
             record is already disposed, never re-issue this link" (the
             triager prompt quotes it verbatim as the terminal success
             signal), never a second row.
+
+    ObservationRemoveRequest:
+      description: >-
+        One observation record to remove (denkhaus/work#1550): the
+        (runId, seq) identity the observations row carries.
+      type: object
+      required:
+        - runId
+        - seq
+      properties:
+        runId:
+          type: string
+        seq:
+          type: integer
+
+    ObservationRemoveResponse:
+      description: The removed record's identity as stored.
+      type: object
+      required:
+        - runId
+        - seq
+      properties:
+        runId:
+          type: string
+        seq:
+          type: integer
 
     WorkItemCloseRequest:
       description: >-
