@@ -238,10 +238,13 @@ let fresh_served = ($fresh.envelope | get -o context_updates | default {} | get 
 if $fresh_served != [$RUN_PARKED_MARK, $RUN_C] {
     fail $"the settled run's packet must drop WITHOUT a note \(the queue read is the deterministic skip\), the parked and untouched packets re-serve: ($fresh_served | to json -r)"
 }
-# The drop rode the queue door: exactly one fresh merge-queue read for
-# the filter (field=merge, workflow=develop — the batch's own scope).
+# The drop rode the queue door: exactly one PLAIN fresh merge-queue
+# read for the filter (field=merge, workflow=develop, no verdict — the
+# batch's own scope). work#2212's drain arm adds the three
+# verdict-filtered reads beside it; the pin below keeps them apart on
+# the empty verdict flag.
 let fresh_queue_log = ((open --raw $fresh_state | from json | get -o log | default []) | where {|l|
-    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'queue') and (($l.flags?.field? | default '') == 'merge') and (($l.flags?.workflow? | default '') == 'develop')
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'queue') and (($l.flags?.field? | default '') == 'merge') and (($l.flags?.workflow? | default '') == 'develop') and (($l.flags?.verdict? | default '') == '')
 })
 if ($fresh_queue_log | length) != 1 {
     fail $"the fresh-verdict filter reads the merge queue once: ($fresh_queue_log | to json -r)"
@@ -526,6 +529,112 @@ let resolve_log_after = (open --raw $resolve_state | from json | get -o log | de
 })
 if (($resolve_log_after | where {|l| ($l.argv | get -o 2 | default '') == $RESOLVE_PARK_GREEN} | length) != 1) {
     fail $"a park the lap already resolved is never re-driven: ($resolve_log_after | to json -r)"
+}
+
+# --- Arm 11b (the orphaned-park drain, work#2212): the verdict-filtered
+# merge reads name the parks a SETTLED verdict left behind. The fixture
+# shapes: the green orphan (finished park, merge=verified, item closed,
+# no claim) resolves through the door once; the OPEN-item park stays
+# (THE GUARD, ADR-0057 — the seven hard parks stay); the CLAIMED park
+# (item closed) is the claims-ledger arm's to resolve (work#2081 — its
+# live claim pins it) and the drain never re-drives it; the terminal
+# run (not a park) never reaches the door.
+const ORPH_GREEN = "01ORPHGRN0000000000000000A"
+const ORPH_OPEN = "01ORPHGRN0000000000000000B"
+const ORPH_CLAIM = "01ORPHGRN0000000000000000C"
+const ORPH_TERM = "01ORPHTRM0000000000000000D"
+let orphan_state = (mktemp -t adjudicator-settle-orphan.XXXXXX.json)
+write-shim-state $orphan_state {
+    items: [
+        {itemKey: "denkhaus/work#30", title: "The closed orphan item", body: "the item body", state: "closed", labels: []}
+        {itemKey: "denkhaus/work#31", title: "The OPEN hard-park item", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#32", title: "The closed claimed item", body: "the item body", state: "closed", labels: []}
+        {itemKey: "denkhaus/work#33", title: "The closed terminal item", body: "the item body", state: "closed", labels: []}
+    ],
+    claims: [
+        {claimId: "claim-32", itemKey: "denkhaus/work#32", runId: $ORPH_CLAIM, lane: "loop", state: "active"}
+    ],
+    nextKey: 9430, log: [],
+    runs: [
+        {runId: $SETTLE_RUN, workflowSlug: "adjudicator", status: "running"}
+        {runId: $ORPH_GREEN, workflowSlug: "develop", status: "blocked", blockedReason: "parked", claimedItem: "denkhaus/work#30", project: "fabro"}
+        {runId: $ORPH_OPEN, workflowSlug: "develop", status: "blocked", blockedReason: "parked", claimedItem: "denkhaus/work#31", project: "fabro"}
+        {runId: $ORPH_CLAIM, workflowSlug: "develop", status: "blocked", blockedReason: "parked", claimedItem: "denkhaus/work#32", project: "fabro"}
+        {runId: $ORPH_TERM, workflowSlug: "develop", status: "succeeded", claimedItem: "denkhaus/work#33", project: "fabro"}
+    ],
+    marks: [
+        {runId: $ORPH_GREEN, field: "merge", verdict: "verified", byRun: $SETTLE_RUN}
+        {runId: $ORPH_OPEN, field: "merge", verdict: "refused", byRun: $SETTLE_RUN}
+        {runId: $ORPH_CLAIM, field: "merge", verdict: "verified", byRun: $SETTLE_RUN}
+        {runId: $ORPH_TERM, field: "merge", verdict: "refused", byRun: $SETTLE_RUN}
+    ],
+    observations: [],
+}
+let stdin_orphan = ({packets: [], parked_sweep: [], batch_size: 25, remaining_in_queue: 0} | to json --raw)
+let orphan = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $orphan_state [] $SETTLE_RUN $"($stdin_orphan)\n")
+if $orphan.exit_code != 0 {
+    fail $"the orphan-drain lap must exit green: ($orphan.stderr | str substring 0..300)"
+}
+if ($orphan.envelope | get -o preferred_next_label) != "Queue empty" {
+    fail $"the orphan drain changes no routing — the empty lap still routes Queue empty: ($orphan.envelope | get -o preferred_next_label)"
+}
+let orphan_state_after = (open --raw $orphan_state | from json)
+let orphan_resolve_log = ($orphan_state_after | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'resolve')
+})
+let orphan_targets = ($orphan_resolve_log | each {|l| $l.argv | get -o 2 | default ''})
+# Exactly two calls, one per run: the CLAIMED park resolves through the
+# claims-ledger arm (work#2081 — its live claim pins it, the item is
+# closed) and the green orphan through the drain — the drain adds NO
+# second call for the claimed park (the live-claim guard skips it, the
+# dedupe holds).
+if ($orphan_targets | length) != 2 {
+    fail $"one call per run across both arms \(work#2081 + work#2212\): ($orphan_resolve_log | to json -r)"
+}
+if (($orphan_targets | where {|t| $t == $ORPH_GREEN} | length) != 1) {
+    fail $"the green orphan (settled verdict + no claim + closed item) drives the door exactly once: ($orphan_targets | to json -r)"
+}
+if (($orphan_targets | where {|t| $t == $ORPH_CLAIM} | length) != 1) {
+    fail $"the claimed park resolves once — the claims-ledger arm owns it, the drain never re-drives: ($orphan_targets | to json -r)"
+}
+if ($ORPH_OPEN in $orphan_targets) or ($ORPH_TERM in $orphan_targets) {
+    fail $"THE GUARD: the open-item park and the terminal run never reach the door: ($orphan_targets | to json -r)"
+}
+let orphan_runs_after = ($orphan_state_after | get -o runs | default [])
+if (($orphan_runs_after | where {|r| $r.runId == $ORPH_GREEN} | get -o 0 | default {} | get -o status | default '') != "succeeded(completed)") {
+    fail $"the orphan settles to its recorded terminal verdict: ($orphan_runs_after | to json -r)"
+}
+if (($orphan_runs_after | where {|r| $r.runId == $ORPH_OPEN} | get -o 0 | default {} | get -o status | default '') != "blocked") {
+    fail $"THE GUARD: the open-item park's status is untouched — a human still decides \(ADR-0057\): ($orphan_runs_after | to json -r)"
+}
+if (($orphan_runs_after | where {|r| $r.runId == $ORPH_TERM} | get -o 0 | default {} | get -o status | default '') != "succeeded") {
+    fail $"the terminal run is untouched — the drain never calls the door on a non-park: ($orphan_runs_after | to json -r)"
+}
+# The verdict is already on record: the drain records the
+# park-resolved note only — no verdict mark rides the lap (the four
+# fixture marks are the population's own).
+if (($orphan_state_after | get -o marks | default []) | length) != 4 {
+    fail $"the drain writes no verdict — the settled verdict is the record \(work#2212\): ($orphan_state_after | get -o marks | default [] | to json -r)"
+}
+let orphan_notes = ($orphan_state_after | get -o observations | default [] | where {|o|
+    $o.runId == $SETTLE_RUN and $o.category == "note" and ($o.text | str starts-with $"park-resolved: ($ORPH_GREEN)")
+})
+if ($orphan_notes | length) != 1 {
+    fail $"exactly one park-resolved note records the drain: ($orphan_state_after | get -o observations | default [] | to json -r)"
+}
+
+# --- Arm 11c (the drain dedupe): a park the lap already drained (its
+# park-resolved note) is never re-driven — the note is the lap dedupe;
+# the door itself is idempotent anyway.
+let orphan_again = (drive-envelope ($SCRIPTS_DIR | path join "settle.nu") $orphan_state [] $SETTLE_RUN $"($stdin_orphan)\n")
+if $orphan_again.exit_code != 0 {
+    fail $"the dedupe drain lap must exit green: ($orphan_again.stderr | str substring 0..300)"
+}
+let orphan_resolve_log_after = (open --raw $orphan_state | from json | get -o log | default [] | where {|l|
+    (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'resolve')
+})
+if (($orphan_resolve_log_after | where {|l| ($l.argv | get -o 2 | default '') == $ORPH_GREEN} | length) != 1) {
+    fail $"a park the lap already drained is never re-driven: ($orphan_resolve_log_after | to json -r)"
 }
 
 # --- work#2165: the loop's deterministic termination. The failed lap

@@ -42,6 +42,7 @@ use lib/lap_transport.nu [
     verdict-note, resolved-note, packets-note, reconcile-truth-note,
     settled-runs, packets, resolutions,
     already-landed-note-of, has-already-landed-note, routed-notes,
+    has-in-lap-landed-evidence,
     dispose-refused-note, parked-fork-runs, is-ulid
 ]
 
@@ -123,6 +124,15 @@ expect (already-landed-note-of [(obs ('  ALREADY LANDED: denkhaus/work#5 — fix
 expect (has-already-landed-note [(obs 'the analyst suspected the fix had already landed, but the claim predates it')]) false "a mere mention of already-landed never triggers"
 expect (already-landed-note-of [(obs $"parked-fork: ($RUN_B) should the residual file as unfinished or exempt?")]) null "other note heads are never already-landed"
 
+# --- 6b. the in-lap landed-evidence reader (work#2213): the head
+# prefix match is whitespace- and case-tolerant, the ITEM KEY is the
+# join, and prose under another head never matches.
+expect (has-in-lap-landed-evidence [(obs 'landed-evidence: denkhaus/work#4 — fix in 6d7cf0f0b via PR #936; per criterion: c1 PASS (worktree); residual: none')] 'denkhaus/work#4') true "the in-lap evidence note matches its item"
+expect (has-in-lap-landed-evidence [(obs '  LANDED-EVIDENCE: denkhaus/work#5 — fix in 15e3525f9; residual: none')] 'denkhaus/work#5') true "the head match is case- and whitespace-tolerant"
+expect (has-in-lap-landed-evidence [(obs 'landed-evidence: denkhaus/work#9 — fix in 6d7cf0f0b; residual: none')] 'denkhaus/work#4') false "evidence for another item never verifies this packet"
+expect (has-in-lap-landed-evidence [(obs 'the tree check confirmed the fix for denkhaus/work#4')] 'denkhaus/work#4') false "prose without the head never matches"
+expect (has-in-lap-landed-evidence [(obs 'landed-evidence: denkhaus/work#4 — fix in 6d7cf0f0b')] '') false "an empty item reference matches nothing"
+
 # --- 7. routed notes (work#1146): the registry's classes escalate.
 expect (routed-notes [
     (obs "fact=lane-drained lane=develop\nthe develop lane holds no open item")
@@ -153,7 +163,7 @@ expect (is-ulid "too-short") false "a token that is not 26 chars never passes"
 # file plus its smoke" criterion: the grammar's home is singular.
 let MODULE = ($DIR | path join 'lib' 'lap_transport.nu')
 let module_text = (open --raw $MODULE)
-for needle in ['verdict:' 'parked-fork:' 'park-resolved:' 'packets_emitted' 'already landed:' 'lane-drained'] {
+for needle in ['verdict:' 'parked-fork:' 'park-resolved:' 'packets_emitted' 'already landed:' 'landed-evidence:' 'lane-drained'] {
     if not ($module_text | str contains $needle) {
         fail $"the module must name the head \($needle\) — the registry's home"
     }

@@ -15,6 +15,8 @@
 #   criteria-cited                the proposal cites what it checked
 #   verified-requires-tree-checks the already-landed tree evidence rides the proposal
 #   verified-requires-landed-note the target carries the already-landed note
+#                                 OR the lap records the landed-evidence note
+#                                 for the item (work#2213)
 #   verified-refuses-merged-pr    the fold says landed work exists (merged PR)
 #   refused-requires-review-evidence the refusal names evidence beyond the packet
 #   parked-requires-fork-note     the lap's parked-fork note is present
@@ -249,6 +251,44 @@ let vonote_state = (mktemp -t adjudicator-dispose-vonote.XXXXXX.json)
 write-shim-state $vonote_state (base-state [(run-entry $RUN_VERIFY {state: "open"})] [])
 let vonote = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $vonote_state [] $LAP_RUN (rec $RUN_VERIFY "verified" (good-criteria) ["c1 PASS at src/lib.rs (commit 0b07bacd9)"]))
 assert-dispositioned "verified without the landed note" $vonote $vonote_state $RUN_VERIFY "verified-requires-landed-note"
+
+# --- Arm 10b (work#2213, the in-lap evidence pass path): verified is
+# admissible when the LAP's own observations carry the landed evidence
+# for the packet's item — the tree check's landed-evidence note — even
+# with NO planner note on the target (the 01M9KB2306 shape, the park
+# that could never settle through the line before).
+const RUN_INLAP = "01EVDGRABX0000000000000001"
+let inlap_state = (mktemp -t adjudicator-dispose-inlap.XXXXXX.json)
+write-shim-state $inlap_state (base-state [
+    {runId: $RUN_INLAP, workflowSlug: "develop", status: "succeeded", pullRequest: {state: "open"}, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "landed-evidence: denkhaus/work#31 — fix in d371e0c55 via PR #936; per criterion: c1 PASS at src/lib.rs, c2 PASS at tests/lib_rs; residual: none")
+])
+let inlap = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $inlap_state [] $LAP_RUN (rec $RUN_INLAP "verified" (good-criteria) ["c1 PASS at src/lib.rs (commit d371e0c55)"]))
+if $inlap.exit_code != 0 {
+    fail $"the in-lap evidence verified flow must mark: ($inlap.stderr | str substring 0..300)"
+}
+if ($inlap.envelope | get -o preferred_next_label) != "Disposed, next" {
+    fail $"the accepted proposal routes to the settle filter: ($inlap.envelope | get -o preferred_next_label)"
+}
+let inlap_marks = ((open --raw $inlap_state | from json) | get -o marks | default [] | where {|m| $m.runId == $RUN_INLAP})
+if ($inlap_marks | length) != 1 or ($inlap_marks | get 0 | get verdict) != "verified" {
+    fail $"the in-lap evidence accepts the verified verdict: ($inlap_marks | to json -r)"
+}
+
+# --- Arm 10c (work#2213, the item-reference join): a landed-evidence
+# note for ANOTHER item never verifies this packet — the work#2165
+# protection holds: the evidence must be recorded AND name the packet's
+# item; otherwise the refusal is the disposition.
+const RUN_MISREF = "01WR0NG1TX0000000000000002"
+let misref_state = (mktemp -t adjudicator-dispose-misref.XXXXXX.json)
+write-shim-state $misref_state (base-state [
+    {runId: $RUN_MISREF, workflowSlug: "develop", status: "succeeded", pullRequest: {state: "open"}, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "landed-evidence: denkhaus/work#99 — fix in d371e0c55 via PR #936; per criterion: c1 PASS; residual: none")
+])
+let misref = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $misref_state [] $LAP_RUN (rec $RUN_MISREF "verified" (good-criteria) ["c1 PASS at src/lib.rs (commit d371e0c55)"]))
+assert-dispositioned "verified on evidence for another item" $misref $misref_state $RUN_MISREF "verified-requires-landed-note"
 
 # --- Arm 11 (rule: verified-refuses-merged-pr): the fold says landed
 # work exists through the merge flow — a merged pull request owns the
