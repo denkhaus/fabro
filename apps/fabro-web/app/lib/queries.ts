@@ -90,6 +90,20 @@ const immutableOptions: SWRConfiguration = {
   revalidateOnReconnect: false,
 };
 
+// The runs lists are a live board surface (work#1649): a run's title and
+// status change while an operator watches the tab, and the SSE refresh
+// path is not the only writer. Every run-list query revalidates on a
+// short cadence and whenever the tab regains focus/visibility, so a
+// title/status patch surfaces without a manual browser refresh. The
+// app-level SWR config disables revalidateOnFocus for mostly-immutable
+// surfaces; this per-hook opt-in re-enables it for the runs lists.
+export const RUN_LIST_REFRESH_INTERVAL_MS = 10_000;
+
+const runListRefreshOptions: SWRConfiguration = {
+  refreshInterval: RUN_LIST_REFRESH_INTERVAL_MS,
+  revalidateOnFocus: true,
+};
+
 export interface RunsListFilters {
   status?: BoardColumn[];
   inFlight?: boolean;
@@ -173,6 +187,7 @@ export function useAllRuns(filters: RunsListFilters = {}, enabled = true) {
           ),
         ),
       ),
+    runListRefreshOptions,
   );
 }
 
@@ -194,7 +209,7 @@ export function useRunsPage(opts: RunsPageOptions = {}, enabled = true) {
           opts.direction,
         ),
       ),
-    { keepPreviousData: true },
+    { keepPreviousData: true, ...runListRefreshOptions },
   );
 }
 
