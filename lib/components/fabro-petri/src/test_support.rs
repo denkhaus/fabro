@@ -201,6 +201,25 @@ pub async fn stored_projection(
         .transpose()
 }
 
+/// The stored fold state as JSON: the bookkeeping the projector keeps
+/// between records. A test reads its `status_refused` marker — the durable
+/// trace of a refused lifecycle record (denkhaus/work#1194) — to assert a
+/// window carries no refused record (denkhaus/work#1929's pin: the marker
+/// names the CURRENT divergence, so its absence is the no-refusal proof).
+pub async fn stored_fold(
+    views: &DbPool,
+    run_id: RunId,
+) -> Result<Option<serde_json::Value>, ProjectError> {
+    let json: Option<String> =
+        sqlx::query_scalar("SELECT fold_json FROM petri_projection WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .fetch_optional(views)
+            .await
+            .map_err(ProjectError::Database)?;
+    json.map(|json| serde_json::from_str(&json).map_err(ProjectError::Encode))
+        .transpose()
+}
+
 /// The stream rows of a run: `(stream_seq, item_kind, item_id)`, in order.
 pub async fn stored_stream(
     views: &DbPool,
