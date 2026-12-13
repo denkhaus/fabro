@@ -23,7 +23,7 @@ export interface BatchDeleteRunsRequest {
      */
     'run_ids': Array<string>;
     /**
-     * Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass. Defaults to `false`.
+     * Accepted for older clients and ignored: the operator surface has no bypass. Defaults to `false`.
      */
     'force'?: boolean;
 }

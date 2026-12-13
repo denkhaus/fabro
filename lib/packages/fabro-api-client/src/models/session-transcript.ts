@@ -24,7 +24,7 @@ import type { SessionTranscriptMessage } from './session-transcript-message';
 import type { SessionTranscriptToolCalls } from './session-transcript-tool-calls';
 
 /**
- * One session\'s compacted transcript (ADR-0046 phase 2, work#1679): the recorded events folded server-side into user and assistant messages, with the session\'s tool calls summarized as counts and the token budget applied. A runless session\'s `run_id` is null.
+ * One session\'s compacted transcript (work#1679): the recorded events folded server-side into user and assistant messages, with the session\'s tool calls summarized as counts and the token budget applied. A runless session\'s `run_id` is null.
  */
 export interface SessionTranscript {
     /**

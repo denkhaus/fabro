@@ -18,7 +18,7 @@
 import type { WorkItemComment } from './work-item-comment';
 
 /**
- * A work item\'s comments in chronological order (oldest first) — the comment READ verb of the answer channel (ADR-0039 stage D part 2).
+ * A work item\'s comments in chronological order (oldest first) — the comment READ verb of the answer channel.
  */
 export interface WorkItemCommentList {
     'comments': Array<WorkItemComment>;

@@ -18,7 +18,7 @@
 import type { LineMetricsMergeLatencyP50P95Hours } from './line-metrics-merge-latency-p50-p95-hours';
 
 /**
- * The ADR-0061 landing-gate numbers over the trailing 24-hour window, computed server-side from the existing tables (run summaries, platform records, the claim ledger) — no new state. Gates pass at `zero_work_parks_24h = 0` and `starved_claims = 0`.
+ * The landing-gate numbers over the trailing 24-hour window, computed server-side from the existing tables (run summaries, platform records, the claim ledger) — no new state. Gates pass at `zero_work_parks_24h = 0` and `starved_claims = 0`.
  */
 export interface LineMetrics {
     /**

@@ -15,7 +15,7 @@
 
 
 /**
- * The `[server.flow_plane]` settings namespace (ADR-0061 decision 7, work#2170): the work reconciler\'s pass-age liveness declared in the ADR-0060 alarm shape. Every field is optional; null uses the engine default derived from the reconciler\'s own constants (the pass interval and the boot delay), never a second prose copy of them.
+ * The `[server.flow_plane]` settings namespace (work#2170): the work reconciler\'s pass-age liveness declared in the alarm shape. Every field is optional; null uses the engine default derived from the reconciler\'s own constants (the pass interval and the boot delay), never a second prose copy of them.
  */
 export interface ServerFlowPlaneSettings {
     /**

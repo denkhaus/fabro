@@ -18,11 +18,11 @@
 import type { DeletionBlockerItem } from './deletion-blocker-item';
 
 /**
- * One deletion blocker as the wire carries it (ADR-0057, denkhaus/work#1842, denkhaus/work#2120): the code, its server-rendered human meaning, and — for `open_linked_items` only — the concrete items behind the code. A run is **deletable** when no blocker stands on it. The blockers ride the run summary\'s `deletion_blockers` and the delete refusal\'s `meta.deletion_blockers` alike; the order the summary names them is the evaluator\'s declaration order. Every code carries its meaning on the wire — the web renders this field and keeps no client-side meaning map.
+ * One deletion blocker as the wire carries it (denkhaus/work#1842, denkhaus/work#2120): the code, its server-rendered human meaning, and — for `open_linked_items` only — the concrete items behind the code. A run is **deletable** when no blocker stands on it. The blockers ride the run summary\'s `deletion_blockers` and the delete refusal\'s `meta.deletion_blockers` alike; the order the summary names them is the evaluator\'s declaration order. Every code carries its meaning on the wire — the web renders this field and keeps no client-side meaning map.
  */
 export interface DeletionBlocker {
     /**
-     * The blocker\'s fixed code (ADR-0057).
+     * The blocker\'s fixed code.
      */
     'code': DeletionBlockerCodeEnum;
     /**

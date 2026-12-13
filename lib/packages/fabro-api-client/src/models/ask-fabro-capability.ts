@@ -15,7 +15,7 @@
 
 
 /**
- * An Ask Fabro session\'s tool capability (ADR-0046). `read_only` is the default posture every session starts in; `full_access` is the supervisor mode an authenticated principal flips the session into.
+ * An Ask Fabro session\'s tool capability. `read_only` is the default posture every session starts in; `full_access` is the supervisor mode an authenticated principal flips the session into.
  */
 
 export const AskFabroCapability = {
