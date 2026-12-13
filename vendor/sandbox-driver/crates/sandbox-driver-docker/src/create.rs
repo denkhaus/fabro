@@ -17,7 +17,8 @@ use serde::Deserialize;
 
 use crate::config::{DockerProviderConfig, RegistryAuth, Sidecar};
 use crate::container::{inspect_container, remove_container_forced};
-use crate::daemon::{POSIX_SH, docker_error, is_conflict, shell_quote};
+use crate::daemon::{POSIX_SH, docker_error, shell_quote};
+use crate::fork_name_conflict::create_container as create_container_with_name_retry;
 use crate::inspect::map_state;
 use crate::{
     DEFAULT_WORKING_DIRECTORY, MANAGED_LABEL, RUNTIME_DIRECTORY, RUNTIME_DIRECTORY_PARENT,
@@ -299,22 +300,15 @@ pub(crate) struct CreatedContainer {
 }
 
 impl CreatedContainer {
-    /// Creates the planned container. A name already in use is the
-    /// caller's spec at fault, not the daemon.
+    /// Creates the planned container. A name already in use by a foreign
+    /// container is the caller's spec at fault, not the daemon; a name
+    /// held by a managed leftover is retried with a distinct name
+    /// (fork feature, denkhaus/work#1936 — see `fork_name_conflict`).
     pub(crate) async fn create(docker: &Docker, plan: &ContainerPlan) -> Result<Self> {
-        let created = docker
-            .create_container(plan.options.clone(), plan.config.clone())
-            .await
-            .map_err(|error| {
-                if is_conflict(&error) && plan.named {
-                    Error::invalid_spec("name", "a container with this name already exists")
-                } else {
-                    docker_error("creating container", error)
-                }
-            })?;
+        let id = create_container_with_name_retry(docker, plan).await?;
         Ok(Self {
-            docker:          docker.clone(),
-            id:              created.id,
+            docker: docker.clone(),
+            id,
             sidecar_network: plan.sidecar_network.clone(),
         })
     }
