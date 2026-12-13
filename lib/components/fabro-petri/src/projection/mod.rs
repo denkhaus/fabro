@@ -276,7 +276,7 @@ fn apply_status(
         }
         Err(error) => {
             warn!(
-                error = %error,
+                error = ?error,
                 "lifecycle record refused: the run stands immutable, the stream carries a \
                  verdict the summary does not (work#1194)"
             );

@@ -113,7 +113,7 @@ impl HookWarningSink {
             warn!(
                 run_id = %self.run_id,
                 hook,
-                error = %error,
+                error = ?error,
                 "the non-blocking hook failure notice was not recorded"
             );
         }
