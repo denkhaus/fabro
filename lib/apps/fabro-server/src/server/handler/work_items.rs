@@ -13,9 +13,8 @@ use super::work::{
     grant_claim, lane_work_item, link_observation, list_claim_events, list_claims, list_projects,
     list_work_item_comments, list_work_item_edges, list_work_items, lock_work_item,
     priority_work_item, refresh_work_item_view, relane_work_item, release_claim, retrieve_claim,
-    retrieve_project,
-    retrieve_work_item, transition_claim, unblock_work_item, unlink_observation, unlock_work_item,
-    update_work_item, upsert_project,
+    retrieve_project, retrieve_work_item, transition_claim, unblock_work_item, unlink_observation,
+    unlock_work_item, update_work_item, upsert_project,
 };
 use crate::server::AppState;
 
