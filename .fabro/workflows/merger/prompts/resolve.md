@@ -17,7 +17,13 @@ packets of two shapes.
 
 - A RUN packet names a run, its kind (`conflict` — the door declined
   the merge; `parked` — an open escalation from an earlier pass), and
-  the pull request it carries. Work it with the run procedure below.
+  the pull request it carries. It also carries the run's CLAIMED work
+  item inline (work#1910): `work_item` (the full provider-stable key,
+  e.g. `denkhaus/work#1372`), `project` (its project id), and
+  `acceptance` (the item's acceptance fold — its derived done-state
+  across tracker state, claim ledger, run verdicts and PR projection;
+  null fields mean the run never claimed an item). Work it with the run
+  procedure below.
 - A SESSION packet has `run_id: null`, `kind: "conflict"`, and names a
   session `pull_request` (its id) and its head `branch`. No run, no
   verdict, and no adjudicator verdict stand behind it: the
@@ -139,7 +145,13 @@ run procedure that follows it.
    operator", work#1369): the archive is the operator's answer to the
    escalation, so the packet resolves instead of re-entering every
    pass. Never merge such a run, and never park it again — a park is
-   an open escalation, and this one is closed. Write the FINAL verdict
+   an open escalation, and this one is closed. Verify the item's state
+   BEFORE settling (never guess from git history): the packet's
+   `acceptance` fold is the primary signal — an item closed while the
+   claim still holds reads `closed_unlanded`, an item closed with no
+   claim history reads `no_claim_closed_item`; confirm through
+   `fabro_work_show` with the packet's FULL `work_item` key (a
+   still-open item is a park candidate). Write the FINAL verdict
    `fabro_run_mark` `closable=refused`, and record the observation note
    `resolved: <run> archived-superseded — archived by the operator;
    settled refused` so the settlement is auditable. A refused verdict
@@ -154,7 +166,8 @@ run procedure that follows it.
 
 - `fabro_run_queue {"field": "closable", "workflow": "develop"}` —
   re-read the worklist when you doubt a packet's summary; the queue is
-  the door's own truth.
+  the door's own truth. Each entry carries the claimed item and its
+  acceptance fold beside the packet fields.
 - `fabro_work_show {"itemKey": "<key>"}` and `fabro_work_list
   {"query": "<keyword>"}` (denkhaus/work#1544) — the work-item read
   door: an item's state (open/closed), labels, and body through the
@@ -162,8 +175,14 @@ run procedure that follows it.
   Before an `archived-superseded` settlement (step 5), verify the
   underlying item's state here instead of guessing from git history:
   a still-open item is a park candidate, a closed/archived one is the
-  settlement. These are READ-ONLY twins — never edit, file, or close
-  through them; the adjudicator owns the content world.
+  settlement. Pass the FULL key the packet's `work_item` carries —
+  never a bare number. These are READ-ONLY twins — never edit, file, or
+  close through them; the adjudicator owns the content world.
+- The CLI twin works over the run channel token too (work#1910):
+  `fabro work show <full key> --project <project>` needs no login (the
+  project row a bare-number selector composes its key from also serves
+  the run's own project now), but the packet's full key is the grammar
+  that needs no composition — prefer it.
 
 ## Hard rules
 

@@ -13,9 +13,9 @@ use fabro_api::types::{
 };
 use fabro_work::WorkProject;
 
-use super::{not_found, store_error};
+use super::{not_found, resolve_caller_project, store_error};
 use crate::error::ApiError;
-use crate::principal_middleware::RequiredUser;
+use crate::principal_middleware::{RequestAuth, RequiredRunManagementActor, RequiredUser};
 use crate::server::AppState;
 
 pub(in crate::server::handler) async fn list_projects(
@@ -29,17 +29,25 @@ pub(in crate::server::handler) async fn list_projects(
     Ok(Json(response).into_response())
 }
 
+/// The project retrieve door (denkhaus/work#1910): a READ with the work
+/// routes' own posture — a user reads any project (unchanged); the run's
+/// worker reads ONLY its own project (the run-target binding the work
+/// doors already enforce), every other id refusing 403. The listing and
+/// every write stay user-only. The worker arm is what a channel-token
+/// CLI read needs: a bare-number selector (`fabro work show 12 --project
+/// fabro`) composes the full key client-side from the project's tracker
+/// repository, and before this door opened that composition hit the
+/// user-only wall — the merger resolve pass could read the item door
+/// only with the full key, so the whole facade read as OAuth-gated from
+/// inside a run sandbox.
 pub(in crate::server::handler) async fn retrieve_project(
-    _auth: RequiredUser,
+    auth: RequiredRunManagementActor,
+    RequestAuth(auth_slot): RequestAuth,
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let project = state
-        .work_store()
-        .project(&project_id)
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| not_found("work project", &project_id))?;
+    let caller = resolve_caller_project(&state, &auth, &auth_slot, &project_id).await?;
+    let project = caller.project().clone();
     Ok(Json(api_project(project)).into_response())
 }
 
@@ -181,18 +189,27 @@ mod project_delete_tests {
 
     use super::{delete_project, retrieve_project};
     use crate::error::ApiError;
-    use crate::principal_middleware::RequiredUser;
+    use crate::principal_middleware::{RequestAuth, RequiredRunManagementActor, RequiredUser};
     use crate::server::AppState;
     use crate::test_support::TestAppStateBuilder;
 
-    fn operator() -> RequiredUser {
-        RequiredUser(UserPrincipal {
+    fn operator_user() -> UserPrincipal {
+        UserPrincipal {
             identity:    IdpIdentity::new("https://issuer.test", "operator")
                 .expect("issuer and subject are non-empty"),
             login:       "operator".to_string(),
             auth_method: AuthMethod::DevToken,
             avatar_url:  None,
-        })
+        }
+    }
+
+    fn operator() -> RequiredRunManagementActor {
+        RequiredRunManagementActor(fabro_types::Principal::User(operator_user()))
+    }
+
+    /// An empty auth slot for direct handler calls whose caller is a user.
+    fn plain_auth_slot() -> RequestAuth {
+        RequestAuth(crate::principal_middleware::AuthContextSlot::initial())
     }
 
     fn state() -> Arc<AppState> {
@@ -225,7 +242,7 @@ mod project_delete_tests {
 
     async fn delete(state: &Arc<AppState>, project_id: &str) -> Result<StatusCode, ApiError> {
         delete_project(
-            operator(),
+            RequiredUser(operator_user()),
             State(Arc::clone(state)),
             Path(project_id.to_string()),
         )
@@ -236,6 +253,7 @@ mod project_delete_tests {
     async fn read(state: &Arc<AppState>, project_id: &str) -> Result<StatusCode, ApiError> {
         retrieve_project(
             operator(),
+            plain_auth_slot(),
             State(Arc::clone(state)),
             Path(project_id.to_string()),
         )
@@ -338,6 +356,164 @@ mod project_delete_tests {
                 .expect_err("a second delete finds nothing")
                 .status(),
             StatusCode::NOT_FOUND
+        );
+    }
+}
+
+/// The retrieve door's worker posture (denkhaus/work#1910): the
+/// work-route binding applied to the project read — the run's worker
+/// reads its OWN project (the row a bare-number CLI selector composes
+/// the full item key from, the read a channel-token sandbox could not
+/// make before), a foreign project refuses 403, and `self` resolves the
+/// run-target binding like every work door.
+#[cfg(test)]
+mod project_retrieve_posture_tests {
+    use std::sync::Arc;
+
+    use axum::extract::{Path, State};
+    use axum::response::IntoResponse as _;
+    use fabro_static::EnvVars;
+    use fabro_types::Principal;
+
+    use super::retrieve_project;
+    use crate::principal_middleware::{RequestAuth, RequiredRunManagementActor};
+    use crate::server::AppState;
+    use crate::test_support::{TestAppStateBuilder, create_test_run_with_target};
+
+    async fn state_with_fabro_project() -> Arc<AppState> {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .build();
+        state
+            .work_store()
+            .upsert_project(&fabro_work::WorkProject {
+                project_id:               "fabro".to_string(),
+                display_name:             "Fabro".to_string(),
+                tracker_provider:         "github".to_string(),
+                tracker_repo:             "denkhaus/work".to_string(),
+                target_repo:              Some("denkhaus/fabro".to_string()),
+                project_label:            "project:fabro".to_string(),
+                lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                    .into_iter()
+                    .collect(),
+                claim_label_prefix:       "fabro:run:".to_string(),
+                claim_comment_enabled:    false,
+                backpressure_open_pr_cap: 0,
+            })
+            .await
+            .unwrap();
+        state
+    }
+
+    async fn retrieve(
+        state: &Arc<AppState>,
+        auth: RequiredRunManagementActor,
+        project_id: &str,
+    ) -> Result<String, String> {
+        let response = retrieve_project(
+            auth,
+            RequestAuth(crate::principal_middleware::AuthContextSlot::initial()),
+            State(Arc::clone(state)),
+            Path(project_id.to_string()),
+        )
+        .await;
+        match response {
+            Ok(response) => {
+                let response = response.into_response();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("retrieve body");
+                Ok(format!("{} {}", status, String::from_utf8_lossy(&body)))
+            }
+            Err(error) => Err(format!("{} {}", error.status(), error)),
+        }
+    }
+
+    /// The run's worker reads its OWN project row — the read a
+    /// channel-token CLI selector needs (work#1910): the answer carries
+    /// the tracker repository the bare-number composition builds the
+    /// full key from.
+    #[tokio::test]
+    async fn a_worker_reads_its_own_project_row() {
+        let state = state_with_fabro_project().await;
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let answer = retrieve(
+            &state,
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            "fabro",
+        )
+        .await
+        .expect("the own-project read serves the worker");
+        assert!(
+            answer.starts_with("200 "),
+            "the own project serves the worker: {answer}"
+        );
+        assert!(
+            answer.contains("denkhaus/work"),
+            "the row carries the tracker repo the bare-number selector composes against: {answer}"
+        );
+    }
+
+    /// A foreign project id refuses the worker with the scope boundary —
+    /// the same 403 the work doors answer, never the row.
+    #[tokio::test]
+    async fn a_foreign_project_refuses_the_worker() {
+        let state = state_with_fabro_project().await;
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let answer = retrieve(
+            &state,
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            "other",
+        )
+        .await
+        .expect_err("a foreign project is beyond the worker's scope");
+        assert!(
+            answer.starts_with("403 "),
+            "the refusal names the boundary: {answer}"
+        );
+    }
+
+    /// `self` resolves through the run's target binding exactly like the
+    /// work doors — the channel grammar's project id.
+    #[tokio::test]
+    async fn self_resolves_the_runs_own_project() {
+        let state = state_with_fabro_project().await;
+        let run_id = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        let answer = retrieve(
+            &state,
+            RequiredRunManagementActor(Principal::Worker { run_id }),
+            "self",
+        )
+        .await
+        .expect("`self` resolves the run's project");
+        assert!(
+            answer.starts_with("200 "),
+            "`self` serves the run's own project: {answer}"
+        );
+    }
+
+    /// A user keeps the unrestricted read — any project id, unchanged.
+    #[tokio::test]
+    async fn a_user_reads_any_project_unchanged() {
+        let state = state_with_fabro_project().await;
+        let answer = retrieve(
+            &state,
+            RequiredRunManagementActor(Principal::User(fabro_types::UserPrincipal {
+                identity:    fabro_types::IdpIdentity::new("https://issuer.test", "operator")
+                    .expect("issuer and subject are non-empty"),
+                login:       "operator".to_string(),
+                auth_method: fabro_types::AuthMethod::DevToken,
+                avatar_url:  None,
+            })),
+            "fabro",
+        )
+        .await
+        .expect("the user read is unchanged");
+        assert!(
+            answer.starts_with("200 "),
+            "a user reads any project: {answer}"
         );
     }
 }

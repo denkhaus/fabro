@@ -395,7 +395,31 @@ def main [
                 $admitted and $verdict_ok and $require_ok and (($workflow | is-empty) or ($r.workflowSlug == $workflow))
             } | each {|r|
                 let latest = (last-or-null ($marks | where {|m| $m.runId == $r.runId and $m.field == $wanted_field}))
-                {run: {id: $r.runId, title: ($r | get -o title | default "the fixture run"), timestamps: {completed_at: ($r | get -o completedAt | default null)}, lifecycle: {status: (if ($r | get -o blockedReason | default null) == null { {kind: $r.status} } else { {kind: $r.status, blocked_reason: ($r | get -o blockedReason)} })}, workflow: {slug: $r.workflowSlug}, pull_request: ($r | get -o pullRequest | default null)}, verdict: (if $latest == null { "pending" } else { $latest.verdict }), work_item: ($r | get -o claimedItem | default null), project: ($r | get -o project | default null)}
+                # The acceptance fold (work#1910's inline arm): the real
+                # queue decorates each claimed entry with the item's
+                # derived done-state. The shim models the states the
+                # smokes exercise — closed-while-claiming
+                # (closed_unlanded), closed-after-landing
+                # (landed_closed), landed-open (closable_landed), and
+                # the waiting default — from the item row, the merges
+                # log, and the claim; null when the run claimed nothing.
+                let acceptance = (if ($r | get -o claimedItem | default null) == null {
+                    null
+                } else {
+                    let key = ($r.claimedItem)
+                    let item = ($logged.items | where {|it| $it.itemKey == $key} | get -o 0 | default null)
+                    let landed = ($r.runId in ($logged | get -o merges | default [] | get -o runId | default []))
+                    if $item == null {
+                        null
+                    } else if $item.state == "closed" {
+                        if $landed { "landed_closed" } else { "closed_unlanded" }
+                    } else if $landed {
+                        "closable_landed"
+                    } else {
+                        "waiting_for_merge_verdict"
+                    }
+                })
+                {run: {id: $r.runId, title: ($r | get -o title | default "the fixture run"), timestamps: {completed_at: ($r | get -o completedAt | default null)}, lifecycle: {status: (if ($r | get -o blockedReason | default null) == null { {kind: $r.status} } else { {kind: $r.status, blocked_reason: ($r | get -o blockedReason)} })}, workflow: {slug: $r.workflowSlug}, pull_request: ($r | get -o pullRequest | default null)}, verdict: (if $latest == null { "pending" } else { $latest.verdict }), work_item: ($r | get -o claimedItem | default null), project: ($r | get -o project | default null), acceptance: $acceptance}
             })
             {data: $data, meta: {has_more: false, total: ($data | length)}} | to json --raw | print
         }
