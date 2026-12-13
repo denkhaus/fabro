@@ -841,6 +841,14 @@ fn home_settings_path(home_dir: &Path) -> PathBuf {
     home_dir.join(".fabro/settings.toml")
 }
 
+/// Attempts for absorbing a transient sqlite failure while seeding test
+/// environments under parallel nextest load (denkhaus/work#2221): a fresh
+/// `/tmp` storage directory hit by many workers can fail connect/migrate
+/// once and succeed on retry. Seeding is idempotent (conflict-ignoring
+/// insert), so re-running the whole operation is safe.
+const ENVIRONMENT_SEED_ATTEMPTS: usize = 3;
+const ENVIRONMENT_SEED_BACKOFF: Duration = Duration::from_millis(100);
+
 fn seed_storage_environments(storage_dir: &Path) {
     let storage_dir = storage_dir.to_path_buf();
     let display_path = Storage::new(&storage_dir).sqlite_path();
@@ -849,14 +857,42 @@ fn seed_storage_environments(storage_dir: &Path) {
             .enable_all()
             .build()
             .expect("environment seed runtime should build");
-        runtime
-            .block_on(
-                async move { fabro_install::seed_environments_in_storage(&storage_dir).await },
+        let result =
+            retry_with_backoff(ENVIRONMENT_SEED_ATTEMPTS, ENVIRONMENT_SEED_BACKOFF, || {
+                let storage_dir = storage_dir.clone();
+                runtime.block_on(async move {
+                    fabro_install::seed_environments_in_storage(&storage_dir).await
+                })
+            });
+        result.unwrap_or_else(|err| {
+            panic!(
+                "failed to seed {} after {} attempts: {err}",
+                display_path.display(),
+                ENVIRONMENT_SEED_ATTEMPTS
             )
-            .unwrap_or_else(|err| panic!("failed to seed {}: {err}", display_path.display()));
+        });
     })
     .join()
     .expect("environment seed thread should not panic");
+}
+
+/// Retry a fallible, idempotent operation with a fixed backoff between
+/// attempts, returning the last error once attempts are exhausted. The
+/// backoff runs only between attempts, never after the final one, so a
+/// zero duration makes the loop instant for tests.
+fn retry_with_backoff<T, E, F>(attempts: usize, backoff: Duration, mut attempt: F) -> Result<T, E>
+where
+    F: FnMut() -> Result<T, E>,
+{
+    let mut remaining = attempts.max(1);
+    loop {
+        remaining -= 1;
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) if remaining == 0 => return Err(err),
+            Err(_transient) => std::thread::sleep(backoff),
+        }
+    }
 }
 
 fn write_settings_file(path: &Path, storage_dir: &Path, rest: &str) {
@@ -2755,7 +2791,48 @@ macro_rules! e2e_openai {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    #[test]
+    fn retry_with_backoff_recovers_transient_failure() {
+        let calls = Cell::new(0);
+        let result: anyhow::Result<()> = retry_with_backoff(3, Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 3 {
+                Err(anyhow::anyhow!("transient database error"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "third attempt should succeed: {result:?}");
+        assert_eq!(calls.get(), 3, "all three attempts should run");
+    }
+
+    #[test]
+    fn retry_with_backoff_returns_last_error_when_exhausted() {
+        let calls = Cell::new(0);
+        let result: anyhow::Result<()> = retry_with_backoff(2, Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            Err(anyhow::anyhow!("persistent database error"))
+        });
+        let err = result.expect_err("exhausted retries should surface the last error");
+        assert_eq!(err.to_string(), "persistent database error");
+        assert_eq!(calls.get(), 2, "only the configured attempts should run");
+    }
+
+    #[test]
+    fn seed_storage_environments_seeds_fresh_storage_dir() {
+        let dir = tempfile::tempdir().expect("temp storage dir should be created");
+        seed_storage_environments(dir.path());
+        let sqlite_path = Storage::new(dir.path()).sqlite_path();
+        assert!(
+            sqlite_path.is_file(),
+            "seeding should create the sqlite database at {}",
+            sqlite_path.display()
+        );
+    }
 
     #[test]
     fn twin_admin_url_removes_v1_suffix() {
