@@ -1,13 +1,13 @@
 #!/usr/bin/env nu
 # The toolchain image's fabro-fetch layer, pinned (work#1978 review
 # fold): the claim "four-mode tested against a faithful RUN extraction
-# with stubbed curl/jq" must be reproducible FROM THE TREE, not only
+# with stubbed curl" must be reproducible FROM THE TREE, not only
 # from a session's scratch dir. This battery extracts the fabro-fetch
 # RUN block out of .fabro/Dockerfile.toolchain verbatim (the line range
 # anchored on `COPY Cargo.toml /tmp/fabro-version-Cargo.toml` through
 # the block's last continuation line), materializes it as a bash
-# script, and drives the four tag-resolution modes against stubbed
-# curl/jq on PATH:
+# script, and drives the four tag-resolution modes against a stubbed
+# curl on PATH:
 #
 #   1. tag pin    — FABRO_VERSION_TAG set, checkout version AHEAD of
 #                   the pin: the tag's OWN version asset is fetched, NO
@@ -15,20 +15,48 @@
 #                   check (the pin is authoritative).
 #   2. unset, checkout ahead — the loud FATAL ("has no release yet"),
 #                   a non-zero exit.
-#   3. unset, checkout matching — today's latest-release path, the
-#                   releases/latest call present.
+#   3. unset, checkout matching — the pinned-tag path (work#2092): the
+#                   tag arrives from the release-pin probe's
+#                   /tmp/fabro-release-tag file, the fetch succeeds,
+#                   and the fetch block dials NO API endpoint (the
+#                   probe owns the releases/latest call).
 #   4. bare-version tag (no sha suffix) — version = the tag.
+#
+# work#2092 (the deploy-lockstep pin) adds the PROBE arms: the
+# release-pin stage's trim RUN (anchored on the ADD of the
+# releases/latest document) is extracted verbatim too and driven
+# against canned API documents —
+#
+#   A. tag_name amid response noise (asset download counts,
+#      timestamps, a releases/<id> URL) trims to exactly the tag;
+#   B. a DIFFERENT tag trims to a different file — the trimmed
+#      /release-tag file IS the cache-key digest, so a new release
+#      moves it (the "no cache accident" proof of the mechanism);
+#   C. a document with no tag_name FATALs loud (test -n) — the probe
+#      never silently pins an empty tag.
+#
+#   plus the wiring pin: the Dockerfile's cache-key coupling is
+#   intact and ORDERED — ADD the document, trim it, COPY --from the
+#   trimmed file into the final stage, then the fetch RUN reads it —
+#   and the operator escape hatch (ARG FABRO_VERSION_TAG, still
+#   referenced in the fetch RUN) survived the rework.
 #
 # Substitutions, named (everything else runs verbatim):
 #   - the install prefix /usr/local/bin becomes the test's temp bin dir
 #     (the logic under test is tag/version RESOLUTION, not the install
 #     location);
-#   - the version fixture rides /tmp/fabro-version-Cargo.toml (the
-#     block's hard-coded COPY target) — modes write it sequentially;
-#   - curl and jq are PATH stubs: latest-release JSON canned, the
-#     download URL serves a fixture tarball (a stub `fabro` that prints
-#     its own version — so the tar step REALLY extracts), the .sha256
-#     asset answers 22 (the tolerate-absent branch).
+#   - the version fixture rides /tmp/fabro-version-Cargo.toml and the
+#     pinned tag rides /tmp/fabro-release-tag (the block's hard-coded
+#     COPY targets) — modes write them sequentially;
+#   - the probe's /release-tag output becomes the test's temp file;
+#   - curl is a PATH stub: it LOGS every argv (the modes assert WHICH
+#     endpoints were dialed — no mode may dial releases/latest, the
+#     probe owns that call now), fails the .sha256 asset (the
+#     tolerate-absent branch), and serves the fixture tarball for
+#     release-download URLs (honoring curl's -o target). The stub still
+#     ANSWERS a releases/latest call — a tripwire, not a feature: if a
+#     future edit reintroduces an API call into the fetch block, the
+#     curl-log assertions below catch it.
 #
 # Envelope trust-class note (honest, no fixture chase for v1): the
 # stubs pin the FETCH mechanics, not GitHub's real response envelope —
@@ -43,15 +71,16 @@
 #   nu .fabro/scripts/toolchain-cli-fetch-smoke.nu
 #   nu .fabro/scripts/toolchain-cli-fetch-smoke.nu <other-dockerfile>
 
-# Extract the fabro-fetch RUN block as ONE logical sh line from the
-# Dockerfile: anchored on the COPY that feeds the version read,
-# continuations joined with spaces (Docker folds `\`-terminated lines
-# into ONE line — a newline join would shatter it), the leading `RUN `
-# keyword stripped so the script IS the block's shell.
-def extract-run-block [dockerfile: string]: nothing -> string {
+# Extract a RUN block as ONE logical sh line from the Dockerfile:
+# anchored on the given line (matched trimmed, verbatim), the next
+# RUN after it is taken with continuations joined by spaces (Docker
+# folds backslash-terminated lines into ONE line — a newline join
+# would shatter it), the leading RUN keyword stripped so the script
+# IS the block's shell.
+def extract-run-block [dockerfile: string, anchor: string]: nothing -> string {
     let lines = (open --raw $dockerfile | lines)
     let anchor_idx = ($lines | enumerate
-        | where {|r| ($r.item | str trim) == 'COPY Cargo.toml /tmp/fabro-version-Cargo.toml' }
+        | where {|r| ($r.item | str trim) == $anchor }
         | get 0.index)
     let start_idx = ($lines | enumerate
         | skip ($anchor_idx + 1)
@@ -75,9 +104,10 @@ def extract-run-block [dockerfile: string]: nothing -> string {
 }
 
 # The stubbed curl: logs every argv (the modes assert WHICH endpoints
-# were dialed), answers the canned latest-release JSON, fails the
-# .sha256 asset (the tolerate-absent branch), and serves the fixture
-# tarball for release-download URLs (honoring curl's -o target).
+# were dialed), answers a canned latest-release JSON (the tripwire —
+# no mode may dial it), fails the .sha256 asset (the tolerate-absent
+# branch), and serves the fixture tarball for release-download URLs
+# (honoring curl's -o target).
 let CURL_SRC = '#!/bin/sh
 echo "curl $*" >> "$FABRO_TC_CURL_LOG"
 case "$*" in
@@ -104,10 +134,6 @@ esac
 # that no release carries (the pre-fix tag mode fetched the
 # CHECKOUT-named asset under the tag) must fail the fetch.
 exit 22
-'
-let JQ_SRC = '#!/bin/bash
-# jq -er .tag_name over the canned latest-release envelope
-echo "0.362.0-fork.48-6cf347102029"
 '
 
 def fail [what: string]: nothing -> nothing {
@@ -136,6 +162,12 @@ def drive [script: string, env_map: record]: nothing -> any {
 # (the smoke lives in .fabro/scripts, the Dockerfile one level up)
 const DEFAULT_DOCKERFILE = (path self | path dirname | path join '..' 'Dockerfile.toolchain')
 
+# The fetch block's anchors (work#2092): the version read and the
+# pinned-tag read both feed the same RUN; the probe's trim block
+# anchors on the ADD of the releases/latest document.
+const FETCH_ANCHOR = 'COPY Cargo.toml /tmp/fabro-version-Cargo.toml'
+const PROBE_ANCHOR = 'ADD https://api.github.com/repos/denkhaus/fabro/releases/latest /tmp/fabro-latest.json'
+
 def main [dockerfile?: string]: nothing -> nothing {
     let df = ($dockerfile | default $DEFAULT_DOCKERFILE)
     if not ($df | path exists) {
@@ -148,10 +180,8 @@ def main [dockerfile?: string]: nothing -> nothing {
     mkdir $stubs
     let curl_log = ($tmp | path join 'curl.log')
     let curl_stub = ($stubs | path join 'curl')
-    let jq_stub = ($stubs | path join 'jq')
     $CURL_SRC | save -f $curl_stub
-    $JQ_SRC | save -f $jq_stub
-    ^chmod +x $curl_stub $jq_stub
+    ^chmod +x $curl_stub
     # The fixture tarball: a stub `fabro` at the archive's top level —
     # the extracted block's tar step must REALLY extract it.
     let tgz_dir = ($tmp | path join 'tgz-src')
@@ -163,14 +193,14 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
     let tarball = ($tmp | path join 'fabro-fixture.tgz')
     ^tar -czf $tarball -C $tgz_dir fabro
     let script = ($tmp | path join 'fetch.sh')
-    extract-run-block $df | save -f $script
+    let fetch_body = (extract-run-block $df $FETCH_ANCHOR)
+    ($fetch_body | str replace -a '/usr/local/bin' $bin) | save -f $script
     ^chmod +x $script
-    let script_body = (open --raw $script | str replace -a '/usr/local/bin' $bin)
-    $script_body | save -f $script
     let version_toml = '/tmp/fabro-version-Cargo.toml'
-    # PATH order: the stubs FIRST (curl/jq must resolve to the stubs),
-    # then the standard system dirs (sed/printf/head). PATH rides the
-    # with-env as a LIST (nu's native form — a string is silently
+    let release_tag = '/tmp/fabro-release-tag'
+    # PATH order: the stubs FIRST (curl must resolve to the stub), then
+    # the standard system dirs (sed/printf/head/cat/test). PATH rides
+    # the with-env as a LIST (nu's native form — a string is silently
     # ignored and the block inherits the battery's reduced PATH).
     let stub_path = [$stubs '/usr/bin' '/bin']
 
@@ -179,6 +209,8 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
     # check, the stub really installed.
     'version = "0.999.0-fork.99"
 ' | save -f $version_toml
+    '0.362.0-fork.48-6cf347102029
+' | save -f $release_tag
     reset-fixture $curl_log $bin
     let m1 = (drive $script {
         PATH: $stub_path
@@ -207,10 +239,15 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
         fail $"mode 1's installed stub must run: ($ver.stdout | str substring 0..120)"
     }
 
-    # Mode 2: unset with an AHEAD checkout version — the loud FATAL,
-    # a non-zero exit (worded non-zero: the exact code is transport).
+    # Mode 2: unset with an AHEAD checkout version (the probe's pinned
+    # tag lags the checkout) — the loud FATAL, a non-zero exit (worded
+    # non-zero: the exact code is transport). The pinned-tag fixture is
+    # re-written here: mode 1's verbatim fetch block DELETED it (the
+    # Dockerfile's own rm cleanup).
     'version = "0.999.0-fork.99"
 ' | save -f $version_toml
+    '0.362.0-fork.48-6cf347102029
+' | save -f $release_tag
     reset-fixture $curl_log $bin
     let m2 = (drive $script {
         PATH: $stub_path
@@ -224,10 +261,15 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
         fail $"mode 2 must carry the teaching FATAL: ($m2.stderr | str substring 0..240)"
     }
 
-    # Mode 3: unset with the MATCHING checkout version — today's path:
-    # the releases/latest call happens, the fetch succeeds.
+    # Mode 3: unset with the MATCHING checkout version — the
+    # work#2092 path: the pinned tag rides /tmp/fabro-release-tag
+    # (the probe's output), the fetch succeeds, and NO API endpoint is
+    # dialed from the fetch block (the release-pin probe owns the
+    # releases/latest call).
     'version = "0.362.0-fork.48"
 ' | save -f $version_toml
+    '0.362.0-fork.48-6cf347102029
+' | save -f $release_tag
     reset-fixture $curl_log $bin
     let m3 = (drive $script {
         PATH: $stub_path
@@ -237,8 +279,11 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
     if $m3.exit_code != 0 {
         fail $"mode 3 unset matching: must succeed, got exit ($m3.exit_code): ($m3.stderr | str substring 0..240)"
     }
-    if not (open --raw $curl_log | str contains 'releases/latest') {
-        fail 'mode 3 (unset) must dial releases/latest — the floor check needs it'
+    if not ($m3.stdout | str contains 'from tag 0.362.0-fork.48-6cf347102029') {
+        fail $"mode 3 must fetch the PINNED tag: ($m3.stdout | str substring 0..240)"
+    }
+    if (open --raw $curl_log | str contains 'releases/latest') {
+        fail 'mode 3 (unset) must not dial releases/latest — the release-pin probe owns the API call'
     }
 
     # Mode 4: a bare-version tag (no sha suffix) — version = the tag.
@@ -258,7 +303,114 @@ echo 'stub-fabro 0.362.0-fork.48 (stub)'
         fail $"mode 4 must resolve the bare tag verbatim: ($m4.stdout | str substring 0..240)"
     }
 
+    # ─── The work#2092 probe arms: the release-pin trim block ──────
+    # The trim runs verbatim against canned releases/latest documents;
+    # only its /release-tag output path is substituted into the temp
+    # dir. The document fixture rides /tmp/fabro-latest.json (the
+    # block's hard-coded ADD target).
+    let probe_tag_out = ($tmp | path join 'release-tag')
+    let probe_sh = ($tmp | path join 'probe.sh')
+    let probe_body = (extract-run-block $df $PROBE_ANCHOR)
+    ($probe_body | str replace -a '/release-tag' $probe_tag_out) | save -f $probe_sh
+    ^chmod +x $probe_sh
+    let latest_json = '/tmp/fabro-latest.json'
+    let doc_noise = '{
+  "url": "https://api.github.com/repos/denkhaus/fabro/releases/151",
+  "assets_url": "https://api.github.com/repos/denkhaus/fabro/releases/151/assets",
+  "tag_name": "0.362.0-fork.48-6cf347102029",
+  "name": "fabro 0.362.0-fork.48",
+  "published_at": "2026-12-12T18:04:00Z",
+  "assets": [
+    {
+      "name": "fabro-0.362.0-fork.48-x86_64-unknown-linux-musl.tar.gz",
+      "download_count": 41
+    },
+    {
+      "name": "fabro-0.362.0-fork.48-x86_64-unknown-linux-musl.tar.gz.sha256",
+      "download_count": 3
+    }
+  ]
+}
+'
+
+    # Probe arm A: the trim cuts through the response noise to exactly
+    # the tag (the API's mutable fields never reach the digest).
+    $doc_noise | save -f $latest_json
+    let pa = (drive $probe_sh { PATH: $stub_path })
+    if $pa.exit_code != 0 {
+        fail $"probe A (trim): must succeed, got exit ($pa.exit_code): ($pa.stderr | str substring 0..240)"
+    }
+    let trimmed = (open --raw $probe_tag_out | str trim)
+    if $trimmed != '0.362.0-fork.48-6cf347102029' {
+        fail $"probe A must trim to the tag_name, got: ($trimmed)"
+    }
+
+    # Probe arm B: a DIFFERENT tag trims to a different file — the
+    # trimmed file is the cache-key digest, so a new release moves it
+    # (the no-cache-accident proof: same noise shape, new tag).
+    ($doc_noise | str replace -a '0.362.0-fork.48-6cf347102029' '0.363.0-fork.49-0123456789ab' | str replace -a '0.362.0-fork.48' '0.363.0-fork.49' | str replace -a '151' '152') | save -f $latest_json
+    let pb = (drive $probe_sh { PATH: $stub_path })
+    if $pb.exit_code != 0 {
+        fail $"probe B (new tag): must succeed, got exit ($pb.exit_code)"
+    }
+    let trimmed_b = (open --raw $probe_tag_out | str trim)
+    if $trimmed_b != '0.363.0-fork.49-0123456789ab' {
+        fail $"probe B must trim to the NEW tag, got: ($trimmed_b)"
+    }
+
+    # Probe arm C: a document with no tag_name FATALs loud — the probe
+    # never silently pins an empty tag (the empty check lives in the
+    # extracted block itself).
+    '{
+  "url": "https://api.github.com/repos/denkhaus/fabro/releases/999",
+  "message": "Not Found"
+}
+' | save -f $latest_json
+    let pc = (drive $probe_sh { PATH: $stub_path })
+    if $pc.exit_code == 0 {
+        fail 'probe C (no tag_name) must FATAL with a non-zero exit'
+    }
+
+    # ─── The work#2092 wiring pin: the cache-key coupling, ORDERED ─
+    # ADD the document, trim it, COPY --from the trimmed file into the
+    # final stage, the fetch RUN reads it, and the operator escape
+    # hatch (ARG FABRO_VERSION_TAG, referenced in the fetch RUN)
+    # survived the rework.
+    let df_lines = (open --raw $df | lines | str trim)
+    let idx_of = {|needle: string|
+        let hits = ($df_lines | enumerate | where {|r| ($r.item | str contains $needle) })
+        if ($hits | is-empty) { -1 } else { $hits | get 0.index }
+    }
+    let add_idx = (do $idx_of 'ADD https://api.github.com/repos/denkhaus/fabro/releases/latest')
+    let trim_idx = (do $idx_of 'sed -n')
+    let copy_idx = (do $idx_of 'COPY --from=release-pin /release-tag')
+    let cat_idx = (do $idx_of 'cat /tmp/fabro-release-tag')
+    let arg_idx = (do $idx_of 'ARG FABRO_VERSION_TAG=')
+    let arg_ref_idx = (do $idx_of '${FABRO_VERSION_TAG:-}')
+    let wiring = {
+        ADD: $add_idx
+        trim: $trim_idx
+        copy_from: $copy_idx
+        fetch_read: $cat_idx
+        arg: $arg_idx
+        arg_ref: $arg_ref_idx
+    }
+    $wiring | items {|name, idx|
+        if $idx == -1 {
+            fail $"wiring: the ($name) line is MISSING from the Dockerfile — the work#2092 cache-key chain is broken"
+        }
+    }
+    if not ($add_idx < $trim_idx and $trim_idx < $copy_idx and $copy_idx < $cat_idx) {
+        fail $"wiring: the cache-key chain must be ordered ADD < trim < COPY --from < fetch-read, got ($add_idx) ($trim_idx) ($copy_idx) ($cat_idx)"
+    }
+    if not ($arg_idx < $cat_idx and $arg_ref_idx > $arg_idx) {
+        fail 'wiring: the ARG FABRO_VERSION_TAG escape hatch must precede the fetch RUN and stay referenced in it'
+    }
+    if not ($fetch_body | str contains '/tmp/fabro-release-tag') {
+        fail 'wiring: the extracted fetch block must read the probe output /tmp/fabro-release-tag'
+    }
+
     rm -rf $tmp
-    rm -f $version_toml /tmp/fabro.tgz
-    print 'toolchain-cli-fetch-smoke: ok — four modes (tag pin skips the latest call / ahead-checkout FATALs loud / matching fetches / bare tag) over the extracted RUN block'
+    rm -f $version_toml $release_tag $latest_json /tmp/fabro.tgz
+    print 'toolchain-cli-fetch-smoke: ok — four modes (tag pin skips the latest call / ahead-checkout FATALs loud / matching fetches from the pinned tag / bare tag) plus the release-pin probe arms (trim, new-tag digest, loud empty) and the ordered cache-key wiring pin'
 }

@@ -150,6 +150,38 @@ RUN cargo chef cook --all-targets --recipe-path ./recipe.json
 # re-download every crate on each source-only cook.
 RUN cargo fetch --locked
 
+# The releases/latest probe (denkhaus/work#2092, the deploy-lockstep
+# pin): the final stage's fetch layer must refresh when a deploy ships
+# a NEW release, without engine-side threading of a build-arg (the
+# item's alternative shape — version the fetch layer on a computed
+# digest of releases/latest instead of the arg). The probe ADDs the
+# GitHub API's releases/latest document: a remote ADD is fetched by
+# the builder and its content participates in the layer cache, so
+# every cook observes the CURRENT latest release. The trim RUN then
+# reduces the document to the one stable line that matters, the
+# tag_name — the trimmed /release-tag file IS the digest the final
+# stage keys its fetch layer on (the COPY --from line below): a new
+# release tag busts exactly the fetch layer and the layers after it
+# while the dep cooks above stay cached, and the API document's noise
+# (asset download counts and timestamps riding the same response) is
+# absorbed here — the trim re-runs, the file does not change, the
+# fetch layer stays a cache hit. A deploy followed by a fresh lap's
+# cook therefore yields a sandbox whose fabro version matches the
+# deployed server's tag BY CONSTRUCTION, not by cache accident.
+# Pinned by .fabro/scripts/toolchain-cli-fetch-smoke.nu
+# (battery-runner: the four tag-resolution modes, the probe trim arms,
+# and the ordered cache-key wiring pin). sed, not jq: the base stage carries no jq (it is
+# installed in the final stage by the openapi-generator layer), and
+# the tag_name line is a one-liner anyway. The API call is
+# unauthenticated (one per cook; the repo is public).
+FROM base AS release-pin
+ADD https://api.github.com/repos/denkhaus/fabro/releases/latest /tmp/fabro-latest.json
+RUN set -eux; \
+    tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        /tmp/fabro-latest.json | head -n1)"; \
+    test -n "$tag"; \
+    printf '%s\n' "$tag" > /release-tag
+
 FROM base AS final
 # Warm dependency layers: cooked target dir plus the registry/git caches
 # (lithos-llm and sandbox-driver are still git-rev dependencies; petri and
@@ -327,20 +359,23 @@ RUN mulch --version \
 # proceeds with a LOUD warning — the same tolerate-absent tolerance as
 # the fabro upgrade door.
 #
-# Tools: curl ships in base; jq is installed by the openapi-generator
-# layer ABOVE — keep that layer before this one. The API call is
-# unauthenticated (one per cook; the repo is public).
+# Tools: curl ships in base. The latest-release tag arrives from the
+# release-pin stage above (the probe owns the API call, so this RUN no
+# longer needs jq — the openapi-generator layer's jq install order no
+# longer constrains this one).
 #
-# CACHE (named for the work#1978 caveat): an ARG referenced in the RUN
-# below is part of that layer's BuildKit cache key — a changed
-# FABRO_VERSION_TAG value busts the fetch layer (the pin refreshes on
-# server-version change, exactly the deploy semantics wanted) and the
-# layers after it (the bun package cache re-installs from its warm
-# cache, seconds); the dep cooks ABOVE the ARG line stay cached. The
-# engine-side threading that passes the deployed server's own tag at
-# run init is the follow-up; until it lands the arg stays an explicit
-# build door.
+# CACHE (the work#1978 caveat, closed by work#2092): two inputs key
+# this layer's BuildKit cache. (a) The ARG referenced in the RUN below
+# — a changed FABRO_VERSION_TAG value busts the fetch layer (the
+# operator escape hatch keeps its explicit-build-door semantics) and
+# the layers after it (the bun package cache re-installs from its warm
+# cache, seconds). (b) The COPY --from=release-pin line — the trimmed
+# latest-release tag participates in the cache key, so a DEPLOYED new
+# release busts the same layer with no engine threading: the sandbox
+# CLI lands in lockstep with the deployed server by construction. In
+# both cases the dep cooks ABOVE stay cached.
 ARG FABRO_VERSION_TAG=
+COPY --from=release-pin /release-tag /tmp/fabro-release-tag
 COPY Cargo.toml /tmp/fabro-version-Cargo.toml
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
@@ -358,9 +393,11 @@ RUN set -eux; \
             echo "FATAL: no workspace version found in the checkout's Cargo.toml" >&2; \
             exit 1; \
         fi; \
-        tag="$(curl --fail-with-body -sSL -H 'Accept: application/vnd.github+json' \
-            https://api.github.com/repos/denkhaus/fabro/releases/latest \
-            | jq -er '.tag_name')"; \
+        tag="$(cat /tmp/fabro-release-tag)"; \
+        if [ -z "$tag" ]; then \
+            echo "FATAL: no latest release tag found in the release-pin probe output" >&2; \
+            exit 1; \
+        fi; \
         case "$tag" in \
             "$version"|"$version"-*) ;; \
             *) echo "FATAL: trunk version ${version} has no release yet — the latest release tag is '${tag}'. Cut the release for this tip (just host-release), or set build-arg FABRO_VERSION_TAG to pin an existing tag explicitly." >&2; exit 1;; \
@@ -377,7 +414,7 @@ RUN set -eux; \
     fi; \
     tar -xzf /tmp/fabro.tgz -C /usr/local/bin fabro; \
     chmod 0755 /usr/local/bin/fabro; \
-    rm -f /tmp/fabro.tgz /tmp/fabro.tgz.sha256 /tmp/fabro-version-Cargo.toml; \
+    rm -f /tmp/fabro.tgz /tmp/fabro.tgz.sha256 /tmp/fabro-version-Cargo.toml /tmp/fabro-release-tag; \
     /usr/local/bin/fabro --version
 # The release binary serves the validate-workflows fast path the same
 # way the self-compiled one did (scripts/validate-workflows.nu skips
