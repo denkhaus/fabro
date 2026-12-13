@@ -17,52 +17,52 @@ const realQueries = await import("../lib/queries");
 mock.module("../lib/queries", () => ({
   ...realQueries,
   useRun: () => ({
-    data:         null,
-    error:        null,
-    isLoading:    false,
+    data: null,
+    error: null,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(null)),
+    mutate: mock(() => Promise.resolve(null)),
   }),
   useRunState: () => ({
-    data:         currentRunState,
-    error:        null,
-    isLoading:    false,
+    data: currentRunState,
+    error: null,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(currentRunState)),
+    mutate: mock(() => Promise.resolve(currentRunState)),
   }),
   useRunSandboxDetails: () => ({
-    data:         currentDetails,
-    error:        currentError,
-    isLoading:    currentLoading,
+    data: currentDetails,
+    error: currentError,
+    isLoading: currentLoading,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(currentDetails)),
+    mutate: mock(() => Promise.resolve(currentDetails)),
   }),
   // FilesystemPanel and VncPanel import these. They never run in this
   // file's tests, but the export shape needs to exist for module evaluation.
   useSandboxFiles: () => ({
-    data:         undefined,
-    error:        undefined,
+    data: undefined,
+    error: undefined,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve()),
+    mutate: mock(() => Promise.resolve()),
   }),
   useSandboxFile: () => ({
-    data:   undefined,
-    error:  undefined,
+    data: undefined,
+    error: undefined,
     mutate: mock(() => Promise.resolve()),
   }),
   useSandboxVncPreview: () => ({
-    data:         undefined,
-    error:        undefined,
-    isLoading:    false,
+    data: undefined,
+    error: undefined,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve()),
+    mutate: mock(() => Promise.resolve()),
   }),
   useSandboxServices: () => ({
-    data:         undefined,
-    error:        undefined,
-    isLoading:    false,
+    data: undefined,
+    error: undefined,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve()),
+    mutate: mock(() => Promise.resolve()),
   }),
 }));
 
@@ -91,8 +91,8 @@ mock.module("./run-sandbox/services-panel", () => ({
 // render in this test without pulling in shiki/highlighter modules. The
 // filesystem panel's own behavior is exercised in filesystem-panel.test.tsx.
 mock.module("@pierre/trees/react", () => ({
-  FileTree:             () => <div data-test-id="file-tree-stub" />,
-  useFileTree:          () => ({ model: { resetPaths: () => {} } }),
+  FileTree: () => <div data-test-id="file-tree-stub" />,
+  useFileTree: () => ({ model: { resetPaths: () => {} } }),
   useFileTreeSelection: () => [],
 }));
 mock.module("@pierre/trees", () => ({ themeToTreeStyles: () => ({}) }));
@@ -107,8 +107,7 @@ mock.module("@pierre/diffs/react", () => ({
   ),
 }));
 
-const { default: RunSandbox, normalizeSandboxMode } =
-  await import("./run-sandbox");
+const { default: RunSandbox, normalizeSandboxMode } = await import("./run-sandbox");
 const { formatBytesAsMemory } = await import("../lib/format");
 mock.restore();
 
@@ -127,34 +126,34 @@ function sandboxDetails(
   return {
     sandbox: {
       provider: "docker",
-      image:    null,
+      image: null,
       snapshot: null,
-      runtime:  {
-        id:                "",
+      runtime: {
+        id: "",
         working_directory: "",
-        repo_cloned:       null,
-        clone_origin_url:  null,
-        clone_branch:      null,
+        repo_cloned: null,
+        clone_origin_url: null,
+        clone_branch: null,
         ...sandbox.runtime,
       },
       ...sandbox,
     },
     status: {
-      id:                  sandbox.runtime?.id ?? "",
-      state:               "running",
-      provider_state:      "",
-      error_reason:        null,
-      resources:           null,
-      sandbox_kind:        null,
-      region:              null,
-      labels:              {},
-      image:               null,
-      snapshot:            null,
-      network:             null,
+      id: sandbox.runtime?.id ?? "",
+      state: "running",
+      provider_state: "",
+      error_reason: null,
+      resources: null,
+      sandbox_kind: null,
+      region: null,
+      labels: {},
+      image: null,
+      snapshot: null,
+      network: null,
       workspace_ownership: null,
-      web_url:             null,
-      created_at:          null,
-      updated_at:          null,
+      web_url: null,
+      created_at: null,
+      updated_at: null,
       ...status,
     },
   };
@@ -228,28 +227,28 @@ describe("formatBytesAsMemory", () => {
 describe("RunSandbox route", () => {
   test("renders panels for a fully populated sandbox", () => {
     currentDetails = sandboxDetails({
-      sandbox:           {
-        provider:          "docker",
-        image:             "ghcr.io/fabro/sandbox:latest",
-        runtime:           {
-          id:                "abcdef123456",
+      sandbox: {
+        provider: "docker",
+        image: "ghcr.io/fabro/sandbox:latest",
+        runtime: {
+          id: "abcdef123456",
           working_directory: "/workspace",
         },
         ready_duration_ms: 1500,
-        retained:          true,
+        retained: true,
       },
-      status:            {
-        state:          "running",
+      status: {
+        state: "running",
         provider_state: "running",
-        resources:      {
+        resources: {
           cpu_cores: 2,
           memory_mb: 4 * 1024,
-          disk_mb:   null,
-          gpus:      null,
+          disk_mb: null,
+          gpus: null,
         },
-        network:        "allow_all",
-        labels:         { run: "abc" },
-        created_at:     "2026-05-09T12:00:00Z",
+        network: "allow_all",
+        labels: { run: "abc" },
+        created_at: "2026-05-09T12:00:00Z",
       },
     });
     const renderer = renderRoute();
@@ -272,8 +271,8 @@ describe("RunSandbox route", () => {
     currentDetails = sandboxDetails({
       sandbox: {
         provider: "daytona",
-        runtime:  {
-          id:                "ad65029a-2d01-421e-8936-49451653fcd9",
+        runtime: {
+          id: "ad65029a-2d01-421e-8936-49451653fcd9",
           working_directory: "/workspace",
         },
       },
@@ -299,17 +298,17 @@ describe("RunSandbox route", () => {
 
   test("renders without crashing when most fields are null", () => {
     currentDetails = sandboxDetails({
-      sandbox:           {
+      sandbox: {
         provider: "local",
-        runtime:  {
-          id:                "local:run_1",
+        runtime: {
+          id: "local:run_1",
           working_directory: "/tmp/project",
         },
       },
-      status:            {
-        state:      "unknown",
-        resources:  { cpu_cores: null, memory_mb: null, disk_mb: null, gpus: null },
-        labels:     {},
+      status: {
+        state: "unknown",
+        resources: { cpu_cores: null, memory_mb: null, disk_mb: null, gpus: null },
+        labels: {},
         created_at: null,
         updated_at: null,
       },
@@ -318,16 +317,13 @@ describe("RunSandbox route", () => {
 
     const labelsHeading = renderer.root.findAll(
       (node) =>
-        node.type === "h3" &&
-        node.children.find((child) => typeof child === "string") === "Labels",
+        node.type === "h3" && node.children.find((child) => typeof child === "string") === "Labels",
     );
     expect(labelsHeading).toHaveLength(1);
 
     const noLabelsCopy = renderer.root.findAll(
       (node) =>
-        node.type === "div" &&
-        Array.isArray(node.children) &&
-        node.children.includes("No labels"),
+        node.type === "div" && Array.isArray(node.children) && node.children.includes("No labels"),
     );
     expect(noLabelsCopy).toHaveLength(1);
   });
@@ -363,9 +359,7 @@ describe("RunSandbox route", () => {
 
     const titles = renderer.root.findAll(
       (node) =>
-        node.type === "p" &&
-        Array.isArray(node.children) &&
-        node.children.includes("No sandbox"),
+        node.type === "p" && Array.isArray(node.children) && node.children.includes("No sandbox"),
     );
     expect(titles).toHaveLength(2);
   });
@@ -420,8 +414,7 @@ describe("RunSandbox route", () => {
     const renderer = renderRoute();
 
     const tabs = renderer.root.findAll(
-      (node) =>
-        node.type === "button" && node.props.role === "tab",
+      (node) => node.type === "button" && node.props.role === "tab",
     );
     // Docker provider hides the VNC tab.
     expect(tabs).toHaveLength(3);

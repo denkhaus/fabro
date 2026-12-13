@@ -1,11 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { AuthLayout } from "../components/auth-layout";
-import {
-  ErrorMessage,
-  INPUT_CLASS,
-  PRIMARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, INPUT_CLASS, PRIMARY_BUTTON_CLASS } from "../components/ui";
 import { useLoginDevToken } from "../lib/mutations";
 import { useAuthConfig } from "../lib/queries";
 
@@ -45,10 +41,7 @@ export default function AuthLogin() {
       </p>
       <div className="mt-6 space-y-4">
         {hasGitHub ? (
-          <a
-            href="/auth/login/github"
-            className={`${PRIMARY_BUTTON_CLASS} w-full`}
-          >
+          <a href="/auth/login/github" className={`${PRIMARY_BUTTON_CLASS} w-full`}>
             <GitHubMark />
             Sign in with GitHub
           </a>
@@ -160,12 +153,7 @@ function DevTokenCollapsible({
       </button>
       {open ? (
         <div className="mt-4">
-          <DevTokenForm
-            token={token}
-            setToken={setToken}
-            error={error}
-            onSubmit={onSubmit}
-          />
+          <DevTokenForm token={token} setToken={setToken} error={error} onSubmit={onSubmit} />
         </div>
       ) : null}
     </div>

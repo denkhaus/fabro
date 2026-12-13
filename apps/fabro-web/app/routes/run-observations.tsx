@@ -1,8 +1,5 @@
 import { Link, useParams } from "react-router";
-import type {
-  ObservationWorkItemLink,
-  RunObservation,
-} from "@qltysh/fabro-api-client";
+import type { ObservationWorkItemLink, RunObservation } from "@qltysh/fabro-api-client";
 import { Fragment, useMemo, useState } from "react";
 
 type TypeFilter = "all" | "painpoint" | "note" | "deferred";
@@ -22,7 +19,11 @@ import { EmptyState, ErrorState } from "../components/state";
 import { TableSkeletonRows } from "../components/data-table";
 import { ObservationTriageDetail } from "../components/observation-triage-detail";
 import { useRunObservations } from "../lib/queries";
-import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } from "../components/badges";
+import {
+  categoryBadgeClass,
+  workItemLinkClass,
+  WORK_ITEM_LINK_STALE_TITLE,
+} from "../components/badges";
 
 const EMPTY_VALUE = "—";
 
@@ -62,7 +63,10 @@ function leadingLinkState(links: Array<ObservationWorkItemLink>): TriageState {
 function triageStateOf(observation: RunObservation): TriageState {
   // An absent state (an old server behind a skew) falls back to the
   // links-only derivation; anything the server sends is served as-is.
-  return (observation.state as TriageState | undefined) ?? leadingLinkState(observation.linked_work_items ?? []);
+  return (
+    (observation.state as TriageState | undefined) ??
+    leadingLinkState(observation.linked_work_items ?? [])
+  );
 }
 
 // The badge palette the global feed's TRIAGE_STYLE shares (the feed
@@ -140,12 +144,7 @@ export default function RunObservations() {
   // Errors get their own visible state, never a stuck skeleton
   // (denkhaus/work#1344); the busy skeleton rides the table itself.
   if (query.error) {
-    return (
-      <ErrorState
-        title="Observations failed to load"
-        description={String(query.error)}
-      />
-    );
+    return <ErrorState title="Observations failed to load" description={String(query.error)} />;
   }
   const loading = query.isLoading;
   if (!loading && !observations.length) {
@@ -211,98 +210,108 @@ export default function RunObservations() {
               <TableSkeletonRows columnCount={5} />
             ) : (
               visible.map((observation) => {
-              const triage = triageStateOf(observation);
-              // The drawer (work#2031): the row expands in place under a
-              // click outside a link or control. Never a column — the
-              // remark appears only in the detail.
-              const expanded = expandedSeq === observation.seq;
-              const toggle = () => setExpandedSeq((current) => (current === observation.seq ? null : observation.seq));
-              return (
-                <Fragment key={observation.seq}>
-                  <tr
-                    className={`cursor-pointer border-b border-line align-top last:border-b-0 border-l-[3px] ${observation.triage?.decision != null ? "border-l-orange-500" : "border-l-transparent"}`}
-                    onClick={(event) => {
-                      const target = event.target as HTMLElement | null;
-                      if (target?.closest?.("a, button, select, input, textarea, label")) return;
-                      toggle();
-                    }}
-                    aria-expanded={expanded}
-                    title="Click to show the triage decision"
-                  >
-                    <td className="px-4 py-3 whitespace-nowrap font-mono text-fg-2">
-                      {observation.stage ? (
-                        <Link
-                          to={`/runs/${encodeURIComponent(id ?? "")}/stages/${encodeURIComponent(observation.stage)}`}
-                          className="text-teal-500 hover:underline"
+                const triage = triageStateOf(observation);
+                // The drawer (work#2031): the row expands in place under a
+                // click outside a link or control. Never a column — the
+                // remark appears only in the detail.
+                const expanded = expandedSeq === observation.seq;
+                const toggle = () =>
+                  setExpandedSeq((current) =>
+                    current === observation.seq ? null : observation.seq,
+                  );
+                return (
+                  <Fragment key={observation.seq}>
+                    <tr
+                      className={`cursor-pointer border-b border-line align-top last:border-b-0 border-l-[3px] ${observation.triage?.decision != null ? "border-l-orange-500" : "border-l-transparent"}`}
+                      onClick={(event) => {
+                        const target = event.target as HTMLElement | null;
+                        if (target?.closest?.("a, button, select, input, textarea, label")) return;
+                        toggle();
+                      }}
+                      aria-expanded={expanded}
+                      title="Click to show the triage decision"
+                    >
+                      <td className="px-4 py-3 whitespace-nowrap font-mono text-fg-2">
+                        {observation.stage ? (
+                          <Link
+                            to={`/runs/${encodeURIComponent(id ?? "")}/stages/${encodeURIComponent(observation.stage)}`}
+                            className="text-teal-500 hover:underline"
+                          >
+                            {observation.stage}
+                          </Link>
+                        ) : (
+                          EMPTY_VALUE
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className={categoryBadgeClass(observation.category)}>
+                          {observation.category}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide ${TRIAGE_BADGE_CLASS[triage]}`}
                         >
-                          {observation.stage}
-                        </Link>
-                      ) : (
-                        EMPTY_VALUE
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span className={categoryBadgeClass(observation.category)}>
-                        {observation.category}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`rounded-full border px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-wide ${TRIAGE_BADGE_CLASS[triage]}`}
-                      >
-                        {TRIAGE_LABEL[triage]}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-fg-2">
-                      <span className="whitespace-pre-wrap">{observation.text}</span>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-mono text-fg-2">
-                      {(observation.linked_work_items ?? []).length
-                        ? (observation.linked_work_items ?? []).map((link) => (
-                            <span key={link.item_key} className="mr-2 inline-block">
-                              {link.item_url ? (
-                                <a
-                                  href={link.item_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title={link.item_state_stale ? WORK_ITEM_LINK_STALE_TITLE : undefined}
-                                  className={`${workItemLinkClass(link.item_state ?? null, link.item_state_stale)} hover:underline`}
-                                >
-                                  {link.item_key}
-                                </a>
-                              ) : (
-                                <span
-                                  title={link.item_state_stale ? WORK_ITEM_LINK_STALE_TITLE : undefined}
-                                  className={workItemLinkClass(link.item_state ?? null, link.item_state_stale)}
-                                >
-                                  {link.item_key}
-                                </span>
-                              )}
-                              {link.item_state && (
-                                <span className="ml-1 text-fg-muted">
-                                  ({ITEM_STATE_LABEL[link.item_state] ?? link.item_state})
-                                </span>
-                              )}
-                            </span>
-                          ))
-                        : EMPTY_VALUE}
-                    </td>
-                  </tr>
-                  {expanded && (
-                    <tr className="border-b border-line bg-panel-alt last:border-b-0">
-                      <td colSpan={5} className="px-4 py-3">
-                        <ObservationTriageDetail
-                          decision={observation.triage?.decision ?? null}
-                          reason={observation.triage?.reason ?? null}
-                          decidedAt={observation.triage?.decided_at ?? null}
-                          byRun={observation.triage?.by_run ?? null}
-                        />
+                          {TRIAGE_LABEL[triage]}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-fg-2">
+                        <span className="whitespace-pre-wrap">{observation.text}</span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap font-mono text-fg-2">
+                        {(observation.linked_work_items ?? []).length
+                          ? (observation.linked_work_items ?? []).map((link) => (
+                              <span key={link.item_key} className="mr-2 inline-block">
+                                {link.item_url ? (
+                                  <a
+                                    href={link.item_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title={
+                                      link.item_state_stale ? WORK_ITEM_LINK_STALE_TITLE : undefined
+                                    }
+                                    className={`${workItemLinkClass(link.item_state ?? null, link.item_state_stale)} hover:underline`}
+                                  >
+                                    {link.item_key}
+                                  </a>
+                                ) : (
+                                  <span
+                                    title={
+                                      link.item_state_stale ? WORK_ITEM_LINK_STALE_TITLE : undefined
+                                    }
+                                    className={workItemLinkClass(
+                                      link.item_state ?? null,
+                                      link.item_state_stale,
+                                    )}
+                                  >
+                                    {link.item_key}
+                                  </span>
+                                )}
+                                {link.item_state && (
+                                  <span className="ml-1 text-fg-muted">
+                                    ({ITEM_STATE_LABEL[link.item_state] ?? link.item_state})
+                                  </span>
+                                )}
+                              </span>
+                            ))
+                          : EMPTY_VALUE}
                       </td>
                     </tr>
-                  )}
-                </Fragment>
-              );
-            })
+                    {expanded && (
+                      <tr className="border-b border-line bg-panel-alt last:border-b-0">
+                        <td colSpan={5} className="px-4 py-3">
+                          <ObservationTriageDetail
+                            decision={observation.triage?.decision ?? null}
+                            reason={observation.triage?.reason ?? null}
+                            decidedAt={observation.triage?.decided_at ?? null}
+                            byRun={observation.triage?.by_run ?? null}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })
             )}
           </tbody>
         </table>

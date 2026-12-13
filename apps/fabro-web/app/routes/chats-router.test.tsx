@@ -17,7 +17,6 @@ describe("chats route module exports", () => {
     teardown();
   });
 
-
   test("each route exports a default component", () => {
     expect(typeof ChatsLayoutModule.default).toBe("function");
     expect(typeof ChatsNewModule.default).toBe("function");

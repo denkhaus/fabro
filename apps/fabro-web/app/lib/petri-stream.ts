@@ -7,11 +7,7 @@
  * `lib/components/fabro-petri/VIEWS.md`.
  */
 import { StageOutcome, StageState } from "@qltysh/fabro-api-client";
-import type {
-  RunProjection,
-  RunStreamItem,
-  StageProjection,
-} from "@qltysh/fabro-api-client";
+import type { RunProjection, RunStreamItem, StageProjection } from "@qltysh/fabro-api-client";
 
 import type {
   EdgeSelection,
@@ -48,9 +44,7 @@ export function isPlatformItem(item: RunStreamItem): boolean {
 }
 
 /** Whether an SSE frame, parsed, is a run stream item. */
-export function isStreamItemPayload(
-  payload: unknown,
-): payload is RunStreamItem {
+export function isStreamItemPayload(payload: unknown): payload is RunStreamItem {
   return (
     isRecord(payload) &&
     typeof payload.stream_seq === "number" &&
@@ -78,10 +72,7 @@ export function platformRecordKind(item: RunStreamItem): string | undefined {
  */
 export function petriEventName(item: RunStreamItem): string | undefined {
   if (!isPetriItem(item)) return undefined;
-  return (
-    getString(getObject(record(item), "body"), "event") ??
-    getString(derived(item), "event")
-  );
+  return getString(getObject(record(item), "body"), "event") ?? getString(derived(item), "event");
 }
 
 /** The name a listing shows: the Petri event name or the platform kind. */
@@ -147,10 +138,7 @@ export function petriStageKey(item: RunStreamItem): string | undefined {
 }
 
 /** The items whose subject is the stage with this label, in stream order. */
-export function itemsForStage(
-  stream: PetriStream,
-  stageLabel: string,
-): RunStreamItem[] {
+export function itemsForStage(stream: PetriStream, stageLabel: string): RunStreamItem[] {
   return stream.filter((item) => petriStageLabel(item) === stageLabel);
 }
 
@@ -257,7 +245,9 @@ export function parsePetriInterviewPairs(stream: PetriStream): HumanInterviewPai
       pair.resolution = {
         kind: "timeout",
         ts: streamItemTs(item),
-        durationMs: getNumber(expired, "waited_ms") ?? item.recorded_at - (askedAt.get(id) ?? item.recorded_at),
+        durationMs:
+          getNumber(expired, "waited_ms") ??
+          item.recorded_at - (askedAt.get(id) ?? item.recorded_at),
       };
       continue;
     }
@@ -321,10 +311,7 @@ export function isTerminalLifecycleItem(item: RunStreamItem): boolean {
  * The run's phases before its stages own the timeline, from the platform
  * `run.lifecycle` records.
  */
-export function deriveRunPhasesFromStream(
-  stream: PetriStream,
-  createdAtIso: string,
-): RunPhase[] {
+export function deriveRunPhasesFromStream(stream: PetriStream, createdAtIso: string): RunPhase[] {
   const createdMs = Date.parse(createdAtIso);
   if (Number.isNaN(createdMs)) return [];
 
@@ -443,11 +430,7 @@ export function platformRecordsOf(stream: PetriStream): PlatformRecordEntry[] {
         // marker beside the text.
         const category = getString(rec, "category");
         const marker =
-          category === "painpoint"
-            ? "Painpoint"
-            : category === "deferred"
-              ? "Deferred"
-              : "Note";
+          category === "painpoint" ? "Painpoint" : category === "deferred" ? "Deferred" : "Note";
         detail = `${marker}: ${getString(rec, "text") ?? ""}`;
         break;
       }
@@ -709,8 +692,7 @@ export function commandOutcomeOf(items: PetriStream): {
     const outcome = getObject(petriBody(item), "outcome");
     const output = getObject(outcome, "output");
     const metrics = getObject(outcome, "metrics");
-    exitCode =
-      getNumber(output, "exit_status") ?? getNumber(metrics, "exit_code") ?? exitCode;
+    exitCode = getNumber(output, "exit_status") ?? getNumber(metrics, "exit_code") ?? exitCode;
     durationMs = getNumber(metrics, "duration_ms") ?? durationMs;
     const custom = getObject(metrics, "custom");
     const droppedBytes = getNumber(custom, "output.dropped_bytes") ?? 0;
@@ -786,7 +768,8 @@ export function stagesFromProjection(projection: RunProjection): Stage[] {
   for (const stage of stages) {
     if (stage.parallelGroupId == null) continue;
     const anchor = groupAnchor.get(stage.parallelGroupId);
-    if (anchor == null || seqOf(stage) < anchor) groupAnchor.set(stage.parallelGroupId, seqOf(stage));
+    if (anchor == null || seqOf(stage) < anchor)
+      groupAnchor.set(stage.parallelGroupId, seqOf(stage));
   }
   const sortKey = (stage: Stage): [number, number] =>
     stage.parallelGroupId == null

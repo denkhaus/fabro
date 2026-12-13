@@ -1,11 +1,4 @@
-import {
-  createContext,
-  use,
-  useCallback,
-  useMemo,
-  useReducer,
-  type ReactNode,
-} from "react";
+import { createContext, use, useCallback, useMemo, useReducer, type ReactNode } from "react";
 
 import type { Chat, ChatMessage } from "./chats-types";
 import { pickReply } from "./chats-script";
@@ -66,8 +59,7 @@ const initialState: State = (() => {
       title: "Draft a launch email",
       ageDays: 0.5,
       scriptIndex: 0,
-      userText:
-        "Help me draft a launch announcement email for our new analytics dashboard.",
+      userText: "Help me draft a launch announcement email for our new analytics dashboard.",
     }),
     seedChat({
       id: "seed_hook",
@@ -176,9 +168,7 @@ export function ChatsProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatsStateContext.Provider value={state}>
-      <ChatsActionsContext.Provider value={actions}>
-        {children}
-      </ChatsActionsContext.Provider>
+      <ChatsActionsContext.Provider value={actions}>{children}</ChatsActionsContext.Provider>
     </ChatsStateContext.Provider>
   );
 }

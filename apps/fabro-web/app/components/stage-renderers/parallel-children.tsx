@@ -31,8 +31,7 @@ function StatItem({
   value: string | number;
   tone?: "default" | "success" | "danger";
 }) {
-  const toneClass =
-    tone === "success" ? "text-mint" : tone === "danger" ? "text-coral" : "text-fg";
+  const toneClass = tone === "success" ? "text-mint" : tone === "danger" ? "text-coral" : "text-fg";
   return (
     <div className="flex flex-col gap-0.5">
       <span className="text-[10px] font-medium uppercase tracking-[0.16em] text-fg-muted">
@@ -45,13 +44,7 @@ function StatItem({
   );
 }
 
-function ChildRow({
-  row,
-  runId,
-}: {
-  row: BranchRow;
-  runId: string;
-}) {
+function ChildRow({ row, runId }: { row: BranchRow; runId: string }) {
   const tone = stageStatusTone(row.status);
 
   const inner = (
@@ -64,9 +57,7 @@ function ChildRow({
       <span className="min-w-0 flex flex-1 items-baseline gap-2">
         <span className="truncate font-mono text-sm text-fg-3">{row.label}</span>
         {row.detail && (
-          <span className="shrink-0 font-mono text-[11px] text-fg-muted">
-            {row.detail}
-          </span>
+          <span className="shrink-0 font-mono text-[11px] text-fg-muted">{row.detail}</span>
         )}
       </span>
       {row.stageId && (
@@ -109,10 +100,7 @@ export function ParallelChildren({
   const stagesByBranchIndex = useMemo(() => {
     const byIndex = new Map<number, Stage>();
     for (const candidate of allStages) {
-      if (
-        candidate.parallelGroupId === stage.id
-        && candidate.parallelBranchIndex != null
-      ) {
+      if (candidate.parallelGroupId === stage.id && candidate.parallelBranchIndex != null) {
         byIndex.set(candidate.parallelBranchIndex, candidate);
       }
     }
@@ -186,11 +174,7 @@ export function ParallelChildren({
 
       <section className="grid grid-cols-2 gap-x-6 gap-y-4 rounded-lg bg-panel p-5 outline-1 -outline-offset-1 outline-line sm:grid-cols-3">
         <StatItem label="Branches" value={branchCount || "—"} />
-        <StatItem
-          label="Succeeded"
-          value={successCount}
-          tone="success"
-        />
+        <StatItem label="Succeeded" value={successCount} tone="success" />
         <StatItem
           label="Failed"
           value={failureCount}

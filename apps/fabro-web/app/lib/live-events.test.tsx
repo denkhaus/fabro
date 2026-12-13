@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RunStreamItem } from "@qltysh/fabro-api-client";
 
-import {
-  createCrossTabSseCoordinator,
-  type BroadcastChannelLike,
-} from "./cross-tab-sse";
+import { createCrossTabSseCoordinator, type BroadcastChannelLike } from "./cross-tab-sse";
 import { subscribeToLiveEvents } from "./live-events";
 import { makePetriItem, makePlatformItem } from "./test-utils";
 import type { EventSourceLike } from "./sse";
@@ -96,7 +93,11 @@ describe("subscribeToLiveEvents", () => {
   test("fallback closes the shared source on the final unsubscribe", () => {
     const source = new FakeEventSource();
     const coordinator = createFallbackCoordinator();
-    const cleanup = subscribeToLiveEvents(() => {}, () => source, { coordinator });
+    const cleanup = subscribeToLiveEvents(
+      () => {},
+      () => source,
+      { coordinator },
+    );
 
     expect(source.closed).toBe(false);
     cleanup();

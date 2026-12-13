@@ -46,9 +46,7 @@ function textContent(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>)
   return node.children?.map(textContent).join("") ?? "";
 }
 
-type ResourceOverrides = Partial<
-  Omit<SystemResourcesResponse, "cpu" | "memory" | "disk">
-> & {
+type ResourceOverrides = Partial<Omit<SystemResourcesResponse, "cpu" | "memory" | "disk">> & {
   cpu?: Partial<SystemCpuResources>;
   memory?: Partial<SystemMemoryResources>;
   disk?: Partial<SystemDiskResources>;
@@ -57,46 +55,46 @@ type ResourceOverrides = Partial<
 function sampleResources(overrides: ResourceOverrides = {}): SystemResourcesResponse {
   const resources: SystemResourcesResponse = {
     sampled_at: "2026-05-20T15:42:10Z",
-    cpu:        {
-      supported:          true,
-      scope:              "server_environment",
+    cpu: {
+      supported: true,
+      scope: "server_environment",
       unavailable_reason: null,
-      logical_cpus:       10,
-      usage_percent:      18.4,
-      sample_window_ms:   5000,
+      logical_cpus: 10,
+      usage_percent: 18.4,
+      sample_window_ms: 5000,
     },
-    memory:     {
-      supported:          true,
-      scope:              "cgroup",
+    memory: {
+      supported: true,
+      scope: "cgroup",
       unavailable_reason: null,
-      total_bytes:        8 * 1024 * 1024 * 1024,
-      used_bytes:         3 * 1024 * 1024 * 1024,
-      available_bytes:    5 * 1024 * 1024 * 1024,
-      used_percent:       37.5,
-      host_total_bytes:   32 * 1024 * 1024 * 1024,
+      total_bytes: 8 * 1024 * 1024 * 1024,
+      used_bytes: 3 * 1024 * 1024 * 1024,
+      available_bytes: 5 * 1024 * 1024 * 1024,
+      used_percent: 37.5,
+      host_total_bytes: 32 * 1024 * 1024 * 1024,
     },
-    disk:       {
-      supported:              true,
-      scope:                  "storage_filesystem",
-      unavailable_reason:     null,
-      storage_path:           "/var/lib/fabro",
-      mount_point:            "/",
-      filesystem:             "apfs",
-      total_bytes:            500 * 1024 * 1024 * 1024,
-      used_bytes:             200 * 1024 * 1024 * 1024,
-      available_bytes:        300 * 1024 * 1024 * 1024,
-      used_percent:           40,
-      fabro_managed_bytes:    2 * 1024 * 1024 * 1024,
+    disk: {
+      supported: true,
+      scope: "storage_filesystem",
+      unavailable_reason: null,
+      storage_path: "/var/lib/fabro",
+      mount_point: "/",
+      filesystem: "apfs",
+      total_bytes: 500 * 1024 * 1024 * 1024,
+      used_bytes: 200 * 1024 * 1024 * 1024,
+      available_bytes: 300 * 1024 * 1024 * 1024,
+      used_percent: 40,
+      fabro_managed_bytes: 2 * 1024 * 1024 * 1024,
       fabro_reclaimable_bytes: 512 * 1024 * 1024,
     },
-    notes:      [],
+    notes: [],
   };
   return {
     sampled_at: overrides.sampled_at ?? resources.sampled_at,
-    cpu:        { ...resources.cpu, ...overrides.cpu },
-    memory:     { ...resources.memory, ...overrides.memory },
-    disk:       { ...resources.disk, ...overrides.disk },
-    notes:      overrides.notes ?? resources.notes,
+    cpu: { ...resources.cpu, ...overrides.cpu },
+    memory: { ...resources.memory, ...overrides.memory },
+    disk: { ...resources.disk, ...overrides.disk },
+    notes: overrides.notes ?? resources.notes,
   };
 }
 
@@ -145,12 +143,12 @@ describe("SettingsMonitoring route", () => {
   test("shows CPU warmup state while usage is null", () => {
     systemResources = sampleResources({
       cpu: {
-        supported:          true,
-        scope:              "server_environment",
+        supported: true,
+        scope: "server_environment",
         unavailable_reason: null,
-        logical_cpus:       10,
-        usage_percent:      null,
-        sample_window_ms:   null,
+        logical_cpus: 10,
+        usage_percent: null,
+        sample_window_ms: null,
       },
     });
 
@@ -161,26 +159,26 @@ describe("SettingsMonitoring route", () => {
 
   test("renders unsupported resource sections", () => {
     systemResources = sampleResources({
-      cpu:  {
-        supported:          false,
-        scope:              "server_environment",
+      cpu: {
+        supported: false,
+        scope: "server_environment",
         unavailable_reason: "CPU metrics unavailable",
-        logical_cpus:       null,
-        usage_percent:      null,
-        sample_window_ms:   null,
+        logical_cpus: null,
+        usage_percent: null,
+        sample_window_ms: null,
       },
       disk: {
-        supported:              false,
-        scope:                  "storage_filesystem",
-        unavailable_reason:     "No storage filesystem matched",
-        storage_path:           "/var/lib/fabro",
-        mount_point:            null,
-        filesystem:             null,
-        total_bytes:            null,
-        used_bytes:             null,
-        available_bytes:        null,
-        used_percent:           null,
-        fabro_managed_bytes:    0,
+        supported: false,
+        scope: "storage_filesystem",
+        unavailable_reason: "No storage filesystem matched",
+        storage_path: "/var/lib/fabro",
+        mount_point: null,
+        filesystem: null,
+        total_bytes: null,
+        used_bytes: null,
+        available_bytes: null,
+        used_percent: null,
+        fabro_managed_bytes: 0,
         fabro_reclaimable_bytes: 0,
       },
     });
@@ -200,8 +198,6 @@ describe("SettingsMonitoring route", () => {
 
     const renderer = renderSettingsMonitoring();
 
-    expect(textContent(renderer.toJSON())).toContain(
-      "Memory is scoped to the current container.",
-    );
+    expect(textContent(renderer.toJSON())).toContain("Memory is scoped to the current container.");
   });
 });

@@ -6,10 +6,7 @@ import type { RunArtifactEntry } from "@qltysh/fabro-api-client";
 
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { StageSidebar } from "../components/stage-sidebar";
-import {
-  runArtifactsDownloadUrl,
-  stageArtifactDownloadUrl,
-} from "../lib/api-client";
+import { runArtifactsDownloadUrl, stageArtifactDownloadUrl } from "../lib/api-client";
 import { formatBytes } from "../lib/format";
 import { plural } from "../lib/plural";
 import { useRunArtifacts, useRunStages } from "../lib/queries";
@@ -23,10 +20,7 @@ export default function RunArtifacts() {
   const { id } = useParams();
   const stagesQuery = useRunStages(id);
   const artifactsQuery = useRunArtifacts(id);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
 
   return (
     <div className="flex gap-6">
@@ -70,13 +64,7 @@ function RunArtifactsBody({
   if (artifactsQuery.data === undefined || stagesQuery.data === undefined) {
     return <LoadingState label="Loading artifacts…" />;
   }
-  return (
-    <ArtifactFiles
-      runId={runId}
-      entries={artifactsQuery.data?.data ?? []}
-      stages={stages}
-    />
-  );
+  return <ArtifactFiles runId={runId} entries={artifactsQuery.data?.data ?? []} stages={stages} />;
 }
 
 function ArtifactFiles({
@@ -191,8 +179,7 @@ function ArtifactFileRow({ runId, file }: { runId: string; file: ArtifactFile })
 
             {hasEarlier && (
               <span className="hidden shrink-0 rounded-full bg-overlay-strong px-2 py-0.5 text-[11px] text-fg-3 lg:inline">
-                {file.versions.length}{" "}
-                {plural(file.versions.length, "version", "versions")}
+                {file.versions.length} {plural(file.versions.length, "version", "versions")}
               </span>
             )}
 
@@ -206,10 +193,7 @@ function ArtifactFileRow({ runId, file }: { runId: string; file: ArtifactFile })
           </div>
 
           {hasEarlier && (
-            <DisclosurePanel
-              as="ul"
-              className="border-t border-line bg-black/15 py-1"
-            >
+            <DisclosurePanel as="ul" className="border-t border-line bg-black/15 py-1">
               <EarlierVersions runId={runId} file={file} />
             </DisclosurePanel>
           )}
@@ -280,12 +264,7 @@ function DownloadLink({
   file: ArtifactFile;
   version: ArtifactVersion;
 }) {
-  const href = stageArtifactDownloadUrl(
-    runId,
-    version.stageId,
-    file.path,
-    version.retry,
-  );
+  const href = stageArtifactDownloadUrl(runId, version.stageId, file.path, version.retry);
   const attempt = attemptLabel(version);
   const source = attempt ? `${version.stageLabel}, ${attempt}` : version.stageLabel;
   return (

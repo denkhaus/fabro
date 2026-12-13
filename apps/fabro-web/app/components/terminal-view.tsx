@@ -1,9 +1,4 @@
-import {
-  useCallback,
-  useReducer,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useReducer, useRef, useState } from "react";
 import {
   ArrowPathIcon,
   ArrowTopRightOnSquareIcon,
@@ -67,26 +62,19 @@ function statusLabel(status: ConnectionStatus): string {
   }
 }
 
-function StatusPill({
-  status,
-  detail,
-}: {
-  status: ConnectionStatus;
-  detail: string | null;
-}) {
+function StatusPill({ status, detail }: { status: ConnectionStatus; detail: string | null }) {
   return (
     <output
       aria-live="polite"
       className="inline-flex items-center gap-2 rounded-full bg-overlay py-1 pr-3 pl-2 text-xs font-medium text-fg-2 outline-1 -outline-offset-1 outline-white/10"
     >
-      <span
-        className={`size-1.5 rounded-full ${statusDotClasses(status)}`}
-        aria-hidden="true"
-      />
+      <span className={`size-1.5 rounded-full ${statusDotClasses(status)}`} aria-hidden="true" />
       <span>{statusLabel(status)}</span>
       {detail ? (
         <>
-          <span className="text-fg-muted" aria-hidden="true">·</span>
+          <span className="text-fg-muted" aria-hidden="true">
+            ·
+          </span>
           <span className="max-w-72 truncate font-mono text-fg-3" title={detail}>
             {detail}
           </span>
@@ -141,9 +129,7 @@ export default function TerminalView({
     } catch (err) {
       push({
         tone: "error",
-        message: err instanceof Error
-          ? err.message
-          : terminalAccessCommandErrorMessage(provider),
+        message: err instanceof Error ? err.message : terminalAccessCommandErrorMessage(provider),
       });
     }
   }, [accessCommandLabel, runId, provider, push]);
@@ -154,7 +140,9 @@ export default function TerminalView({
       aria-labelledby={headingId}
       style={chromeless ? { backgroundColor: TERMINAL_BACKGROUND } : undefined}
     >
-      <h2 id={headingId} className="sr-only">Terminal</h2>
+      <h2 id={headingId} className="sr-only">
+        Terminal
+      </h2>
       {!chromeless && (
         <div className="mb-2 flex shrink-0 flex-wrap items-center gap-3">
           {leading}
@@ -168,10 +156,7 @@ export default function TerminalView({
                 className={ICON_BUTTON_CLASS}
                 aria-label="Open terminal in new tab"
               >
-                <ArrowTopRightOnSquareIcon
-                  className="size-4"
-                  aria-hidden="true"
-                />
+                <ArrowTopRightOnSquareIcon className="size-4" aria-hidden="true" />
               </a>
             </Tooltip>
             <Tooltip label="Reconnect">

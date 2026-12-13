@@ -1,10 +1,4 @@
-import {
-  useId,
-  useMemo,
-  useReducer,
-  useState,
-  type ReactNode,
-} from "react";
+import { useId, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import {
   ArrowDownTrayIcon,
@@ -44,13 +38,7 @@ import { StageSidebar } from "../components/stage-sidebar";
 import type { Stage } from "../components/stage-sidebar";
 import { EmptyState, Spinner } from "../components/state";
 import { ToolCallCount } from "../components/tool-call-count";
-import {
-  HoverCard,
-  PopoverHeader,
-  PopoverRow,
-  PopoverRows,
-  Tooltip,
-} from "../components/ui";
+import { HoverCard, PopoverHeader, PopoverRow, PopoverRows, Tooltip } from "../components/ui";
 import { ConditionalDecision } from "../components/stage-renderers/conditional-decision";
 import { FanInResults } from "../components/stage-renderers/fan-in-results";
 import type {
@@ -103,17 +91,8 @@ import {
   useRunState,
   useRunStream,
 } from "../lib/queries";
-import {
-  ACTIVE_STAGE_STATES,
-  mapRunStagesToSidebarStages,
-} from "../lib/stage-sidebar";
-import {
-  getNumber,
-  getObject,
-  getString,
-  isRecord,
-  type UnknownRecord,
-} from "../lib/unknown";
+import { ACTIVE_STAGE_STATES, mapRunStagesToSidebarStages } from "../lib/stage-sidebar";
+import { getNumber, getObject, getString, isRecord, type UnknownRecord } from "../lib/unknown";
 import type {
   ReasoningOutput,
   RunProjection,
@@ -165,14 +144,7 @@ type TurnType =
 type CommandTurn = Extract<TurnType, { kind: "command" }>;
 
 export type StageRenderer =
-  | "agent"
-  | "command"
-  | "human"
-  | "conditional"
-  | "parallel"
-  | "fan_in"
-  | "wait"
-  | "summary";
+  "agent" | "command" | "human" | "conditional" | "parallel" | "fan_in" | "wait" | "summary";
 
 type PanelSelection = ThreadDnaSelection;
 
@@ -251,10 +223,7 @@ const PRIMARY_TAB_LABEL: Record<StageRenderer, string> = {
   summary: "Summary",
 };
 
-export function eventsTabLabel(
-  tab: EventsTab,
-  renderer: StageRenderer,
-): string {
+export function eventsTabLabel(tab: EventsTab, renderer: StageRenderer): string {
   if (tab === "chat") return "Chat";
   if (tab === "debug") return "Debug";
   if (tab === "context") return "Context";
@@ -343,12 +312,13 @@ export function buildPetriStageActivity(
 
   if (renderer === "command") {
     const started = items.some(
-      (item) => item.kind === "petri" && getString(getObject(getObject(item.item, "record"), "body"), "event") === "step.started",
+      (item) =>
+        item.kind === "petri" &&
+        getString(getObject(getObject(item.item, "record"), "body"), "event") === "step.started",
     );
     if (started || stage) {
       const outcome = commandOutcomeOf(items);
-      const running =
-        stage?.state === "running" || stage?.state === "retrying";
+      const running = stage?.state === "running" || stage?.state === "retrying";
       turns.push({
         kind: "command",
         ts: startTs,
@@ -380,7 +350,8 @@ export function buildPetriStageActivity(
       }
       case "AssistantMessage": {
         sawAssistantMessage = true;
-        const tokens = getObject(getObject(payload, "usage"), "tokens") ?? getObject(payload, "usage") ?? {};
+        const tokens =
+          getObject(getObject(payload, "usage"), "tokens") ?? getObject(payload, "usage") ?? {};
         turns.push({
           kind: "assistant",
           ts: envelope.ts,
@@ -426,7 +397,11 @@ export function buildPetriStageActivity(
         break;
       }
       case "RoundInterrupted":
-        turns.push({ kind: "interrupt", ts: envelope.ts, content: "Interrupted — waiting for steering" });
+        turns.push({
+          kind: "interrupt",
+          ts: envelope.ts,
+          content: "Interrupted — waiting for steering",
+        });
         break;
       default:
         break;
@@ -479,11 +454,7 @@ interface PetriStageViews {
 
 type ToolTurn = Extract<TurnType, { kind: "tool" }>;
 type ToolGroupChild = { turn: ToolTurn; turnIndex: number };
-type ToolGroupChildren = readonly [
-  ToolGroupChild,
-  ToolGroupChild,
-  ...ToolGroupChild[],
-];
+type ToolGroupChildren = readonly [ToolGroupChild, ToolGroupChild, ...ToolGroupChild[]];
 
 export type DisplayItem =
   | {
@@ -596,9 +567,7 @@ function toolGroupDisplayItem(
 // Grouping runs over the complete turn stream, never a filtered one: any
 // non-tool turn is a real boundary whether or not the current filters make it
 // visible, and hiding one must not merge the tool batches on either side.
-export function groupConsecutiveTools(
-  turns: { turn: TurnType; index: number }[],
-): DisplayItem[] {
+export function groupConsecutiveTools(turns: { turn: TurnType; index: number }[]): DisplayItem[] {
   const out: DisplayItem[] = [];
   let buf: { turn: ToolTurn; turnIndex: number }[] = [];
 
@@ -615,10 +584,7 @@ export function groupConsecutiveTools(
 
   for (const { turn, index } of turns) {
     const groupable = turn.kind === "tool" && !turn.isError;
-    if (
-      groupable &&
-      (buf.length === 0 || buf[0].turn.toolName === turn.toolName)
-    ) {
+    if (groupable && (buf.length === 0 || buf[0].turn.toolName === turn.toolName)) {
       buf.push({ turn, turnIndex: index });
       continue;
     }
@@ -660,16 +626,13 @@ export function filterDisplayItems(
     if (item.kind === "single") {
       return kinds.has(item.turn.kind) && matchesSearch(item.turn);
     }
-    return (
-      kinds.has("tool") && item.children.some((c) => matchesSearch(c.turn))
-    );
+    return kinds.has("tool") && item.children.some((c) => matchesSearch(c.turn));
   });
 }
 
 export function visibleTurnCount(items: DisplayItem[]): number {
   return items.reduce(
-    (total, item) =>
-      total + (item.kind === "single" ? 1 : item.children.length),
+    (total, item) => total + (item.kind === "single" ? 1 : item.children.length),
     0,
   );
 }
@@ -678,12 +641,8 @@ export function filterThreadDnaItems(
   items: ThreadDnaItem[],
   visibleItems: DisplayItem[],
 ): ThreadDnaItem[] {
-  const visibleIds = new Set(
-    visibleItems.map((item) => threadSelectionId(item.selection)),
-  );
-  return items.filter((item) =>
-    visibleIds.has(threadSelectionId(item.selection)),
-  );
+  const visibleIds = new Set(visibleItems.map((item) => threadSelectionId(item.selection)));
+  return items.filter((item) => visibleIds.has(threadSelectionId(item.selection)));
 }
 
 // Convert the complete grouped display list into bars for the Thread DNA
@@ -871,9 +830,7 @@ function StageUsageRows({ usage }: { usage: Usage }) {
         {buckets.map((bucket) => (
           <PopoverRow key={bucket.label} label={bucket.label}>
             <span className={POPOVER_NUMBER}>
-              {bucket.value === 0
-                ? "0"
-                : formatTokenCount(bucket.value, { compactDecimal: true })}
+              {bucket.value === 0 ? "0" : formatTokenCount(bucket.value, { compactDecimal: true })}
             </span>
           </PopoverRow>
         ))}
@@ -898,22 +855,16 @@ export function ModelUsagePopover({
     <>
       <PopoverHeader>Model</PopoverHeader>
       <PopoverRows>
-        {providerUsed.provider && (
-          <PopoverRow label="Provider">{providerUsed.provider}</PopoverRow>
-        )}
+        {providerUsed.provider && <PopoverRow label="Provider">{providerUsed.provider}</PopoverRow>}
         {providerUsed.model && (
           <PopoverRow label="Model">
             <span className="break-all font-mono">{providerUsed.model}</span>
           </PopoverRow>
         )}
         {providerUsed.reasoning_effort && (
-          <PopoverRow label="Reasoning">
-            {providerUsed.reasoning_effort}
-          </PopoverRow>
+          <PopoverRow label="Reasoning">{providerUsed.reasoning_effort}</PopoverRow>
         )}
-        {providerUsed.speed && (
-          <PopoverRow label="Speed">{providerUsed.speed}</PopoverRow>
-        )}
+        {providerUsed.speed && <PopoverRow label="Speed">{providerUsed.speed}</PopoverRow>}
       </PopoverRows>
       <StageUsageRows usage={usage} />
     </>
@@ -969,9 +920,7 @@ function oneLine(text: string): string {
   return `${collapsed.slice(0, SUMMARY_MAX_CHARS - 1)}…`;
 }
 
-function nonBlankAssistantContent(
-  turn: Extract<TurnType, { kind: "assistant" }>,
-): string | null {
+function nonBlankAssistantContent(turn: Extract<TurnType, { kind: "assistant" }>): string | null {
   return turn.content.trim() ? turn.content : null;
 }
 
@@ -1085,11 +1034,7 @@ function EventRow({
 }) {
   const metric = turnMetric(turn);
   const MetricIcon =
-    metric == null
-      ? null
-      : turn.kind === "assistant"
-        ? CircleStackIcon
-        : ClockIcon;
+    metric == null ? null : turn.kind === "assistant" ? CircleStackIcon : ClockIcon;
   const metricSpan = (
     <span className="inline-flex items-center justify-end gap-1.5 font-mono text-xs tabular-nums text-fg-muted">
       {turn.kind === "tool" && turn.isError && (
@@ -1115,9 +1060,7 @@ function EventRow({
       >
         {turnLabel(turn)}
       </span>
-      <span className="min-w-0 truncate text-sm text-fg-3">
-        {turnSummary(turn)}
-      </span>
+      <span className="min-w-0 truncate text-sm text-fg-3">{turnSummary(turn)}</span>
       {turn.kind === "assistant" && metric != null ? (
         <Tooltip
           label={
@@ -1165,8 +1108,7 @@ function ToolGroupRow({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const metric =
-    group.durationMs > 0 ? formatDurationMs(group.durationMs) : null;
+  const metric = group.durationMs > 0 ? formatDurationMs(group.durationMs) : null;
   return (
     <button
       type="button"
@@ -1218,14 +1160,10 @@ function CollapsibleContent({
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   const isLong = text.length > COLLAPSIBLE_PREVIEW_CHARS;
-  const preview = isLong
-    ? `${text.slice(0, COLLAPSIBLE_PREVIEW_CHARS).trimEnd()}…`
-    : text;
+  const preview = isLong ? `${text.slice(0, COLLAPSIBLE_PREVIEW_CHARS).trimEnd()}…` : text;
 
   return (
-    <div
-      className={`flex flex-col items-start gap-1.5 ${className}`.trim()}
-    >
+    <div className={`flex flex-col items-start gap-1.5 ${className}`.trim()}>
       {/*
         `w-full` is load-bearing for ChatUserCard. Its `w-fit max-w-[85%]`
         bubble is measured intrinsically before being clamped, so this wrapper
@@ -1246,9 +1184,7 @@ function CollapsibleContent({
           onClick={() => setExpanded((current) => !current)}
           className="text-xs text-teal-500 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-500"
         >
-          {expanded
-            ? "Collapse"
-            : `Show all (${text.length.toLocaleString()} characters)`}
+          {expanded ? "Collapse" : `Show all (${text.length.toLocaleString()} characters)`}
         </button>
       )}
     </div>
@@ -1270,11 +1206,9 @@ export function EventDetails({
     if (Number.isNaN(ms)) return turn.ts;
     return new Date(ms).toLocaleString();
   })();
-  const assistantContent =
-    turn.kind === "assistant" ? nonBlankAssistantContent(turn) : null;
+  const assistantContent = turn.kind === "assistant" ? nonBlankAssistantContent(turn) : null;
   const reasoning = turn.kind === "assistant" ? turn.reasoning : null;
-  const reasoningSummary =
-    reasoning && "summary" in reasoning ? reasoning.summary : null;
+  const reasoningSummary = reasoning && "summary" in reasoning ? reasoning.summary : null;
 
   return (
     <div className="space-y-5">
@@ -1317,9 +1251,7 @@ export function EventDetails({
             </DetailField>
           )}
           {reasoning?.trace && (
-            <DetailField
-              label={reasoningSummary ? "Reasoning trace" : "Reasoning"}
-            >
+            <DetailField label={reasoningSummary ? "Reasoning trace" : "Reasoning"}>
               <CollapsibleContent
                 text={reasoning.trace}
                 textClassName="wrap-break-word whitespace-pre-wrap"
@@ -1333,8 +1265,7 @@ export function EventDetails({
           )}
           {(turn.inputTokens > 0 || turn.outputTokens > 0) && (
             <DetailField label="Tokens" mono>
-              {formatTokenCount(turn.inputTokens)} in ·{" "}
-              {formatTokenCount(turn.outputTokens)} out
+              {formatTokenCount(turn.inputTokens)} in · {formatTokenCount(turn.outputTokens)} out
             </DetailField>
           )}
         </>
@@ -1363,9 +1294,7 @@ export function EventDetails({
             {turn.running
               ? "Running…"
               : `exit ${turn.exitCode ?? "?"}${
-                  turn.durationMs
-                    ? ` · ${formatDurationMs(turn.durationMs)}`
-                    : ""
+                  turn.durationMs ? ` · ${formatDurationMs(turn.durationMs)}` : ""
                 }`}
           </DetailField>
           <DetailField label="Script">
@@ -1397,11 +1326,7 @@ function LogStream({
   byteCount: number;
   enabled: boolean;
 }) {
-  const { data, error, isLoading } = useRunStageLog(
-    runId,
-    stageId,
-    enabled && byteCount > 0,
-  );
+  const { data, error, isLoading } = useRunStageLog(runId, stageId, enabled && byteCount > 0);
   const text = useMemo(() => {
     if (!data?.bytes_base64) return "";
     try {
@@ -1411,16 +1336,12 @@ function LogStream({
     }
   }, [data]);
   const truncated =
-    data && data.total_bytes > data.next_offset
-      ? data.total_bytes - data.next_offset
-      : 0;
+    data && data.total_bytes > data.next_offset ? data.total_bytes - data.next_offset : 0;
 
   return (
     <section>
       <header className="mb-1 flex items-baseline justify-between gap-2">
-        <h3 className="text-xs font-medium uppercase tracking-wider text-fg-muted">
-          {label}
-        </h3>
+        <h3 className="text-xs font-medium uppercase tracking-wider text-fg-muted">{label}</h3>
         {byteCount > 0 && (
           <span className="font-mono text-[11px] tabular-nums text-fg-muted">
             {formatBytes(byteCount)}
@@ -1440,8 +1361,7 @@ function LogStream({
       </pre>
       {truncated > 0 && (
         <p className="mt-1 text-[11px] text-fg-muted">
-          Showing first {formatBytes(data!.next_offset)} of{" "}
-          {formatBytes(data!.total_bytes)}.
+          Showing first {formatBytes(data!.next_offset)} of {formatBytes(data!.total_bytes)}.
         </p>
       )}
     </section>
@@ -1450,11 +1370,7 @@ function LogStream({
 
 function CommandStatus({ turn }: { turn: CommandTurn }) {
   const exitTone =
-    turn.exitCode == null
-      ? "text-fg-muted"
-      : turn.exitCode === 0
-        ? "text-mint"
-        : "text-coral";
+    turn.exitCode == null ? "text-fg-muted" : turn.exitCode === 0 ? "text-mint" : "text-coral";
   return (
     <span className="ml-auto inline-flex items-center gap-x-3 text-xs">
       {turn.running ? (
@@ -1463,9 +1379,7 @@ function CommandStatus({ turn }: { turn: CommandTurn }) {
           Running…
         </span>
       ) : (
-        <span className={`font-mono tabular-nums ${exitTone}`}>
-          exit {turn.exitCode ?? "?"}
-        </span>
+        <span className={`font-mono tabular-nums ${exitTone}`}>exit {turn.exitCode ?? "?"}</span>
       )}
       {turn.durationMs > 0 && (
         <span className="font-mono tabular-nums text-fg-muted">
@@ -1479,9 +1393,7 @@ function CommandStatus({ turn }: { turn: CommandTurn }) {
 function CommandScript({ script }: { script: string }) {
   return (
     <section>
-      <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-fg-muted">
-        Command
-      </h3>
+      <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-fg-muted">Command</h3>
       <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-overlay-strong p-3 font-mono text-xs leading-relaxed text-fg-3">
         {script || <span className="text-fg-muted">empty</span>}
       </pre>
@@ -1500,9 +1412,7 @@ function CommandLogs({
 }) {
   if (!turn) {
     return (
-      <div className="pl-3 pr-4 text-sm text-fg-muted sm:pr-6 lg:pr-8">
-        No command output yet.
-      </div>
+      <div className="pl-3 pr-4 text-sm text-fg-muted sm:pr-6 lg:pr-8">No command output yet.</div>
     );
   }
   return (
@@ -1516,10 +1426,7 @@ function CommandLogs({
         enabled={!turn.running}
       />
       {outputLossNote(turn.outputLoss) && (
-        <p
-          data-testid="command-output-loss"
-          className="text-xs text-amber"
-        >
+        <p data-testid="command-output-loss" className="text-xs text-amber">
           {outputLossNote(turn.outputLoss)}
         </p>
       )}
@@ -1547,14 +1454,7 @@ function EventDetailsPanel({
   );
 }
 
-const TOOL_INPUT_PREVIEW_KEYS = [
-  "command",
-  "path",
-  "pattern",
-  "url",
-  "query",
-  "script",
-];
+const TOOL_INPUT_PREVIEW_KEYS = ["command", "path", "pattern", "url", "query", "script"];
 
 function toolInputPreview(raw: string): string {
   if (!raw) return "";
@@ -1631,9 +1531,7 @@ function ChatLiveToolLine({ tool }: { tool: PendingToolCall }) {
   return (
     <div className="flex items-center gap-2.5 text-xs">
       <Spinner className="size-3 text-teal-500" />
-      <span className="shrink-0 text-fg-3">
-        {humanizeToolName(tool.toolName)}
-      </span>
+      <span className="shrink-0 text-fg-3">{humanizeToolName(tool.toolName)}</span>
       <span className="min-w-0 truncate font-mono text-[11px] text-fg-muted">
         {toolInputPreview(tool.input)}
       </span>
@@ -1666,9 +1564,7 @@ export function StageChatView({
   return (
     <div className={`flex w-full max-w-2xl flex-col gap-4 px-5 ${className}`}>
       {items.length === 0 && !stageActive && (
-        <p className="py-6 text-sm text-fg-muted">
-          No agent activity recorded for this stage.
-        </p>
+        <p className="py-6 text-sm text-fg-muted">No agent activity recorded for this stage.</p>
       )}
       {items.map((item, i) => {
         if (item.kind === "tools") {
@@ -1685,15 +1581,10 @@ export function StageChatView({
           case "system":
           case "steer":
           case "pair_user":
-            return (
-              <ChatUserCard key={`turn-${turnIndex}`} content={turn.content} />
-            );
+            return <ChatUserCard key={`turn-${turnIndex}`} content={turn.content} />;
           case "pair_system":
             return (
-              <p
-                key={`turn-${turnIndex}`}
-                className="text-xs whitespace-pre-wrap text-fg-muted"
-              >
+              <p key={`turn-${turnIndex}`} className="text-xs whitespace-pre-wrap text-fg-muted">
                 {turn.content}
               </p>
             );
@@ -1706,8 +1597,7 @@ export function StageChatView({
           case "assistant": {
             const assistantContent = nonBlankAssistantContent(turn);
             const metric = turnMetric(turn);
-            const isFinal =
-              turnIndex === lastAssistantTurnIndex && !stageActive;
+            const isFinal = turnIndex === lastAssistantTurnIndex && !stageActive;
             const showFooter = isFinal && Boolean(metric || duration);
             // A text-free assistant turn is the boundary between two batches
             // of tool calls, kept in the turn stream so those batches stay
@@ -1732,8 +1622,7 @@ export function StageChatView({
       {stageActive && pendingTools.length > 0 && (
         <div role="status" aria-live="polite" className="flex flex-col gap-2.5">
           <span className="sr-only">
-            {pendingTools.length} tool{" "}
-            {plural(pendingTools.length, "call", "calls")} in progress
+            {pendingTools.length} tool {plural(pendingTools.length, "call", "calls")} in progress
           </span>
           {pendingTools.map((tool) => (
             <ChatLiveToolLine key={tool.toolCallId} tool={tool} />
@@ -1754,8 +1643,7 @@ function ToolGroupDetails({
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   const elapsed = formatElapsed(group.ts, runStart);
-  const totalDuration =
-    group.durationMs > 0 ? formatDurationMs(group.durationMs) : null;
+  const totalDuration = group.durationMs > 0 ? formatDurationMs(group.durationMs) : null;
 
   return (
     <div className="-mx-5 -mt-4">
@@ -1782,9 +1670,7 @@ function ToolGroupDetails({
               child={child}
               runStart={runStart}
               expanded={expandedIndex === i}
-              onToggle={() =>
-                setExpandedIndex((current) => (current === i ? null : i))
-              }
+              onToggle={() => setExpandedIndex((current) => (current === i ? null : i))}
             />
             {expandedIndex === i && (
               <div className="bg-overlay/50 px-5 py-4">
@@ -1812,14 +1698,8 @@ function ToolGroupDetailsPanel({
     : "empty";
 
   return (
-    <DetailsPanel
-      title={group ? "Tool group" : ""}
-      isOpen={group != null}
-      onClose={onClose}
-    >
-      {group ? (
-        <ToolGroupDetails key={detailsKey} group={group} runStart={runStart} />
-      ) : null}
+    <DetailsPanel title={group ? "Tool group" : ""} isOpen={group != null} onClose={onClose}>
+      {group ? <ToolGroupDetails key={detailsKey} group={group} runStart={runStart} /> : null}
     </DetailsPanel>
   );
 }
@@ -1846,9 +1726,7 @@ function EventsTabToggle({
             onClick={() => onTabChange(value)}
             aria-pressed={active}
             className={`rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-500 ${
-              active
-                ? "bg-overlay-strong text-fg"
-                : "text-fg-muted hover:text-fg-2"
+              active ? "bg-overlay-strong text-fg" : "text-fg-muted hover:text-fg-2"
             }`}
           >
             {eventsTabLabel(value, renderer)}
@@ -1881,9 +1759,7 @@ function EventExportActions({
         disabled={disabled}
         onClick={async () => {
           try {
-            await navigator.clipboard.writeText(
-              JSON.stringify(events, null, 2),
-            );
+            await navigator.clipboard.writeText(JSON.stringify(events, null, 2));
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1200);
           } catch {
@@ -1965,8 +1841,7 @@ function EventsToolbar({
   // Filters apply to: the agent transcript (filter event kinds) and the Debug
   // tab (filter event categories). Specialized renderers (human, parallel,
   // wait, etc.) and the command logs view don't have a filterable list.
-  const showFilters =
-    tab === "debug" || (tab === "primary" && renderer === "agent");
+  const showFilters = tab === "debug" || (tab === "primary" && renderer === "agent");
   const transcriptAllSelected = selectedKinds.length === EVENT_KINDS.length;
   const debugAllSelected =
     selectedDebugCategories.length === 0 ||
@@ -1983,10 +1858,7 @@ function EventsToolbar({
     onSearchChange("");
   }
 
-  const modelUsageLabel = useMemo(
-    () => formatStageModelUsageLabel(providerUsed),
-    [providerUsed],
-  );
+  const modelUsageLabel = useMemo(() => formatStageModelUsageLabel(providerUsed), [providerUsed]);
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
@@ -2038,17 +1910,13 @@ function EventsToolbar({
           className={`inline-flex items-center gap-1.5 text-xs text-fg-muted ${
             showFilters ? "" : "ml-auto"
           }`}
-          content={
-            <ModelUsagePopover providerUsed={providerUsed} usage={usage} />
-          }
+          content={<ModelUsagePopover providerUsed={providerUsed} usage={usage} />}
         >
           <CpuChipIcon className="size-3.5" aria-hidden="true" />
           <span className="font-mono">{modelUsageLabel}</span>
         </HoverCard>
       )}
-      {tab === "debug" && (
-        <EventExportActions events={events} runId={runId} stageId={stageId} />
-      )}
+      {tab === "debug" && <EventExportActions events={events} runId={runId} stageId={stageId} />}
       {tab === "primary" && renderer === "command" && commandTurn && (
         <CommandStatus turn={commandTurn} />
       )}
@@ -2108,17 +1976,12 @@ function StageActivityBody({
       ) : effectiveTab === "primary" ? (
         renderer === "agent" ? (
           turns.length > 0 && visibleItems.length === 0 ? (
-            <div className="px-2 py-6 text-sm text-fg-muted">
-              No events match these filters.
-            </div>
+            <div className="px-2 py-6 text-sm text-fg-muted">No events match these filters.</div>
           ) : (
             visibleItems.map((item) => {
               const selection = item.selection;
               const selectionId = threadSelectionId(selection);
-              const isSelected = threadSelectionsEqual(
-                selection,
-                panelSelection,
-              );
+              const isSelected = threadSelectionsEqual(selection, panelSelection);
               if (item.kind === "single") {
                 return (
                   <EventRow
@@ -2142,11 +2005,7 @@ function StageActivityBody({
             })
           )
         ) : renderer === "command" ? (
-          <CommandLogs
-            runId={runId}
-            stageId={selectedStage.id}
-            turn={commandTurn}
-          />
+          <CommandLogs runId={runId} stageId={selectedStage.id} turn={commandTurn} />
         ) : renderer === "human" ? (
           <HumanQA stage={selectedStage} pairs={petri.pairs} />
         ) : renderer === "conditional" ? (
@@ -2175,9 +2034,7 @@ function StageActivityBody({
           <StageContext data={contextData} />
         ) : null
       ) : debugEvents.length > 0 && filteredDebugEvents.length === 0 ? (
-        <div className="px-2 py-6 text-sm text-fg-muted">
-          No events match these filters.
-        </div>
+        <div className="px-2 py-6 text-sm text-fg-muted">No events match these filters.</div>
       ) : (
         filteredDebugEvents.map((event) => (
           <DebugEventRow
@@ -2232,17 +2089,13 @@ function RunStageActivityStage({
     () => itemsForStage(stream, selectedStageId),
     [stream, selectedStageId],
   );
-  const stageProjection: StageProjection | undefined =
-    petri?.projection.stages[selectedStageId];
+  const stageProjection: StageProjection | undefined = petri?.projection.stages[selectedStageId];
   const activity = useMemo(
     () => buildPetriStageActivity(stageItems, stageProjection, renderer),
     [stageItems, stageProjection, renderer],
   );
   const { turns } = activity;
-  const debugEvents = useMemo<DebugRow[]>(
-    () => debugRowsFromStream(stageItems),
-    [stageItems],
-  );
+  const debugEvents = useMemo<DebugRow[]>(() => debugRowsFromStream(stageItems), [stageItems]);
   const petriViews = useMemo<PetriStageViews>(
     () => ({
       pairs: parsePetriInterviewPairs(stageItems),
@@ -2254,10 +2107,7 @@ function RunStageActivityStage({
   );
   // The Context tab surfaces the workflow's deliberate per-visit outputs. It
   // only exists when the stage completed and actually wrote something.
-  const contextData = useMemo(
-    () => extractPetriStageContext(stageItems),
-    [stageItems],
-  );
+  const contextData = useMemo(() => extractPetriStageContext(stageItems), [stageItems]);
   const availableTabs = useMemo<EventsTab[]>(
     () =>
       EVENTS_TABS.filter((candidate) => {
@@ -2280,25 +2130,18 @@ function RunStageActivityStage({
     return null;
   }, [effectiveTab, renderer, turns]);
 
-  const [panelSelection, setPanelSelection] = useState<PanelSelection | null>(
-    null,
-  );
+  const [panelSelection, setPanelSelection] = useState<PanelSelection | null>(null);
   const [openDebugSeq, setOpenDebugSeq] = useState<number | null>(null);
   // Semantics first, visibility second: grouping and DNA timing are derived
   // from the complete turn stream, and the kind/search filters only decide
   // which of those items are shown.
   const displayItems = useMemo(
     () =>
-      isPrimaryAgent
-        ? groupConsecutiveTools(turns.map((turn, index) => ({ turn, index })))
-        : [],
+      isPrimaryAgent ? groupConsecutiveTools(turns.map((turn, index) => ({ turn, index }))) : [],
     [isPrimaryAgent, turns],
   );
   const visibleItems = useMemo(
-    () =>
-      isPrimaryAgent
-        ? filterDisplayItems(displayItems, selectedKinds, search)
-        : [],
+    () => (isPrimaryAgent ? filterDisplayItems(displayItems, selectedKinds, search) : []),
     [isPrimaryAgent, displayItems, selectedKinds, search],
   );
   const visibleCount = useMemo(
@@ -2325,16 +2168,10 @@ function RunStageActivityStage({
       : null;
   // Resolve against the complete group list so changing a filter cannot
   // corrupt or drop the identity of an open selection.
-  const openGroup = useMemo<Extract<
-    DisplayItem,
-    { kind: "group" }
-  > | null>(() => {
+  const openGroup = useMemo<Extract<DisplayItem, { kind: "group" }> | null>(() => {
     if (!isPrimaryAgent || panelSelection?.kind !== "group") return null;
     for (const item of displayItems) {
-      if (
-        item.kind === "group" &&
-        threadSelectionsEqual(item.selection, panelSelection)
-      ) {
+      if (item.kind === "group" && threadSelectionsEqual(item.selection, panelSelection)) {
         return item;
       }
     }
@@ -2394,14 +2231,8 @@ function RunStageActivityStage({
               availableDebugCategories={availableDebugCategories}
               search={search}
               onSearchChange={onSearchChange}
-              filteredCount={
-                effectiveTab === "primary"
-                  ? visibleCount
-                  : filteredDebugEvents.length
-              }
-              totalCount={
-                effectiveTab === "primary" ? turns.length : debugEvents.length
-              }
+              filteredCount={effectiveTab === "primary" ? visibleCount : filteredDebugEvents.length}
+              totalCount={effectiveTab === "primary" ? turns.length : debugEvents.length}
               providerUsed={selectedStage.providerUsed}
               usage={selectedStage.usage}
               events={stageItems}
@@ -2465,10 +2296,7 @@ function RunStageActivityStage({
           />
         )
       ) : effectiveTab === "debug" ? (
-        <DebugEventDetailsPanel
-          event={openDebugEvent}
-          onClose={() => setOpenDebugSeq(null)}
-        />
+        <DebugEventDetailsPanel event={openDebugEvent} onClose={() => setOpenDebugSeq(null)} />
       ) : null}
     </>
   );
@@ -2505,12 +2333,8 @@ function RunStageActivity({
       selectedKinds={selectedKinds}
       selectedDebugCategories={selectedDebugCategories}
       search={search}
-      onTabChange={(nextTab) =>
-        dispatchActivity({ type: "tabChanged", tab: nextTab })
-      }
-      onKindsChange={(kinds) =>
-        dispatchActivity({ type: "kindsChanged", kinds })
-      }
+      onTabChange={(nextTab) => dispatchActivity({ type: "tabChanged", tab: nextTab })}
+      onKindsChange={(kinds) => dispatchActivity({ type: "kindsChanged", kinds })}
       onDebugCategoriesChange={(categories) =>
         dispatchActivity({
           type: "debugCategoriesChanged",
@@ -2529,13 +2353,9 @@ export default function RunStages() {
   const { id, stageId } = useParams();
   const runQuery = useRun(id);
   const stagesQuery = useRunStages(id);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
 
-  const selectedStage =
-    stages.find((s: Stage) => s.id === stageId) ?? stages[0];
+  const selectedStage = stages.find((s: Stage) => s.id === stageId) ?? stages[0];
   const selectedStageId = selectedStage?.id;
   const runStart =
     selectedStage?.startedAt ??
@@ -2559,9 +2379,7 @@ export default function RunStages() {
     isAgentStage ? selectedStageId : undefined,
   );
   const stageProjection =
-    isAgentStage && selectedStageId
-      ? runStateQuery.data?.stages[selectedStageId]
-      : undefined;
+    isAgentStage && selectedStageId ? runStateQuery.data?.stages[selectedStageId] : undefined;
 
   if (!id || !selectedStage) {
     return (
@@ -2577,33 +2395,20 @@ export default function RunStages() {
   return (
     <div className="-mr-4 -mt-3 flex min-h-0 flex-1 sm:-mr-6 lg:-mr-8">
       <div className="min-h-0 shrink-0 overflow-y-auto overflow-x-hidden pr-3 pt-3 pb-[calc(1.5rem+var(--fabro-interview-dock-clearance,0px))]">
-        <StageSidebar
-          stages={stages}
-          runId={id}
-          selectedStageId={selectedStage.id}
-        />
+        <StageSidebar stages={stages} runId={id} selectedStageId={selectedStage.id} />
       </div>
 
       <div className="relative w-px shrink-0">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 -bottom-6 bg-line"
-        />
+        <div aria-hidden="true" className="absolute inset-x-0 top-0 -bottom-6 bg-line" />
       </div>
 
       {isAgentStage && (
         <>
           <div className="min-h-0 shrink-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-[calc(1.5rem+var(--fabro-interview-dock-clearance,0px))]">
-            <StageInsightsSidebar
-              stage={stageProjection}
-              contextWindow={contextWindowQuery.data}
-            />
+            <StageInsightsSidebar stage={stageProjection} contextWindow={contextWindowQuery.data} />
           </div>
           <div className="relative w-px shrink-0">
-            <div
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 -bottom-6 bg-line"
-            />
+            <div aria-hidden="true" className="absolute inset-x-0 top-0 -bottom-6 bg-line" />
           </div>
         </>
       )}

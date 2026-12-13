@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer from "react-test-renderer";
 
-import type {
-  RunUsage,
-  StageTiming,
-} from "@qltysh/fabro-api-client";
+import type { RunUsage, StageTiming } from "@qltysh/fabro-api-client";
 
 import { makeUsage } from "../lib/test-fixtures";
 
@@ -168,10 +165,13 @@ describe("RunUsage", () => {
   });
 
   test("tags a provider-reported cost with its source", () => {
-    const reported = makeUsage({ input: 1200, output: 300 }, {
-      usd_micros: 240000,
-      source: "provider",
-    });
+    const reported = makeUsage(
+      { input: 1200, output: 300 },
+      {
+        usd_micros: 240000,
+        source: "provider",
+      },
+    );
     const renderer = renderUsage(
       runUsage({
         stages: [

@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { PaginatedRunStageList, StageHandler, StageState } from "@qltysh/fabro-api-client";
 
 import type { Stage } from "../components/stage-sidebar";
-import { aggregateGraphNodeStatus, formatStageLabel, mapRunStagesToSidebarStages } from "./stage-sidebar";
+import {
+  aggregateGraphNodeStatus,
+  formatStageLabel,
+  mapRunStagesToSidebarStages,
+} from "./stage-sidebar";
 import { makeUsage } from "./test-fixtures";
 import { makeStage as baseMakeStage } from "./test-utils";
 

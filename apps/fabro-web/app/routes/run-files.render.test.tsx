@@ -51,58 +51,64 @@ mock.module("../lib/queries", () => ({
   ...realQueries,
   useRun: () => ({
     data: {
-      id:               "run_1",
-      goal:             "Run 1",
-      title:            "Run 1",
-      workflow:         { slug: "default", name: "Default", graph_name: null, node_count: 0, edge_count: 0 },
-      automation:       null,
-      repository:       { name: "fabro", origin_url: null, provider: "unknown" },
-      created_by:       TEST_PRINCIPAL,
-      origin:           { kind: "api" },
-      labels:           {},
-      lifecycle:        {
-        status:          { kind: currentRunStatus },
-        approval:        null,
+      id: "run_1",
+      goal: "Run 1",
+      title: "Run 1",
+      workflow: {
+        slug: "default",
+        name: "Default",
+        graph_name: null,
+        node_count: 0,
+        edge_count: 0,
+      },
+      automation: null,
+      repository: { name: "fabro", origin_url: null, provider: "unknown" },
+      created_by: TEST_PRINCIPAL,
+      origin: { kind: "api" },
+      labels: {},
+      lifecycle: {
+        status: { kind: currentRunStatus },
+        approval: null,
         pending_control: null,
-        queue_position:  null,
-        error:           null,
-        archived:        false,
-        archived_at:     null,
+        queue_position: null,
+        error: null,
+        archived: false,
+        archived_at: null,
       },
-      sandbox:          null,
-      models:           [],
+      sandbox: null,
+      models: [],
       source_directory: null,
-      timestamps:       {
-        created_at:    "2026-05-05T12:00:00Z",
-        started_at:    null,
+      timestamps: {
+        created_at: "2026-05-05T12:00:00Z",
+        started_at: null,
         last_event_at: null,
-        completed_at:  null,
+        completed_at: null,
       },
-      usage:          makeUsage(),
-      size:             "XS",
-      diff:             null,
-      pull_request:     null,
+      usage: makeUsage(),
+      size: "XS",
+      diff: null,
+      pull_request: null,
       current_question: null,
-      superseded_by:    null,
-      retried_from:     null,
-      links:            { web: null },
+      superseded_by: null,
+      retried_from: null,
+      links: { web: null },
     },
   }),
   useRunCommits: () => ({
-    data:         currentCommitsPayload,
-    error:        null,
-    isLoading:    false,
+    data: currentCommitsPayload,
+    error: null,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(currentCommitsPayload)),
+    mutate: mock(() => Promise.resolve(currentCommitsPayload)),
   }),
   useRunFiles: (id: string | undefined, selection: any) => {
     useRunFilesCalls.push({ id, selection });
     return {
-      data:         currentFilesPayload,
-      error:        null,
-      isLoading:    false,
+      data: currentFilesPayload,
+      error: null,
+      isLoading: false,
       isValidating: false,
-      mutate:       mock(() => Promise.resolve(currentFilesPayload)),
+      mutate: mock(() => Promise.resolve(currentFilesPayload)),
     };
   },
   useRunQuestions: () => ({ data: [] }),
@@ -115,8 +121,8 @@ function makeFiles(count: number) {
     const name = `src/file-${index}.ts`;
     return {
       change_kind: "modified",
-      old_file:    { name, contents: `old ${index}\n` },
-      new_file:    { name, contents: `new ${index}\n` },
+      old_file: { name, contents: `old ${index}\n` },
+      new_file: { name, contents: `new ${index}\n` },
     };
   });
 }
@@ -126,13 +132,13 @@ function makePayload(count: number, source = "sandbox") {
     data: makeFiles(count),
     meta: {
       source,
-      scope:               "committed",
-      degraded:            false,
-      degraded_reason:     null,
-      total_changed:       count,
-      stats:               { additions: count, deletions: count },
-      truncated:           false,
-      to_sha:              "abc1234",
+      scope: "committed",
+      degraded: false,
+      degraded_reason: null,
+      total_changed: count,
+      stats: { additions: count, deletions: count },
+      truncated: false,
+      to_sha: "abc1234",
       to_sha_committed_at: "2026-05-05T12:00:00Z",
     },
   };
@@ -143,20 +149,20 @@ function makePatchPayload(patch: string) {
     data: [
       {
         change_kind: "modified",
-        old_file:    { name: "docs/live.md", contents: null },
-        new_file:    { name: "docs/live.md", contents: null },
+        old_file: { name: "docs/live.md", contents: null },
+        new_file: { name: "docs/live.md", contents: null },
         unified_patch: patch,
       },
     ],
-    meta:   {
-      source:              "sandbox",
-      scope:               "committed",
-      degraded:            false,
-      degraded_reason:     null,
-      total_changed:       1,
-      stats:               { additions: 1, deletions: 0 },
-      truncated:           false,
-      to_sha:              "abc1234",
+    meta: {
+      source: "sandbox",
+      scope: "committed",
+      degraded: false,
+      degraded_reason: null,
+      total_changed: 1,
+      stats: { additions: 1, deletions: 0 },
+      truncated: false,
+      to_sha: "abc1234",
       to_sha_committed_at: "2026-05-05T12:00:00Z",
     },
   };
@@ -184,9 +190,7 @@ function renderRunFiles(initialEntry = "/runs/run_1/files") {
   return renderer!;
 }
 
-function treeText(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function treeText(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(treeText).join("");
@@ -236,7 +240,7 @@ describe("RunFiles rendering", () => {
     renderRunFiles("/runs/run_1/files?scope=all#file=src/file-0.ts");
 
     expect(useRunFilesCalls[0]).toEqual({
-      id:        "run_1",
+      id: "run_1",
       selection: { kind: "scope", scope: "all" },
     });
   });
@@ -246,10 +250,10 @@ describe("RunFiles rendering", () => {
     currentCommitsPayload = {
       data: [
         {
-          sha:       "b".repeat(40),
+          sha: "b".repeat(40),
           short_sha: "bbbbbbb",
-          subject:   "fabro(run_1): implement (succeeded)",
-          parents:   [{ sha: "a".repeat(40), short_sha: "aaaaaaa" }],
+          subject: "fabro(run_1): implement (succeeded)",
+          parents: [{ sha: "a".repeat(40), short_sha: "aaaaaaa" }],
         },
       ],
     };
@@ -257,11 +261,11 @@ describe("RunFiles rendering", () => {
     renderRunFiles(`/runs/run_1/files?commit=${"b".repeat(40)}`);
 
     expect(useRunFilesCalls[0]).toEqual({
-      id:        "run_1",
+      id: "run_1",
       selection: {
-        kind:    "commit",
+        kind: "commit",
         fromSha: "a".repeat(40),
-        toSha:   "b".repeat(40),
+        toSha: "b".repeat(40),
       },
     });
   });
@@ -278,9 +282,9 @@ describe("RunFiles rendering", () => {
     currentFilesPayload = makePayload(1, "final_patch");
     const fallbackRenderer = renderRunFiles("/runs/run_1/files?scope=all");
 
-    expect(
-      fallbackRenderer.root.findAllByProps({ "aria-label": "Diff selection" }),
-    ).toHaveLength(0);
+    expect(fallbackRenderer.root.findAllByProps({ "aria-label": "Diff selection" })).toHaveLength(
+      0,
+    );
   });
 
   test("renders a 27-file payload through one Pierre Virtualizer", () => {

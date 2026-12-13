@@ -149,7 +149,5 @@ const FALLBACK_REPLY: ChatMessage = {
 };
 
 export function pickReply(scriptIndex: number): ChatMessage {
-  return (
-    SCRIPTED_REPLIES[scriptIndex % SCRIPTED_REPLIES.length] ?? FALLBACK_REPLY
-  );
+  return SCRIPTED_REPLIES[scriptIndex % SCRIPTED_REPLIES.length] ?? FALLBACK_REPLY;
 }

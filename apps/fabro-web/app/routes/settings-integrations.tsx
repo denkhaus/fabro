@@ -1,17 +1,8 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type {
-  IntegrationStatus,
-  SystemIntegrationStatus,
-} from "@qltysh/fabro-api-client";
+import type { IntegrationStatus, SystemIntegrationStatus } from "@qltysh/fabro-api-client";
 import { useSystemIntegrations } from "../lib/queries";
-import {
-  Panel,
-  PanelSkeleton,
-  Row,
-  SettingsPageIntro,
-  Toggle,
-} from "../components/settings-panel";
+import { Panel, PanelSkeleton, Row, SettingsPageIntro, Toggle } from "../components/settings-panel";
 
 export function meta() {
   return [{ title: "Integrations — Fabro" }];
@@ -19,8 +10,8 @@ export function meta() {
 
 const DESCRIPTION = (
   <>
-    External services connected to this server, computed from runtime
-    configuration, vault credentials, and live connection state.
+    External services connected to this server, computed from runtime configuration, vault
+    credentials, and live connection state.
   </>
 );
 
@@ -52,18 +43,10 @@ export default function SettingsIntegrations() {
 function ProjectManagementPanel() {
   return (
     <Panel title="Project Management">
-      <IntegrationRow
-        slug="linear"
-        name="Linear"
-        help="Sync runs with Linear issues and projects."
-      >
+      <IntegrationRow slug="linear" name="Linear" help="Sync runs with Linear issues and projects.">
         <span className="text-sm text-fg-muted">Coming Soon</span>
       </IntegrationRow>
-      <IntegrationRow
-        slug="jira"
-        name="Jira"
-        help="Sync runs with Jira issues and projects."
-      >
+      <IntegrationRow slug="jira" name="Jira" help="Sync runs with Jira issues and projects.">
         <span className="text-sm text-fg-muted">Coming Soon</span>
       </IntegrationRow>
     </Panel>
@@ -147,11 +130,7 @@ function IntegrationLogo({ slug, name }: { slug: string; name: string }) {
 
   if (failed) {
     const initial = name.charAt(0).toUpperCase() || "?";
-    return (
-      <span className={`${chip} text-base font-medium text-page`}>
-        {initial}
-      </span>
-    );
+    return <span className={`${chip} text-base font-medium text-page`}>{initial}</span>;
   }
 
   return (
@@ -177,14 +156,9 @@ function IntegrationValue({
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <Toggle on={status.enabled} />
-      {label ? (
-        <RuntimeStatusLabel status={status.status}>{label}</RuntimeStatusLabel>
-      ) : null}
+      {label ? <RuntimeStatusLabel status={status.status}>{label}</RuntimeStatusLabel> : null}
       {detail ? (
-        <span
-          className="min-w-0 max-w-full truncate font-mono text-xs text-fg-3"
-          title={detail}
-        >
+        <span className="min-w-0 max-w-full truncate font-mono text-xs text-fg-3" title={detail}>
           {detail}
         </span>
       ) : null}
@@ -244,9 +218,7 @@ function slackDetail(status: SystemIntegrationStatus): string | undefined {
   return undefined;
 }
 
-function missingCredentialsDetail(
-  status: SystemIntegrationStatus,
-): string | undefined {
+function missingCredentialsDetail(status: SystemIntegrationStatus): string | undefined {
   if (status.missing_credentials.length === 0) return undefined;
   return `missing: ${status.missing_credentials.join(", ")}`;
 }

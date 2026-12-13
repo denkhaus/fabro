@@ -142,11 +142,7 @@ describe("the hello run on the twin", () => {
       outputTokens: 5,
     });
     const html = render(
-      <StageChatView
-        turns={activity.turns}
-        pendingTools={activity.pendingTools}
-        stage={greet}
-      />,
+      <StageChatView turns={activity.turns} pendingTools={activity.pendingTools} stage={greet} />,
     );
     expect(html).toContain("A haiku, added.");
   });
@@ -241,7 +237,7 @@ describe("a two-branch parallel run", () => {
       stream_seq: 90,
       kind: "platform" as const,
       item: { seq: 90, recorded_at: 0, record: { kind: "pull_request.merged" } },
-    } as typeof fixture.stream[number];
+    } as (typeof fixture.stream)[number];
     const html = render(
       <PlatformRecordsPanelView
         records={platformRecordsOf([...fixture.stream, merged])}
@@ -268,11 +264,7 @@ describe("a human gate answered through the API", () => {
     const gate = stages.find((stage) => stage.id === "gate@1")!;
     expect(gate.handler).toBe("human");
     const html = render(
-      <HumanQA
-        stage={gate}
-        events={[]}
-        pairs={parsePetriInterviewPairs(fixture.stream)}
-      />,
+      <HumanQA stage={gate} events={[]} pairs={parsePetriInterviewPairs(fixture.stream)} />,
     );
     expect(html).toContain("Go?");
     expect(html).toContain("[Y] Yes");

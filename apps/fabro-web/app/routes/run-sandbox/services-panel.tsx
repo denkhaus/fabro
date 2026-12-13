@@ -1,22 +1,16 @@
 import { useState } from "react";
 import { ArrowPathIcon } from "@heroicons/react/20/solid";
-import type {
-  SandboxService,
-  SandboxServiceListResponse,
-} from "@qltysh/fabro-api-client";
+import type { SandboxService, SandboxServiceListResponse } from "@qltysh/fabro-api-client";
 
 import { useSandboxServices } from "../../lib/queries";
 import { usePreviewRun } from "../../lib/mutations";
 import { ApiError } from "../../lib/api-client";
-import {
-  EmptyState,
-  ErrorState,
-} from "../../components/state";
+import { EmptyState, ErrorState } from "../../components/state";
 import { TableSkeletonRows } from "../../components/data-table";
 import { Tooltip } from "../../components/ui";
 
 export interface ServicesPanelProps {
-  runId:    string;
+  runId: string;
   leading?: React.ReactNode;
 }
 
@@ -40,25 +34,25 @@ export default function ServicesPanel({ runId, leading }: ServicesPanelProps) {
 }
 
 export interface ServicesQueryShape {
-  data?:        SandboxServiceListResponse | undefined;
-  error?:       unknown;
-  isLoading:    boolean;
+  data?: SandboxServiceListResponse | undefined;
+  error?: unknown;
+  isLoading: boolean;
   isValidating: boolean;
-  mutate:       () => unknown;
+  mutate: () => unknown;
 }
 
 export interface PreviewMutationShape {
   trigger: (arg: {
-    port:            number;
+    port: number;
     expires_in_secs: number;
-    signed?:         boolean;
+    signed?: boolean;
   }) => Promise<{ intent: "preview"; url: string }>;
 }
 
 export interface ServicesPanelViewProps {
-  runId:           string;
-  leading?:        React.ReactNode;
-  servicesQuery:   ServicesQueryShape;
+  runId: string;
+  leading?: React.ReactNode;
+  servicesQuery: ServicesQueryShape;
   previewMutation: PreviewMutationShape;
 }
 
@@ -93,9 +87,7 @@ export function ServicesPanelView({
       window.open(result.url, "_blank", "noopener,noreferrer");
     } catch (error) {
       setPreviewError(
-        error instanceof ApiError
-          ? error.message
-          : "Could not generate preview URL.",
+        error instanceof ApiError ? error.message : "Could not generate preview URL.",
       );
     } finally {
       setPendingPort(null);
@@ -103,10 +95,7 @@ export function ServicesPanelView({
   };
 
   return (
-    <section
-      className="flex h-full min-h-0 flex-col"
-      aria-labelledby={`run-services-${runId}`}
-    >
+    <section className="flex h-full min-h-0 flex-col" aria-labelledby={`run-services-${runId}`}>
       <h2 id={`run-services-${runId}`} className="sr-only">
         Sandbox services
       </h2>
@@ -132,10 +121,7 @@ export function ServicesPanelView({
       <div className="min-h-0 flex-1 overflow-auto">
         {previewError ? (
           <div className="mb-3">
-            <ErrorState
-              title="Preview unavailable"
-              description={previewError}
-            />
+            <ErrorState title="Preview unavailable" description={previewError} />
           </div>
         ) : null}
         {showError ? (
@@ -171,13 +157,13 @@ function ServicesTable({
   pendingPort,
   onPreview,
 }: {
-  services:    SandboxService[];
+  services: SandboxService[];
   /** The rows fetch is in flight (denkhaus/work#1344): skeleton rows
    * over an aria-busy table, the same visual the shared data table
    * control owns. */
-  loading:     boolean;
+  loading: boolean;
   pendingPort: number | null;
-  onPreview:   (port: number) => void;
+  onPreview: (port: number) => void;
 }) {
   return (
     <div className="overflow-hidden rounded-md border border-line">
@@ -190,7 +176,6 @@ function ServicesTable({
             <th className="px-4 py-3 text-right text-xs font-medium text-fg-3">
               <span className="sr-only">Actions</span>
             </th>
-
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
@@ -217,8 +202,8 @@ function ServiceRow({
   pending,
   onPreview,
 }: {
-  service:   SandboxService;
-  pending:   boolean;
+  service: SandboxService;
+  pending: boolean;
   onPreview: (port: number) => void;
 }) {
   return (

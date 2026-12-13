@@ -107,13 +107,13 @@ function EditVariableForm({
   return (
     <form onSubmit={onSubmit} className="space-y-6">
       <Panel title="Variable">
-        <Row title={<Label>Name</Label>} help="The variable name cannot be changed. Delete and recreate to rename.">
+        <Row
+          title={<Label>Name</Label>}
+          help="The variable name cannot be changed. Delete and recreate to rename."
+        >
           <div className="font-mono text-sm text-fg">{name}</div>
         </Row>
-        <Row
-          title={<Label optional>Value</Label>}
-          help="Stored as-is. Empty values are allowed."
-        >
+        <Row title={<Label optional>Value</Label>} help="Stored as-is. Empty values are allowed.">
           <textarea
             name="value"
             aria-label="Variable value"
@@ -151,13 +151,7 @@ function EditVariableForm({
   );
 }
 
-function Label({
-  children,
-  optional,
-}: {
-  children: ReactNode;
-  optional?: boolean;
-}) {
+function Label({ children, optional }: { children: ReactNode; optional?: boolean }) {
   return (
     <span className="inline-flex items-baseline gap-1.5">
       <span>{children}</span>

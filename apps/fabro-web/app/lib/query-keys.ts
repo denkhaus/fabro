@@ -1,15 +1,12 @@
 export type RunGraphDirection = "LR" | "TB" | "BT" | "RL";
 export type RunFileScope = "committed" | "uncommitted" | "all";
 export type RunFileSelection =
-  | { kind: "scope"; scope: RunFileScope }
-  | { kind: "commit"; fromSha: string; toSha: string };
+  { kind: "scope"; scope: RunFileScope } | { kind: "commit"; fromSha: string; toSha: string };
 export type QueryKey = readonly unknown[];
 
 const RUN_FILE_SCOPES = ["committed", "uncommitted", "all"] as const;
 
-export function runFileScopeSelection(
-  scope: RunFileScope = "committed",
-): RunFileSelection {
+export function runFileScopeSelection(scope: RunFileScope = "committed"): RunFileSelection {
   return { kind: "scope", scope };
 }
 
@@ -37,18 +34,14 @@ export const queryKeys = {
     attachUrl: () => "/api/v1/attach",
   },
   runs: {
-    all: (filters: object = {}) =>
-      ["runs", "all", filters] as const,
-    page: (opts: object = {}) =>
-      ["runs", "page", opts] as const,
+    all: (filters: object = {}) => ["runs", "all", filters] as const,
+    page: (opts: object = {}) => ["runs", "page", opts] as const,
     detail: (id: string) => ["runs", "detail", id] as const,
     state: (id: string) => ["runs", "state", id] as const,
     files: (id: string, selection: RunFileSelection = runFileScopeSelection()) =>
       ["runs", "files", id, ...fileSelectionKey(selection)] as const,
     filesAllScopes: (id: string) =>
-      RUN_FILE_SCOPES.map((scope) =>
-        queryKeys.runs.files(id, runFileScopeSelection(scope)),
-      ),
+      RUN_FILE_SCOPES.map((scope) => queryKeys.runs.files(id, runFileScopeSelection(scope))),
     commits: (id: string) => ["runs", "commits", id] as const,
     stages: (id: string) => ["runs", "stages", id] as const,
     graph: (id: string, direction?: RunGraphDirection) =>
@@ -63,8 +56,7 @@ export const queryKeys = {
       ["runs", "questions", id, limit, offset] as const,
     /** A Petri run's stream: every `RunStreamItem` in `stream_seq` order. */
     stream: (id: string) => ["runs", "stream", id] as const,
-    stageEvents: (id: string, stageId: string) =>
-      ["runs", "stage-events", id, stageId] as const,
+    stageEvents: (id: string, stageId: string) => ["runs", "stage-events", id, stageId] as const,
     stageContextWindow: (id: string, stageId: string) =>
       ["runs", "stage-context-window", id, stageId] as const,
     stageLog: (id: string, stageId: string, offset = 0, limit = 65_536) =>
@@ -72,8 +64,7 @@ export const queryKeys = {
     sandbox: (id: string) => ["runs", "sandbox", id] as const,
     sandboxFiles: (id: string, path: string, depth?: number) =>
       ["runs", "sandbox-files", id, path, depth ?? null] as const,
-    sandboxFile: (id: string, path: string) =>
-      ["runs", "sandbox-file", id, path] as const,
+    sandboxFile: (id: string, path: string) => ["runs", "sandbox-file", id, path] as const,
     sandboxVnc: (id: string) => ["runs", "sandbox-vnc", id] as const,
     sandboxServices: (id: string) => ["runs", "sandbox-services", id] as const,
     pullRequest: (id: string) => ["runs", "pull-request", id] as const,
@@ -113,8 +104,7 @@ export const queryKeys = {
     list: () => ["providers", "list"] as const,
   },
   models: {
-    list: (provider: string, query: string) =>
-      ["models", "list", provider, query] as const,
+    list: (provider: string, query: string) => ["models", "list", provider, query] as const,
   },
   secrets: {
     list: () => ["secrets", "list"] as const,

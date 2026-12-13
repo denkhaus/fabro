@@ -7,9 +7,7 @@ import {
   ClockIcon,
 } from "@heroicons/react/24/outline";
 
-import AskFabroSidebar, {
-  SIDEBAR_WIDTH,
-} from "../components/chats/ask-fabro-sidebar";
+import AskFabroSidebar, { SIDEBAR_WIDTH } from "../components/chats/ask-fabro-sidebar";
 
 // hideHeader/fullHeight/wide mirror the chats layout so the demo workspace and
 // the docked Ask-Fabro sidebar bleed edge-to-edge below the top nav.
@@ -42,13 +40,7 @@ export default function AskFabro() {
   );
 }
 
-function DemoWorkspace({
-  isOpen,
-  onOpen,
-}: {
-  isOpen: boolean;
-  onOpen: () => void;
-}) {
+function DemoWorkspace({ isOpen, onOpen }: { isOpen: boolean; onOpen: () => void }) {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-panel/40 px-6 backdrop-blur-sm">
@@ -70,18 +62,8 @@ function DemoWorkspace({
       <main className="min-h-0 flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-4xl">
           <div className="grid grid-cols-3 gap-4">
-            <StatCard
-              Icon={CheckCircleIcon}
-              label="Succeeded"
-              value="142"
-              accent="text-mint"
-            />
-            <StatCard
-              Icon={ClockIcon}
-              label="Running"
-              value="6"
-              accent="text-amber"
-            />
+            <StatCard Icon={CheckCircleIcon} label="Succeeded" value="142" accent="text-mint" />
+            <StatCard Icon={ClockIcon} label="Running" value="6" accent="text-amber" />
             <StatCard
               Icon={ChartBarIcon}
               label="Avg duration"
@@ -90,12 +72,8 @@ function DemoWorkspace({
             />
           </div>
 
-          <h2 className="mt-10 mb-3 text-sm font-medium text-fg-3">
-            Recent runs
-          </h2>
-          <ul
-            className="overflow-hidden rounded-lg bg-panel/40 ring-1 ring-line"
-          >
+          <h2 className="mt-10 mb-3 text-sm font-medium text-fg-3">Recent runs</h2>
+          <ul className="overflow-hidden rounded-lg bg-panel/40 ring-1 ring-line">
             {RUN_ROWS.map((row, i) => (
               <li
                 key={row.id}
@@ -106,9 +84,7 @@ function DemoWorkspace({
                   .filter(Boolean)
                   .join(" ")}
               >
-                <span
-                  className={`inline-block size-2 shrink-0 rounded-full ${row.dot}`}
-                />
+                <span className={`inline-block size-2 shrink-0 rounded-full ${row.dot}`} />
                 <span className="font-mono text-xs text-fg-3">{row.id}</span>
                 <span className="truncate text-fg-2">{row.title}</span>
                 <span className="ml-auto shrink-0 text-xs text-fg-muted tabular-nums">
@@ -143,9 +119,7 @@ function StatCard({
         <Icon className="size-3.5" />
         {label}
       </div>
-      <div className="mt-2 text-2xl font-semibold text-fg tabular-nums">
-        {value}
-      </div>
+      <div className="mt-2 text-2xl font-semibold text-fg tabular-nums">{value}</div>
     </div>
   );
 }
@@ -153,7 +127,12 @@ function StatCard({
 const RUN_ROWS = [
   { id: "r_8f2a", title: "Update copy on the landing page", duration: "1m 42s", dot: "bg-mint" },
   { id: "r_8f29", title: "Refactor the useChat hook", duration: "3m 08s", dot: "bg-mint" },
-  { id: "r_8f28", title: "Investigate flaky test in fabro-server", duration: "2m 51s", dot: "bg-amber" },
+  {
+    id: "r_8f28",
+    title: "Investigate flaky test in fabro-server",
+    duration: "2m 51s",
+    dot: "bg-amber",
+  },
   { id: "r_8f27", title: "Bump assistant-ui to latest", duration: "0m 47s", dot: "bg-mint" },
   { id: "r_8f26", title: "Generate release notes for v0.42", duration: "1m 19s", dot: "bg-mint" },
   { id: "r_8f25", title: "Audit unused dependencies", duration: "5m 33s", dot: "bg-coral" },

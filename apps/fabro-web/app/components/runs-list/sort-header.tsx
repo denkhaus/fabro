@@ -10,12 +10,12 @@ export function SortHeader<TKey extends string>({
   align = "left",
   onClick,
 }: {
-  label:      string;
-  sortKey:    TKey;
+  label: string;
+  sortKey: TKey;
   activeSort: TKey;
-  direction:  SortDirection;
-  align?:     "left" | "center" | "right";
-  onClick:    (key: TKey) => void;
+  direction: SortDirection;
+  align?: "left" | "center" | "right";
+  onClick: (key: TKey) => void;
 }) {
   const isActive = activeSort === sortKey;
   const ariaSort: "ascending" | "descending" | "none" = isActive

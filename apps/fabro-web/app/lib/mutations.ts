@@ -8,12 +8,7 @@ import type {
   UpdateRunRequest,
 } from "@qltysh/fabro-api-client";
 
-import {
-  apiData,
-  authApi,
-  humanInTheLoopApi,
-  runsApi,
-} from "./api-client";
+import { apiData, authApi, humanInTheLoopApi, runsApi } from "./api-client";
 import { mutateRunListCaches } from "./board-cache";
 import { queryKeys } from "./query-keys";
 import type { LifecycleAction, LifecycleActionError } from "./run-actions";
@@ -148,9 +143,7 @@ export function useSubmitInterviewAnswer(runId: string | undefined) {
     runId ? `interview-answer:${runId}` : null,
     async (_key: string, { arg }: { arg: SubmitInterviewAnswerArg }) => {
       if (!runId) throw new Error("runId is required");
-      await apiData(() =>
-        humanInTheLoopApi.submitRunAnswer(runId, arg.questionId, arg.answer),
-      );
+      await apiData(() => humanInTheLoopApi.submitRunAnswer(runId, arg.questionId, arg.answer));
     },
     {
       onSuccess: () => {

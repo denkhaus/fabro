@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as PierreDiffs from "@pierre/diffs/react";
 
-const {
-  MultiFileDiff,
-  PatchDiff,
-  Virtualizer,
-  WorkerPoolContextProvider,
-} = PierreDiffs;
+const { MultiFileDiff, PatchDiff, Virtualizer, WorkerPoolContextProvider } = PierreDiffs;
 
 describe("@pierre/diffs public API", () => {
   test("MultiFileDiff is a callable component export", () => {

@@ -37,40 +37,40 @@ function run(
 ): Run {
   return {
     id,
-    goal:             `Run ${id}`,
-    title:            `Run ${id}`,
-    workflow:         { slug: workflow, name: workflow, graph_name: null, node_count: 0, edge_count: 0 },
-    automation:       null,
-    repository:       { name: repo, origin_url: null, provider: "github" },
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
-      status:          { kind: "succeeded", reason: "completed" },
-      approval:        null,
+    goal: `Run ${id}`,
+    title: `Run ${id}`,
+    workflow: { slug: workflow, name: workflow, graph_name: null, node_count: 0, edge_count: 0 },
+    automation: null,
+    repository: { name: repo, origin_url: null, provider: "github" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: { kind: "succeeded", reason: "completed" },
+      approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
-      archived:        false,
-      archived_at:     null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
     },
-    sandbox:          null,
-    models:           [],
+    sandbox: null,
+    models: [],
     source_directory: null,
-    timestamps:       {
-      created_at:     "2026-04-19T12:00:00Z",
-      started_at:     "2026-04-19T12:01:00Z",
-      last_event_at:  "2026-04-19T12:04:00Z",
-      completed_at:   "2026-04-19T12:05:00Z",
+    timestamps: {
+      created_at: "2026-04-19T12:00:00Z",
+      started_at: "2026-04-19T12:01:00Z",
+      last_event_at: "2026-04-19T12:04:00Z",
+      completed_at: "2026-04-19T12:05:00Z",
     },
-    usage:          makeUsage(),
-    size:             "XS",
-    diff:             null,
-    pull_request:     null,
+    usage: makeUsage(),
+    size: "XS",
+    diff: null,
+    pull_request: null,
     current_question: null,
-    superseded_by:    null,
-    retried_from:     null,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
     ...(deletable === undefined
       ? {}
       : {
@@ -136,18 +136,18 @@ mock.module("../lib/queries", () => ({
   useRun: (...args: unknown[]) => {
     queryCalls.push({ hook: "useRun", args });
     return {
-      data:      run(String(args[0] ?? "run-1")),
+      data: run(String(args[0] ?? "run-1")),
       isLoading: false,
-      mutate:    () => Promise.resolve(undefined),
+      mutate: () => Promise.resolve(undefined),
     };
   },
   useRunsPage: (...args: unknown[]) => {
     queryCalls.push({ hook: "useRunsPage", args });
     return {
-      data:         pageRuns,
-      isLoading:    false,
+      data: pageRuns,
+      isLoading: false,
       isValidating: false,
-      mutate:       () => Promise.resolve(pageRuns),
+      mutate: () => Promise.resolve(pageRuns),
     };
   },
   useAuthConfig: () => ({ data: { methods: ["github"] } }),
@@ -167,10 +167,7 @@ mock.module("swr", () => ({
   useSWRConfig: () => ({ mutate: () => Promise.resolve(undefined) }),
 }));
 
-const {
-  default: Runs,
-  RUNS_PREFERENCES_STORAGE_KEY,
-} = await import("./runs");
+const { default: Runs, RUNS_PREFERENCES_STORAGE_KEY } = await import("./runs");
 const { default: RunChildren } = await import("./run-children");
 mock.restore();
 
@@ -184,7 +181,7 @@ function installWindow() {
   globals.Element = TestElement;
   Object.defineProperty(globalThis, "window", {
     configurable: true,
-    value:        { Element: TestElement, localStorage: storage },
+    value: { Element: TestElement, localStorage: storage },
   });
 }
 
@@ -193,7 +190,7 @@ function restoreWindow() {
   if (hadWindow) {
     Object.defineProperty(globalThis, "window", {
       configurable: true,
-      value:        previousWindow,
+      value: previousWindow,
     });
   } else {
     delete globals.window;
@@ -206,10 +203,9 @@ function restoreWindow() {
 }
 
 async function renderRuns(initialEntry: string) {
-  const router = createMemoryRouter(
-    [{ path: "/runs", element: <Runs /> }],
-    { initialEntries: [initialEntry] },
-  );
+  const router = createMemoryRouter([{ path: "/runs", element: <Runs /> }], {
+    initialEntries: [initialEntry],
+  });
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
     renderer = TestRenderer.create(
@@ -223,10 +219,9 @@ async function renderRuns(initialEntry: string) {
 }
 
 async function renderChildRuns(initialEntry: string) {
-  const router = createMemoryRouter(
-    [{ path: "/runs/:id/children", element: <RunChildren /> }],
-    { initialEntries: [initialEntry] },
-  );
+  const router = createMemoryRouter([{ path: "/runs/:id/children", element: <RunChildren /> }], {
+    initialEntries: [initialEntry],
+  });
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
     renderer = TestRenderer.create(
@@ -253,10 +248,7 @@ function compositeByName(
   predicate: (props: Record<string, unknown>) => boolean = () => true,
 ) {
   return renderer.root.findAll(
-    (node) =>
-      typeof node.type === "function" &&
-      node.type.name === name &&
-      predicate(node.props),
+    (node) => typeof node.type === "function" && node.type.name === name && predicate(node.props),
   )[0];
 }
 
@@ -278,10 +270,7 @@ afterEach(() => {
 
 describe("Runs workspace preference restoration", () => {
   test("/runs with stored list view renders list mode", async () => {
-    storage.setItem(
-      RUNS_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ version: 1, view: "list" }),
-    );
+    storage.setItem(RUNS_PREFERENCES_STORAGE_KEY, JSON.stringify({ version: 1, view: "list" }));
 
     const { renderer, router } = await renderRuns("/runs");
     await flushEffects();
@@ -314,10 +303,10 @@ describe("Runs workspace preference restoration", () => {
     storage.setItem(
       CHILD_RUNS_LIST_PREFERENCES_STORAGE_KEY,
       JSON.stringify({
-        version:   1,
-        sort:      "title",
+        version: 1,
+        sort: "title",
         direction: "asc",
-        size:      50,
+        size: 50,
       }),
     );
 
@@ -325,11 +314,11 @@ describe("Runs workspace preference restoration", () => {
 
     const firstRunsPage = queryCalls.find((c) => c.hook === "useRunsPage");
     expect(firstRunsPage?.args[0]).toMatchObject({
-      parentId:  "parent-run",
-      sort:      "title",
+      parentId: "parent-run",
+      sort: "title",
       direction: "asc",
-      limit:     50,
-      offset:    0,
+      limit: 50,
+      offset: 0,
     });
     expect(firstRunsPage?.args[1]).toBe(true);
 
@@ -338,10 +327,7 @@ describe("Runs workspace preference restoration", () => {
   });
 
   test("/runs?view=columns ignores stored list view", async () => {
-    storage.setItem(
-      RUNS_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ version: 1, view: "list" }),
-    );
+    storage.setItem(RUNS_PREFERENCES_STORAGE_KEY, JSON.stringify({ version: 1, view: "list" }));
 
     const { renderer, router } = await renderRuns("/runs?view=columns");
     await flushEffects();
@@ -365,7 +351,9 @@ describe("Runs workspace preference restoration", () => {
     const { renderer, router } = await renderRuns("/runs?view=list&archived=1");
 
     await act(async () => {
-      compositeByName(renderer, "SortHeader", (props) => props.sortKey === "status").props.onClick("status");
+      compositeByName(renderer, "SortHeader", (props) => props.sortKey === "status").props.onClick(
+        "status",
+      );
     });
 
     expect(router.state.location.search).toContain("sort=status");
@@ -374,7 +362,9 @@ describe("Runs workspace preference restoration", () => {
 
     // Clicking the same header again toggles direction to ascending.
     await act(async () => {
-      compositeByName(renderer, "SortHeader", (props) => props.sortKey === "status").props.onClick("status");
+      compositeByName(renderer, "SortHeader", (props) => props.sortKey === "status").props.onClick(
+        "status",
+      );
     });
 
     expect(router.state.location.search).toContain("sort=status");
@@ -392,16 +382,26 @@ describe("Runs workspace preference restoration", () => {
       });
     });
     await act(async () => {
-      compositeByName(renderer, "FilterButton", (props) => props.label === "Repo").props.onChange("qlty/docs");
+      compositeByName(renderer, "FilterButton", (props) => props.label === "Repo").props.onChange(
+        "qlty/docs",
+      );
     });
     await act(async () => {
-      compositeByName(renderer, "FilterButton", (props) => props.label === "Workflow").props.onChange("docs");
+      compositeByName(
+        renderer,
+        "FilterButton",
+        (props) => props.label === "Workflow",
+      ).props.onChange("docs");
     });
     await act(async () => {
-      compositeByName(renderer, "FilterButton", (props) => props.label === "Time").props.onChange("7d");
+      compositeByName(renderer, "FilterButton", (props) => props.label === "Time").props.onChange(
+        "7d",
+      );
     });
     await act(async () => {
-      compositeByName(renderer, "StatusFilterButton").props.onChange(new Set(["running", "blocked"]));
+      compositeByName(renderer, "StatusFilterButton").props.onChange(
+        new Set(["running", "blocked"]),
+      );
     });
     await act(async () => {
       renderer.root.findByProps({ title: "Show archived runs" }).props.onClick();
@@ -411,14 +411,14 @@ describe("Runs workspace preference restoration", () => {
     });
 
     expect(JSON.parse(storage.getItem(RUNS_PREFERENCES_STORAGE_KEY) ?? "{}")).toMatchObject({
-      view:     "list",
-      search:   "release fix",
-      repo:     "qlty/docs",
+      view: "list",
+      search: "release fix",
+      repo: "qlty/docs",
       workflow: "docs",
-      created:  "7d",
-      status:   "running,blocked",
+      created: "7d",
+      status: "running,blocked",
       archived: true,
-      hide:     "repo,workflow",
+      hide: "repo,workflow",
     });
   });
 });
@@ -438,11 +438,15 @@ function prCardIds(renderer: TestRenderer.ReactTestRenderer): string[] {
 describe("Show-deletables filter (work#1969)", () => {
   test("?deletables=1 empties the board to the deletable rows — archived included — and widens the fetch", async () => {
     const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
-    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }]);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [
+      { code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." },
+    ]);
     const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
     archivedDeletable.lifecycle.archived = true;
     archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
-    const archivedBlocked = run("archived-blocked", "qlty/fabro", "release", false, [{ code: "run_active", meaning: "The run is not terminal." }]);
+    const archivedBlocked = run("archived-blocked", "qlty/fabro", "release", false, [
+      { code: "run_active", meaning: "The run is not terminal." },
+    ]);
     archivedBlocked.lifecycle.archived = true;
     archivedBlocked.lifecycle.archived_at = "2026-11-19T00:52:27Z";
     allRuns = {
@@ -465,7 +469,9 @@ describe("Show-deletables filter (work#1969)", () => {
 
   test("without the filter the board keeps the normal view and the fetch stays narrow", async () => {
     const liveDeletable = run("live-deletable", "qlty/fabro", "release", true);
-    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [{ code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." }]);
+    const liveBlocked = run("live-blocked", "qlty/fabro", "release", false, [
+      { code: "pr_open", meaning: "The run's pull request is open, or its state is unknown." },
+    ]);
     const archivedDeletable = run("archived-deletable", "qlty/fabro", "release", true);
     archivedDeletable.lifecycle.archived = true;
     archivedDeletable.lifecycle.archived_at = "2026-11-19T00:52:27Z";
@@ -492,7 +498,7 @@ describe("Show-deletables filter (work#1969)", () => {
     expect(router.state.location.search).toContain("archived=1");
     expect(JSON.parse(storage.getItem(RUNS_PREFERENCES_STORAGE_KEY) ?? "{}")).toMatchObject({
       deletables: true,
-      archived:   true,
+      archived: true,
     });
 
     // Flip off restores the normal view; the archived toggle's state is

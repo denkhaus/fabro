@@ -2,11 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react-test-renderer";
 
 import { renderHook, setupReactTestEnv } from "./test-utils";
-import {
-  ChatsProvider,
-  useChatsActions,
-  useChatsState,
-} from "./chats-store";
+import { ChatsProvider, useChatsActions, useChatsState } from "./chats-store";
 
 function useStore() {
   return { ...useChatsActions(), state: useChatsState() };
@@ -24,7 +20,6 @@ describe("chats-store reducer", () => {
   afterEach(() => {
     teardown();
   });
-
 
   test("createChatWithFirstMessage seeds title and user message", () => {
     const { result } = renderHook(() => useStore(), { wrapper });
@@ -51,9 +46,7 @@ describe("chats-store reducer", () => {
         "Help me draft a launch announcement email for our new analytics dashboard",
       );
     });
-    expect(result.current.state.chats[id]?.title).toBe(
-      "Help me draft a launch announcement…",
-    );
+    expect(result.current.state.chats[id]?.title).toBe("Help me draft a launch announcement…");
   });
 
   test("consumePendingResponse clears the flag", () => {
@@ -85,9 +78,7 @@ describe("chats-store reducer", () => {
   test("seed chats appear in order on mount", () => {
     const { result } = renderHook(() => useStore(), { wrapper });
     expect(result.current.state.order.length).toBeGreaterThanOrEqual(3);
-    const titles = result.current.state.order.map(
-      (id) => result.current.state.chats[id]?.title,
-    );
+    const titles = result.current.state.order.map((id) => result.current.state.chats[id]?.title);
     expect(titles).toContain("Draft a launch email");
     expect(titles).toContain("Refactor a React hook");
     expect(titles).toContain("Compare Postgres vs SQLite");

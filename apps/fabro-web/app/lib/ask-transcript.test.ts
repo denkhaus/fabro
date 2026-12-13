@@ -3,11 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { transcriptFromEvents } from "./ask-transcript";
 import type { SessionStreamEvent } from "./session-stream";
 
-function event(
-  seq: number,
-  name: string,
-  properties: Record<string, unknown>,
-): SessionStreamEvent {
+function event(seq: number, name: string, properties: Record<string, unknown>): SessionStreamEvent {
   return {
     seq,
     session_id: "ses_1",
@@ -37,16 +33,17 @@ describe("transcriptFromEvents", () => {
   test("keeps tool calls as assistant content parts across turns", () => {
     const messages = transcriptFromEvents([
       event(1, "run.session.user_message", { text: "check" }),
-      event(
-        2,
-        "run.session.tool_call.started",
-        { tool_call_id: "tc_1", tool_name: "fabro_run_events", arguments: {} },
-      ),
-      event(
-        3,
-        "run.session.tool_call.completed",
-        { tool_call_id: "tc_1", tool_name: "fabro_run_events", output: {}, is_error: false },
-      ),
+      event(2, "run.session.tool_call.started", {
+        tool_call_id: "tc_1",
+        tool_name: "fabro_run_events",
+        arguments: {},
+      }),
+      event(3, "run.session.tool_call.completed", {
+        tool_call_id: "tc_1",
+        tool_name: "fabro_run_events",
+        output: {},
+        is_error: false,
+      }),
       event(4, "run.session.assistant_message", { text: "Done." }),
       event(5, "run.session.turn.succeeded", {}),
       event(6, "run.session.user_message", { text: "again" }),

@@ -17,8 +17,8 @@ export function meta() {
 const DESCRIPTION = (
   <>
     Authentication methods and permitted GitHub usernames. Edit via{" "}
-    <code className="font-mono text-fg-2">settings.toml</code>; changes take
-    effect on the next server restart.
+    <code className="font-mono text-fg-2">settings.toml</code>; changes take effect on the next
+    server restart.
   </>
 );
 
@@ -50,15 +50,8 @@ function SecurityPanel({ settings }: { settings: ServerSettings }) {
           </div>
         )}
       </Row>
-      <Row
-        title="Allowed usernames"
-        help="GitHub usernames permitted to authenticate."
-      >
-        {githubUsers.length === 0 ? (
-          <Muted>Anyone</Muted>
-        ) : (
-          <UsernameList names={githubUsers} />
-        )}
+      <Row title="Allowed usernames" help="GitHub usernames permitted to authenticate.">
+        {githubUsers.length === 0 ? <Muted>Anyone</Muted> : <UsernameList names={githubUsers} />}
       </Row>
     </Panel>
   );

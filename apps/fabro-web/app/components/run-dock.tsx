@@ -6,17 +6,11 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import {
-  ArrowUturnLeftIcon,
-  ChevronUpIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowUturnLeftIcon, ChevronUpIcon } from "@heroicons/react/20/solid";
 
 import { classNames } from "../lib/class-names";
 import { Spinner } from "./state";
-import {
-  INPUT_CLASS,
-  PRIMARY_BUTTON_CLASS,
-} from "./ui";
+import { INPUT_CLASS, PRIMARY_BUTTON_CLASS } from "./ui";
 
 /**
  * Shared chrome for the two controls docked at the bottom of the run detail
@@ -93,11 +87,7 @@ export function RunDockShell({
   return (
     <section
       aria-label={label}
-      className={classNames(
-        "flex flex-col",
-        !collapsed && DOCK_MAX_HEIGHT,
-        className,
-      )}
+      className={classNames("flex flex-col", !collapsed && DOCK_MAX_HEIGHT, className)}
     >
       {/* While collapsed, the whole bar expands on click. Clicks that land on
           a button (Interrupt, the chevron) keep their own behavior. The
@@ -134,15 +124,11 @@ export function RunDockShell({
             <span className="shrink-0 text-fg-muted" aria-hidden="true">
               ·
             </span>
-            <span className="min-w-0 truncate font-mono text-xs text-fg-3">
-              {stage}
-            </span>
+            <span className="min-w-0 truncate font-mono text-xs text-fg-3">{stage}</span>
           </>
         )}
         {collapsed && peek ? (
-          <span className="min-w-0 flex-1 truncate text-sm text-fg-3">
-            · {peek}
-          </span>
+          <span className="min-w-0 flex-1 truncate text-sm text-fg-3">· {peek}</span>
         ) : (
           <span className="flex-1" />
         )}
@@ -167,10 +153,7 @@ export function RunDockShell({
       {/* Hidden rather than unmounted, so a half-written message survives a
           collapse. The display utility is swapped rather than layered, so two
           display classes cannot collide in the cascade. */}
-      <div
-        id={contentId}
-        className={collapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}
-      >
+      <div id={contentId} className={collapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         {body && (
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto border-t border-line px-5 pt-3.5 pb-1 sm:px-6">
             {body}
@@ -191,18 +174,10 @@ export function RunDockShell({
 
 function StatusDot({ tone }: { tone: DockTone }) {
   if (tone === "idle") {
-    return (
-      <span
-        className="size-2 shrink-0 rounded-full bg-fg-muted"
-        aria-hidden="true"
-      />
-    );
+    return <span className="size-2 shrink-0 rounded-full bg-fg-muted" aria-hidden="true" />;
   }
   return (
-    <span
-      className="relative flex size-2 shrink-0 items-center justify-center"
-      aria-hidden="true"
-    >
+    <span className="relative flex size-2 shrink-0 items-center justify-center" aria-hidden="true">
       <span className="absolute inline-flex size-full animate-ping rounded-full bg-amber/60" />
       <span className="relative inline-flex size-2 rounded-full bg-amber" />
     </span>
@@ -263,21 +238,14 @@ export function DockComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing
-    ) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
     }
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className={classNames("group flex items-end gap-2", className)}
-    >
+    <form onSubmit={handleSubmit} className={classNames("group flex items-end gap-2", className)}>
       <label className="sr-only" htmlFor={fieldId}>
         {ariaLabel}
       </label>
@@ -302,31 +270,17 @@ export function DockComposer({
         aria-hidden="true"
         className="pointer-events-none hidden shrink-0 items-center gap-1 pb-2.5 text-xs whitespace-nowrap text-fg-muted opacity-0 transition-opacity group-focus-within:opacity-100 md:flex"
       >
-        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">
-          Enter
-        </kbd>
+        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">Enter</kbd>
         send
-        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">
-          Shift
-        </kbd>
-        +
-        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">
-          Enter
-        </kbd>
+        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">Shift</kbd>+
+        <kbd className="rounded bg-overlay px-1 font-mono text-[0.6875rem]">Enter</kbd>
         newline
       </p>
-      <button
-        type="submit"
-        disabled={!canSend}
-        className={PRIMARY_BUTTON_CLASS}
-      >
+      <button type="submit" disabled={!canSend} className={PRIMARY_BUTTON_CLASS}>
         {submitting ? (
           <Spinner className="size-4" />
         ) : (
-          <ArrowUturnLeftIcon
-            className="size-3.5 -scale-x-100"
-            aria-hidden="true"
-          />
+          <ArrowUturnLeftIcon className="size-3.5 -scale-x-100" aria-hidden="true" />
         )}
         {submitting && pendingLabel ? pendingLabel : submitLabel}
       </button>

@@ -1,16 +1,10 @@
 import { useMemo, useRef } from "react";
 import { useNavigate, useParams } from "react-router";
-import {
-  AssistantRuntimeProvider,
-  useLocalRuntime,
-} from "@assistant-ui/react";
+import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
 import { Thread, makeMarkdownText } from "@assistant-ui/react-ui";
 
 import { useChat, useChatsActions } from "../lib/chats-store";
-import {
-  createScriptedAdapter,
-  toThreadMessages,
-} from "../lib/chats-runtime";
+import { createScriptedAdapter, toThreadMessages } from "../lib/chats-runtime";
 import CustomComposer from "../components/chats/custom-composer";
 import ToolFallback from "../components/chats/tool-fallback";
 import { EmptyState } from "../components/state";
@@ -57,10 +51,7 @@ function ChatRuntime({ chatId, chat }: { chatId: string; chat: Chat }) {
   const chatRef = useRef(chat);
   chatRef.current = chat;
 
-  const initialMessages = useMemo(
-    () => toThreadMessages(chat.seedMessages),
-    [chat.seedMessages],
-  );
+  const initialMessages = useMemo(() => toThreadMessages(chat.seedMessages), [chat.seedMessages]);
 
   const adapter = useMemo(
     () =>

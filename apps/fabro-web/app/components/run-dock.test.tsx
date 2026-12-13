@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  mock,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer, { act } from "react-test-renderer";
 
 import { setupReactTestEnv } from "../lib/test-utils";
@@ -27,10 +20,7 @@ afterEach(() => {
 });
 
 describe("RunDockShell", () => {
-  function mountShell(
-    collapsed: boolean,
-    onCollapsedChange: (collapsed: boolean) => void,
-  ) {
+  function mountShell(collapsed: boolean, onCollapsedChange: (collapsed: boolean) => void) {
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
       renderer = TestRenderer.create(
@@ -49,9 +39,7 @@ describe("RunDockShell", () => {
   }
 
   function clickableDivs(renderer: TestRenderer.ReactTestRenderer) {
-    return renderer.root.findAll(
-      (node) => node.type === "div" && node.props.onClick !== undefined,
-    );
+    return renderer.root.findAll((node) => node.type === "div" && node.props.onClick !== undefined);
   }
 
   test("the whole collapsed bar is a click target that expands it", () => {

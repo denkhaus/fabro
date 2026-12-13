@@ -8,9 +8,8 @@ const firstTimeSteps = [
     title: "Open a terminal on the server host",
     body: (
       <p className="text-sm/6 text-fg-3">
-        Run{" "}
-        <code className="font-mono text-fg-2">fabro install</code> on the same
-        host that runs the Fabro server.
+        Run <code className="font-mono text-fg-2">fabro install</code> on the same host that runs
+        the Fabro server.
       </p>
     ),
   },
@@ -18,8 +17,8 @@ const firstTimeSteps = [
     title: "Choose GitHub App setup",
     body: (
       <p className="text-sm/6 text-fg-3">
-        The CLI opens GitHub, exchanges the manifest code, and writes the
-        required settings and secrets locally.
+        The CLI opens GitHub, exchanges the manifest code, and writes the required settings and
+        secrets locally.
       </p>
     ),
   },
@@ -38,8 +37,8 @@ const githubInstallReturnSteps = [
     title: "Return to Fabro",
     body: (
       <p className="text-sm/6 text-fg-3">
-        The GitHub App is installed for the selected account or repositories.
-        No local reinstall is needed.
+        The GitHub App is installed for the selected account or repositories. No local reinstall is
+        needed.
       </p>
     ),
   },
@@ -47,8 +46,8 @@ const githubInstallReturnSteps = [
     title: "Use the new installation",
     body: (
       <p className="text-sm/6 text-fg-3">
-        Sign in and start a run or preflight. Fabro can now clone repositories
-        and push checkpoint branches using the new installation.
+        Sign in and start a run or preflight. Fabro can now clone repositories and push checkpoint
+        branches using the new installation.
       </p>
     ),
   },
@@ -87,9 +86,7 @@ export default function Setup() {
       <h1 className="text-center text-2xl font-semibold tracking-tight text-fg text-balance sm:text-[1.75rem]">
         {content.title}
       </h1>
-      <p className="mt-3 text-center text-sm/6 text-fg-3 text-pretty">
-        {content.description}
-      </p>
+      <p className="mt-3 text-center text-sm/6 text-fg-3 text-pretty">{content.description}</p>
       <ol className="mt-8 divide-y divide-line border-y border-line">
         {content.steps.map((step, index) => (
           <li key={step.title} className="flex items-start gap-4 py-4">

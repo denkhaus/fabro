@@ -54,8 +54,7 @@ beforeEach(() => {
   hadWindow = "window" in globalThis;
   previousWindow = (globalThis as { window?: unknown }).window;
   previousRequestAnimationFrame = globalThis.requestAnimationFrame;
-  globalThis.requestAnimationFrame = (callback) =>
-    setTimeout(callback, 0) as unknown as number;
+  globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0) as unknown as number;
   Object.defineProperty(globalThis, "window", {
     value: {
       location: {
@@ -64,7 +63,7 @@ beforeEach(() => {
         },
       },
     },
-    writable:     true,
+    writable: true,
     configurable: true,
   });
 });
@@ -77,8 +76,8 @@ afterEach(() => {
   sonnerToast.dismiss();
   if (hadWindow) {
     Object.defineProperty(globalThis, "window", {
-      value:        previousWindow,
-      writable:     true,
+      value: previousWindow,
+      writable: true,
       configurable: true,
     });
   } else {
@@ -103,7 +102,7 @@ test("keeps one actionable prompt synchronized with the latest stale build", () 
   expect(firstPrompt).toHaveLength(1);
   expect(firstPrompt[0]).toMatchObject({
     duration: Infinity,
-    title:    "A new version of Fabro is available.",
+    title: "A new version of Fabro is available.",
   });
 
   const action = firstPrompt[0]?.action;

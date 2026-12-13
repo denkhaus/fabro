@@ -6,7 +6,9 @@
     "build": "bun run scripts/build.ts",
     "dev": "bun run scripts/build.ts --watch",
     "test": "bun test --parallel",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "format": "biome format --write app",
+    "format:check": "biome format app"
   },
   "dependencies": {
     "@assistant-ui/react": "0.14.5",
@@ -37,6 +39,7 @@
     "swr": "^2.4.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@tailwindcss/cli": "^4.1.13",
     "@types/node": "^22",
     "@types/react": "^19.2.7",

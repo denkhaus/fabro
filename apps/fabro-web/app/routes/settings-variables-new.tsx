@@ -97,10 +97,7 @@ function CreateVariableForm() {
             className={`${INPUT_CLASS} font-mono`}
           />
         </Row>
-        <Row
-          title={<Label optional>Value</Label>}
-          help="Stored as-is. Empty values are allowed."
-        >
+        <Row title={<Label optional>Value</Label>} help="Stored as-is. Empty values are allowed.">
           <textarea
             name="value"
             aria-label="Variable value"

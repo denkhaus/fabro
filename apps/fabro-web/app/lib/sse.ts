@@ -101,10 +101,7 @@ export function subscribeToSharedEventSource<TPayload extends EventPayload>({
   }
 
   const resolverId = Symbol(subscriptionKey);
-  subscription.resolvers.set(
-    resolverId,
-    resolveInvalidation as EventResolver,
-  );
+  subscription.resolvers.set(resolverId, resolveInvalidation as EventResolver);
   subscription.refcount += 1;
   subscription.mutators.set(mutate, (subscription.mutators.get(mutate) ?? 0) + 1);
 

@@ -10,10 +10,10 @@ export function FilterButton<T extends string>({
   options,
   onChange,
 }: {
-  label:    string;
-  value:    T;
+  label: string;
+  value: T;
   allValue: T;
-  options:  FilterOption<T>[];
+  options: FilterOption<T>[];
   onChange: (next: T) => void;
 }) {
   const active = value !== allValue;

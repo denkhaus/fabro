@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  mock,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createRef } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 
@@ -29,12 +22,9 @@ mock.module("../lib/mutations", () => ({
   }),
 }));
 
-const {
-  isInterruptDisabled,
-  isSteerDockCollapsed,
-  SteerBar,
-  steerStatusLabel,
-} = await import("./steer-bar");
+const { isInterruptDisabled, isSteerDockCollapsed, SteerBar, steerStatusLabel } = await import(
+  "./steer-bar"
+);
 type SteerBarHandle = import("./steer-bar").SteerBarHandle;
 mock.restore();
 
@@ -43,9 +33,7 @@ let teardownReactEnv: (() => void) | undefined;
 
 function textFromNode(node: TestRenderer.ReactTestInstance): string {
   return node.children
-    .map((child) =>
-      typeof child === "string" ? child : textFromNode(child),
-    )
+    .map((child) => (typeof child === "string" ? child : textFromNode(child)))
     .join("");
 }
 
@@ -90,13 +78,9 @@ describe("SteerBar", () => {
     const ref = createRef<SteerBarHandle>();
     let renderer!: TestRenderer.ReactTestRenderer;
     await act(async () => {
-      renderer = TestRenderer.create(
-        <SteerBar ref={ref} runId="run-1" />,
-        {
-          createNodeMock: (element) =>
-            element.type === "textarea" ? { focus } : null,
-        },
-      );
+      renderer = TestRenderer.create(<SteerBar ref={ref} runId="run-1" />, {
+        createNodeMock: (element) => (element.type === "textarea" ? { focus } : null),
+      });
     });
     mountedRenderers.push(renderer);
 
@@ -135,10 +119,6 @@ describe("SteerBar", () => {
     const submit = renderer.root.findByProps({ type: "submit" });
     expect(submit.props.disabled).toBe(true);
     expect(textFromNode(submit)).toBe("Send");
-    expect(
-      renderer.root
-        .findAllByType("button")
-        .map(textFromNode),
-    ).toContain("Interrupting…");
+    expect(renderer.root.findAllByType("button").map(textFromNode)).toContain("Interrupting…");
   });
 });

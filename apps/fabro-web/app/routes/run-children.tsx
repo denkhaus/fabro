@@ -38,18 +38,14 @@ export default function RunChildren() {
     () => resolveChildRunsListSearchParams(urlSearchParams),
     [urlSearchParams],
   );
-  const hydratedSearch =
-    searchParams === urlSearchParams ? null : `?${searchParams.toString()}`;
+  const hydratedSearch = searchParams === urlSearchParams ? null : `?${searchParams.toString()}`;
 
   const query = searchParams.get("search") ?? "";
   const sort = parseSort(searchParams.get("sort"));
   const direction = parseDirection(searchParams.get("direction"));
   const page = parsePage(searchParams.get("page"));
   const pageSize = parsePageSize(searchParams.get("size"));
-  const hiddenColumns = useMemo(
-    () => hiddenColumnsFromSearchParams(searchParams),
-    [searchParams],
-  );
+  const hiddenColumns = useMemo(() => hiddenColumnsFromSearchParams(searchParams), [searchParams]);
 
   const updatePreferences = useCallback(
     (updater: (prev: ChildRunsListPreferences) => ChildRunsListPreferences) => {
@@ -65,8 +61,7 @@ export default function RunChildren() {
     [setSearchParams],
   );
 
-  const setQuery = (value: string) =>
-    updatePreferences((prev) => ({ ...prev, search: value }));
+  const setQuery = (value: string) => updatePreferences((prev) => ({ ...prev, search: value }));
   const setPage = useCallback(
     (next: number) => updatePreferences((prev) => ({ ...prev, page: next })),
     [updatePreferences],
@@ -92,12 +87,12 @@ export default function RunChildren() {
 
   const childRunsQuery = useRunsPage(
     {
-      parentId:        id,
+      parentId: id,
       includeArchived: false,
       sort,
       direction,
-      limit:           pageSize,
-      offset:          (page - 1) * pageSize,
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
     },
     id != null,
   );
@@ -109,9 +104,9 @@ export default function RunChildren() {
     void childRunsQuery.mutate();
     void runQuery.mutate();
   }, [childRunsQuery, runQuery]);
-  const searchHydration = hydratedSearch
-    ? <Navigate to={{ search: hydratedSearch }} replace />
-    : null;
+  const searchHydration = hydratedSearch ? (
+    <Navigate to={{ search: hydratedSearch }} replace />
+  ) : null;
 
   if (childRunsQuery.isLoading && !childRunsQuery.data) {
     return (
@@ -122,8 +117,7 @@ export default function RunChildren() {
     );
   }
 
-  const apiError =
-    childRunsQuery.error instanceof ApiError ? childRunsQuery.error : null;
+  const apiError = childRunsQuery.error instanceof ApiError ? childRunsQuery.error : null;
   if (apiError && !childRunsQuery.data) {
     return (
       <>
@@ -160,8 +154,7 @@ export default function RunChildren() {
           <div className="ml-auto flex items-center gap-3">
             {updatedAt != null ? (
               <span className="font-mono text-xs text-fg-muted">
-                Updated{" "}
-                {formatRelativeTime(new Date(updatedAt).toISOString(), now)}
+                Updated {formatRelativeTime(new Date(updatedAt).toISOString(), now)}
               </span>
             ) : null}
             <button
@@ -169,9 +162,7 @@ export default function RunChildren() {
               onClick={handleRefresh}
               disabled={childRunsQuery.isValidating}
               aria-label={
-                childRunsQuery.isValidating
-                  ? "Refreshing child runs"
-                  : "Refresh child runs"
+                childRunsQuery.isValidating ? "Refreshing child runs" : "Refresh child runs"
               }
               title="Refresh"
               className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-panel/80 text-fg-3 transition-colors hover:bg-panel hover:text-fg disabled:cursor-default disabled:opacity-60 disabled:hover:bg-panel/80 disabled:hover:text-fg-3"

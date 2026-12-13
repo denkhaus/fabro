@@ -33,8 +33,8 @@ const NO_USAGE: Usage = {
 function makeStage(overrides: Partial<StageProjection> = {}): StageProjection {
   return {
     first_event_seq: 1,
-    state:           "running",
-    usage:           NO_USAGE,
+    state: "running",
+    usage: NO_USAGE,
     ...overrides,
   };
 }
@@ -43,33 +43,33 @@ function makeStage(overrides: Partial<StageProjection> = {}): StageProjection {
 function makeAgent(overrides: Partial<AgentSessionProjection> = {}): AgentSessionProjection {
   return {
     root_session_id: "ses_root",
-    route:           { provider: "anthropic", model: "claude-opus-4-7" },
-    activity:        AgentSessionActivity.RUNNING,
-    usage:           NO_USAGE,
-    messages:        0,
-    descendants:     {},
-    context_window:  null,
-    tools:           {},
-    mcp_servers:     {},
-    skills:          { available: [], activated: [] },
+    route: { provider: "anthropic", model: "claude-opus-4-7" },
+    activity: AgentSessionActivity.RUNNING,
+    usage: NO_USAGE,
+    messages: 0,
+    descendants: {},
+    context_window: null,
+    tools: {},
+    mcp_servers: {},
+    skills: { available: [], activated: [] },
     subagent_counts: { spawned: 0, turns_started: 0, completed: 0, failed: 0, closed: 0 },
-    todos:           {},
-    subagents:       [],
-    compactions:     [],
-    failovers:       [],
-    files_touched:   [],
+    todos: {},
+    subagents: [],
+    compactions: [],
+    failovers: [],
+    files_touched: [],
     last_file_touched: null,
-    prompts:         1,
-    prompt:          {
-      completed:         false,
-      usage:             NO_USAGE,
-      messages:          0,
-      context_window:    null,
-      tool_calls:        0,
-      descendants:       {},
-      subagents:         { spawned: 0, turns_started: 0, completed: 0, failed: 0, closed: 0 },
-      compactions:       [],
-      files_touched:     [],
+    prompts: 1,
+    prompt: {
+      completed: false,
+      usage: NO_USAGE,
+      messages: 0,
+      context_window: null,
+      tool_calls: 0,
+      descendants: {},
+      subagents: { spawned: 0, turns_started: 0, completed: 0, failed: 0, closed: 0 },
+      compactions: [],
+      files_touched: [],
       last_file_touched: null,
     },
     ...overrides,
@@ -78,7 +78,7 @@ function makeAgent(overrides: Partial<AgentSessionProjection> = {}): AgentSessio
 
 function mcpTools(count: number): McpToolSummary[] {
   return Array.from({ length: count }, (_, i) => ({
-    name:          `mcp__server__tool_${i}`,
+    name: `mcp__server__tool_${i}`,
     original_name: `tool_${i}`,
   }));
 }
@@ -89,19 +89,19 @@ function agentError(message: string): AgentErrorData {
 
 function makeContextWindow(overrides: Partial<StageContextWindow> = {}): StageContextWindow {
   return {
-    stage_id:              "implement@1",
-    available:             true,
-    unavailable_reason:    null,
-    provider:              "anthropic",
-    model:                 "claude-opus-4-7",
+    stage_id: "implement@1",
+    available: true,
+    unavailable_reason: null,
+    provider: "anthropic",
+    model: "claude-opus-4-7",
     context_window_tokens: 200_000,
-    input_tokens:          62_000,
-    usage_percent:         31,
-    count_method:          ContextWindowCountMethod.PROVIDER_API_SCALED_BREAKDOWN,
-    staleness:             ContextWindowStaleness.LIVE,
-    generated_at:          new Date().toISOString(),
-    event_seq:             42,
-    breakdown:             [
+    input_tokens: 62_000,
+    usage_percent: 31,
+    count_method: ContextWindowCountMethod.PROVIDER_API_SCALED_BREAKDOWN,
+    staleness: ContextWindowStaleness.LIVE,
+    generated_at: new Date().toISOString(),
+    event_seq: 42,
+    breakdown: [
       { category: ContextWindowCategory.SYSTEM_PROMPT, tokens: 8_000, usage_percent: 4 },
       { category: ContextWindowCategory.TOOLS, tokens: 12_000, usage_percent: 6 },
       { category: ContextWindowCategory.CONVERSATION, tokens: 42_000, usage_percent: 21 },
@@ -136,7 +136,11 @@ beforeAll(() => {
   Object.defineProperty(globalThis, "window", { value: stub, writable: true, configurable: true });
   restoreWindow = () => {
     if (had) {
-      Object.defineProperty(globalThis, "window", { value: prev, writable: true, configurable: true });
+      Object.defineProperty(globalThis, "window", {
+        value: prev,
+        writable: true,
+        configurable: true,
+      });
     } else {
       delete (globalThis as { window?: unknown }).window;
     }
@@ -148,7 +152,10 @@ afterAll(() => {
   restoreWindow = null;
 });
 
-function render(stage: StageProjection | undefined, contextWindow: StageContextWindow | null): string {
+function render(
+  stage: StageProjection | undefined,
+  contextWindow: StageContextWindow | null,
+): string {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -167,9 +174,9 @@ describe("StageInsightsSidebar", () => {
       agent: makeAgent({
         todos: {
           "anthropic_tasks:ses_root": {
-            kind:    TodoListKind.ANTHROPIC_TASKS,
+            kind: TodoListKind.ANTHROPIC_TASKS,
             list_id: "anthropic_tasks:ses_root",
-            items:   [
+            items: [
               { id: "1", status: TodoStatus.COMPLETED, order: 0, subject: "Plan refactor" },
               { id: "2", status: TodoStatus.COMPLETED, order: 1, subject: "Add tests" },
               { id: "3", status: TodoStatus.IN_PROGRESS, order: 2, subject: "Land migration" },
@@ -177,9 +184,9 @@ describe("StageInsightsSidebar", () => {
             ],
           },
           "openai_plan:ses_child": {
-            kind:    TodoListKind.OPENAI_PLAN,
+            kind: TodoListKind.OPENAI_PLAN,
             list_id: "openai_plan:ses_child",
-            items:   [{ id: "c1", status: TodoStatus.PENDING, order: 0, subject: "Child plan step" }],
+            items: [{ id: "c1", status: TodoStatus.PENDING, order: 0, subject: "Child plan step" }],
           },
         },
       }),
@@ -201,10 +208,10 @@ describe("StageInsightsSidebar", () => {
 
   test("hides breakdown labels in unavailable state but still renders bar", () => {
     const cw = makeContextWindow({
-      available:          false,
-      usage_percent:      null,
-      input_tokens:       null,
-      staleness:          ContextWindowStaleness.UNAVAILABLE,
+      available: false,
+      usage_percent: null,
+      input_tokens: null,
+      staleness: ContextWindowStaleness.UNAVAILABLE,
       unavailable_reason: null,
     });
     const dom = render(makeStage(), cw);
@@ -217,11 +224,11 @@ describe("StageInsightsSidebar", () => {
       agent: makeAgent({
         compactions: [
           {
-            reason:                 CompactionReason.THRESHOLD,
-            original_turn_count:    20,
-            preserved_turn_count:   6,
+            reason: CompactionReason.THRESHOLD,
+            original_turn_count: 20,
+            preserved_turn_count: 6,
             summary_token_estimate: 500,
-            tracked_file_count:     3,
+            tracked_file_count: 3,
           },
         ],
       }),
@@ -235,18 +242,18 @@ describe("StageInsightsSidebar", () => {
       makeStage({
         agent_tools: [
           {
-            name:        "apply_patch",
+            name: "apply_patch",
             description: "Apply a unified diff patch",
-            source:      { kind: "native" },
-            category:    ToolCategory.WRITE,
-            invoked:     true,
+            source: { kind: "native" },
+            category: ToolCategory.WRITE,
+            invoked: true,
           },
           {
-            name:        "grep",
+            name: "grep",
             description: "Search file contents",
-            source:      { kind: "native" },
-            category:    ToolCategory.READ,
-            invoked:     false,
+            source: { kind: "native" },
+            category: ToolCategory.READ,
+            invoked: false,
           },
         ],
       }),
@@ -267,9 +274,9 @@ describe("StageInsightsSidebar", () => {
       makeStage({
         agent: makeAgent({
           mcp_servers: {
-            context7:   { tools: mcpTools(12), error: null, invoked: true },
+            context7: { tools: mcpTools(12), error: null, invoked: true },
             filesystem: { tools: mcpTools(3), error: null, invoked: false },
-            atlassian:  { tools: [], error: "auth failed", invoked: false },
+            atlassian: { tools: [], error: "auth failed", invoked: false },
           },
         }),
       }),
@@ -291,7 +298,12 @@ describe("StageInsightsSidebar", () => {
       makeStage({
         agent: makeAgent({
           mcp_servers: {
-            github: { tools: mcpTools(4), error: null, invoked: true, disconnected: "transport closed" },
+            github: {
+              tools: mcpTools(4),
+              error: null,
+              invoked: true,
+              disconnected: "transport closed",
+            },
           },
         }),
       }),
@@ -333,7 +345,7 @@ describe("StageInsightsSidebar", () => {
     const dom = render(
       makeStage({
         agent: makeAgent({
-          files_touched:     ["/workspace/src/lib.rs", "/workspace/src/main.rs"],
+          files_touched: ["/workspace/src/lib.rs", "/workspace/src/main.rs"],
           last_file_touched: "/workspace/src/main.rs",
         }),
       }),
@@ -351,8 +363,18 @@ describe("StageInsightsSidebar", () => {
       makeStage({
         agent: makeAgent({
           subagents: [
-            { agent_id: "sub-1", depth: 1, task: "Review the module", status: { status: "completed", success: true, turns_used: 3 } },
-            { agent_id: "sub-2", depth: 1, task: "Check the tests", status: { status: "failed", error: agentError("boom") } },
+            {
+              agent_id: "sub-1",
+              depth: 1,
+              task: "Review the module",
+              status: { status: "completed", success: true, turns_used: 3 },
+            },
+            {
+              agent_id: "sub-2",
+              depth: 1,
+              task: "Check the tests",
+              status: { status: "failed", error: agentError("boom") },
+            },
             { agent_id: "sub-3", depth: 1, task: "Still looking", status: { status: "running" } },
           ],
         }),
@@ -373,24 +395,24 @@ describe("StageInsightsSidebar", () => {
     const dom = render(
       makeStage({
         agent: makeAgent({
-          route:     { provider: "openai", model: "gpt-5.4" },
+          route: { provider: "openai", model: "gpt-5.4" },
           failovers: [
             {
-              from:         "anthropic/claude-opus-4-7",
-              to:           "openai/gpt-5.4",
-              attempt:      1,
-              error:        agentError("rate limited"),
-              usage:        NO_USAGE,
+              from: "anthropic/claude-opus-4-7",
+              to: "openai/gpt-5.4",
+              attempt: 1,
+              error: agentError("rate limited"),
+              usage: NO_USAGE,
               inference_ms: 120,
-              tool_ms:      30,
+              tool_ms: 30,
               continuation: FailoverContinuation.CONTINUE_TURN,
             },
           ],
           failover_stopped: {
-            route:   "openai/gpt-5.4",
+            route: "openai/gpt-5.4",
             attempt: 1,
-            reason:  FailoverStop.EXHAUSTED,
-            error:   agentError("key revoked"),
+            reason: FailoverStop.EXHAUSTED,
+            error: agentError("key revoked"),
           },
         }),
       }),

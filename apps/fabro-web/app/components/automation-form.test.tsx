@@ -17,7 +17,7 @@ describe("automation workflow source form values", () => {
       title: "Release",
       workflow: { name: "Release", graph_name: "release", slug: "release" },
       repository: {
-        name:       "fabro-sh/fabro",
+        name: "fabro-sh/fabro",
         origin_url: "https://github.com/fabro-sh/fabro.git",
       },
       sandbox: null,
@@ -29,23 +29,28 @@ describe("automation workflow source form values", () => {
   test("branch, tag, and SHA selectors serialize with target precedence", () => {
     const base = {
       ...EMPTY_AUTOMATION_FORM,
-      usesRemoteWorkflow:         true,
+      usesRemoteWorkflow: true,
       workflowSourceRepository: " fabro-sh/workflows ",
-      workflowSourceBranch:     " main ",
+      workflowSourceBranch: " main ",
     };
 
     expect(workflowSourceFromFormValues(base)).toEqual({
-      repo: "fabro-sh/workflows", branch: "main",
+      repo: "fabro-sh/workflows",
+      branch: "main",
     });
-    expect(workflowSourceFromFormValues({
-      ...base,
-      workflowSourceTag: " v1.2.3 ",
-    })).toEqual({ repo: "fabro-sh/workflows", branch: "main", tag: "v1.2.3" });
-    expect(workflowSourceFromFormValues({
-      ...base,
-      workflowSourceTag: " v1.2.3 ",
-      workflowSourceSha: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
-    })).toEqual({
+    expect(
+      workflowSourceFromFormValues({
+        ...base,
+        workflowSourceTag: " v1.2.3 ",
+      }),
+    ).toEqual({ repo: "fabro-sh/workflows", branch: "main", tag: "v1.2.3" });
+    expect(
+      workflowSourceFromFormValues({
+        ...base,
+        workflowSourceTag: " v1.2.3 ",
+        workflowSourceSha: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+      }),
+    ).toEqual({
       repo: "fabro-sh/workflows",
       branch: "main",
       tag: "v1.2.3",
@@ -56,17 +61,17 @@ describe("automation workflow source form values", () => {
   test("remote workflow fields are required and SHAs need 40 hex characters", () => {
     const validBase = {
       ...EMPTY_AUTOMATION_FORM,
-      id:                       "nightly",
-      name:                     "Nightly",
-      environmentId:            "daytona-smoke",
-      workProject:              "fabro",
-      targetRepository:         "fabro-sh/app",
-      targetBranch:             "main",
-      workflow:                 "release",
-      usesRemoteWorkflow:         true,
+      id: "nightly",
+      name: "Nightly",
+      environmentId: "daytona-smoke",
+      workProject: "fabro",
+      targetRepository: "fabro-sh/app",
+      targetBranch: "main",
+      workflow: "release",
+      usesRemoteWorkflow: true,
       workflowSourceRepository: "fabro-sh/workflows",
-      workflowSourceBranch:     "main",
-      workflowSourceSha:        "0123456789abcdef0123456789abcdef01234567",
+      workflowSourceBranch: "main",
+      workflowSourceSha: "0123456789abcdef0123456789abcdef01234567",
     };
 
     expect(isFormValid(validBase)).toBe(true);
@@ -80,14 +85,14 @@ describe("automation workflow source form values", () => {
 
   test("editing preserves an explicit source even when it equals the target", () => {
     const values = automationToFormValues({
-      id:          "nightly",
-      revision:    "revision",
-      name:        "Nightly",
+      id: "nightly",
+      revision: "revision",
+      name: "Nightly",
       description: null,
-      target:      { kind: "git", repo: "fabro-sh/fabro", branch: "main" },
-      workflow:    "release",
+      target: { kind: "git", repo: "fabro-sh/fabro", branch: "main" },
+      workflow: "release",
       workflow_source: { repo: "fabro-sh/fabro", branch: "main" },
-      triggers:    [],
+      triggers: [],
     });
 
     expect(values.usesRemoteWorkflow).toBe(true);
@@ -95,32 +100,34 @@ describe("automation workflow source form values", () => {
     expect(values.workflowSourceBranch).toBe("main");
     expect(values.workflowSourceTag).toBe("");
     expect(values.workflowSourceSha).toBe("");
-    expect(workflowSourceFromFormValues({
-      ...values,
-      usesRemoteWorkflow: false,
-    })).toBeUndefined();
+    expect(
+      workflowSourceFromFormValues({
+        ...values,
+        usesRemoteWorkflow: false,
+      }),
+    ).toBeUndefined();
   });
 });
 
 describe("automation breaker threshold round-trip (fabro-3d97)", () => {
   const automation = (breaker_threshold: number | null | undefined) =>
     ({
-      id:               "nightly",
-      revision:         "a".repeat(64),
-      name:             "Nightly",
-      description:      null,
-      environment_id:   "docker",
-      last_error:       null,
-      model_providers:  null,
-      target:           { kind: "git", repo: "fabro-sh/fabro", branch: "main" },
-      workflow:         "nightly",
-      workflow_source:  null,
-      on_overlap:       "skip",
-      triggers:         [
+      id: "nightly",
+      revision: "a".repeat(64),
+      name: "Nightly",
+      description: null,
+      environment_id: "docker",
+      last_error: null,
+      model_providers: null,
+      target: { kind: "git", repo: "fabro-sh/fabro", branch: "main" },
+      workflow: "nightly",
+      workflow_source: null,
+      on_overlap: "skip",
+      triggers: [
         {
-          id:         "schedule",
-          type:       "schedule",
-          enabled:    true,
+          id: "schedule",
+          type: "schedule",
+          enabled: true,
           expression: "0 3 * * *",
           ...(breaker_threshold == null ? {} : { breaker_threshold }),
         },
@@ -133,7 +140,13 @@ describe("automation breaker threshold round-trip (fabro-3d97)", () => {
 
     const triggers = triggersFromFormValues(values);
     expect(triggers).toEqual([
-      { id: "schedule", type: "schedule", enabled: true, expression: "0 3 * * *", breaker_threshold: 7 },
+      {
+        id: "schedule",
+        type: "schedule",
+        enabled: true,
+        expression: "0 3 * * *",
+        breaker_threshold: 7,
+      },
     ]);
   });
 
@@ -143,9 +156,9 @@ describe("automation breaker threshold round-trip (fabro-3d97)", () => {
 
     const triggers = triggersFromFormValues(values);
     expect(triggers[0]).toEqual({
-      id:         "schedule",
-      type:       "schedule",
-      enabled:    true,
+      id: "schedule",
+      type: "schedule",
+      enabled: true,
       expression: "0 3 * * *",
     });
   });

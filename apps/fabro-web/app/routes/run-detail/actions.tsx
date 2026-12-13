@@ -1,16 +1,10 @@
 import { useState } from "react";
-import {
-  ArrowPathIcon,
-  ChevronDownIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowPathIcon, ChevronDownIcon } from "@heroicons/react/20/solid";
 import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 
-import {
-  SECONDARY_BUTTON_CLASS,
-} from "../../components/ui";
+import { SECONDARY_BUTTON_CLASS } from "../../components/ui";
 
-const ACTIONS_TRIGGER_CLASS =
-  `${SECONDARY_BUTTON_CLASS} disabled:cursor-not-allowed disabled:opacity-60`;
+const ACTIONS_TRIGGER_CLASS = `${SECONDARY_BUTTON_CLASS} disabled:cursor-not-allowed disabled:opacity-60`;
 
 const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-fg-3 transition-colors data-focus:bg-overlay data-focus:text-fg data-focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-60";
@@ -31,7 +25,7 @@ export function actionMenuSeparatorVisibility(counts: {
   const hasDestructive = counts.destructive > 0;
 
   return {
-    afterOperations:   hasLifecycle || hasDestructive,
+    afterOperations: hasLifecycle || hasDestructive,
     beforeDestructive: hasLifecycle && hasDestructive,
   };
 }
@@ -59,16 +53,12 @@ export interface ActionsMenuProps {
 
 export function ActionsMenu({ runId, groups, pending = false }: ActionsMenuProps) {
   const [runIdCopied, setRunIdCopied] = useState(false);
-  const allActions = [
-    ...groups.operations,
-    ...groups.lifecycle,
-    ...groups.destructive,
-  ];
+  const allActions = [...groups.operations, ...groups.lifecycle, ...groups.destructive];
   const anyPending = pending || allActions.some((action) => action.pending);
   const separators = actionMenuSeparatorVisibility({
-    operations:   groups.operations.length,
-    lifecycle:    groups.lifecycle.length,
-    destructive:  groups.destructive.length,
+    operations: groups.operations.length,
+    lifecycle: groups.lifecycle.length,
+    destructive: groups.destructive.length,
   });
 
   const renderAction = (action: ActionDescriptor, className: string) => (
@@ -119,20 +109,12 @@ export function ActionsMenu({ runId, groups, pending = false }: ActionsMenuProps
             </button>
           )}
         </MenuItem>
-        {groups.operations.length > 0 && (
-          <hr className="my-1 h-px border-0 bg-line" />
-        )}
+        {groups.operations.length > 0 && <hr className="my-1 h-px border-0 bg-line" />}
         {groups.operations.map((action) => renderAction(action, MENU_ITEM_CLASS))}
-        {separators.afterOperations && (
-          <hr className="my-1 h-px border-0 bg-line" />
-        )}
+        {separators.afterOperations && <hr className="my-1 h-px border-0 bg-line" />}
         {groups.lifecycle.map((action) => renderAction(action, MENU_ITEM_CLASS))}
-        {separators.beforeDestructive && (
-          <hr className="my-1 h-px border-0 bg-line" />
-        )}
-        {groups.destructive.map((action) =>
-          renderAction(action, MENU_ITEM_DANGER_CLASS),
-        )}
+        {separators.beforeDestructive && <hr className="my-1 h-px border-0 bg-line" />}
+        {groups.destructive.map((action) => renderAction(action, MENU_ITEM_DANGER_CLASS))}
       </MenuItems>
     </Menu>
   );

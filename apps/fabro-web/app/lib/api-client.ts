@@ -75,101 +75,29 @@ export const generatedApiConfiguration = new Configuration({
   },
 });
 
-export const authApi = new AuthApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const automationsApi = new AutomationsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const environmentsApi = new EnvironmentsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
+export const authApi = new AuthApi(generatedApiConfiguration, "", generatedAxios);
+export const automationsApi = new AutomationsApi(generatedApiConfiguration, "", generatedAxios);
+export const environmentsApi = new EnvironmentsApi(generatedApiConfiguration, "", generatedAxios);
 export const humanInTheLoopApi = new HumanInTheLoopApi(
   generatedApiConfiguration,
   "",
   generatedAxios,
 );
-export const insightsApi = new InsightsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const mcpServersApi = new MCPServersApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const installApi = new InstallApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const modelsApi = new ModelsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const runInternalsApi = new RunInternalsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const runOutputsApi = new RunOutputsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const runsApi = new RunsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const secretsApi = new SecretsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const sessionsApi = new SessionsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const settingsApi = new SettingsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const systemApi = new SystemApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const variablesApi = new VariablesApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const workItemsApi = new WorkItemsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const observationsApi = new ObservationsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
-export const workflowsApi = new WorkflowsApi(
-  generatedApiConfiguration,
-  "",
-  generatedAxios,
-);
+export const insightsApi = new InsightsApi(generatedApiConfiguration, "", generatedAxios);
+export const mcpServersApi = new MCPServersApi(generatedApiConfiguration, "", generatedAxios);
+export const installApi = new InstallApi(generatedApiConfiguration, "", generatedAxios);
+export const modelsApi = new ModelsApi(generatedApiConfiguration, "", generatedAxios);
+export const runInternalsApi = new RunInternalsApi(generatedApiConfiguration, "", generatedAxios);
+export const runOutputsApi = new RunOutputsApi(generatedApiConfiguration, "", generatedAxios);
+export const runsApi = new RunsApi(generatedApiConfiguration, "", generatedAxios);
+export const secretsApi = new SecretsApi(generatedApiConfiguration, "", generatedAxios);
+export const sessionsApi = new SessionsApi(generatedApiConfiguration, "", generatedAxios);
+export const settingsApi = new SettingsApi(generatedApiConfiguration, "", generatedAxios);
+export const systemApi = new SystemApi(generatedApiConfiguration, "", generatedAxios);
+export const variablesApi = new VariablesApi(generatedApiConfiguration, "", generatedAxios);
+export const workItemsApi = new WorkItemsApi(generatedApiConfiguration, "", generatedAxios);
+export const observationsApi = new ObservationsApi(generatedApiConfiguration, "", generatedAxios);
+export const workflowsApi = new WorkflowsApi(generatedApiConfiguration, "", generatedAxios);
 
 export function isNotAvailable(status: number): boolean {
   return status === 404 || status === 501;
@@ -198,9 +126,9 @@ export function extractRequestId(body: unknown): string | null {
 
 function requestIdFromHeaders(headers: unknown): string | null {
   return (
-    headerValue(headers, "x-request-id")
-    ?? headerValue(headers, "x-fabro-request-id")
-    ?? headerValue(headers, "request-id")
+    headerValue(headers, "x-request-id") ??
+    headerValue(headers, "x-fabro-request-id") ??
+    headerValue(headers, "request-id")
   );
 }
 
@@ -229,7 +157,8 @@ function apiErrorFromAxios(error: unknown): ApiError | null {
   const requestId = requestIdFromHeaders(response.headers) ?? extractRequestId(response.data);
   return new ApiError({
     status: response.status,
-    message: extractErrorDetail(response.data) ?? (response.statusText || `HTTP ${response.status}`),
+    message:
+      extractErrorDetail(response.data) ?? (response.statusText || `HTTP ${response.status}`),
     requestId,
     body: response.data ?? null,
   });
@@ -310,9 +239,7 @@ export async function apiResponse<T>(
   }
 }
 
-export async function apiNullableData<T>(
-  call: () => AxiosPromise<T>,
-): Promise<T | null> {
+export async function apiNullableData<T>(call: () => AxiosPromise<T>): Promise<T | null> {
   try {
     return await apiData(call);
   } catch (error) {
@@ -334,8 +261,11 @@ export async function fetchAllPages<TItem, TExtra extends object = {}>(
   while (true) {
     const page = await loadPage(limit, offset);
     if (extras == null) {
-      const { data: _data, meta: _meta, ...rest } = page as PaginatedEnvelope<TItem> &
-        Record<string, unknown>;
+      const {
+        data: _data,
+        meta: _meta,
+        ...rest
+      } = page as PaginatedEnvelope<TItem> & Record<string, unknown>;
       extras = rest as TExtra;
     }
 
@@ -354,9 +284,9 @@ export async function fetchAllPages<TItem, TExtra extends object = {}>(
     }
 
     if (
-      pagesLoaded >= PAGINATED_API_MAX_PAGES
-      || pageItems.length < pageData.length
-      || data.length >= PAGINATED_API_MAX_ITEMS
+      pagesLoaded >= PAGINATED_API_MAX_PAGES ||
+      pageItems.length < pageData.length ||
+      data.length >= PAGINATED_API_MAX_ITEMS
     ) {
       console.warn(
         `Stopped paginated API fetch for ${label} after ${pagesLoaded} pages and ${data.length} items because the safety cap was reached.`,
@@ -378,9 +308,9 @@ export function requestSignalOptions(request?: Request): RawAxiosRequestConfig {
 
 /** Absolute href for a path under a run, for links the browser follows itself. */
 function runApiPath(id: string, suffix: string): string {
-  return `${generatedApiConfiguration.basePath ?? ""}/api/v1/runs/${
-    encodeURIComponent(id)
-  }${suffix}`;
+  return `${generatedApiConfiguration.basePath ?? ""}/api/v1/runs/${encodeURIComponent(
+    id,
+  )}${suffix}`;
 }
 
 export function stageArtifactDownloadUrl(

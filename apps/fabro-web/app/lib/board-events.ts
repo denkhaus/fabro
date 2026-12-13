@@ -1,10 +1,7 @@
 import { useEffect } from "react";
 import { useSWRConfig } from "swr";
 
-import {
-  subscribeToCrossTabSse,
-  type CrossTabSseCoordinator,
-} from "./cross-tab-sse";
+import { subscribeToCrossTabSse, type CrossTabSseCoordinator } from "./cross-tab-sse";
 import { runListCacheMatchers } from "./board-cache";
 import { isStreamItemPayload, streamItemName } from "./petri-stream";
 import { queryKeys } from "./query-keys";

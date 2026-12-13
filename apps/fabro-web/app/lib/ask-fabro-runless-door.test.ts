@@ -48,9 +48,7 @@ function fakeRunArgs(signal: AbortSignal, messages: Array<UserMessagesShape>) {
     runConfig: {},
     context: { tools: [] },
     unstable_getMessage: () => ({}) as never,
-  } as unknown as Parameters<
-    ReturnType<typeof createAskFabroAdapter>["run"]
-  >[0];
+  } as unknown as Parameters<ReturnType<typeof createAskFabroAdapter>["run"]>[0];
 }
 
 async function drain(result: AsyncIterable<unknown>) {

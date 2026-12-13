@@ -61,15 +61,15 @@ describe("SettingsMcpsEdit route", () => {
 
   test("renders the write-only value banner and blank existing env values", () => {
     mcpServer = {
-      id:                   "github",
-      revision:             "rev-1",
-      display_name:         "GitHub MCP",
-      description:          "GitHub tools",
+      id: "github",
+      revision: "rev-1",
+      display_name: "GitHub MCP",
+      description: "GitHub tools",
       startup_timeout_secs: 10,
-      tool_timeout_secs:    60,
-      transport:            {
-        type:     "stdio",
-        command:  ["npx", "server"],
+      tool_timeout_secs: 60,
+      transport: {
+        type: "stdio",
+        command: ["npx", "server"],
         env_keys: ["GITHUB_TOKEN"],
       },
     };

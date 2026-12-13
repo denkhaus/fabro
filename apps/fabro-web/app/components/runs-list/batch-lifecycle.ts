@@ -1,7 +1,4 @@
-import type {
-  BatchDeleteRunsResult,
-  BatchRunLifecycleSummary,
-} from "@qltysh/fabro-api-client";
+import type { BatchDeleteRunsResult, BatchRunLifecycleSummary } from "@qltysh/fabro-api-client";
 
 import { plural } from "../../lib/plural";
 import {
@@ -34,12 +31,12 @@ export function summarizeBatchLifecycleAction(
   if (succeeded === 0) {
     return {
       message: `Couldn't ${label.toLowerCase()} ${requested} ${plural(requested, "run", "runs")}. Try again.`,
-      tone:    "error",
+      tone: "error",
     };
   }
   return {
     message: `${label}d ${succeeded} of ${requested} ${plural(requested, "run", "runs")}. ${failed} failed.`,
-    tone:    "error",
+    tone: "error",
   };
 }
 
@@ -58,14 +55,15 @@ export function summarizeBatchDeleteRuns(
   if (blocked.length === 0 || details.length === 0) {
     return summarizeBatchLifecycleAction("Delete", response.summary);
   }
-  const stem = succeeded === 0
-    ? `Couldn't delete ${requested} ${plural(requested, "run", "runs")}`
-    : `Deleted ${succeeded} of ${requested} ${plural(requested, "run", "runs")}`;
+  const stem =
+    succeeded === 0
+      ? `Couldn't delete ${requested} ${plural(requested, "run", "runs")}`
+      : `Deleted ${succeeded} of ${requested} ${plural(requested, "run", "runs")}`;
   const errored = failed - blocked.length;
   const erroredTail = errored > 0 ? ` ${errored} failed.` : "";
   return {
     message: `${stem}. ${blocked.length} blocked — ${describeDeletionBlockers(details).join("; ")}.${erroredTail}`,
-    tone:    "error",
+    tone: "error",
   };
 }
 

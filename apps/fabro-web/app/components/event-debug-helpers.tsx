@@ -1,13 +1,7 @@
 import type { ReactNode } from "react";
 
 export type DebugCategory =
-  | "agent"
-  | "command"
-  | "lifecycle"
-  | "human"
-  | "system"
-  | "petri"
-  | "platform";
+  "agent" | "command" | "lifecycle" | "human" | "system" | "petri" | "platform";
 
 export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   "agent",

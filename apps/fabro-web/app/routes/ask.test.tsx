@@ -98,15 +98,11 @@ type ProbeMessage = {
 };
 mock.module("@assistant-ui/react-ui", () => ({
   ...realReactUi,
-  Thread: (props: {
-    components?: { ThreadWelcome?: React.ComponentType | null };
-  }) => {
+  Thread: (props: { components?: { ThreadWelcome?: React.ComponentType | null } }) => {
     const messages = realAssistantUi.useAuiState(
       (s: { thread: { messages: ProbeMessage[] } }) => s.thread.messages,
     );
-    const welcome = messages.length === 0
-      ? props.components?.ThreadWelcome
-      : null;
+    const welcome = messages.length === 0 ? props.components?.ThreadWelcome : null;
     return createElement(
       "div",
       { "data-probe": "thread" },
@@ -135,11 +131,7 @@ function mountAsk(): TestRenderer.ReactTestRenderer {
   let renderer: TestRenderer.ReactTestRenderer = null as never;
   act(() => {
     renderer = TestRenderer.create(
-      createElement(
-        SWRConfig,
-        { value: { dedupingInterval: 0 } },
-        createElement(Ask),
-      ),
+      createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(Ask)),
     );
   });
   return renderer;
@@ -153,10 +145,7 @@ function flush(times = 6) {
   return chain;
 }
 
-async function resolveAll(
-  resolvers: Array<(page: unknown) => void>,
-  page: unknown,
-) {
+async function resolveAll(resolvers: Array<(page: unknown) => void>, page: unknown) {
   const pending = resolvers.splice(0);
   act(() => {
     for (const resolve of pending) resolve(page);

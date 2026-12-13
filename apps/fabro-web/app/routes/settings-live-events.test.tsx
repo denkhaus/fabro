@@ -11,9 +11,7 @@ let capturedOnEvent: ((payload: RunStreamItem) => void) | null = null;
 const reallibliveevents = await import("../lib/live-events");
 mock.module("../lib/live-events", () => ({
   ...reallibliveevents,
-  subscribeToLiveEvents: (
-    onEvent: (payload: RunStreamItem) => void,
-  ) => {
+  subscribeToLiveEvents: (onEvent: (payload: RunStreamItem) => void) => {
     capturedOnEvent = onEvent;
     return () => {
       if (capturedOnEvent === onEvent) capturedOnEvent = null;
@@ -24,9 +22,11 @@ mock.module("../lib/live-events", () => ({
   },
 }));
 
-const { default: SettingsLiveEvents, appendLiveEvent, MAX_EVENTS } = await import(
-  "./settings-live-events"
-);
+const {
+  default: SettingsLiveEvents,
+  appendLiveEvent,
+  MAX_EVENTS,
+} = await import("./settings-live-events");
 mock.restore();
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
@@ -150,11 +150,7 @@ describe("SettingsLiveEvents route", () => {
       makePlatformItem(3, { kind: "run.lifecycle", transition: "succeeded" }, { run_id: "run-3" }),
     );
 
-    expect(rowsByEventName(renderer)).toEqual([
-      "run.lifecycle",
-      "step.finished",
-      "step.started",
-    ]);
+    expect(rowsByEventName(renderer)).toEqual(["run.lifecycle", "step.finished", "step.started"]);
 
     const searchInput = renderer.root.findByProps({ name: "event-search" });
     act(() => {

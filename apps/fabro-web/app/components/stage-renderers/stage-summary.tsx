@@ -1,9 +1,5 @@
 import type { Stage } from "../stage-sidebar";
-import {
-  debugCategoryLabel,
-  debugCategoryTone,
-  type DebugCategory,
-} from "../event-debug-helpers";
+import { debugCategoryLabel, debugCategoryTone, type DebugCategory } from "../event-debug-helpers";
 import { StageMetaBar } from "./meta-bar";
 
 export interface CategoryCount {
@@ -26,13 +22,7 @@ export function summarizeEventCategories(events: CategorizedEvent[]): CategoryCo
     .sort((a, b) => b.count - a.count);
 }
 
-export function StageSummary({
-  stage,
-  events,
-}: {
-  stage: Stage;
-  events: CategorizedEvent[];
-}) {
+export function StageSummary({ stage, events }: { stage: Stage; events: CategorizedEvent[] }) {
   const categories = summarizeEventCategories(events);
 
   return (
@@ -52,9 +42,7 @@ export function StageSummary({
       </dl>
 
       <section>
-        <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-muted">
-          Events
-        </h3>
+        <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-fg-muted">Events</h3>
         {categories.length === 0 ? (
           <p className="text-sm text-fg-muted">No events recorded for this stage.</p>
         ) : (

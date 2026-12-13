@@ -1,9 +1,4 @@
-import {
-  isRunStatus,
-  mapRunToRunItem,
-  runStatusDisplay,
-  type Run,
-} from "../../data/runs";
+import { isRunStatus, mapRunToRunItem, runStatusDisplay, type Run } from "../../data/runs";
 
 export type RunDetailRun = ReturnType<typeof mapRunToRunItem> & {
   statusLabel: string;

@@ -2,10 +2,7 @@ import { describe, expect, test } from "bun:test";
 import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter } from "react-router";
 
-import {
-  RunSummaryPanelView,
-  type RunSummaryPanelViewProps,
-} from "./run-summary-panel";
+import { RunSummaryPanelView, type RunSummaryPanelViewProps } from "./run-summary-panel";
 import { TEST_PRINCIPAL, makeUsage } from "../lib/test-fixtures";
 
 function instanceText(instance: TestRenderer.ReactTestInstance): string {
@@ -19,14 +16,14 @@ function instanceText(instance: TestRenderer.ReactTestInstance): string {
 
 function render(props: Partial<RunSummaryPanelViewProps> = {}) {
   const full: RunSummaryPanelViewProps = {
-    run:              null,
-    runLoading:       false,
-    sandboxState:     null,
+    run: null,
+    runLoading: false,
+    sandboxState: null,
     sandboxResources: null,
-    sandboxLoading:   false,
-    artifactsCount:   null,
+    sandboxLoading: false,
+    artifactsCount: null,
     artifactsLoading: false,
-    durableWorkItem:  null,
+    durableWorkItem: null,
     ...props,
   };
   let tree: TestRenderer.ReactTestRenderer | undefined;
@@ -54,10 +51,10 @@ function cellAfterLabel(
 
 function makeRun(overrides: Record<string, any> = {}) {
   return {
-    id:         "run_1",
+    id: "run_1",
     created_by: TEST_PRINCIPAL,
-    diff:       null,
-    usage:      makeUsage(),
+    diff: null,
+    usage: makeUsage(),
     ...overrides,
   } as any;
 }
@@ -148,9 +145,7 @@ describe("RunSummaryPanelView", () => {
         diff: { additions: 124, deletions: 37, files_changed: 7 },
       }),
     });
-    expect(instanceText(cellAfterLabel(tree, "Changes"))).toBe(
-      "+124 −37in 7 files",
-    );
+    expect(instanceText(cellAfterLabel(tree, "Changes"))).toBe("+124 −37in 7 files");
   });
 
   test("singular 'file' when files_changed is 1", () => {
@@ -159,9 +154,7 @@ describe("RunSummaryPanelView", () => {
         diff: { additions: 3, deletions: 0, files_changed: 1 },
       }),
     });
-    expect(instanceText(cellAfterLabel(tree, "Changes"))).toBe(
-      "+3 −0in 1 file",
-    );
+    expect(instanceText(cellAfterLabel(tree, "Changes"))).toBe("+3 −0in 1 file");
   });
 
   test("renders cost from the run's usage", () => {
@@ -173,8 +166,8 @@ describe("RunSummaryPanelView", () => {
 
   test("renders sandbox CPU and memory", () => {
     const tree = render({
-      run:              makeRun(),
-      sandboxState:     "running",
+      run: makeRun(),
+      sandboxState: "running",
       sandboxResources: { cpu_cores: 4, memory_mb: 8 * 1024 },
     });
     expect(instanceText(cellAfterLabel(tree, "Sandbox"))).toBe("4 CPU · 8 GiB");
@@ -186,8 +179,7 @@ describe("RunSummaryPanelView", () => {
     expect(instanceText(cell)).toBe("Stopped");
     const dot = cell.find(
       (node) =>
-        typeof node.props.className === "string" &&
-        node.props.className.includes("bg-fg-muted"),
+        typeof node.props.className === "string" && node.props.className.includes("bg-fg-muted"),
     );
     expect(dot.props["aria-hidden"]).toBe("true");
     expect(dot.props.className).toContain("bg-fg-muted");
@@ -345,9 +337,9 @@ describe("RunSummaryPanelView", () => {
     const tree = render({
       run: makeRun({
         created_by: {
-          kind:        "user",
-          identity:    { issuer: "github", subject: "1" },
-          login:       "brynary",
+          kind: "user",
+          identity: { issuer: "github", subject: "1" },
+          login: "brynary",
           auth_method: "github",
         },
       }),
@@ -359,11 +351,11 @@ describe("RunSummaryPanelView", () => {
     const tree = render({
       run: makeRun({
         created_by: {
-          kind:        "user",
-          identity:    { issuer: "github", subject: "1" },
-          login:       "brynary",
+          kind: "user",
+          identity: { issuer: "github", subject: "1" },
+          login: "brynary",
           auth_method: "github",
-          avatar_url:  "https://example.com/brynary.png",
+          avatar_url: "https://example.com/brynary.png",
         },
       }),
     });
@@ -382,8 +374,8 @@ describe("RunSummaryPanelView", () => {
 
   test("shows skeleton placeholders while queries are loading", () => {
     const tree = render({
-      runLoading:       true,
-      sandboxLoading:   true,
+      runLoading: true,
+      sandboxLoading: true,
       artifactsLoading: true,
     });
     const rendered = JSON.stringify(tree.toJSON());
@@ -410,15 +402,15 @@ describe("RunSummaryPanelView", () => {
   test("a blocked run shows the reasons in plain text, open_linked_items with its items", () => {
     const tree = render({
       run: makeRun({
-        deletable:          false,
-        deletion_blockers:  [
+        deletable: false,
+        deletion_blockers: [
           {
-            code:    "open_linked_items",
+            code: "open_linked_items",
             meaning: "A directly linked item is open.",
-            blocking_items:   [{ item_key: "denkhaus/work#5", item_state: "open" }],
+            blocking_items: [{ item_key: "denkhaus/work#5", item_state: "open" }],
           },
           {
-            code:    "in_progress_linked_items",
+            code: "in_progress_linked_items",
             meaning: "A directly linked item is being worked.",
           },
         ],

@@ -19,9 +19,7 @@ mock.module("../lib/queries", () => ({
 }));
 
 const retryRunMock = mock(() => Promise.resolve({ id: "run-next" }));
-const retryLatestRunMock = mock(() =>
-  Promise.resolve({ new_run_id: "run-latest" }),
-);
+const retryLatestRunMock = mock(() => Promise.resolve({ new_run_id: "run-latest" }));
 const archiveRunMock = mock(() => Promise.resolve({}));
 const realRunActions = await import("../lib/run-actions");
 mock.module("../lib/run-actions", () => ({
@@ -153,9 +151,7 @@ describe("RunVerdict", () => {
   test("retry on the parked run calls the retry action and navigates to the successor", async () => {
     currentRun = guardParkedRun();
     const renderer = renderVerdict();
-    const retry = renderer.root.findAll(
-      (node) => typeof node.props?.onClick === "function",
-    )[0];
+    const retry = renderer.root.findAll((node) => typeof node.props?.onClick === "function")[0];
     await act(async () => {
       retry.props.onClick();
     });
@@ -205,9 +201,7 @@ describe("RunVerdict", () => {
       current_question: null,
     };
     const renderer = renderVerdict();
-    const retry = renderer.root.findAll(
-      (node) => typeof node.props?.onClick === "function",
-    )[0];
+    const retry = renderer.root.findAll((node) => typeof node.props?.onClick === "function")[0];
     await act(async () => {
       retry.props.onClick();
     });

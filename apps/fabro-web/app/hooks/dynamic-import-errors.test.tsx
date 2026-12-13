@@ -3,10 +3,7 @@ import { useState } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 
 import { setupReactTestEnv } from "../lib/test-utils";
-import type {
-  ConnectionStatus,
-  TerminalConnectionError,
-} from "./use-terminal-session";
+import type { ConnectionStatus, TerminalConnectionError } from "./use-terminal-session";
 
 const importFailure = new Error("chunk unavailable");
 
@@ -91,7 +88,7 @@ test("terminal import failures leave a recoverable error state", async () => {
   await renderAndFlush(<TerminalHost />);
   expect(terminalStatus).toBe("error");
   expect(terminalError).toEqual({
-    message:     "Terminal initialization failed: chunk unavailable",
+    message: "Terminal initialization failed: chunk unavailable",
     recoverable: true,
   });
 });

@@ -55,41 +55,47 @@ const originalAdapter = generatedAxios.defaults.adapter;
 
 function makeRun(status: RunStatus, archived = false): Run {
   return {
-    id:               "run-1",
-    goal:             "Fix the build",
-    title:            "Fix the build",
-    workflow:         { slug: "fix_build", name: "Fix Build", graph_name: null, node_count: 0, edge_count: 0 },
-    automation:       null,
-    repository:       null,
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
+    id: "run-1",
+    goal: "Fix the build",
+    title: "Fix the build",
+    workflow: {
+      slug: "fix_build",
+      name: "Fix Build",
+      graph_name: null,
+      node_count: 0,
+      edge_count: 0,
+    },
+    automation: null,
+    repository: null,
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
       status,
       approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
+      queue_position: null,
+      error: null,
       archived,
-      archived_at:     archived ? "2026-04-20T12:05:00Z" : null,
+      archived_at: archived ? "2026-04-20T12:05:00Z" : null,
     },
-    sandbox:          null,
-    models:           [],
+    sandbox: null,
+    models: [],
     source_directory: null,
-    timestamps:       {
-      created_at:     "2026-04-20T12:00:00Z",
-      started_at:     null,
-      last_event_at:  null,
-      completed_at:   null,
+    timestamps: {
+      created_at: "2026-04-20T12:00:00Z",
+      started_at: null,
+      last_event_at: null,
+      completed_at: null,
     },
-    usage:          makeUsage(),
-    size:             "XS",
-    diff:             null,
-    pull_request:     null,
+    usage: makeUsage(),
+    size: "XS",
+    diff: null,
+    pull_request: null,
     current_question: null,
-    superseded_by:    null,
-    retried_from:     null,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
   };
 }
 
@@ -124,9 +130,7 @@ function stubGeneratedAxiosOnce(init: StubResponseInit): { requests: CapturedReq
   return { requests };
 }
 
-function batchResponse(
-  results: BatchRunLifecycleResponse["results"],
-): BatchRunLifecycleResponse {
+function batchResponse(results: BatchRunLifecycleResponse["results"]): BatchRunLifecycleResponse {
   const succeeded = results.filter((result) => result.ok).length;
   return {
     results,
@@ -138,9 +142,7 @@ function batchResponse(
   };
 }
 
-function batchDeleteResponse(
-  results: BatchDeleteRunsResponse["results"],
-): BatchDeleteRunsResponse {
+function batchDeleteResponse(results: BatchDeleteRunsResponse["results"]): BatchDeleteRunsResponse {
   const succeeded = results.filter((result) => result.ok).length;
   return {
     results,
@@ -163,7 +165,10 @@ async function expectLifecycleError(
     await input;
     throw new Error("expected promise to reject");
   } catch (error) {
-    return error as { status: number; errors: Array<{ status: string; title: string; detail: string }> };
+    return error as {
+      status: number;
+      errors: Array<{ status: string; title: string; detail: string }>;
+    };
   }
 }
 
@@ -264,7 +269,11 @@ describe("run lifecycle actions", () => {
   test("owner park doors preserve the parsed error envelope", async () => {
     stubGeneratedAxiosOnce({
       status: 409,
-      body: { errors: [{ status: "409", title: "Precondition", detail: "run must be failed or human_needed" }] },
+      body: {
+        errors: [
+          { status: "409", title: "Precondition", detail: "run must be failed or human_needed" },
+        ],
+      },
     });
     const error = await expectLifecycleError(ownerParkRun("run-1"));
     expect(error.status).toBe(409);
@@ -451,14 +460,26 @@ describe("run lifecycle actions", () => {
     stubGeneratedAxiosOnce({
       status: 400,
       body: {
-        errors: [{ status: "400", title: "Bad Request", detail: "run_ids must contain at least one run ID." }],
+        errors: [
+          {
+            status: "400",
+            title: "Bad Request",
+            detail: "run_ids must contain at least one run ID.",
+          },
+        ],
       },
     });
 
     const error = await expectLifecycleError(deleteRuns([]));
     expect(error).toEqual({
       status: 400,
-      errors: [{ status: "400", title: "Bad Request", detail: "run_ids must contain at least one run ID." }],
+      errors: [
+        {
+          status: "400",
+          title: "Bad Request",
+          detail: "run_ids must contain at least one run ID.",
+        },
+      ],
     });
   });
 
@@ -466,14 +487,26 @@ describe("run lifecycle actions", () => {
     stubGeneratedAxiosOnce({
       status: 400,
       body: {
-        errors: [{ status: "400", title: "Bad Request", detail: "run_ids must contain at least one run ID." }],
+        errors: [
+          {
+            status: "400",
+            title: "Bad Request",
+            detail: "run_ids must contain at least one run ID.",
+          },
+        ],
       },
     });
 
     const error = await expectLifecycleError(archiveRuns([]));
     expect(error).toEqual({
       status: 400,
-      errors: [{ status: "400", title: "Bad Request", detail: "run_ids must contain at least one run ID." }],
+      errors: [
+        {
+          status: "400",
+          title: "Bad Request",
+          detail: "run_ids must contain at least one run ID.",
+        },
+      ],
     });
   });
 
@@ -515,12 +548,24 @@ describe("run lifecycle actions", () => {
   });
 
   test("mapError returns user-facing copy for lifecycle conflicts", () => {
-    expect(mapError({ status: 409, errors: [] }, "cancel")).toBe("This run can no longer be cancelled.");
-    expect(mapError({ status: 409, errors: [] }, "approve")).toBe("This run is no longer pending approval.");
-    expect(mapError({ status: 409, errors: [] }, "deny")).toBe("This run is no longer pending approval.");
-    expect(mapError({ status: 409, errors: [] }, "archive")).toBe("Only terminal runs can be archived.");
-    expect(mapError({ status: 409, errors: [] }, "unarchive")).toBe("Active runs can't be unarchived.");
-    expect(mapError({ status: 409, errors: [] }, "park")).toBe("Only failed or needs-human runs can be parked.");
+    expect(mapError({ status: 409, errors: [] }, "cancel")).toBe(
+      "This run can no longer be cancelled.",
+    );
+    expect(mapError({ status: 409, errors: [] }, "approve")).toBe(
+      "This run is no longer pending approval.",
+    );
+    expect(mapError({ status: 409, errors: [] }, "deny")).toBe(
+      "This run is no longer pending approval.",
+    );
+    expect(mapError({ status: 409, errors: [] }, "archive")).toBe(
+      "Only terminal runs can be archived.",
+    );
+    expect(mapError({ status: 409, errors: [] }, "unarchive")).toBe(
+      "Active runs can't be unarchived.",
+    );
+    expect(mapError({ status: 409, errors: [] }, "park")).toBe(
+      "Only failed or needs-human runs can be parked.",
+    );
     expect(mapError({ status: 409, errors: [] }, "unpark")).toBe("This run is not parked.");
   });
 
@@ -528,22 +573,24 @@ describe("run lifecycle actions", () => {
     expect(
       deleteErrorMessage({
         status: 409,
-        errors: [{
-          status: "409",
-          title:  "Conflict",
-          detail: "run run-1 is not deletable: run_active, pr_open",
-          code:   "run_not_deletable",
-          meta:   {
-            deletable: false,
-            deletion_blockers: [
-              { code: "run_active", meaning: "The run is not terminal." },
-              {
-                code:    "pr_open",
-                meaning: "The run's pull request is open, or its state is unknown.",
-              },
-            ],
+        errors: [
+          {
+            status: "409",
+            title: "Conflict",
+            detail: "run run-1 is not deletable: run_active, pr_open",
+            code: "run_not_deletable",
+            meta: {
+              deletable: false,
+              deletion_blockers: [
+                { code: "run_active", meaning: "The run is not terminal." },
+                {
+                  code: "pr_open",
+                  meaning: "The run's pull request is open, or its state is unknown.",
+                },
+              ],
+            },
           },
-        }],
+        ],
       }),
     ).toBe(
       "This run can't be deleted yet — the run is not terminal; the run's pull request is open, or its state is unknown.",
@@ -554,12 +601,14 @@ describe("run lifecycle actions", () => {
     expect(
       deleteErrorMessage({
         status: 409,
-        errors: [{
-          status: "409",
-          title:  "Conflict",
-          detail: "run run-1 is not deletable: run_active",
-          code:   "run_not_deletable",
-        }],
+        errors: [
+          {
+            status: "409",
+            title: "Conflict",
+            detail: "run run-1 is not deletable: run_active",
+            code: "run_not_deletable",
+          },
+        ],
       }),
     ).toBe("This run can't be deleted right now.");
     expect(deleteErrorMessage({ status: 409, errors: [] })).toBe(
@@ -583,21 +632,23 @@ describe("run lifecycle actions", () => {
     stubGeneratedAxiosOnce({
       status: 409,
       body: {
-        errors: [{
-          status: "409",
-          title:  "Conflict",
-          detail: "run run-1 is not deletable: untriaged_observations",
-          code:   "run_not_deletable",
-          meta:   {
-            deletable: false,
-            deletion_blockers: [
-              {
-                code:    "untriaged_observations",
-                meaning: "A record's derived triage state is `untriaged`.",
-              },
-            ],
+        errors: [
+          {
+            status: "409",
+            title: "Conflict",
+            detail: "run run-1 is not deletable: untriaged_observations",
+            code: "run_not_deletable",
+            meta: {
+              deletable: false,
+              deletion_blockers: [
+                {
+                  code: "untriaged_observations",
+                  meaning: "A record's derived triage state is `untriaged`.",
+                },
+              ],
+            },
           },
-        }],
+        ],
       },
     });
 
@@ -636,27 +687,25 @@ describe("run lifecycle actions", () => {
   });
 
   test("the quota park is the resumable blocked shape (fabro-2c4a)", () => {
-    expect(
-      isQuotaPark({ lifecycleStatus: "blocked", blockedReason: "quota_rate_limit" }),
-    ).toBe(true);
-    expect(
-      isQuotaPark({ lifecycleStatus: "blocked", blockedReason: "human_input_required" }),
-    ).toBe(false);
+    expect(isQuotaPark({ lifecycleStatus: "blocked", blockedReason: "quota_rate_limit" })).toBe(
+      true,
+    );
+    expect(isQuotaPark({ lifecycleStatus: "blocked", blockedReason: "human_input_required" })).toBe(
+      false,
+    );
     expect(isQuotaPark({ lifecycleStatus: "blocked", blockedReason: null })).toBe(false);
     expect(isQuotaPark({ lifecycleStatus: "failed", blockedReason: null })).toBe(false);
     expect(isQuotaPark({ lifecycleStatus: null, blockedReason: null })).toBe(false);
   });
 
   test("the owner park is the retry-intent blocked shape (work#1345)", () => {
-    expect(
-      isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "owner_pending" }),
-    ).toBe(true);
-    expect(
-      isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "quota_rate_limit" }),
-    ).toBe(false);
-    expect(
-      isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "human_input_required" }),
-    ).toBe(false);
+    expect(isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "owner_pending" })).toBe(true);
+    expect(isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "quota_rate_limit" })).toBe(
+      false,
+    );
+    expect(isOwnerPark({ lifecycleStatus: "blocked", blockedReason: "human_input_required" })).toBe(
+      false,
+    );
     expect(isOwnerPark({ lifecycleStatus: "failed", blockedReason: null })).toBe(false);
     expect(isOwnerPark({ lifecycleStatus: null, blockedReason: null })).toBe(false);
   });
@@ -673,31 +722,27 @@ describe("run lifecycle actions", () => {
   });
 
   test("approval predicate requires pending status and pending approval state", () => {
-    expect(canApprove({
-      ...makeRun({ kind: "pending", reason: "approval_required" }),
-      lifecycle: {
-        ...makeRun({ kind: "pending", reason: "approval_required" }).lifecycle,
-        approval: {
-          state: "pending",
-          requested_at: "2026-05-23T12:00:00Z",
-          decided_at: null,
-          denial_reason: null,
+    expect(
+      canApprove({
+        ...makeRun({ kind: "pending", reason: "approval_required" }),
+        lifecycle: {
+          ...makeRun({ kind: "pending", reason: "approval_required" }).lifecycle,
+          approval: {
+            state: "pending",
+            requested_at: "2026-05-23T12:00:00Z",
+            decided_at: null,
+            denial_reason: null,
+          },
         },
-      },
-    })).toBe(true);
+      }),
+    ).toBe(true);
     expect(canApprove(makeRun({ kind: "pending", reason: "approval_required" }))).toBe(false);
     expect(canApprove(makeRun({ kind: "runnable" }))).toBe(false);
   });
 
   test("isTerminalCancelledRun distinguishes immediate cancel success from in-flight cancellation", () => {
-    expect(
-      isTerminalCancelledRun(makeRun({ kind: "failed", reason: "cancelled" })),
-    ).toBe(true);
-    expect(
-      isTerminalCancelledRun(
-        makeRun({ kind: "running" }, false),
-      ),
-    ).toBe(false);
+    expect(isTerminalCancelledRun(makeRun({ kind: "failed", reason: "cancelled" }))).toBe(true);
+    expect(isTerminalCancelledRun(makeRun({ kind: "running" }, false))).toBe(false);
   });
 
   test("cancellation pending combines durable state with the active mutation", () => {

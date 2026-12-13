@@ -77,9 +77,7 @@ function generateMockResult(sql: string): QueryResult {
  * on unmount so stale completions cannot update React state.
  */
 export function useInsightsQueryRunner(initialSql: string) {
-  const [result, setResult] = useState<QueryResult | null>(() =>
-    generateMockResult(initialSql),
-  );
+  const [result, setResult] = useState<QueryResult | null>(() => generateMockResult(initialSql));
   const [isRunning, setIsRunning] = useState(false);
   const runRequestIdRef = useRef(0);
   const runTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -91,19 +89,22 @@ export function useInsightsQueryRunner(initialSql: string) {
     }
   }, []);
 
-  const runQuery = useCallback((sql: string) => {
-    const requestId = runRequestIdRef.current + 1;
-    runRequestIdRef.current = requestId;
-    clearPendingRun();
-    setIsRunning(true);
-    const delay = 200 + Math.random() * 400;
-    runTimeoutRef.current = setTimeout(() => {
-      if (runRequestIdRef.current !== requestId) return;
-      runTimeoutRef.current = null;
-      setResult(generateMockResult(sql));
-      setIsRunning(false);
-    }, delay);
-  }, [clearPendingRun]);
+  const runQuery = useCallback(
+    (sql: string) => {
+      const requestId = runRequestIdRef.current + 1;
+      runRequestIdRef.current = requestId;
+      clearPendingRun();
+      setIsRunning(true);
+      const delay = 200 + Math.random() * 400;
+      runTimeoutRef.current = setTimeout(() => {
+        if (runRequestIdRef.current !== requestId) return;
+        runTimeoutRef.current = null;
+        setResult(generateMockResult(sql));
+        setIsRunning(false);
+      }, delay);
+    },
+    [clearPendingRun],
+  );
 
   useEffect(() => {
     return () => {

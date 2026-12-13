@@ -19,7 +19,7 @@ export function isWorkItemKey(value: string): boolean {
 }
 
 export interface WorkItemLinkProps {
-  itemKey:  string;
+  itemKey: string;
   /** The link's own layout classes (font, size, chip shape) — no color:
    * the color always comes from the state vocabulary below. */
   className: string;
@@ -40,17 +40,9 @@ export interface WorkItemLinkProps {
  * (denkhaus/work#1511): the same `workItemLinkClass` the observations
  * and work-table surfaces use, so a state wears the same color on every
  * surface. */
-export function WorkItemLink({
-  itemKey,
-  className,
-  state,
-  stale,
-}: WorkItemLinkProps) {
+export function WorkItemLink({ itemKey, className, state, stale }: WorkItemLinkProps) {
   return (
-    <Link
-      to={workItemPath(itemKey)}
-      className={`${className} ${workItemLinkClass(state, stale)}`}
-    >
+    <Link to={workItemPath(itemKey)} className={`${className} ${workItemLinkClass(state, stale)}`}>
       {itemKey}
     </Link>
   );

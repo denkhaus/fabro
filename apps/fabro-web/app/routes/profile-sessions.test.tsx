@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer, { act } from "react-test-renderer";
 
-import type {
-  AuthSession,
-  AuthSessionsResponse,
-} from "@qltysh/fabro-api-client";
+import type { AuthSession, AuthSessionsResponse } from "@qltysh/fabro-api-client";
 
 let currentResponse: AuthSessionsResponse | undefined;
 
@@ -43,35 +40,33 @@ mock.module("swr", () => ({
 const { default: ProfileSessions } = await import("./profile-sessions");
 
 const browserSession: AuthSession = {
-  id:          "browser:current",
-  kind:        "browser",
-  current:     true,
-  provider:    "github",
-  login:       "alice",
-  label:       "This browser",
-  createdAt:   "2026-05-10T10:00:00Z",
-  lastSeenAt:  "2026-05-10T12:00:00Z",
-  expiresAt:   "2026-05-17T10:00:00Z",
-  revocable:   false,
+  id: "browser:current",
+  kind: "browser",
+  current: true,
+  provider: "github",
+  login: "alice",
+  label: "This browser",
+  createdAt: "2026-05-10T10:00:00Z",
+  lastSeenAt: "2026-05-10T12:00:00Z",
+  expiresAt: "2026-05-17T10:00:00Z",
+  revocable: false,
 };
 
 const cliSession: AuthSession = {
-  id:          "cli:abcd-1234",
-  kind:        "cli",
-  current:     false,
-  provider:    "github",
-  login:       "alice",
-  label:       "Fabro CLI",
-  userAgent:   "fabro/0.1.0 Darwin",
-  createdAt:   "2026-05-09T08:00:00Z",
-  lastSeenAt:  "2026-05-10T11:30:00Z",
-  expiresAt:   "2026-06-09T08:00:00Z",
-  revocable:   true,
+  id: "cli:abcd-1234",
+  kind: "cli",
+  current: false,
+  provider: "github",
+  login: "alice",
+  label: "Fabro CLI",
+  userAgent: "fabro/0.1.0 Darwin",
+  createdAt: "2026-05-09T08:00:00Z",
+  lastSeenAt: "2026-05-10T11:30:00Z",
+  expiresAt: "2026-06-09T08:00:00Z",
+  revocable: true,
 };
 
-function textFromNode(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(textFromNode).join(" ");

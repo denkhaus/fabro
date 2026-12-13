@@ -17,11 +17,7 @@ import {
   type AutomationFormValues,
 } from "../components/automation-form";
 import { Panel, PanelSkeleton } from "../components/settings-panel";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 
 export function meta() {
@@ -85,9 +81,7 @@ function EditAutomationForm({
   const navigate = useNavigate();
   const { mutate } = useSWRConfig();
   const toast = useToast();
-  const [values, setValues] = useState<AutomationFormValues>(
-    automationToFormValues(automation),
-  );
+  const [values, setValues] = useState<AutomationFormValues>(automationToFormValues(automation));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workProjectsQuery = useWorkProjects();
@@ -95,12 +89,13 @@ function EditAutomationForm({
   const workProjectsLoading = workProjectsQuery.isLoading && !workProjectsQuery.data;
   const workProjectsError = Boolean(workProjectsQuery.error);
 
-  const canSubmit = isFormValid(values)
-    && !environmentsLoading
-    && !environmentsError
-    && !workProjectsLoading
-    && !workProjectsError
-    && !submitting;
+  const canSubmit =
+    isFormValid(values) &&
+    !environmentsLoading &&
+    !environmentsError &&
+    !workProjectsLoading &&
+    !workProjectsError &&
+    !submitting;
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -111,12 +106,12 @@ function EditAutomationForm({
     try {
       await apiData(() =>
         automationsApi.replaceAutomation(automation.id, automation.revision, {
-          name:        trimmedName,
+          name: trimmedName,
           description: values.description.trim() || null,
           environment_id: values.environmentId.trim(),
           work_project: values.workProject.trim(),
-          target:      targetFromFormValues(values),
-          workflow:    values.workflow.trim(),
+          target: targetFromFormValues(values),
+          workflow: values.workflow.trim(),
           workflow_source: workflowSourceFromFormValues(values),
           on_overlap: automation.on_overlap ?? "skip",
           triggers: triggersFromFormValues(values),

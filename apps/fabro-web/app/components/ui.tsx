@@ -3,19 +3,10 @@
 // copy button so the auth and in-app surfaces can match.
 
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
-import {
-  ClipboardDocumentCheckIcon,
-  ClipboardIcon,
-} from "@heroicons/react/16/solid";
+import { ClipboardDocumentCheckIcon, ClipboardIcon } from "@heroicons/react/16/solid";
 import * as HoverCardPrimitive from "@radix-ui/react-hover-card";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
-import {
-  createContext,
-  useContext,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
 
 export const INPUT_CLASS =
   "block w-full rounded-lg bg-panel-alt px-3.5 py-2.5 text-base text-fg outline-1 -outline-offset-1 outline-white/10 placeholder:text-fg-muted focus:outline-2 focus:-outline-offset-1 focus:outline-teal-500 sm:text-sm";
@@ -171,13 +162,7 @@ export function TooltipProvider({
   );
 }
 
-export function Tooltip({
-  label,
-  children,
-}: {
-  label: ReactNode;
-  children: ReactNode;
-}) {
+export function Tooltip({ label, children }: { label: ReactNode; children: ReactNode }) {
   // Tests and isolated mounts may render <Tooltip> without an ancestor
   // <TooltipProvider>; Radix throws in that case, so supply a local provider.
   const hasProvider = useContext(HasTooltipProviderContext);
@@ -248,11 +233,7 @@ export function HoverCard({
 }
 
 export function PopoverHeader({ children }: { children: ReactNode }) {
-  return (
-    <div className="mb-1.5 border-b border-line pb-1 font-medium text-fg-2">
-      {children}
-    </div>
-  );
+  return <div className="mb-1.5 border-b border-line pb-1 font-medium text-fg-2">{children}</div>;
 }
 
 export function PopoverRows({ children }: { children: ReactNode }) {

@@ -9,11 +9,7 @@ export function DemoModeProvider({
   value: boolean;
   children: React.ReactNode;
 }) {
-  return (
-    <DemoModeContext.Provider value={value}>
-      {children}
-    </DemoModeContext.Provider>
-  );
+  return <DemoModeContext.Provider value={value}>{children}</DemoModeContext.Provider>;
 }
 
 export function useDemoMode(): boolean {

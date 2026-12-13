@@ -51,29 +51,29 @@ export type RunsListViewProps = {
   /** `PaginatedRunList` covers both shapes handed in: the runs board
    * route passes fetchAllPages' envelope (meta.has_more only), the
    * server-paginated consumers pass the full meta (total optional). */
-  data:             PaginatedRunList | undefined;
-  isLoading:        boolean;
-  emptyState:       ReactNode;
-  sort:             ListRunsSortEnum;
-  direction:        ListRunsDirectionEnum;
+  data: PaginatedRunList | undefined;
+  isLoading: boolean;
+  emptyState: ReactNode;
+  sort: ListRunsSortEnum;
+  direction: ListRunsDirectionEnum;
   /** The deletable column's client-side three-state sort (work#1950);
    * omit where the state is not wired (children, automation lists) —
    * those render the column without the sortable header. */
-  deletableSort?:   DeletableSortState;
-  page:             number;
-  pageSize:         number;
-  hiddenColumns:    Set<ToggleableColumn>;
-  onSortClick:      (key: ListRunsSortEnum) => void;
+  deletableSort?: DeletableSortState;
+  page: number;
+  pageSize: number;
+  hiddenColumns: Set<ToggleableColumn>;
+  onSortClick: (key: ListRunsSortEnum) => void;
   /** Cycles blocked-first → deletable-first → natural (work#1950).
    * Omit together with `deletableSort` for unsortable instances. */
   onDeletableSortClick?: () => void;
-  onPageChange:     (page: number) => void;
+  onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
-  query:            string;
-  repoFilter:       string;
-  workflowFilter:   string;
-  statusFilter?:    ReadonlySet<BoardColumn>;
-  createdCutoffMs:  number | null;
+  query: string;
+  repoFilter: string;
+  workflowFilter: string;
+  statusFilter?: ReadonlySet<BoardColumn>;
+  createdCutoffMs: number | null;
   /** When true, `data` carries the FULL run set (work#1764) and this
    * component filters it and slices the page window itself, so the pager
    * derives from the FILTERED total. When false, `data` is the server
@@ -122,8 +122,7 @@ export function RunsListView({
         (!query ||
           item.title.toLowerCase().includes(query) ||
           item.repo.toLowerCase().includes(query) ||
-          (item.lifecycleStatusLabel?.toLowerCase().includes(query) ??
-            false) ||
+          (item.lifecycleStatusLabel?.toLowerCase().includes(query) ?? false) ||
           (item.workItem?.toLowerCase().includes(query) ?? false) ||
           (item.number != null && `#${item.number}`.includes(query)))
       ) {
@@ -164,10 +163,7 @@ export function RunsListView({
   }>(() => ({ scopeKey: selectionScopeKey, ids: new Set() }));
   const selectedIds = selection.scopeKey === selectionScopeKey ? selection.ids : EMPTY_SELECTION;
   const visibleIds = useMemo(() => pageRows.map((r) => r.id), [pageRows]);
-  const selectedVisibleCount = visibleIds.reduce(
-    (n, id) => (selectedIds.has(id) ? n + 1 : n),
-    0,
-  );
+  const selectedVisibleCount = visibleIds.reduce((n, id) => (selectedIds.has(id) ? n + 1 : n), 0);
   const allOnPageSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
   const someOnPageSelected = selectedVisibleCount > 0 && !allOnPageSelected;
   const toggleAllOnPage = useCallback(() => {
@@ -181,14 +177,17 @@ export function RunsListView({
       return { scopeKey: selectionScopeKey, ids: next };
     });
   }, [allOnPageSelected, selectionScopeKey, visibleIds]);
-  const toggleOne = useCallback((id: string) => {
-    setSelection((prev) => {
-      const next = new Set(prev.scopeKey === selectionScopeKey ? prev.ids : []);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return { scopeKey: selectionScopeKey, ids: next };
-    });
-  }, [selectionScopeKey]);
+  const toggleOne = useCallback(
+    (id: string) => {
+      setSelection((prev) => {
+        const next = new Set(prev.scopeKey === selectionScopeKey ? prev.ids : []);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return { scopeKey: selectionScopeKey, ids: next };
+      });
+    },
+    [selectionScopeKey],
+  );
   const clearSelection = useCallback(
     () => setSelection({ scopeKey: selectionScopeKey, ids: new Set() }),
     [selectionScopeKey],
@@ -203,8 +202,7 @@ export function RunsListView({
   // checkbox, status, deletion and actions columns plus whichever
   // toggleable columns survive the current hidden-columns set.
   const skeletonColumnCount =
-    4 +
-    TOGGLEABLE_COLUMNS.filter((column) => !hiddenColumns.has(column)).length;
+    4 + TOGGLEABLE_COLUMNS.filter((column) => !hiddenColumns.has(column)).length;
 
   if (isEmptyRunSet && !isLoading) {
     return <>{emptyState}</>;
@@ -222,11 +220,21 @@ export function RunsListView({
                     checked={allOnPageSelected}
                     indeterminate={someOnPageSelected}
                     onChange={toggleAllOnPage}
-                    ariaLabel={allOnPageSelected ? "Deselect all runs on this page" : "Select all runs on this page"}
+                    ariaLabel={
+                      allOnPageSelected
+                        ? "Deselect all runs on this page"
+                        : "Select all runs on this page"
+                    }
                     disabled={visibleIds.length === 0}
                   />
                 </th>
-                <SortHeader label="Status" sortKey="status" activeSort={sort} direction={direction} onClick={onSortClick} />
+                <SortHeader
+                  label="Status"
+                  sortKey="status"
+                  activeSort={sort}
+                  direction={direction}
+                  onClick={onSortClick}
+                />
                 {/*
                   The deletable column (work#1950): the list's only
                   indicator surface, directly after the status column.
@@ -243,10 +251,18 @@ export function RunsListView({
                     onClick={() => onDeletableSortClick()}
                   />
                 ) : (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium" title="Whether the delete door stands open for each run">Deletion</th>
+                  <th
+                    scope="col"
+                    className="whitespace-nowrap px-3 py-2.5 font-medium"
+                    title="Whether the delete door stands open for each run"
+                  >
+                    Deletion
+                  </th>
                 )}
                 {show("archived") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Archived</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">
+                    Archived
+                  </th>
                 )}
                 {show("created_by") && (
                   <th scope="col" className="w-8 whitespace-nowrap px-3 py-2.5 font-medium">
@@ -254,41 +270,115 @@ export function RunsListView({
                   </th>
                 )}
                 {show("repo") && (
-                  <SortHeader label="Repo" sortKey="repo" activeSort={sort} direction={direction} onClick={onSortClick} />
+                  <SortHeader
+                    label="Repo"
+                    sortKey="repo"
+                    activeSort={sort}
+                    direction={direction}
+                    onClick={onSortClick}
+                  />
                 )}
-                <SortHeader label="Title" sortKey="title" activeSort={sort} direction={direction} onClick={onSortClick} />
+                <SortHeader
+                  label="Title"
+                  sortKey="title"
+                  activeSort={sort}
+                  direction={direction}
+                  onClick={onSortClick}
+                />
                 {show("work_item") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">Work item</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">
+                    Work item
+                  </th>
                 )}
                 {show("painpoints") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged painpoint observations (linked to a work item) and the category's total">Painpoints</th>
+                  <th
+                    scope="col"
+                    className="whitespace-nowrap px-3 py-2.5 text-right font-medium"
+                    title="Triaged painpoint observations (linked to a work item) and the category's total"
+                  >
+                    Painpoints
+                  </th>
                 )}
                 {show("notes") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Note observations (context worth keeping, no action demand)">Notes</th>
+                  <th
+                    scope="col"
+                    className="whitespace-nowrap px-3 py-2.5 text-right font-medium"
+                    title="Note observations (context worth keeping, no action demand)"
+                  >
+                    Notes
+                  </th>
                 )}
                 {show("deferred") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium" title="Triaged deferred observations (linked to a work item) and the category's total">Deferred</th>
+                  <th
+                    scope="col"
+                    className="whitespace-nowrap px-3 py-2.5 text-right font-medium"
+                    title="Triaged deferred observations (linked to a work item) and the category's total"
+                  >
+                    Deferred
+                  </th>
                 )}
                 {show("workflow") && (
-                  <SortHeader label="Workflow" sortKey="workflow" activeSort={sort} direction={direction} onClick={onSortClick} />
+                  <SortHeader
+                    label="Workflow"
+                    sortKey="workflow"
+                    activeSort={sort}
+                    direction={direction}
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("created") && (
-                  <SortHeader label="Created" sortKey="created_at" activeSort={sort} direction={direction} onClick={onSortClick} />
+                  <SortHeader
+                    label="Created"
+                    sortKey="created_at"
+                    activeSort={sort}
+                    direction={direction}
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("updated") && (
-                  <SortHeader label="Updated" sortKey="updated_at" activeSort={sort} direction={direction} align="right" onClick={onSortClick} />
+                  <SortHeader
+                    label="Updated"
+                    sortKey="updated_at"
+                    activeSort={sort}
+                    direction={direction}
+                    align="right"
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("elapsed") && (
-                  <SortHeader label="Elapsed" sortKey="elapsed" activeSort={sort} direction={direction} align="right" onClick={onSortClick} />
+                  <SortHeader
+                    label="Elapsed"
+                    sortKey="elapsed"
+                    activeSort={sort}
+                    direction={direction}
+                    align="right"
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("size") && (
-                  <SortHeader label="Size" sortKey="size" activeSort={sort} direction={direction} align="center" onClick={onSortClick} />
+                  <SortHeader
+                    label="Size"
+                    sortKey="size"
+                    activeSort={sort}
+                    direction={direction}
+                    align="center"
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("changes") && (
-                  <SortHeader label="Changes" sortKey="changes" activeSort={sort} direction={direction} align="right" onClick={onSortClick} />
+                  <SortHeader
+                    label="Changes"
+                    sortKey="changes"
+                    activeSort={sort}
+                    direction={direction}
+                    align="right"
+                    onClick={onSortClick}
+                  />
                 )}
                 {show("pr") && (
-                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium">PR</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-right font-medium">
+                    PR
+                  </th>
                 )}
                 <th scope="col" className="w-10 whitespace-nowrap px-3 py-2.5">
                   <span className="sr-only">Actions</span>

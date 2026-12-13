@@ -23,7 +23,14 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
-import { ciConfig, columnForRun, columnStatusDisplay, columnStatuses, deriveCiStatus, mapRunListItem } from "../data/runs";
+import {
+  ciConfig,
+  columnForRun,
+  columnStatusDisplay,
+  columnStatuses,
+  deriveCiStatus,
+  mapRunListItem,
+} from "../data/runs";
 import type { CiStatus, CheckRun, CheckStatus, RunItem } from "../data/runs";
 import { EmptyState } from "../components/state";
 import { PullRequestChip } from "../components/pull-request-chip";
@@ -41,15 +48,24 @@ import { RunsListView } from "../components/runs-list/runs-list-view";
 import { mutateRunListCaches } from "../lib/board-cache";
 import { shouldRefreshBoardForEvent, useBoardEvents } from "../lib/board-events";
 import { useAllRuns, useAuthConfig, useSystemInfo } from "../lib/queries";
-import { approveRun, archiveRuns, canArchiveRun, canDelete, canOwnerPark, deleteRuns, isOwnerPark, isQuotaPark, mapError, ownerParkRun, ownerUnparkRun, retryRun } from "../lib/run-actions";
+import {
+  approveRun,
+  archiveRuns,
+  canArchiveRun,
+  canDelete,
+  canOwnerPark,
+  deleteRuns,
+  isOwnerPark,
+  isQuotaPark,
+  mapError,
+  ownerParkRun,
+  ownerUnparkRun,
+  retryRun,
+} from "../lib/run-actions";
 import { plural } from "../lib/plural";
 import { formatAbsoluteTs, formatRelativeAge, formatTileTimestamp } from "../lib/format";
 import { useToast } from "../components/toast";
-import type {
-  BoardColumn,
-  ListRunsSortEnum,
-  Run,
-} from "@qltysh/fabro-api-client";
+import type { BoardColumn, ListRunsSortEnum, Run } from "@qltysh/fabro-api-client";
 import { ConfirmDialog } from "../components/ui";
 import { RunsToolbar } from "./runs/toolbar";
 import { useRunsWorkspacePreferences } from "./runs/workspace-preferences";
@@ -69,21 +85,21 @@ interface ColumnStyle {
 }
 
 const columnStyles: Record<BoardColumn, ColumnStyle> = {
-  pending:      { actions: [] },
-  runnable:     { actions: [] },
+  pending: { actions: [] },
+  runnable: { actions: [] },
   initializing: { actions: [] },
-  running:      { actions: [] },
+  running: { actions: [] },
   // work#1908 flip: human_needed is the interview column — the runs
   // waiting on a formulated question, the column the operator reads to
   // answer. blocked is the park column — deadlock exits and escalations,
   // the "not in order" signal; its disposition surface is the run
   // detail's verdict bar, so the card offers the way there.
-  blocked:      { actions: ["Review"] },
+  blocked: { actions: ["Review"] },
   human_needed: { actions: ["Answer Question"] },
-  succeeded:    { actions: [] },
-  failed:       { actions: [] },
-  archived:     { actions: [] },
-  removing:     { actions: [] },
+  succeeded: { actions: [] },
+  failed: { actions: [] },
+  archived: { actions: [] },
+  removing: { actions: [] },
 };
 
 const defaultColumnStyle: ColumnStyle = { actions: [] };
@@ -122,10 +138,7 @@ function buildSkeletonColumns(includeArchived: boolean): Column[] {
   });
 }
 
-export function buildBoardColumns(
-  response: BoardRunsResponse,
-  includeArchived: boolean,
-): Column[] {
+export function buildBoardColumns(response: BoardRunsResponse, includeArchived: boolean): Column[] {
   const columnIds = visibleBoardColumnIds(includeArchived);
   const grouped = new Map<BoardColumn, RunItem[]>();
   for (const id of columnIds) {
@@ -180,9 +193,7 @@ const PARK_DROP_COLUMNS: ReadonlySet<BoardColumn> = new Set<BoardColumn>([
 
 const COLUMN_DROP_PREFIX = "column:";
 
-export type BoardDropAction =
-  | { kind: "park"; runId: string }
-  | { kind: "unpark"; runId: string };
+export type BoardDropAction = { kind: "park"; runId: string } | { kind: "unpark"; runId: string };
 
 function findBoardRun(columns: Column[], runId: string): RunItem | undefined {
   for (const column of columns) {
@@ -206,23 +217,23 @@ export function resolveBoardDrop(
 ): BoardDropAction | null {
   const source = findBoardRun(columns, activeId);
   if (source == null) return null;
-  const target = typeof overId === "string" && overId.startsWith(COLUMN_DROP_PREFIX)
-    ? (overId.slice(COLUMN_DROP_PREFIX.length) as BoardColumn)
-    : (findBoardRun(columns, String(overId))?.column ?? null);
+  const target =
+    typeof overId === "string" && overId.startsWith(COLUMN_DROP_PREFIX)
+      ? (overId.slice(COLUMN_DROP_PREFIX.length) as BoardColumn)
+      : (findBoardRun(columns, String(overId))?.column ?? null);
   if (target == null || target === source.column) return null;
   if (target === "blocked" && canOwnerPark(source.lifecycleStatus)) {
     return { kind: "park", runId: source.id };
   }
-  if (
-    (target === "failed" || target === "human_needed") &&
-    isOwnerPark(source)
-  ) {
+  if ((target === "failed" || target === "human_needed") && isOwnerPark(source)) {
     return { kind: "unpark", runId: source.id };
   }
   return null;
 }
 
-function boardLifecycleStatusLabel(run: Pick<RunItem, "column" | "lifecycleStatusLabel">): string | null {
+function boardLifecycleStatusLabel(
+  run: Pick<RunItem, "column" | "lifecycleStatusLabel">,
+): string | null {
   if (run.lifecycleStatusLabel == null) return null;
   if (run.column === "initializing") return null;
   if (run.column != null && columnStatusDisplay[run.column]?.label === run.lifecycleStatusLabel) {
@@ -235,13 +246,23 @@ function CheckStatusIcon({ status }: { status: CheckStatus }) {
   switch (status) {
     case "success":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-3 shrink-0 text-mint" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-3 shrink-0 text-mint"
+          aria-hidden="true"
+        >
           <path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z" />
         </svg>
       );
     case "failure":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-3 shrink-0 text-coral" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-3 shrink-0 text-coral"
+          aria-hidden="true"
+        >
           <path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l3.22 3.22a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-3.22 3.22a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z" />
         </svg>
       );
@@ -259,7 +280,12 @@ function CheckStatusIcon({ status }: { status: CheckStatus }) {
       );
     case "skipped":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-3 shrink-0 text-fg-muted" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-3 shrink-0 text-fg-muted"
+          aria-hidden="true"
+        >
           <path d="M2 7.75A.75.75 0 0 1 2.75 7h10a.75.75 0 0 1 0 1.5h-10A.75.75 0 0 1 2 7.75Z" />
         </svg>
       );
@@ -270,20 +296,44 @@ function SummaryStatusIcon({ status }: { status: CiStatus }) {
   switch (status) {
     case "passing":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-4 shrink-0 text-mint" aria-hidden="true">
-          <path fillRule="evenodd" d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16Zm3.78-9.72a.75.75 0 0 0-1.06-1.06L7 8.94 5.28 7.22a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.06 0l4.25-4.25Z" />
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-4 shrink-0 text-mint"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16Zm3.78-9.72a.75.75 0 0 0-1.06-1.06L7 8.94 5.28 7.22a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.06 0l4.25-4.25Z"
+          />
         </svg>
       );
     case "failing":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-4 shrink-0 text-coral" aria-hidden="true">
-          <path fillRule="evenodd" d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16ZM5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8 4.22 10.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-4 shrink-0 text-coral"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16ZM5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8 4.22 10.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z"
+          />
         </svg>
       );
     case "pending":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-4 shrink-0 text-amber" aria-hidden="true">
-          <path fillRule="evenodd" d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16Zm.75-11.25a.75.75 0 0 0-1.5 0v3.69L5.22 10.47a.75.75 0 1 0 1.06 1.06l2.5-2.5a.75.75 0 0 0 .22-.53V4.75Z" />
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-4 shrink-0 text-amber"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16Zm.75-11.25a.75.75 0 0 0-1.5 0v3.69L5.22 10.47a.75.75 0 1 0 1.06 1.06l2.5-2.5a.75.75 0 0 0 .22-.53V4.75Z"
+          />
         </svg>
       );
   }
@@ -329,8 +379,13 @@ function ChecksStatus({ checks }: { checks: CheckRun[] }) {
   return (
     <div
       className="-mx-4 mt-3 overflow-hidden border-y border-line"
-      onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
-      onKeyDown={(e) => { e.stopPropagation(); }}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+      }}
     >
       <button
         type="button"
@@ -338,18 +393,37 @@ function ChecksStatus({ checks }: { checks: CheckRun[] }) {
         className="flex w-full items-center gap-2 px-4 py-2 text-left transition-colors hover:bg-overlay"
       >
         <SummaryStatusIcon status={overallStatus} />
-        <span className={`min-w-0 flex-1 truncate font-mono text-xs font-medium ${config.text}`}>{summary}</span>
-        <ChevronDownIcon className={`size-3 shrink-0 text-fg-muted transition-transform duration-200 ${expanded ? "rotate-180" : ""}`} />
+        <span className={`min-w-0 flex-1 truncate font-mono text-xs font-medium ${config.text}`}>
+          {summary}
+        </span>
+        <ChevronDownIcon
+          className={`size-3 shrink-0 text-fg-muted transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
+        />
       </button>
-      <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+      <div
+        className={`grid transition-[grid-template-rows] duration-200 ease-out ${expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
+      >
         <div className="overflow-hidden">
           <div className="border-t border-line px-4 pb-2 pt-1.5">
             {checks.map((check) => (
               <div key={check.name} className="flex items-center gap-2 py-1 font-mono text-[11px]">
                 <CheckStatusIcon status={check.status} />
-                <span className={check.status === "skipped" || check.status === "queued" ? "text-fg-muted" : "text-fg-3"}>{check.name}</span>
+                <span
+                  className={
+                    check.status === "skipped" || check.status === "queued"
+                      ? "text-fg-muted"
+                      : "text-fg-3"
+                  }
+                >
+                  {check.name}
+                </span>
                 <span className="ml-auto text-fg-muted">
-                  {check.duration ?? (check.status === "skipped" ? "skipped" : check.status === "queued" ? "queued" : "")}
+                  {check.duration ??
+                    (check.status === "skipped"
+                      ? "skipped"
+                      : check.status === "queued"
+                        ? "queued"
+                        : "")}
                 </span>
               </div>
             ))}
@@ -361,20 +435,14 @@ function ChecksStatus({ checks }: { checks: CheckRun[] }) {
 }
 
 export const handle = {
-  wide:       true,
+  wide: true,
   hideHeader: true,
   fullHeight: true,
 };
 
 // The board tile card (denkhaus/work#1164): row 1 repo · workflow · PR
 // chip, row 2 title, row 3 the full run id, row 4 dot-date + work item.
-export function PrCard({
-  pr,
-  actions,
-}: {
-  pr: RunItem;
-  actions?: string[];
-}) {
+export function PrCard({ pr, actions }: { pr: RunItem; actions?: string[] }) {
   const lifecycleLabel = boardLifecycleStatusLabel(pr);
   // A quota-class park (ADR-0021) has no question to answer: its action is
   // Resume (Retry keeps the committed stages and reruns the interrupted
@@ -437,7 +505,9 @@ export function PrCard({
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
           <span
             title={formatAbsoluteTs(pr.createdAt)}
-            className={Date.now() - Date.parse(pr.createdAt) < 3_600_000 ? "text-fg-3" : "text-fg-muted"}
+            className={
+              Date.now() - Date.parse(pr.createdAt) < 3_600_000 ? "text-fg-3" : "text-fg-muted"
+            }
           >
             {formatTileTimestamp(pr.createdAt)} - {formatRelativeAge(pr.createdAt)}
           </span>
@@ -446,15 +516,16 @@ export function PrCard({
 
       {pr.checks != null && <ChecksStatus checks={pr.checks} />}
 
-      {(pr.question != null || pr.lifecycleStatus === "human_needed") && !quotaPark && !ownerParked && (
+      {(pr.question != null || pr.lifecycleStatus === "human_needed") &&
+        !quotaPark &&
+        !ownerParked &&
         // The question preview is information, not an affordance: the
         // card's "Answer Question" button is the one way onto the run
         // (operator feedback 2026-12-03 — two buttons, one destination,
         // one too many).
         pr.question != null && (
           <p className="mt-3 truncate text-xs italic text-amber/70">{pr.question}</p>
-        )
-      )}
+        )}
 
       <PrCardFooter pr={pr} actions={cardActions} />
 
@@ -492,9 +563,7 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
 
   return (
     <div className="mt-3 flex flex-wrap items-center gap-3 font-mono text-xs">
-      {pr.resources != null && (
-        <span className="text-fg-3">{pr.resources}</span>
-      )}
+      {pr.resources != null && <span className="text-fg-3">{pr.resources}</span>}
       {pr.comments != null && (
         <span className="inline-flex items-center gap-1 text-fg-muted">
           <svg viewBox="0 0 16 16" fill="currentColor" className="size-3" aria-hidden="true">
@@ -504,14 +573,10 @@ function PrCardFooter({ pr, actions }: { pr: RunItem; actions?: string[] }) {
         </span>
       )}
       {pr.additions != null && pr.additions !== 0 && (
-        <span className="tabular-nums text-mint">
-          +{pr.additions.toLocaleString()}
-        </span>
+        <span className="tabular-nums text-mint">+{pr.additions.toLocaleString()}</span>
       )}
       {pr.deletions != null && pr.deletions !== 0 && (
-        <span className="tabular-nums text-coral">
-          -{pr.deletions.toLocaleString()}
-        </span>
+        <span className="tabular-nums text-coral">-{pr.deletions.toLocaleString()}</span>
       )}
       {hasActions && (
         <div className="ml-auto flex items-center gap-1.5">
@@ -663,14 +728,10 @@ function ResumeBoardButton({ runId }: { runId: string }) {
   );
 }
 
-function SortablePrCard({
-  pr,
-  actions,
-}: {
-  pr: RunItem;
-  actions?: string[];
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: pr.id });
+function SortablePrCard({ pr, actions }: { pr: RunItem; actions?: string[] }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: pr.id,
+  });
   const wasDragging = useRef(false);
   if (isDragging) wasDragging.current = true;
   const style = {
@@ -737,7 +798,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         summarizeBatchLifecycleAction("Archive", {
           requested: total,
           succeeded: 0,
-          failed:    total,
+          failed: total,
         }),
       );
     } finally {
@@ -758,7 +819,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         summarizeBatchLifecycleAction("Delete", {
           requested: total,
           succeeded: 0,
-          failed:    total,
+          failed: total,
         }),
       );
     } finally {
@@ -784,8 +845,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
   // in-flight archive relabels Archive all alone.
   const archiveLabel =
     pendingAction === "archive" ? `Archiving ${archivable.length}…` : `Archive all`;
-  const removeLabel =
-    pendingAction === "delete" ? `Removing ${deletable.length}…` : `Remove all`;
+  const removeLabel = pendingAction === "delete" ? `Removing ${deletable.length}…` : `Remove all`;
 
   return (
     <>
@@ -843,10 +903,10 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         title={`Delete ${deletable.length} ${plural(deletable.length, "run", "runs")} in ${column.name} permanently?`}
         description={
           <>
-            This permanently removes the {deletable.length} {plural(deletable.length, "run", "runs")} in
-            the {column.name} column — each record, its sandbox and durable state, its salvage windows,
-            and its observations and journal. The runs are unrecoverable: archive keeps the records,
-            delete does not.
+            This permanently removes the {deletable.length}{" "}
+            {plural(deletable.length, "run", "runs")} in the {column.name} column — each record, its
+            sandbox and durable state, its salvage windows, and its observations and journal. The
+            runs are unrecoverable: archive keeps the records, delete does not.
           </>
         }
         confirmLabel={`Delete ${plural(deletable.length, "run", "runs")}`}
@@ -877,11 +937,7 @@ function ColumnDropBody({ column }: { column: Column }) {
       }`}
     >
       {column.items.map((pr) => (
-        <SortablePrCard
-          key={pr.id}
-          pr={pr}
-          actions={column.actions}
-        />
+        <SortablePrCard key={pr.id} pr={pr} actions={column.actions} />
       ))}
     </div>
   );
@@ -909,9 +965,7 @@ function BoardColumnView({ column }: { column: Column }) {
     <div className="flex min-w-0 flex-col">
       <div className="mb-3 flex items-center gap-3">
         <div className={`h-2.5 w-2.5 rounded-full ${column.dot}`} />
-        <h3 className="text-sm font-semibold tracking-wide text-fg-2">
-          {column.name}
-        </h3>
+        <h3 className="text-sm font-semibold tracking-wide text-fg-2">{column.name}</h3>
         <span className="rounded-full bg-overlay px-2 py-0.5 font-mono text-xs text-fg-muted">
           {column.items.length}
         </span>
@@ -919,7 +973,10 @@ function BoardColumnView({ column }: { column: Column }) {
         <ColumnActionsMenu column={column} />
       </div>
 
-      <SortableContext items={column.items.map((pr) => pr.id)} strategy={verticalListSortingStrategy}>
+      <SortableContext
+        items={column.items.map((pr) => pr.id)}
+        strategy={verticalListSortingStrategy}
+      >
         <ColumnDropBody column={column} />
       </SortableContext>
     </div>
@@ -952,7 +1009,12 @@ function CopyButton({ text }: { text: string }) {
       title="Copy to clipboard"
     >
       {copied ? (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="size-4 text-mint" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="size-4 text-mint"
+          aria-hidden="true"
+        >
           <path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z" />
         </svg>
       ) : (
@@ -965,10 +1027,7 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export function runsQuickStartCommands(
-  hasGitHubAuth: boolean,
-  serverUrl?: string,
-) {
+export function runsQuickStartCommands(hasGitHubAuth: boolean, serverUrl?: string) {
   return [
     hasGitHubAuth && serverUrl ? `fabro auth login --server ${serverUrl}` : null,
     "fabro repo init",
@@ -987,9 +1046,7 @@ function RunsLandingEmpty({
   return (
     <div className="mt-4 flex flex-col items-center">
       <div className="w-full max-w-xl space-y-5">
-        <p className="text-center text-sm text-fg-muted">
-          Your runs will appear here.
-        </p>
+        <p className="text-center text-sm text-fg-muted">Your runs will appear here.</p>
 
         <div className="rounded-lg border border-line bg-panel/60 p-5">
           <div className="mb-3 flex items-center gap-2.5">
@@ -1015,7 +1072,12 @@ function RunsLandingEmpty({
               rel="noopener noreferrer"
               className="flex items-center gap-3 rounded-md bg-page px-4 py-3 transition-colors hover:bg-overlay-strong"
             >
-              <svg viewBox="0 0 16 16" fill="currentColor" className="size-5 shrink-0 text-teal-500" aria-hidden="true">
+              <svg
+                viewBox="0 0 16 16"
+                fill="currentColor"
+                className="size-5 shrink-0 text-teal-500"
+                aria-hidden="true"
+              >
                 <path d="M0 1.75A.75.75 0 0 1 .75 1h4.253c1.227 0 2.317.59 3 1.501A3.744 3.744 0 0 1 11.006 1h4.245a.75.75 0 0 1 .75.75v10.5a.75.75 0 0 1-.75.75h-4.507a2.25 2.25 0 0 0-1.591.659l-.622.621a.75.75 0 0 1-1.06 0l-.622-.621A2.25 2.25 0 0 0 5.258 13H.75a.75.75 0 0 1-.75-.75Zm7.251 10.324.004-5.073-.002-2.253A2.25 2.25 0 0 0 5.003 2.5H1.5v9h3.757a3.75 3.75 0 0 1 1.994.574ZM8.755 4.75l-.004 7.322a3.752 3.752 0 0 1 1.992-.572H14.5v-9h-3.495a2.25 2.25 0 0 0-2.25 2.25Z" />
               </svg>
               <div>
@@ -1029,7 +1091,12 @@ function RunsLandingEmpty({
               rel="noopener noreferrer"
               className="flex items-center gap-3 rounded-md bg-page px-4 py-3 transition-colors hover:bg-overlay-strong"
             >
-              <svg viewBox="0 0 16 16" fill="currentColor" className="size-5 shrink-0 text-teal-500" aria-hidden="true">
+              <svg
+                viewBox="0 0 16 16"
+                fill="currentColor"
+                className="size-5 shrink-0 text-teal-500"
+                aria-hidden="true"
+              >
                 <path d="M13.545 2.907a13.2 13.2 0 0 0-3.257-1.011.05.05 0 0 0-.052.025c-.141.25-.297.577-.406.833a12.2 12.2 0 0 0-3.658 0 8 8 0 0 0-.412-.833.05.05 0 0 0-.052-.025c-1.125.194-2.22.534-3.257 1.011a.04.04 0 0 0-.021.018C.356 6.024-.213 9.047.066 12.032q.003.022.021.037a13.3 13.3 0 0 0 3.995 2.02.05.05 0 0 0 .056-.019q.463-.63.818-1.329a.05.05 0 0 0-.01-.059.05.05 0 0 0-.018-.011 8.8 8.8 0 0 1-1.248-.595.05.05 0 0 1-.02-.066.05.05 0 0 1 .015-.019c.084-.063.168-.129.248-.195a.05.05 0 0 1 .051-.007c2.619 1.196 5.454 1.196 8.041 0a.05.05 0 0 1 .053.007c.08.066.164.132.248.195a.05.05 0 0 1-.004.085 8.3 8.3 0 0 1-1.249.594.05.05 0 0 0-.03.03.05.05 0 0 0 .003.041c.24.465.515.909.817 1.329a.05.05 0 0 0 .056.019 13.2 13.2 0 0 0 4.001-2.02.05.05 0 0 0 .021-.037c.334-3.451-.559-6.449-2.366-9.106a.03.03 0 0 0-.02-.019m-8.198 7.307c-.789 0-1.438-.724-1.438-1.612s.637-1.613 1.438-1.613c.807 0 1.45.73 1.438 1.613 0 .888-.637 1.612-1.438 1.612m5.316 0c-.788 0-1.438-.724-1.438-1.612s.637-1.613 1.438-1.613c.807 0 1.451.73 1.438 1.613 0 .888-.631 1.612-1.438 1.612" />
               </svg>
               <div>
@@ -1092,9 +1159,7 @@ export default function Runs() {
   const authConfig = useAuthConfig();
   const systemInfo = useSystemInfo();
   const isLandingReady =
-    boardRuns.data !== undefined &&
-    authConfig.data !== undefined &&
-    systemInfo.data !== undefined;
+    boardRuns.data !== undefined && authConfig.data !== undefined && systemInfo.data !== undefined;
   const initialColumns = useMemo(
     () =>
       boardRuns.data
@@ -1109,10 +1174,7 @@ export default function Runs() {
   // per-card deletion badges already live with).
   const deletableCount = useMemo(() => {
     if (boardRuns.data == null) return null;
-    return boardRuns.data.data.reduce(
-      (n, run) => (run.deletable === true ? n + 1 : n),
-      0,
-    );
+    return boardRuns.data.data.reduce((n, run) => (run.deletable === true ? n + 1 : n), 0);
   }, [boardRuns.data]);
   // The list view shares the cleanup scoping (work#1969): while the
   // Show-deletables filter is on, it renders only the deletable rows of
@@ -1137,11 +1199,10 @@ export default function Runs() {
     workflowFilter,
   );
   const [columnsState, setColumnsState] = useState(() => ({
-    base:    initialColumns,
+    base: initialColumns,
     columns: initialColumns,
   }));
-  const columns =
-    columnsState.base === initialColumns ? columnsState.columns : initialColumns;
+  const columns = columnsState.base === initialColumns ? columnsState.columns : initialColumns;
   const lowerQuery = query.toLowerCase();
   useBoardEvents();
 
@@ -1157,43 +1218,51 @@ export default function Runs() {
   // run moves to blocked (owner_pending) and its work-item claim holds;
   // unpark restores the deferred terminal verdict. Feedback and cache
   // refresh follow the board-button convention (toast + list invalidation).
-  const runBoardDrop = useCallback(async (action: BoardDropAction) => {
-    try {
-      if (action.kind === "park") {
-        await ownerParkRun(action.runId);
+  const runBoardDrop = useCallback(
+    async (action: BoardDropAction) => {
+      try {
+        if (action.kind === "park") {
+          await ownerParkRun(action.runId);
+          mutateRunListCaches(mutate);
+          push({
+            message: "Run parked in Blocked — its work-item claim holds until you dispose of it.",
+          });
+        } else {
+          await ownerUnparkRun(action.runId);
+          mutateRunListCaches(mutate);
+          push({ message: "Park cleared — the run is back on its recorded verdict." });
+        }
+      } catch (error) {
         mutateRunListCaches(mutate);
-        push({ message: "Run parked in Blocked — its work-item claim holds until you dispose of it." });
-      } else {
-        await ownerUnparkRun(action.runId);
-        mutateRunListCaches(mutate);
-        push({ message: "Park cleared — the run is back on its recorded verdict." });
+        push({ message: mapError(error, action.kind), tone: "error" });
       }
-    } catch (error) {
-      mutateRunListCaches(mutate);
-      push({ message: mapError(error, action.kind), tone: "error" });
-    }
-  }, [mutate, push]);
+    },
+    [mutate, push],
+  );
 
-  const handleDragEnd = useCallback((event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
+  const handleDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const { active, over } = event;
+      if (!over || active.id === over.id) return;
 
-    const drop = resolveBoardDrop(columns, String(active.id), over.id);
-    if (drop != null) {
-      void runBoardDrop(drop);
-      return;
-    }
+      const drop = resolveBoardDrop(columns, String(active.id), over.id);
+      if (drop != null) {
+        void runBoardDrop(drop);
+        return;
+      }
 
-    setColumnsState({
-      base:    initialColumns,
-      columns: columns.map((col) => {
-        const oldIndex = col.items.findIndex((item) => item.id === active.id);
-        const newIndex = col.items.findIndex((item) => item.id === over.id);
-        if (oldIndex === -1 || newIndex === -1) return col;
-        return { ...col, items: arrayMove(col.items, oldIndex, newIndex) };
-      }),
-    });
-  }, [columns, initialColumns, runBoardDrop]);
+      setColumnsState({
+        base: initialColumns,
+        columns: columns.map((col) => {
+          const oldIndex = col.items.findIndex((item) => item.id === active.id);
+          const newIndex = col.items.findIndex((item) => item.id === over.id);
+          if (oldIndex === -1 || newIndex === -1) return col;
+          return { ...col, items: arrayMove(col.items, oldIndex, newIndex) };
+        }),
+      });
+    },
+    [columns, initialColumns, runBoardDrop],
+  );
 
   const totalRuns = columns.reduce((sum, col) => sum + col.items.length, 0);
 
@@ -1219,10 +1288,7 @@ export default function Runs() {
           (item.number != null && `#${item.number}`.includes(lowerQuery))),
     ),
   }));
-  const filteredRuns = filteredColumns.reduce(
-    (sum, col) => sum + col.items.length,
-    0,
-  );
+  const filteredRuns = filteredColumns.reduce((sum, col) => sum + col.items.length, 0);
   // Empty status filter means "show all"; otherwise only render the lanes
   // whose status the user explicitly selected.
   const statusVisibleColumns =
@@ -1276,10 +1342,7 @@ export default function Runs() {
                 ))}
               </div>
               {isLandingReady && totalRuns === 0 ? (
-                <RunsLandingEmpty
-                  hasGitHubAuth={hasGitHubAuth}
-                  serverUrl={serverUrl}
-                />
+                <RunsLandingEmpty hasGitHubAuth={hasGitHubAuth} serverUrl={serverUrl} />
               ) : totalRuns > 0 && filteredRuns === 0 ? (
                 <div className="py-8">
                   {deletablesOnly ? (

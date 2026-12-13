@@ -8,9 +8,7 @@ import { useToast } from "./toast";
 
 const TITLE_MAX_LENGTH = 100;
 
-type EditState =
-  | { kind: "view" }
-  | { kind: "editing"; draft: string; submitted: boolean };
+type EditState = { kind: "view" } | { kind: "editing"; draft: string; submitted: boolean };
 
 type EditAction =
   | { type: "start"; title: string }
@@ -24,17 +22,11 @@ function editReducer(state: EditState, action: EditAction): EditState {
     case "start":
       return { kind: "editing", draft: action.title, submitted: false };
     case "change":
-      return state.kind === "editing"
-        ? { ...state, draft: action.draft }
-        : state;
+      return state.kind === "editing" ? { ...state, draft: action.draft } : state;
     case "mark_submitted":
-      return state.kind === "editing"
-        ? { ...state, submitted: true }
-        : state;
+      return state.kind === "editing" ? { ...state, submitted: true } : state;
     case "allow_retry":
-      return state.kind === "editing"
-        ? { ...state, submitted: false }
-        : state;
+      return state.kind === "editing" ? { ...state, submitted: false } : state;
     case "cancel":
       return { kind: "view" };
   }
@@ -88,9 +80,8 @@ export function EditableRunTitle({ runId, title }: { runId: string; title: strin
       push({ message: "Run title updated." });
     } catch (error) {
       dispatchEdit({ type: "allow_retry" });
-      const message = error instanceof ApiError && error.message
-        ? error.message
-        : "Could not update run title.";
+      const message =
+        error instanceof ApiError && error.message ? error.message : "Could not update run title.";
       push({ message, tone: "error" });
       focusInputNextFrame(() => inputRef.current?.focus());
     }
@@ -123,13 +114,9 @@ export function EditableRunTitle({ runId, title }: { runId: string; title: strin
           className="-mx-2 block w-full rounded-md bg-panel-alt px-2 py-0.5 text-xl font-semibold text-fg outline-1 -outline-offset-1 outline-line-strong focus:outline-2 focus:-outline-offset-1 focus:outline-teal-500 disabled:opacity-60"
         />
         <p className="mt-1.5 flex items-center gap-2 text-xs text-fg-muted">
-          <span>
-            {isSaving ? "Saving…" : "Press Enter to save · Esc to cancel"}
-          </span>
+          <span>{isSaving ? "Saving…" : "Press Enter to save · Esc to cancel"}</span>
           {showCount && !isSaving && (
-            <span className={remaining < 0 ? "text-coral" : "tabular-nums"}>
-              {remaining} left
-            </span>
+            <span className={remaining < 0 ? "text-coral" : "tabular-nums"}>{remaining} left</span>
           )}
         </p>
       </div>

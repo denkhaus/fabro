@@ -81,9 +81,7 @@ function renderCells(run: RunWithStatus, hidden: ToggleableColumn[] = []): strin
   const cells = (findTr(json)?.children ?? [])
     .filter(
       (child): child is { children?: unknown } =>
-        typeof child === "object" &&
-        child !== null &&
-        (child as { type?: string }).type === "td",
+        typeof child === "object" && child !== null && (child as { type?: string }).type === "td",
     )
     .map((td) => text(td).trim().replace(/\s+/g, " "));
   act(() => renderer.unmount());
@@ -188,9 +186,7 @@ describe("RunTableRow work item column", () => {
   // neutral color instead of the dash. A non-key seed id keeps the
   // dash: it names no tracker item.
   test("a released claim's key-shaped seed id renders as the linked item (work#2058)", () => {
-    const cells = renderCells(
-      row({ workItem: undefined, claimedSeedId: "denkhaus/work#1682" }),
-    );
+    const cells = renderCells(row({ workItem: undefined, claimedSeedId: "denkhaus/work#1682" }));
     const workItemCell = cells.find((cell) => cell.includes("denkhaus/work#1682"));
     expect(workItemCell).toBeDefined();
     // The cell carries the linked key, not the dash.
@@ -226,9 +222,7 @@ describe("RunTableRow work item column", () => {
     walk(renderer.toJSON());
     act(() => renderer.unmount());
     expect(hrefs).toContain("/work/item?key=denkhaus%2Fwork%231682");
-    const plain = renderCells(
-      row({ workItem: undefined, claimedSeedId: "seed-fabro-9711" }),
-    );
+    const plain = renderCells(row({ workItem: undefined, claimedSeedId: "seed-fabro-9711" }));
     const plainCell = plain.find((cell) => cell.includes("seed-fabro-9711"));
     expect(plainCell).toBeUndefined();
     expect(plain.some((cell) => cell.includes("—"))).toBe(true);
@@ -276,17 +270,17 @@ describe("RunTableRow work item column", () => {
     };
 
     // merged is done — mint, the #1164 vocabulary the PR chip shares.
-    expect(
-      classNameOf({ workItem: "denkhaus/work#1511", workItemState: "merged" }),
-    ).toContain("text-mint");
+    expect(classNameOf({ workItem: "denkhaus/work#1511", workItemState: "merged" })).toContain(
+      "text-mint",
+    );
     // An unknown state keeps the shared neutral look, never teal.
     expect(classNameOf({ workItem: "denkhaus/work#1511" })).toContain("text-fg-3");
     expect(classNameOf({ workItem: "denkhaus/work#1511" })).not.toContain("text-teal-500");
     // A stale read (the tracker failed — #1364) keeps the neutral color
     // but gains the dotted degradation underline.
-    expect(
-      classNameOf({ workItem: "denkhaus/work#1511", workItemStateStale: true }),
-    ).toContain("underline decoration-dotted");
+    expect(classNameOf({ workItem: "denkhaus/work#1511", workItemStateStale: true })).toContain(
+      "underline decoration-dotted",
+    );
   });
 
   test("the title cell carries no claimed-item chip — the work_item column is the single surface (work#1950)", () => {

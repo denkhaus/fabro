@@ -16,34 +16,32 @@ export const SANDBOX_LIFECYCLE_DISPLAY: Record<
   { label: string; description: string; dot: string; text: string }
 > = {
   planned: {
-    label:       "Not created",
+    label: "Not created",
     description: "The sandbox instance was not created.",
-    dot:         "bg-fg-muted",
-    text:        "text-fg-muted",
+    dot: "bg-fg-muted",
+    text: "text-fg-muted",
   },
   initializing: {
-    label:       "Initializing",
+    label: "Initializing",
     description: "The sandbox is being created.",
-    dot:         "bg-amber",
-    text:        "text-amber",
+    dot: "bg-amber",
+    text: "text-amber",
   },
   ready: {
-    label:       "Ready",
+    label: "Ready",
     description: "The sandbox instance is available.",
-    dot:         "bg-teal-500",
-    text:        "text-teal-500",
+    dot: "bg-teal-500",
+    text: "text-teal-500",
   },
   failed: {
-    label:       "Failed",
+    label: "Failed",
     description: "Sandbox creation failed.",
-    dot:         "bg-coral",
-    text:        "text-coral",
+    dot: "bg-coral",
+    text: "text-coral",
   },
 };
 
-export function sandboxLifecycleKind(
-  sandbox: MaybeSandbox,
-): SandboxLifecycleKind | null {
+export function sandboxLifecycleKind(sandbox: MaybeSandbox): SandboxLifecycleKind | null {
   if (!sandbox) return null;
   const value = sandbox as RunSandbox & {
     provider?: unknown;
@@ -53,9 +51,7 @@ export function sandboxLifecycleKind(
   return value.runtime ? "ready" : "planned";
 }
 
-export function sandboxInstance(
-  sandbox: MaybeSandbox,
-): RunSandboxInstance | null {
+export function sandboxInstance(sandbox: MaybeSandbox): RunSandboxInstance | null {
   if (!sandbox) return null;
   const value = sandbox as RunSandbox & {
     provider?: RunSandboxInstance["provider"];
@@ -67,17 +63,15 @@ export function sandboxInstance(
   if (value.runtime && value.provider) {
     return {
       provider: value.provider,
-      image:    value.image ?? null,
+      image: value.image ?? null,
       snapshot: value.snapshot ?? null,
-      runtime:  value.runtime,
+      runtime: value.runtime,
     };
   }
   return null;
 }
 
-export function sandboxRuntime(
-  sandbox: MaybeSandbox,
-): RunSandboxRuntime | null {
+export function sandboxRuntime(sandbox: MaybeSandbox): RunSandboxRuntime | null {
   return sandboxInstance(sandbox)?.runtime ?? null;
 }
 

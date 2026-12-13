@@ -10,22 +10,11 @@ import type {
   RunControlAction,
 } from "@qltysh/fabro-api-client";
 
-import {
-  ApiError,
-  apiData,
-  apiResponse,
-  requestSignalOptions,
-  runsApi,
-} from "./api-client";
+import { ApiError, apiData, apiResponse, requestSignalOptions, runsApi } from "./api-client";
 import { deletionRefusalBlockers, deletionRefusalMessage } from "./deletion-blockers";
 import type { RunItem, RunStatus } from "../data/runs";
 
-export type LifecycleAction =
-  | "cancel"
-  | "approve"
-  | "deny"
-  | "archive"
-  | "unarchive";
+export type LifecycleAction = "cancel" | "approve" | "deny" | "archive" | "unarchive";
 
 export interface LifecycleActionError {
   status: number;
@@ -42,12 +31,7 @@ const CANCELABLE_STATUSES = new Set<RunStatus>([
   "blocked",
 ]);
 
-const TERMINAL_RUN_STATUSES = new Set<RunStatus>([
-  "succeeded",
-  "failed",
-  "human_needed",
-  "dead",
-]);
+const TERMINAL_RUN_STATUSES = new Set<RunStatus>(["succeeded", "failed", "human_needed", "dead"]);
 
 /**
  * Retry a terminal failed run: the engine re-runs only the failed stage
@@ -69,9 +53,7 @@ export async function retryRun(id: string, request?: Request): Promise<Run> {
  * files.
  */
 export async function retryLatestRun(id: string, request?: Request): Promise<RetryLatestResponse> {
-  return apiData(() =>
-    runsApi.retryLatestRun(id, undefined, requestSignalOptions(request)),
-  );
+  return apiData(() => runsApi.retryLatestRun(id, undefined, requestSignalOptions(request)));
 }
 
 export async function cancelRun(id: string, request?: Request): Promise<Run> {
@@ -140,15 +122,13 @@ export async function approveRuns(
   runIds: string[],
   request?: Request,
 ): Promise<BatchActionSummary> {
-  const settled = await Promise.allSettled(
-    runIds.map((id) => approveRun(id, request)),
-  );
+  const settled = await Promise.allSettled(runIds.map((id) => approveRun(id, request)));
   const succeeded = settled.filter((r) => r.status === "fulfilled").length;
   return {
     summary: {
       requested: settled.length,
       succeeded,
-      failed:    settled.length - succeeded,
+      failed: settled.length - succeeded,
     },
   };
 }
@@ -170,7 +150,9 @@ export async function deleteRuns(
     const responses: BatchDeleteRunsResponse[] = [];
     for (const batch of batches) {
       const body: BatchDeleteRunsRequest = { run_ids: batch, force };
-      responses.push(await apiData(() => runsApi.batchDeleteRuns(body, requestSignalOptions(request))));
+      responses.push(
+        await apiData(() => runsApi.batchDeleteRuns(body, requestSignalOptions(request))),
+      );
     }
     return mergeBatchDeleteResponses(responses);
   } catch (error) {
@@ -247,9 +229,7 @@ export function canArchive(status: string | null | undefined): boolean {
  * flag owns the unarchive door — one state vocabulary, the archive is
  * never a status.
  */
-export function canArchiveRun(
-  run: Pick<RunItem, "lifecycleStatus" | "archived">,
-): boolean {
+export function canArchiveRun(run: Pick<RunItem, "lifecycleStatus" | "archived">): boolean {
   return run.archived !== true && canArchive(run.lifecycleStatus);
 }
 
@@ -263,9 +243,7 @@ export function canUnarchive(run: Pick<RunItem, "archived"> | null | undefined):
   return run?.archived === true;
 }
 
-export function isTerminalRunStatus(
-  status: string | null | undefined,
-): boolean {
+export function isTerminalRunStatus(status: string | null | undefined): boolean {
   return !!status && TERMINAL_RUN_STATUSES.has(status as RunStatus);
 }
 
@@ -304,9 +282,7 @@ export function isCancellationPendingState(
 }
 
 export function cancellationSuccessMessage(run: Pick<Run, "lifecycle">): string {
-  return isTerminalCancelledRun(run)
-    ? "Run cancelled."
-    : "Cancellation requested.";
+  return isTerminalCancelledRun(run) ? "Run cancelled." : "Cancellation requested.";
 }
 
 export function cancellationActionLabel(pending: boolean): string {
@@ -331,7 +307,10 @@ export function deleteErrorMessage(error: unknown): string {
   return "Couldn't delete the run right now. Try again.";
 }
 
-export function mapError(error: unknown, action: LifecycleAction | "resume" | "park" | "unpark"): string {
+export function mapError(
+  error: unknown,
+  action: LifecycleAction | "resume" | "park" | "unpark",
+): string {
   if (isLifecycleActionError(error)) {
     if (error.status === 404) {
       return "This run no longer exists.";
@@ -461,23 +440,19 @@ function mergeBatchLifecycleResponses(
   };
 }
 
-function mergeBatchDeleteResponses(
-  responses: BatchDeleteRunsResponse[],
-): BatchDeleteRunsResponse {
+function mergeBatchDeleteResponses(responses: BatchDeleteRunsResponse[]): BatchDeleteRunsResponse {
   return {
     results: responses.flatMap((response) => response.results),
     summary: sumBatchSummaries(responses.map((response) => response.summary)),
   };
 }
 
-function sumBatchSummaries(
-  summaries: BatchRunLifecycleSummary[],
-): BatchRunLifecycleSummary {
+function sumBatchSummaries(summaries: BatchRunLifecycleSummary[]): BatchRunLifecycleSummary {
   return summaries.reduce(
     (total, summary) => ({
       requested: total.requested + summary.requested,
       succeeded: total.succeeded + summary.succeeded,
-      failed:    total.failed + summary.failed,
+      failed: total.failed + summary.failed,
     }),
     { requested: 0, succeeded: 0, failed: 0 },
   );
@@ -508,8 +483,8 @@ function isErrorResponseEntry(value: unknown): value is ErrorResponseEntry {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   return (
-    typeof record.status === "string"
-    && typeof record.title === "string"
-    && typeof record.detail === "string"
+    typeof record.status === "string" &&
+    typeof record.title === "string" &&
+    typeof record.detail === "string"
   );
 }

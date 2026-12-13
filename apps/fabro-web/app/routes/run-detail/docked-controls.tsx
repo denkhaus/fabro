@@ -1,23 +1,12 @@
-import {
-  useCallback,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import { SparklesIcon } from "@heroicons/react/20/solid";
 
 import { useResizeObserver } from "../../hooks/effects";
 
-import AskFabroSidebar, {
-  SIDEBAR_WIDTH,
-} from "../../components/chats/ask-fabro-sidebar";
+import AskFabroSidebar, { SIDEBAR_WIDTH } from "../../components/chats/ask-fabro-sidebar";
 import { InterviewDock } from "../../components/interview-dock";
 import { SteerBar, type SteerBarHandle } from "../../components/steer-bar";
-import {
-  SECONDARY_BUTTON_CLASS,
-  Tooltip,
-} from "../../components/ui";
+import { SECONDARY_BUTTON_CLASS, Tooltip } from "../../components/ui";
 import { classNames } from "../../lib/class-names";
 import {
   AskFabroUnavailableReasonEnum,
@@ -25,13 +14,10 @@ import {
   type AskFabro,
 } from "@qltysh/fabro-api-client";
 
-const ASK_FABRO_UNAVAILABLE_TOOLTIPS: Record<
-  AskFabroUnavailableReasonEnum,
-  string
-> = {
-  [AskFabroUnavailableReasonEnum.NO_SANDBOX]:        "Run sandbox isn't ready",
+const ASK_FABRO_UNAVAILABLE_TOOLTIPS: Record<AskFabroUnavailableReasonEnum, string> = {
+  [AskFabroUnavailableReasonEnum.NO_SANDBOX]: "Run sandbox isn't ready",
   [AskFabroUnavailableReasonEnum.SANDBOX_NOT_READY]: "Run sandbox isn't ready",
-  [AskFabroUnavailableReasonEnum.LLM_UNCONFIGURED]:  "No LLM configured",
+  [AskFabroUnavailableReasonEnum.LLM_UNCONFIGURED]: "No LLM configured",
 };
 
 interface AskFabroShellRenderProps {
@@ -181,9 +167,7 @@ export function RunDetailDockedControls({
       const borderBoxSize = Array.isArray(entry.borderBoxSize)
         ? entry.borderBoxSize[0]
         : (entry.borderBoxSize as unknown as ResizeObserverSize);
-      reportHeight(
-        borderBoxSize?.blockSize ?? dockRef.current?.offsetHeight ?? null,
-      );
+      reportHeight(borderBoxSize?.blockSize ?? dockRef.current?.offsetHeight ?? null);
     },
     visible,
   );
@@ -195,19 +179,14 @@ export function RunDetailDockedControls({
       ref={setDockRef}
       className={classNames(
         "fixed bottom-0 left-0 z-30 border-t border-line bg-page",
-        !isResizing &&
-          "transition-[right] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
+        !isResizing && "transition-[right] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
       )}
       style={{ right: sidebarWidth }}
     >
       {hasPendingQuestions ? (
         <InterviewDock runId={runId} questions={pendingQuestions} />
       ) : (
-        <SteerBar
-          ref={steerBarRef}
-          runId={runId}
-          waitingForSteer={waitingForSteer}
-        />
+        <SteerBar ref={steerBarRef} runId={runId} waitingForSteer={waitingForSteer} />
       )}
     </div>
   );

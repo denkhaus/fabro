@@ -102,9 +102,7 @@ export function FabroToaster() {
         success: <CheckCircleIcon className="size-4 shrink-0 fill-mint" />,
         error: <XCircleIcon className="size-4 shrink-0 fill-coral" />,
         info: <InformationCircleIcon className="size-4 shrink-0 fill-teal-500" />,
-        warning: (
-          <ExclamationTriangleIcon className="size-4 shrink-0 fill-amber" />
-        ),
+        warning: <ExclamationTriangleIcon className="size-4 shrink-0 fill-amber" />,
       }}
       toastOptions={{
         classNames: {
@@ -130,9 +128,7 @@ function NonDomToastOutput() {
   return (
     <output aria-live="polite">
       {toasts.map((toast) => (
-        <p key={toast.id}>
-          {typeof toast.title === "function" ? toast.title() : toast.title}
-        </p>
+        <p key={toast.id}>{typeof toast.title === "function" ? toast.title() : toast.title}</p>
       ))}
     </output>
   );

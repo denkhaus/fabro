@@ -1,16 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import {
-  recallAskSessionId,
-  rememberAskSessionId,
-  restoreAskSelection,
-} from "./ask-index";
+import { recallAskSessionId, rememberAskSessionId, restoreAskSelection } from "./ask-index";
 import type { AskSessionSummary } from "./ask-index";
 
 function session(id: string, updatedMinutesAgo: number): AskSessionSummary {
-  const updated_at = new Date(
-    Date.now() - updatedMinutesAgo * 60_000,
-  ).toISOString();
+  const updated_at = new Date(Date.now() - updatedMinutesAgo * 60_000).toISOString();
   return {
     id,
     run_id: null,

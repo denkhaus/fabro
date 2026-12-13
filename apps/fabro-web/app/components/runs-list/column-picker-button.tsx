@@ -8,7 +8,7 @@ export function ColumnPickerButton({
   hidden,
   onChange,
 }: {
-  hidden:   Set<ToggleableColumn>;
+  hidden: Set<ToggleableColumn>;
   onChange: (next: Set<ToggleableColumn>) => void;
 }) {
   const visible = TOGGLEABLE_COLUMNS.filter((col) => !hidden.has(col));

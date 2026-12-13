@@ -1,10 +1,6 @@
 import { useState, useRef, useCallback } from "react";
 import { useLocation } from "react-router";
-import {
-  Dialog,
-  DialogPanel,
-  DialogTitle,
-} from "@headlessui/react";
+import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import {
   PlayIcon,
   BookmarkIcon,
@@ -17,10 +13,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { formatBytes } from "../lib/format";
 import { useResizeObserver } from "../hooks/effects";
-import {
-  type QueryResult,
-  useInsightsQueryRunner,
-} from "../hooks/use-insights-query-runner";
+import { type QueryResult, useInsightsQueryRunner } from "../hooks/use-insights-query-runner";
 
 type ResultView = "chart" | "table";
 
@@ -65,10 +58,12 @@ function BarChart({ result }: { result: QueryResult }) {
   }
 
   const valueCol = valueCols[0];
-  const maxVal = Math.max(...result.rows.map((r) => {
-    const v = r[valueCol];
-    return typeof v === "number" ? v : 0;
-  }));
+  const maxVal = Math.max(
+    ...result.rows.map((r) => {
+      const v = r[valueCol];
+      return typeof v === "number" ? v : 0;
+    }),
+  );
 
   const chartHeight = 260;
   const yAxisWidth = 52;
@@ -76,7 +71,7 @@ function BarChart({ result }: { result: QueryResult }) {
   const plotHeight = chartHeight - padding.top - padding.bottom;
   const plotWidth = containerWidth - yAxisWidth - padding.right;
   const barCount = result.rows.length;
-  const gap = Math.max(8, Math.min(16, plotWidth / barCount * 0.3));
+  const gap = Math.max(8, Math.min(16, (plotWidth / barCount) * 0.3));
   const barWidth = Math.max(12, (plotWidth - gap * (barCount + 1)) / barCount);
 
   const tickCount = 5;
@@ -87,11 +82,7 @@ function BarChart({ result }: { result: QueryResult }) {
   return (
     <div ref={containerRef}>
       {containerWidth > 0 && (
-        <svg
-          width={containerWidth}
-          height={chartHeight}
-          className="select-none"
-        >
+        <svg width={containerWidth} height={chartHeight} className="select-none">
           {/* Y-axis gridlines + labels */}
           {yTicks.map((tick, i) => {
             const y = padding.top + (plotHeight * i) / (tickCount - 1);
@@ -337,9 +328,7 @@ export default function InsightsEditor() {
             />
           ) : (
             <div className="flex items-center gap-1.5">
-              <span className="text-sm font-medium text-fg-2">
-                {queryName || "Untitled query"}
-              </span>
+              <span className="text-sm font-medium text-fg-2">{queryName || "Untitled query"}</span>
               <button
                 type="button"
                 aria-label="Edit query name"
@@ -406,23 +395,15 @@ export default function InsightsEditor() {
             {/* Query stats */}
             <div className="flex items-center gap-5 font-mono text-[11px] tabular-nums text-fg-muted">
               <span>
-                Elapsed:{" "}
-                <span className="text-fg-3">
-                  {result.elapsed.toFixed(3)}s
-                </span>
+                Elapsed: <span className="text-fg-3">{result.elapsed.toFixed(3)}s</span>
               </span>
               <span>
-                Read:{" "}
-                <span className="text-fg-3">
-                  {formatNumber(result.rowsRead)} rows
-                </span>{" "}
-                ({formatBytes(result.bytesRead)})
+                Read: <span className="text-fg-3">{formatNumber(result.rowsRead)} rows</span> (
+                {formatBytes(result.bytesRead)})
               </span>
               <span>
                 Returned:{" "}
-                <span className="text-fg-3">
-                  {formatNumber(result.rowsReturned)} rows
-                </span>
+                <span className="text-fg-3">{formatNumber(result.rowsReturned)} rows</span>
               </span>
             </div>
 
@@ -477,15 +458,8 @@ export default function InsightsEditor() {
       )}
 
       {/* ── AI Dialog ── */}
-      <Dialog
-        open={showAiDialog}
-        onClose={() => setShowAiDialog(false)}
-        className="relative z-50"
-      >
-        <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm"
-          aria-hidden="true"
-        />
+      <Dialog open={showAiDialog} onClose={() => setShowAiDialog(false)} className="relative z-50">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" aria-hidden="true" />
         <div className="fixed inset-0 flex items-start justify-center pt-[15vh]">
           <DialogPanel className="w-full max-w-lg rounded-lg border border-line-strong bg-panel shadow-2xl shadow-black/40">
             <div className="flex items-center justify-between border-b border-line px-5 py-3.5">

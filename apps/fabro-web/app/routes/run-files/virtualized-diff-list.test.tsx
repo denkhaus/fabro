@@ -25,9 +25,7 @@ function render(children: ReactNode) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   act(() => {
-    renderer = TestRenderer.create(
-      <VirtualizedDiffList>{children}</VirtualizedDiffList>,
-    );
+    renderer = TestRenderer.create(<VirtualizedDiffList>{children}</VirtualizedDiffList>);
   });
   return renderer!;
 }
@@ -50,8 +48,6 @@ describe("VirtualizedDiffList", () => {
     expect(virtualizerCalls[0].contentClassName).toContain("flex");
     expect(virtualizerCalls[0].contentClassName).toContain("flex-col");
     expect(virtualizerCalls[0].contentClassName).toContain("gap-2");
-    expect(virtualizerCalls[0].contentClassName).toContain(
-      "--fabro-interview-dock-clearance",
-    );
+    expect(virtualizerCalls[0].contentClassName).toContain("--fabro-interview-dock-clearance");
   });
 });

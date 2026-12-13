@@ -20,10 +20,10 @@ mock.module("../lib/queries", () => ({
   useRun: () => ({ data: undefined }),
   useRunStages: () => ({ data: undefined }),
   useRunGraph: () => ({
-    data:      currentGraphData,
-    error:     currentGraphError,
+    data: currentGraphData,
+    error: currentGraphError,
     isLoading: currentGraphLoading,
-    mutate:    graphMutateMock,
+    mutate: graphMutateMock,
   }),
   useRunGraphSource: () => ({ data: undefined }),
   useRunState: () => ({ data: undefined }),
@@ -42,9 +42,7 @@ const { default: RunOverview } = await import("./run-overview");
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-function textFromNode(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(textFromNode).join(" ");
@@ -106,10 +104,10 @@ afterEach(() => {
 describe("RunOverview", () => {
   test("shows graph render errors instead of the empty graph state", () => {
     currentGraphError = new ApiError({
-      status:    400,
-      message:   "failed to parse DOT source",
+      status: 400,
+      message: "failed to parse DOT source",
       requestId: "req_123",
-      body:      null,
+      body: null,
     });
 
     const renderer = render();

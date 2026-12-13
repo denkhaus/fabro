@@ -2,7 +2,12 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import TestRenderer from "react-test-renderer";
 import { MemoryRouter, useLocation } from "react-router";
 
-const fetchCalls: Array<{ page: number; limit: number; sort: string | null; filters: Record<string, string> }> = [];
+const fetchCalls: Array<{
+  page: number;
+  limit: number;
+  sort: string | null;
+  filters: Record<string, string>;
+}> = [];
 
 mock.module("swr", () => ({
   default: (_key: unknown, fetcher: () => Promise<unknown>) => {
@@ -13,7 +18,13 @@ mock.module("swr", () => ({
   },
 }));
 
-let currentData: { rows: Array<{ id: string; key: string; title: string }>; total: number; note?: React.ReactNode } | undefined;
+let currentData:
+  | {
+      rows: Array<{ id: string; key: string; title: string }>;
+      total: number;
+      note?: React.ReactNode;
+    }
+  | undefined;
 let currentLoading = false;
 
 const { DataTable } = await import("./data-table");
@@ -44,7 +55,13 @@ function renderTable(initialEntry = "/") {
 }
 
 function textOf(renderer: TestRenderer.ReactTestRenderer): string {
-  const walk = (node: TestRenderer.ReactTestRendererJSON | null | Array<TestRenderer.ReactTestRendererJSON | null> | string): string => {
+  const walk = (
+    node:
+      | TestRenderer.ReactTestRendererJSON
+      | null
+      | Array<TestRenderer.ReactTestRendererJSON | null>
+      | string,
+  ): string => {
     if (node == null) return "";
     if (typeof node === "string") return node;
     if (Array.isArray(node)) return node.map(walk).join(" ");
@@ -59,9 +76,15 @@ function textOf(renderer: TestRenderer.ReactTestRenderer): string {
  * jump links apart from the numbered window: the first/last links are
  * the ones whose text reads "first"/"last".
  */
-function anchorsOf(renderer: TestRenderer.ReactTestRenderer): Array<{ href: string; text: string }> {
+function anchorsOf(
+  renderer: TestRenderer.ReactTestRenderer,
+): Array<{ href: string; text: string }> {
   const walk = (
-    node: TestRenderer.ReactTestRendererJSON | null | Array<TestRenderer.ReactTestRendererJSON | null> | string,
+    node:
+      | TestRenderer.ReactTestRendererJSON
+      | null
+      | Array<TestRenderer.ReactTestRendererJSON | null>
+      | string,
   ): Array<{ href: string; text: string }> => {
     if (node == null) return [];
     if (typeof node === "string") return [];
@@ -235,7 +258,12 @@ describe("DataTable server sort and note (denkhaus/work#1853)", () => {
     return renderer!;
   }
 
-  const row = (n: number, filed: number | null): Row => ({ id: String(n), key: `k${n}`, title: `title ${n}`, filed });
+  const row = (n: number, filed: number | null): Row => ({
+    id: String(n),
+    key: `k${n}`,
+    title: `title ${n}`,
+    filed,
+  });
 
   test("renders the served order under a sort, and the sort param reaches the fetcher", () => {
     currentData = { rows: [row(1, 30), row(2, 10), row(3, null)], total: 3 };
@@ -295,9 +323,11 @@ describe("DataTable decision bar (denkhaus/work#2057)", () => {
   }
 
   function dataRowsOf(renderer: TestRenderer.ReactTestRenderer) {
-    return renderer.root.findAll((node) => node.type === "tr").filter(
-      (node) => String((node.props as { className?: string }).className ?? "").includes("align-top"),
-    );
+    return renderer.root
+      .findAll((node) => node.type === "tr")
+      .filter((node) =>
+        String((node.props as { className?: string }).className ?? "").includes("align-top"),
+      );
   }
 
   test("decided rows carry the orange bar, undecided rows the equal transparent border", () => {
