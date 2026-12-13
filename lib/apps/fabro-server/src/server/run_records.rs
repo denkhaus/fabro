@@ -104,7 +104,7 @@ pub(crate) async fn terminal_record_following_projection(
         Err(err) => {
             warn!(
                 run_id = %run_id,
-                error = %err,
+                error = ?err,
                 "the run's folded status could not be read for its terminal record; the engine verdict stands"
             );
             None

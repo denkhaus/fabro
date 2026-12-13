@@ -31,7 +31,7 @@ impl WorkerControlWsTestServer {
             )
             .await;
             if let Err(err) = result {
-                tracing::debug!(error = %err, "test WebSocket server stopped");
+                tracing::debug!(error = ?err, "test WebSocket server stopped");
             }
         });
         Self {

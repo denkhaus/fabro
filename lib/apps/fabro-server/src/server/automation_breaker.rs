@@ -65,7 +65,7 @@ pub(crate) async fn update_automation_breakers(
                 Err(err) => warn!(
                     automation_id = %automation.id,
                     trigger_id = %trigger.id,
-                    error = %err,
+                    error = ?err,
                     "Automation breaker evaluation failed; the trigger keeps firing this pass",
                 ),
             }
@@ -286,7 +286,7 @@ async fn emit_pause_notice(
         Err(err) => {
             warn!(
                 run_id = %last_run_id,
-                error = %err,
+                error = ?err,
                 "Automation breaker could not parse the last run id for its notification",
             );
         }
@@ -334,7 +334,7 @@ impl AutomationBreakerNotifier for SlackBreakerNotifier {
         if let Err(err) = self.service.post_breaker_message(&channel, &blocks).await {
             error!(
                 automation_id = %notice.automation_id,
-                error = %err,
+                error = ?err,
                 "Failed to post automation breaker pause notification",
             );
         }

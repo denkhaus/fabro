@@ -33,10 +33,10 @@ async fn create_completion(
         }
     };
     for (provider, issue) in &llm_result.auth_issues {
-        warn!(provider = %provider, error = %issue, "LLM provider unavailable due to auth issue");
+        warn!(provider = %provider, error = ?issue, "LLM provider unavailable due to auth issue");
     }
     for issue in &llm_result.build_issues {
-        warn!(provider = %issue.provider, error = %issue.cause, "LLM provider unavailable due to build issue");
+        warn!(provider = %issue.provider, error = ?issue.cause, "LLM provider unavailable due to build issue");
     }
     let client = llm_result.client;
     let eligible: HashSet<ProviderId> = client.available_providers().iter().cloned().collect();

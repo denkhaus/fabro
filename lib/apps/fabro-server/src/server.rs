@@ -3031,7 +3031,7 @@ async fn delete_run_sandbox_resource(
         Err(err) if force => {
             tracing::warn!(
                 run_id = %id,
-                error = %format!("{err:#}"),
+                error = ?err,
                 "Skipping sandbox provider delete because run projection cannot be loaded"
             );
             return Ok(SandboxDeleteOutcome::Cleaned);
@@ -3160,7 +3160,7 @@ async fn delete_run_sandbox_resource(
             if force {
                 tracing::warn!(
                     run_id = %id,
-                    error = %error,
+                    error = ?error,
                     "Skipping the sandbox prune of a held run during forced deletion"
                 );
                 Ok(SandboxDeleteOutcome::Cleaned)
@@ -3173,7 +3173,7 @@ async fn delete_run_sandbox_resource(
             if force || delete_started {
                 tracing::warn!(
                     run_id = %id,
-                    error = %message,
+                    error = ?error,
                     "Skipping the failed sandbox prune during run deletion"
                 );
                 Ok(SandboxDeleteOutcome::Cleaned)
@@ -3656,7 +3656,7 @@ async fn reject_run_if_sandbox_provider_disabled(
     else {
         return false;
     };
-    tracing::warn!(run_id = %run_id, error = %error, "Sandbox provider disabled by server policy");
+    tracing::warn!(run_id = %run_id, error = ?error, "Sandbox provider disabled by server policy");
     fail_run_before_execution(state, run_id, FailureReason::LaunchFailed, error).await;
     true
 }
@@ -3670,7 +3670,7 @@ async fn fail_run_before_execution(
     if let Err(err) =
         run_records::lifecycle(state, run_id, run_records::failed(reason, message.clone())).await
     {
-        error!(run_id = %run_id, error = %err, "Failed to persist run failure status");
+        error!(run_id = %run_id, error = ?err, "Failed to persist run failure status");
     }
 
     fail_managed_run(state, run_id, reason, message);
@@ -3959,13 +3959,13 @@ async fn drain_worker_stderr(
 }
 
 async fn fail_worker_launch(state: &Arc<AppState>, run_id: RunId, err: anyhow::Error) {
-    tracing::error!(run_id = %run_id, error = %err, "Failed to spawn worker");
+    tracing::error!(run_id = %run_id, error = ?err, "Failed to spawn worker");
     let pending_control = match run_records::projection(state, run_id).await {
         Ok(run_state) => run_state.and_then(|run_state| run_state.pending_control),
         Err(state_err) => {
             tracing::warn!(
                 run_id = %run_id,
-                error = %state_err,
+                error = ?state_err,
                 "Failed to load run state after worker launch failure"
             );
             None
@@ -4038,7 +4038,7 @@ async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit
         }
         Ok(None) => return,
         Err(err) => {
-            tracing::warn!(run_id = %run_id, error = %err, "Failed to load run state after worker exit");
+            tracing::warn!(run_id = %run_id, error = ?err, "Failed to load run state after worker exit");
             return;
         }
     };
@@ -4064,7 +4064,7 @@ async fn append_worker_exit_failure(state: &AppState, run_id: RunId, worker_exit
     )
     .await
     {
-        tracing::warn!(run_id = %run_id, error = %err, "Failed to record the worker exit failure");
+        tracing::warn!(run_id = %run_id, error = ?err, "Failed to record the worker exit failure");
     }
 }
 
@@ -4305,7 +4305,7 @@ async fn deliver_answer_to_run(
         if let Err(err) =
             run_records::append(state, run_id, PlatformRecord::InterviewAnswered(answered)).await
         {
-            warn!(run_id = %run_id, question = qid, error = %err, "the answer was delivered but not recorded");
+            warn!(run_id = %run_id, question = qid, error = ?err, "the answer was delivered but not recorded");
         }
         Ok(())
     } else {
@@ -4447,7 +4447,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
             return;
         }
         Err(err) => {
-            tracing::error!(run_id = %run_id, error = %err, "Failed to load run state");
+            tracing::error!(run_id = %run_id, error = ?err, "Failed to load run state");
             fail_managed_run(
                 &state,
                 run_id,
@@ -4488,7 +4488,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
                 format!("Staging hook assets failed: {err}"),
             )
             .await;
-            tracing::error!(run_id = %run_id, error = %err, "Staging hook assets failed");
+            tracing::error!(run_id = %run_id, error = ?err, "Staging hook assets failed");
             return;
         }
     };
@@ -4550,7 +4550,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     let worker_exit = match started_worker.wait.await {
         Ok(exit) => exit,
         Err(err) => {
-            tracing::error!(run_id = %run_id, error = %err, "Failed while waiting on worker");
+            tracing::error!(run_id = %run_id, error = ?err, "Failed while waiting on worker");
             let message = format!("Worker wait failed: {err}");
             state.worker_runtime.force_stop(&worker_ref).await;
             let _ = run_records::lifecycle(
@@ -4568,10 +4568,10 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     match stderr_task.await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            tracing::warn!(run_id = %run_id, error = %err, "Worker stderr drain failed");
+            tracing::warn!(run_id = %run_id, error = ?err, "Worker stderr drain failed");
         }
         Err(err) => {
-            tracing::warn!(run_id = %run_id, error = %err, "Worker stderr task panicked");
+            tracing::warn!(run_id = %run_id, error = ?err, "Worker stderr task panicked");
         }
     }
 
@@ -4609,7 +4609,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
             return;
         }
         Err(err) => {
-            tracing::warn!(run_id = %run_id, error = %err, "Failed to load final run state from store");
+            tracing::warn!(run_id = %run_id, error = ?err, "Failed to load final run state from store");
             fail_managed_run(
                 &state,
                 run_id,

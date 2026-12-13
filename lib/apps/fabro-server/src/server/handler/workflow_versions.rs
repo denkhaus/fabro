@@ -98,7 +98,7 @@ fn read_error(err: WorkflowVersionStoreError) -> ApiError {
         ),
         err => {
             tracing::error!(
-                error = %err,
+                error = ?err,
                 error_chain = ?error::collect_chain(&err),
                 "Workflow version store read failed"
             );
@@ -142,7 +142,7 @@ fn store_error(err: WorkflowVersionStoreError) -> ApiError {
         ),
         err => {
             tracing::error!(
-                error = %err,
+                error = ?err,
                 error_chain = ?error::collect_chain(&err),
                 "Workflow version store operation failed"
             );

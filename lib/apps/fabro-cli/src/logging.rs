@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn tty_format_without_color_contains_no_ansi_sequences() {
         let output = render_tty_event(false, || {
-            tracing::error!(error = %"rate limited", "Request failed");
+            tracing::error!(error = ?"rate limited", "Request failed");
         });
 
         assert!(

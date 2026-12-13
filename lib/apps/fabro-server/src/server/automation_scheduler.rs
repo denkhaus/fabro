@@ -129,7 +129,7 @@ impl AutomationSchedulePlanner {
                         warn!(
                             automation_id = %automation.id,
                             trigger_id = %trigger.id,
-                            error = %err,
+                            error = ?err,
                             "Skipping invalid automation schedule trigger",
                         );
                         continue;
@@ -202,7 +202,7 @@ impl AutomationSchedulePlanner {
                     warn!(
                         automation_id = %key.automation_id,
                         trigger_id = %key.trigger_id,
-                        error = %err,
+                        error = ?err,
                         "Removing automation schedule cursor after next occurrence failed",
                     );
                     self.cursors.remove(&key);
@@ -213,7 +213,7 @@ impl AutomationSchedulePlanner {
                 warn!(
                     automation_id = %key.automation_id,
                     trigger_id = %key.trigger_id,
-                    error = %err,
+                    error = ?err,
                     "Removing automation schedule cursor after next occurrence failed",
                 );
                 self.cursors.remove(&key);

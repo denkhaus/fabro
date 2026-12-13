@@ -534,7 +534,7 @@ async fn push_with_budget(
                 warn!(
                     run_id = %run_id,
                     attempt,
-                    error = %error,
+                    error = ?error,
                     "Run branch push failed; retrying after a short backoff"
                 );
                 time::sleep(retry_delay).await;
@@ -549,7 +549,7 @@ async fn push_with_budget(
         Err(error) if push_error_is_transient(&error) => {
             warn!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "Run branch push failed with a transient error; one in-place retry after a longer window"
             );
             time::sleep(transient_delay).await;
@@ -751,7 +751,7 @@ pub(super) async fn redrive_stranded_run(
             // pass without counting a drive that never happened.
             warn!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "publish sweep: reading the origin branch failed"
             );
             Ok(PublishRedrive::Idle)
@@ -817,7 +817,7 @@ async fn fail_redrive(
         run_id = %run_id,
         run_branch = %run_branch,
         failures,
-        error = %error,
+        error = ?error,
         "publish sweep: the re-drive failed"
     );
     if flip_due {
@@ -1017,7 +1017,7 @@ pub(crate) async fn request_pull_request_if_enabled(state: &AppState, run_id: &R
         Ok(Some(run_state)) => run_state,
         Ok(None) => return,
         Err(err) => {
-            warn!(run_id = %run_id, error = %err, "could not read the run to request its pull request");
+            warn!(run_id = %run_id, error = ?err, "could not read the run to request its pull request");
             return;
         }
     };
@@ -1080,7 +1080,7 @@ pub(crate) async fn request_pull_request_if_enabled(state: &AppState, run_id: &R
     )
     .await
     {
-        warn!(run_id = %run_id, error = %err, "could not append the pull request request");
+        warn!(run_id = %run_id, error = ?err, "could not append the pull request request");
         return;
     }
     let Ok(Some(run_state)) = run_records::projection(state, *run_id).await else {

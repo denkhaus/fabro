@@ -77,7 +77,7 @@ fn store_error(error: fabro_work::Error) -> ApiError {
             "item_locked",
         ),
         other => {
-            tracing::error!(error = %other, "work store operation failed");
+            tracing::error!(error = ?other, "work store operation failed");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "work store operation failed",

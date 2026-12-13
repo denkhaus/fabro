@@ -412,7 +412,7 @@ pub(in crate::server::handler) async fn get_work_item_runs(
             Err(error) => {
                 tracing::warn!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "linked run summary read failed; the runs read skips it"
                 );
             }

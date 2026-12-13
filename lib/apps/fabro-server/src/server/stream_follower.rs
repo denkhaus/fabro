@@ -40,7 +40,7 @@ pub(crate) async fn follow_run(state: &AppState, run_id: RunId) {
     let head = match state.petri_projector.stream_head(run_id).await {
         Ok(head) => head.unwrap_or(0),
         Err(err) => {
-            warn!(run_id = %run_id, error = %err, "the run's stream head could not be read; following from its start");
+            warn!(run_id = %run_id, error = ?err, "the run's stream head could not be read; following from its start");
             0
         }
     };
@@ -96,7 +96,7 @@ async fn catch_up(state: &Arc<AppState>, run_id: RunId) {
         {
             Ok(items) => items,
             Err(err) => {
-                warn!(run_id = %run_id, error = %err, "the run's stream could not be read");
+                warn!(run_id = %run_id, error = ?err, "the run's stream could not be read");
                 return;
             }
         };

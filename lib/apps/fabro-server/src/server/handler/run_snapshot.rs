@@ -78,7 +78,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "repository-discovery",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed while discovering the snapshot repository"
             );
             return ApiError::new(
@@ -116,7 +116,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "size-measure",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed while measuring the snapshot repository"
             );
             return ApiError::new(
@@ -140,7 +140,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "staging-create",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to create the bundle staging file"
             );
             return ApiError::new(
@@ -160,7 +160,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "staging-prepare",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to prepare the bundle staging file"
             );
             return ApiError::new(
@@ -186,7 +186,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "bundle-create",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to start git bundle create"
             );
             return ApiError::new(
@@ -224,7 +224,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "bundle-create",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to reap git bundle create"
             );
             return ApiError::new(
@@ -243,7 +243,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "hash",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to hash the staged bundle"
             );
             return ApiError::new(
@@ -260,7 +260,7 @@ async fn get_run_snapshot(
             error!(
                 run_id = %id,
                 stage = "reopen",
-                error = %error,
+                error = ?error,
                 "run snapshot export failed to reopen the staged bundle"
             );
             return ApiError::new(
@@ -287,7 +287,7 @@ async fn get_run_snapshot(
                 run_id = %id,
                 stage = "body-stream",
                 sent = sent.load(Ordering::Relaxed),
-                error = %err,
+                error = ?err,
                 "snapshot bundle body failed mid-stream; the client must refuse it \
                  against x-bundle-sha256/x-bundle-bytes"
             );

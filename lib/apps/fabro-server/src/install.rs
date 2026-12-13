@@ -993,7 +993,7 @@ async fn post_install_sandbox_test(
             install_error_response(StatusCode::UNPROCESSABLE_ENTITY, check.missing_message())
         }
         Err(err) => {
-            warn!(error = %err, "install sandbox validation failed");
+            warn!(error = ?err, "install sandbox validation failed");
             install_error_response(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("daytona credential validation failed: {err}"),
@@ -1697,7 +1697,7 @@ async fn post_install_finish(
         vault_removals,
     };
     if let Err(err) = persistence_plan.persist_direct().await {
-        error!(error = %err, "install persistence failed");
+        error!(error = ?err, "install persistence failed");
         let status = StatusCode::INTERNAL_SERVER_ERROR;
         let detail = err.to_string();
         let title = status.canonical_reason().unwrap_or("Unknown").to_string();
@@ -1739,13 +1739,13 @@ async fn post_install_finish(
     )
     .await
     {
-        warn!(error = %err, "failed to seed default environment after install");
+        warn!(error = ?err, "failed to seed default environment after install");
     }
 
     if let Ok(settings) = fabro_config::ServerSettingsBuilder::from_toml(&settings_toml) {
         if let Err(err) = write_artifact_store_metadata(&settings, state.storage_dir.as_ref()).await
         {
-            warn!(error = %err, "failed to write artifact store metadata after install");
+            warn!(error = ?err, "failed to write artifact store metadata after install");
         }
     }
     if let Some(InstallObjectStoreState::S3 {
@@ -1776,7 +1776,7 @@ async fn post_install_finish(
             dev_token:     dev_token.clone(),
         };
         if let Err(err) = finish_hook(&info) {
-            warn!(error = %err, "install finish hook failed");
+            warn!(error = ?err, "install finish hook failed");
         }
     }
 

@@ -234,7 +234,7 @@ fn resolve_workflow_arg_impl(
             Ok(arg.to_path_buf())
         }
         Err(err) => {
-            tracing::debug!(arg = %arg.display(), error = %err, "Error discovering project config, returning literal");
+            tracing::debug!(arg = %arg.display(), error = ?err, "Error discovering project config, returning literal");
             Ok(arg.to_path_buf())
         }
     }

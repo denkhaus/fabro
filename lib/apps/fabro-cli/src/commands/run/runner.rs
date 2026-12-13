@@ -462,7 +462,7 @@ async fn run_worker_control_manager(
                         return;
                     }
                     Err(WorkerControlConnectError::Other(err)) => {
-                        tracing::debug!(error = %err, "Worker control stream disconnected");
+                        tracing::debug!(error = ?err, "Worker control stream disconnected");
                     }
                 }
             }
@@ -478,7 +478,7 @@ async fn run_worker_control_manager(
                 return;
             }
             Err(WorkerControlConnectError::Other(err)) => {
-                tracing::debug!(error = %err, "Worker control stream connection failed");
+                tracing::debug!(error = ?err, "Worker control stream connection failed");
                 let now = Instant::now();
                 failing_since.get_or_insert(now);
                 if control_loss_exceeded(failing_since, now, worker_is_orphaned()) {

@@ -44,7 +44,7 @@ Fixed server and per-run logs use a per-event-buffered writer opened with `O_APP
 The current operation is aborting. A human reviewing logs should investigate every ERROR.
 
 ```rust
-error!(server = %name, error = %err, "MCP server failed to start");
+error!(server = %name, error = ?err, "MCP server failed to start");
 error!(provider = %provider, status = %status, "LLM request failed after all retries");
 ```
 
@@ -54,7 +54,7 @@ Degraded behavior, fallback paths, or conditions that might indicate a problem.
 
 ```rust
 warn!(server = %name, "MCP server disconnected, removing tools");
-warn!(attempt = attempt, max = max_retries, error = %err, "LLM request failed, retrying");
+warn!(attempt = attempt, max = max_retries, error = ?err, "LLM request failed, retrying");
 ```
 
 ### INFO — The production log level
@@ -129,9 +129,11 @@ Server auth intentionally exposes a mutable `RequestAuth` context slot for publi
 | `output_tokens` | Token count for LLM output |
 
 **Field format specifiers:**
-- `%` (Display) for user-readable values: `server = %name`, `error = %err`, `path = %path.display()`
-- `?` (Debug) for internal/enum values: `level = ?params.level`, `status = ?response.status`
+- `%` (Display) for user-readable values: `server = %name`, `path = %path.display()`
+- `?` (Debug) for error captures and internal/enum values: `error = ?err`, `level = ?params.level`, `status = ?response.status`
 - No specifier for primitives: `tools = tool_count`, `attempt = 3`
+
+`?err` (Debug) is canonical for error captures: Debug preserves the error's cause chain, while Display flattens it to the top-level message. This has been the convention since the work#2062 sweep converted fabro-petri's error captures from `%err` to `?err`.
 
 ### Examples by crate
 
@@ -142,15 +144,15 @@ info!(turns = turn_count, tool_calls = total_calls, "Agent session complete");
 debug!(turn = turn_number, "Starting agent turn");
 debug!(tool = %name, "Executing tool call");
 debug!(tool = %name, duration_ms = elapsed, "Tool call complete");
-warn!(tool = %name, error = %err, "Tool execution failed");
+warn!(tool = %name, error = ?err, "Tool execution failed");
 ```
 
 **fabro-llm:**
 ```rust
 debug!(provider = %provider, model = %model, messages = count, "Sending LLM request");
 debug!(provider = %provider, model = %model, input_tokens = input, output_tokens = output, "LLM response received");
-warn!(provider = %provider, attempt = n, error = %err, "Request failed, retrying");
-error!(provider = %provider, error = %err, "Request failed after all retries");
+warn!(provider = %provider, attempt = n, error = ?err, "Request failed, retrying");
+error!(provider = %provider, error = ?err, "Request failed after all retries");
 ```
 
 **fabro-workflow:**

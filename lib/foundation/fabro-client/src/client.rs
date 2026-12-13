@@ -2968,6 +2968,7 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// Re-lane an unambiguously misrouted work item to the operator
     /// queue (denkhaus/work#2154, operator decision 2026-12-12): the
     /// run re-lane door — the placement is fixed server-side (no lane,
     /// the `ops` topic label on), a locked item is refused, and the
