@@ -34,8 +34,8 @@ pub use store::{
     WorkClaimEvent, WorkItemEdge, WorkOutboxEntry, WorkProject, WorkStore,
 };
 pub use tracker::{
-    NullTracker, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft, WorkItemFilter,
-    WorkItemPage, WorkItemSort, WorkItemStateFilter,
+    NullTracker, OPS_TOPIC_LABEL, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft,
+    WorkItemFilter, WorkItemPage, WorkItemSort, WorkItemStateFilter,
 };
 pub use tracker_error::TrackerError;
 

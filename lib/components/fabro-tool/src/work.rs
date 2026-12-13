@@ -340,6 +340,24 @@ pub struct FabroWorkReleaseParams {
     pub reason: String,
 }
 
+/// `fabro_work_relane` (denkhaus/work#2154, operator decision
+/// 2026-12-12): move an unambiguously misrouted work item to the
+/// operator's queue — the placement is fixed server-side (no lane,
+/// the `ops` topic label on); the evidence sentence is mandatory and
+/// lands as the audit comment.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FabroWorkRelaneParams {
+    /// The project id; omit it to use THIS run's project.
+    pub project:  Option<String>,
+    /// The provider-stable item key, e.g. `denkhaus/work#123`.
+    #[serde(rename = "itemKey")]
+    pub item_key: String,
+    /// The evidence sentence that establishes the misroute — must be
+    /// unambiguous from the item's own text or the repo's declared
+    /// facts; it lands as the item's audit comment verbatim.
+    pub evidence: String,
+}
+
 /// A validated next-claim request: the run selector is trimmed or absent
 /// (the session's own run), project and lane are non-blank.
 #[derive(Debug)]
@@ -647,6 +665,24 @@ pub async fn work_release(
         .map_err(|err| ToolError::from_anyhow(&err))
 }
 
+/// `fabro_work_relane` (denkhaus/work#2154): the boundary the tool
+/// enforces is the blank-value gate only — item key and evidence must
+/// be non-blank. The lock refusal, the fixed placement and the audit
+/// comment are the SERVER door's enforcement; the ambiguity judgment
+/// is the workflow prompt's.
+pub async fn work_relane(
+    backend: Arc<dyn FabroToolBackend>,
+    params: FabroWorkRelaneParams,
+) -> ToolResult<WorkItem> {
+    let project = resolve_project(params.project.as_deref())?;
+    let item_key = non_blank(&params.item_key, "itemKey")?;
+    let evidence = non_blank(&params.evidence, "evidence")?;
+    backend
+        .work_relane(&project, &item_key, &evidence)
+        .await
+        .map_err(|err| ToolError::from_anyhow(&err))
+}
+
 pub fn work_next_text(result: &WorkNextResult) -> String {
     match result.outcome.as_str() {
         "granted" => {
@@ -840,6 +876,19 @@ pub fn work_release_text(result: &WorkClaim) -> String {
     )
 }
 
+/// The re-lane rendering: the moved item and its new labels — the ops
+/// label's presence is the caller's visible confirmation of the fixed
+/// placement.
+pub fn work_relane_text(result: &WorkItem) -> String {
+    format!(
+        "re-laned {} — {} [{}] to the operator queue (labels: {})",
+        result.item_key,
+        result.title,
+        result.state,
+        result.labels.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -849,10 +898,12 @@ mod tests {
     use super::*;
 
     /// The create-capturing backend: `work_create` records the labels
-    /// the tool derived and the lane it named; every other door bails —
-    /// the tests below drive only the create mapping.
+    /// the tool derived and the lane it named, `work_relane` records
+    /// the re-lane mapping; every other door bails — the tests below
+    /// drive only those two mappings.
     struct CreateCaptureBackend {
-        calls: Mutex<Vec<CapturedCreate>>,
+        calls:        Mutex<Vec<CapturedCreate>>,
+        relane_calls: Mutex<Vec<CapturedRelane>>,
     }
 
     /// One recorded create: the project, the labels the tool derived,
@@ -863,10 +914,19 @@ mod tests {
         lane:    Option<String>,
     }
 
+    /// One recorded re-lane: the resolved project, the item key and
+    /// the evidence exactly as the door will receive them.
+    struct CapturedRelane {
+        project:  String,
+        item_key: String,
+        evidence: String,
+    }
+
     impl CreateCaptureBackend {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                calls: Mutex::new(Vec::new()),
+                calls:        Mutex::new(Vec::new()),
+                relane_calls: Mutex::new(Vec::new()),
             })
         }
     }
@@ -902,6 +962,38 @@ mod tests {
                 body:       String::new(),
                 state:      "open".to_string(),
                 labels:     Vec::new(),
+                priority:   2,
+                url:        "https://example.invalid/denkhaus/work/issues/9".to_string(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  None,
+                locked:     None,
+                fetched_at: None,
+                blocked_by: Vec::new(),
+                blocks:     Vec::new(),
+            })
+        }
+
+        async fn work_relane(
+            &self,
+            project: &str,
+            item_key: &str,
+            evidence: &str,
+        ) -> anyhow::Result<WorkItem> {
+            self.relane_calls
+                .lock()
+                .expect("relane calls lock")
+                .push(CapturedRelane {
+                    project:  project.to_string(),
+                    item_key: item_key.to_string(),
+                    evidence: evidence.to_string(),
+                });
+            Ok(WorkItem {
+                item_key:   item_key.to_string(),
+                title:      "Misrouted".to_string(),
+                body:       String::new(),
+                state:      "open".to_string(),
+                labels:     vec![fabro_work::OPS_TOPIC_LABEL.to_string()],
                 priority:   2,
                 url:        "https://example.invalid/denkhaus/work/issues/9".to_string(),
                 updated_at: None,
@@ -1341,6 +1433,116 @@ mod tests {
             lane:     lane.to_string(),
             item_key: None,
             run:      run.map(str::to_string),
+        }
+    }
+
+    // ── fabro_work_relane (denkhaus/work#2154) ─────────────────────────
+    // The tool's own enforcement is the blank-value gate and the
+    // mapping; lock, placement and audit live in the server door.
+
+    fn relane_params(item_key: &str, evidence: &str) -> FabroWorkRelaneParams {
+        FabroWorkRelaneParams {
+            project:  Some(" fabro ".to_string()),
+            item_key: item_key.to_string(),
+            evidence: evidence.to_string(),
+        }
+    }
+
+    /// A valid request resolves `self`/names the project and travels
+    /// trimmed: the door receives exactly the sentence that becomes the
+    /// audit comment.
+    #[tokio::test]
+    async fn a_relane_request_trims_and_travels_to_the_backend() {
+        let backend = CreateCaptureBackend::new();
+        let result = work_relane(
+            Arc::clone(&backend) as Arc<dyn FabroToolBackend>,
+            relane_params(
+                " denkhaus/work#2033 ",
+                " fix is in fabro-tofu, outside this repo ",
+            ),
+        )
+        .await
+        .expect("a normal relane maps");
+        assert_eq!(result.item_key, "denkhaus/work#2033");
+        let calls = backend.relane_calls.lock().expect("relane calls lock");
+        let captured = calls.last().expect("one relane call");
+        assert_eq!(captured.project, "fabro");
+        assert_eq!(captured.item_key, "denkhaus/work#2033");
+        assert_eq!(captured.evidence, "fix is in fabro-tofu, outside this repo");
+    }
+
+    /// The blank-value gate: a blank itemKey or a blank evidence is
+    /// refused BEFORE the backend — the audit comment cannot exist
+    /// without its evidence sentence.
+    #[tokio::test]
+    async fn a_blank_relane_value_is_refused_before_the_backend() {
+        for params in [
+            relane_params("   ", "evidence"),
+            relane_params("denkhaus/work#2033", ""),
+            relane_params("denkhaus/work#2033", "  \n "),
+        ] {
+            let backend = CreateCaptureBackend::new();
+            let error = work_relane(Arc::clone(&backend) as Arc<dyn FabroToolBackend>, params)
+                .await
+                .expect_err("a blank relane value is refused");
+            assert!(error.to_string().contains("must not be blank"), "{error}");
+            assert!(
+                backend
+                    .relane_calls
+                    .lock()
+                    .expect("relane calls lock")
+                    .is_empty(),
+                "the refused relane never reached the backend"
+            );
+        }
+    }
+
+    /// The wire shape: `itemKey` and `evidence` are both REQUIRED — the
+    /// params do not parse without them.
+    #[test]
+    fn the_relane_params_require_item_key_and_evidence() {
+        let parsed: FabroWorkRelaneParams = serde_json::from_value(serde_json::json!({
+            "itemKey": "denkhaus/work#2033",
+            "evidence": "fix is in another repository"
+        }))
+        .expect("the minimal params parse");
+        assert_eq!(parsed.project, None);
+
+        let error = serde_json::from_value::<FabroWorkRelaneParams>(serde_json::json!({
+            "itemKey": "denkhaus/work#2033"
+        }))
+        .expect_err("a relane without evidence does not parse");
+        assert!(
+            error.to_string().contains("evidence"),
+            "the refusal names the missing parameter: {error}"
+        );
+    }
+
+    /// The exact-description contract: the catalog description states
+    /// the fixed placement, the lock, the audit trace and the honest
+    /// ambiguity boundary — what the door enforces and what stays
+    /// prompt-side.
+    #[test]
+    fn the_relane_description_states_its_boundary() {
+        let definition = crate::tool_definitions()
+            .iter()
+            .find(|definition| definition.name == super::super::FABRO_WORK_RELANE_TOOL_NAME)
+            .expect("the relane tool is in the shared catalog");
+        let prose = definition.description.replace('`', "");
+        for fragment in [
+            "the placement is FIXED",
+            fabro_work::OPS_TOPIC_LABEL,
+            "the call names no lane",
+            "the lock always wins",
+            "The door cannot judge ambiguity",
+            "stays release-only",
+            "lands an audit comment",
+            "the operator's door",
+        ] {
+            assert!(
+                prose.contains(fragment),
+                "the description states the boundary — missing {fragment:?}: {prose}"
+            );
         }
     }
 

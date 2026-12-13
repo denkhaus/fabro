@@ -28,6 +28,9 @@
 #             startedMinutesAgo?,wallMs?,statusReason?,conclusionStatus?,
 #             concludedMinutesAgo?}],
 #    marks?: [{runId,field,verdict,byRun}],
+#    markFail?: {"<runId>": "<code>"} (the mark door fails with the typed
+#               code for these runs — the verdict door's settled refusal,
+#               work#2172's harness),
 #    observations?: [{runId,seq,category,text,triage?,recorded_at?}],
 #    comments?: {"<itemKey>": [{author,body,createdAt?,url?}...]},
 #    commentsFail?: ["<itemKey>"...] (the comments door fails for these keys — work#1854),
@@ -470,6 +473,16 @@ def main [
             if not ($wanted_field in ["merge" "closable"]) or not ($verdict in ["enabled" "refused" "parked" "verified"]) {
                 print -e $"fabro-work-shim: unknown field/verdict in '($pair)' — fields merge|closable, verdicts enabled|refused|parked|verified"
                 exit 2
+            }
+            # The verdict door's settled refusal (denkhaus/work#2172, the
+            # workflow-side contract pin, work#2171): the fixture's
+            # markFail key makes the mark fail with the door's typed code,
+            # bracketed like the real CLI renders it — the harness for the
+            # smokes' settled-drop arms.
+            let fail_code = ($logged | get -o markFail | default {} | get -o $run_id | default '')
+            if ($fail_code | is-not-empty) {
+                print -e $"run mark refused: the run was already settled on this field [($fail_code)]"
+                exit 1
             }
             let writer = ($env.FABRO_RUN_ID? | default "01SHIM0000000000000000000")
             let marks = ($logged | get -o marks | default [])

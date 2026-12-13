@@ -196,7 +196,12 @@ digraph Develop {
         // (ADR-0019). ADR-0039 stage G (#1115): fabro_work_close is GONE
         // — the adjudicator is the only closer; the superseded-close
         // arms record an observation note and end the run PR-less.
-        x.fabro_tools="fabro_run_search,fabro_run_set_title,fabro_work_next,fabro_work_show,fabro_work_list,fabro_work_update,fabro_work_release,fabro_observation_record",
+        // work#2154 (operator decision 2026-12-12): fabro_work_relane
+        // re-routes an UNAMBIGUOUSLY misrouted item to the operator's
+        // queue (no lane + `ops` label — the door's fixed placement, a
+        // locked item refused, the evidence sentence audited); a
+        // judgment-call item stays release-only.
+        x.fabro_tools="fabro_run_search,fabro_run_set_title,fabro_work_next,fabro_work_show,fabro_work_list,fabro_work_update,fabro_work_release,fabro_work_relane,fabro_observation_record",
         // ADR-0038 flip (2026-10-31): the presence contract — this
         // stage's session must call fabro_observation_record at least
         // once per pass; a stage that never calls it is INVALID

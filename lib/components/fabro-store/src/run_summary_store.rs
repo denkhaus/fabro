@@ -542,11 +542,6 @@ impl RunSummaryStore {
     /// merger's worklist is the `closable` anti-join restricted to
     /// `merge = enabled`.
     ///
-    /// The PR-presence invariant (denkhaus/work#1485) holds structurally
-    /// here: a `merge = enabled` run in the closable queue must carry a
-    /// pull request — PR-less merge-enabled runs are excluded from the
-    /// closable queue build, historical verdicts included.
-    ///
     /// The `admit` set (denkhaus/work#2115): run ids the caller
     /// re-admits DESPITE a settled verdict — the merge queue's
     /// pool-arm. A terminal run whose claim released (the pool fold
@@ -612,19 +607,23 @@ impl RunSummaryStore {
         // arm at all (nothing excludes anyone — the subquery answers
         // empty on its own).
         push_verdict_exclusion(&mut query, field, admit);
-        // The PR-presence invariant at queue build (denkhaus/work#1485):
-        // a run with merge=enabled in the closable queue must carry a
-        // pull request, so the merger's resolve pass is never handed an
-        // unmergeable packet (the merge door would answer
-        // merge_no_pull_request and leave the packet parkable only). The
-        // exclusion lives in the SQL — LIMIT pages the FILTERED worklist,
-        // has_more stays honest — and queue-build filtering is the
-        // defensive point: it also catches historical verdicts already
-        // written. The shared builder keeps both queue shapes from
-        // drifting (denkhaus/work#1972).
-        if field == OrchestrationField::Closable {
-            push_pr_presence_exclusion(&mut query);
-        }
+        // WORK#1485'S PR-PRESENCE EXCLUSION IS REVERSED (work#2167): the
+        // closable queues list merge-enabled runs regardless of any
+        // stored PR copy — fold or summary. The queue-build filter
+        // starved TWICE on live runs: the work#2054 run (2026-12-11, the
+        // summary-only predicate ejected a fold-carried PR) and the
+        // work#1414 run (2026-12-12 — the run carried an OPEN pull
+        // request and BOTH stored copies lacked the number, so even the
+        // fold-first repair still hid a merge-enabled run from its last
+        // worklist while its `awaiting_merge` claim held the lane). THE
+        // MERGE DOOR IS THE SOLE AUTHORITY for PR-less packets: it reads
+        // the settled fold at merge time and answers
+        // `merge_no_pull_request` (409) for a genuinely PR-less packet,
+        // and the merger parks such a packet mechanically before the
+        // door (its malformed arm) — deterministic, safe, and the queue
+        // no longer hides anything from the door. A queue-side PR filter
+        // can only ever be wrong twice: once for a PR that arrives
+        // later, once for a stored copy that lies.
         push_order(
             &mut query,
             RunSummarySort::CreatedAt,
@@ -646,9 +645,12 @@ impl RunSummaryStore {
     /// `merge = verified` must list here, or the closing pass's retry
     /// sweep and its work#2144 admission pre-check (the live claim run
     /// must be on a satisfying worklist) never reach the close; parked and
-    /// pending runs never match a settled verdict. The PR-presence
-    /// invariant (denkhaus/work#1485) holds here too: a PR-less
-    /// `merge = enabled` run never lists on the closable queue. An
+    /// pending runs never match a settled verdict. The work#1485
+    /// PR-presence exclusion is REVERSED here too (work#2167 — the
+    /// work#1414 starvation: a merge-enabled run with an open PR whose
+    /// BOTH stored copies lacked the number stayed off this worklist):
+    /// the list carries merge-enabled runs regardless of any stored PR
+    /// copy, and the close path's own guards govern what closes. An
     /// ARCHIVED run never lists (denkhaus/work#1321): the archive removes the
     /// run from circulation on every worklist. The join lives in SQL
     /// over `run_orchestration_verdicts` (denkhaus/work#2125) — the
@@ -671,15 +673,6 @@ impl RunSummaryStore {
             query.push(" AND workflow_slug = ").push_bind(workflow);
         }
         push_verdict_membership(&mut query, field, verdict);
-        // The PR-presence invariant at queue build (denkhaus/work#1485):
-        // the closing pass reads `closable = enabled`, and a
-        // merge=enabled run without a pull request was never mergeable —
-        // the same structural exclusion as the anti-join queue keeps it
-        // out of this worklist too (historical verdicts included), built
-        // by the shared exclusion helper (denkhaus/work#1972).
-        if field == OrchestrationField::Closable {
-            push_pr_presence_exclusion(&mut query);
-        }
         push_order(
             &mut query,
             RunSummarySort::CreatedAt,
@@ -1155,34 +1148,52 @@ static SIZE_RANK_CASE_SQL: LazyLock<String> = LazyLock::new(|| {
     case
 });
 
-/// The PR-presence exclusion shared by the queue builders
-/// (denkhaus/work#1972, deduped from denkhaus/work#1485): a
-/// `merge = enabled` run on the closable queue must carry a pull
-/// request. A PR-less merge-enabled run is excluded at queue build, so
-/// the merger's resolve pass is never handed an unmergeable packet (the
-/// merge door would answer merge_no_pull_request and leave the packet
-/// parkable only) and historical verdicts already written are covered
-/// too. The exclusion lives in the SQL — LIMIT pages the FILTERED
-/// worklist, has_more stays honest. The merge-enabled set is a subquery
-/// over the materialized `run_orchestration_verdicts` table
-/// (denkhaus/work#2125): with no merge-enabled run the subquery answers
-/// empty and the exclusion is vacuously true.
-fn push_pr_presence_exclusion(builder: &mut QueryBuilder<Sqlite>) {
-    builder.push(" AND NOT (runs.id IN (SELECT run_id FROM run_orchestration_verdicts WHERE                   field = ");
-    builder.push_bind(OrchestrationField::Merge.to_string());
-    builder.push(" AND verdict = ");
-    builder.push_bind(OrchestrationVerdict::Enabled.to_string());
-    builder.push(") AND json_extract(runs.summary_json, '$.pull_request.number') IS NULL)");
-}
+// WORK#1485'S PR-PRESENCE EXCLUSION IS REVERSED (work#2167). This
+// helper — and the closable-queue filtering it served on the anti-join
+// queue AND the settled-verdict queue — is DELETED. The history stays
+// as the warning the next queue-build filter must read first:
+//
+// The invariant (denkhaus/work#1485): a `merge = enabled` run on the
+// closable queue must carry a pull request, so the merger was never
+// handed an unmergeable packet — the merge door would answer
+// `merge_no_pull_request` and leave the packet parkable only. The
+// exclusion lived in the SQL over TWO stored PR copies: the fold first
+// (denkhaus/work#2167's fold-first repair, PR #960), the summary copy
+// beside it for runs without a fold row (the shared builder landed
+// with denkhaus/work#1972).
+//
+// It starved TWICE on live runs anyway. 2026-12-11 (the work#2054 run,
+// PR #936): the PR was created post-exit, the fold carried it, the
+// summary copy stayed null — the summary-trusting predicate ejected the
+// enabled run from its LAST worklist, the live `awaiting_merge` claim
+// blocked the whole develop lane, and only the operator's manual merge
+// ended it. The fold-first repair (PR #960) answered that shape. The
+// very next day (the work#1414 run, 01M9KKMM8V39WRRFTD705PMT3C): the
+// run was terminal, merge=enabled (the dispose door itself answered
+// `verdict_settled` on the re-mark), its claim in `awaiting_merge`, its
+// PR OPEN — and it listed on NO worklist, because BOTH stored copies
+// lacked the number for a run that carried the PR live. The class
+// survived the source swap: any stored copy can lack the number, so
+// filtering on stored copies can always starve.
+//
+// The second-opinion review's recommendation (2026-12-12, operator
+// approved) ends the class: the MERGE DOOR is the sole authority. It
+// reads the settled fold at merge time and answers
+// `merge_no_pull_request` (409) for a genuinely PR-less packet; the
+// merger's own malformed arm parks a PR-less entry mechanically before
+// the door. The queue lists; the door refuses; the packet parks —
+// deterministic, safe, and nothing is ever hidden from the door again.
+// A queue-side PR filter can only ever be wrong twice: once for a PR
+// that arrives later, once for a stored copy that lies.
 
-/// The queue builders' status set (denkhaus/work#2155): the terminal
+// The queue builders' status set (denkhaus/work#2155): the terminal
 /// kinds, plus — on the plain merge sweep only — the blocked runs whose
 /// park is a FINISHED park (`RunStatus::FINISHED_PARK_REASONS`, read
-/// off the stored summary's status). The terminal list stays the
-/// enum-derived literal; the park reasons are bound values derived from
-/// the same slice [`RunStatus::is_finished_park`] matches, so the SQL
-/// set and the predicate cannot drift. `admit_parks` is the caller's
-/// plain-sweep arm: false keeps the terminal set byte-for-byte.
+// off the stored summary's status). The terminal list stays the
+// enum-derived literal; the park reasons are bound values derived from
+// the same slice [`RunStatus::is_finished_park`] matches, so the SQL
+// set and the predicate cannot drift. `admit_parks` is the caller's
+// plain-sweep arm: false keeps the terminal set byte-for-byte.
 fn push_queue_status_set(
     builder: &mut QueryBuilder<Sqlite>,
     field: OrchestrationField,
@@ -1975,8 +1986,9 @@ mod tests {
         let mut merged = projection(run_id(4, 1), "merged run", base);
         merged.status = sample_status(RunStatusKind::Succeeded);
         merged.spec.workflow_slug = Some("develop".to_string());
-        // The PR-presence invariant (denkhaus/work#1485): a merged run
-        // carries the pull request it was merged through.
+        // The fixture's merged run carries the pull request it was
+        // merged through (the run's own evidence, not a worklist
+        // precondition — work#2167 reversed the queue-side PR filter).
         merged.pull_request = Some(PullRequestLink {
             owner:            "denkhaus".to_string(),
             repo:             "fabro".to_string(),
@@ -2480,9 +2492,9 @@ mod tests {
         let mut pending_run = projection(run_id(11, 2), "merge pending", base);
         let mut refused_run = projection(run_id(12, 3), "merge refused", base);
         let mut parked_run = projection(run_id(13, 4), "merge parked", base);
-        // The PR-presence invariant (denkhaus/work#1485): the
-        // merge-enabled run carries the pull request that lets it reach
-        // the merger's worklist.
+        // The merge-enabled fixture run carries its pull request (the
+        // run's own evidence — the queue lists merge-enabled runs
+        // regardless of stored PR copies now, work#2167).
         enabled_run.pull_request = Some(PullRequestLink {
             owner:            "denkhaus".to_string(),
             repo:             "fabro".to_string(),
@@ -2604,15 +2616,85 @@ mod tests {
         );
     }
 
-    /// The PR-presence invariant at queue build (denkhaus/work#1485): a
-    /// run with `merge = enabled` in the closable queue must carry a
-    /// pull request — a PR-less merge-enabled run (the run 01M7T9Q75D62…
-    /// defect: a cancelled run whose merge verdict was written without a
-    /// PR) never reaches the merger's resolve pass, on the anti-join
-    /// queue AND the settled-verdict queue, while the merge field's own
-    /// queue stays untouched.
+    /// Seed a petri_projection row whose projection carries the pull
+    /// request link — the way the projector's fold holds a PR the runs
+    /// row's summary copy may predate (the post-exit PR race).
+    /// denkhaus/work#2167 (the 2026-12-11 lane starvation, the work#2054
+    /// run behind PR #936) — REVERSED (work#2167, the work#1414
+    /// starvation, 2026-12-12): the PR-presence queue-build exclusion is
+    /// GONE, and the strongest inclusion holds — a merge-enabled run
+    /// whose PR is absent from BOTH stored sources (no fold row, no
+    /// summary copy — exactly the work#1414 shape where both copies lack
+    /// the number) STILL LISTS on the merger's worklist. The merge door
+    /// is the sole authority: it reads the settled fold at merge time and
+    /// answers `merge_no_pull_request` for a genuinely PR-less packet,
+    /// which the merger parks deterministically.
     #[tokio::test]
-    async fn closable_queue_excludes_prless_merge_enabled_runs() {
+    async fn closable_queue_keeps_an_enabled_run_whose_pr_copies_are_both_absent() {
+        use fabro_types::{OrchestrationField, OrchestrationVerdict};
+
+        use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-11T00:37:00Z");
+        // The starvation shape: terminal, merge = enabled, the PR
+        // absent from the runs row AND from the fold — no stored copy
+        // anywhere, the run the work#1485 invariant and the fold-first
+        // repair both still excluded.
+        let mut starved = projection(run_id(21, 1), "the starved run", base);
+        starved.status = sample_status(RunStatusKind::Succeeded);
+        starved.spec.workflow_slug = Some("develop".to_string());
+        write(&store, &starved).await;
+        store
+            .platform_records()
+            .append(
+                &starved.spec.run_id,
+                &PlatformRecord::RunOrchestration(RunOrchestrationRecord {
+                    field:   OrchestrationField::Merge,
+                    verdict: OrchestrationVerdict::Enabled,
+                    by_run:  None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let worklist = store
+            .adjudication_queue(
+                OrchestrationField::Closable,
+                Some((OrchestrationField::Merge, OrchestrationVerdict::Enabled)),
+                Some("develop"),
+                10,
+                dt("2026-12-11T06:23:00Z"),
+                &[],
+            )
+            .await
+            .expect("the merger worklist reads");
+
+        assert_eq!(
+            worklist.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![starved.spec.run_id],
+            "the merge-enabled run lists even with BOTH stored PR copies absent — \
+             the queue trusts the merge door, never stored PR copies (work#2167)"
+        );
+    }
+
+    /// The work#1485 invariant REVERSED (work#2167, the work#1414
+    /// starvation of 2026-12-12 — the second live starvation of the same
+    /// predicate): the closable queues list merge-enabled runs
+    /// REGARDLESS of any stored PR copy. A PR-less merge-enabled run
+    /// (the run 01M7T9Q75D62… defect: a cancelled run whose merge
+    /// verdict was written without a PR) now LISTS on the merger's
+    /// worklist, the plain closable queue and the closing-pass worklist —
+    /// the merge door is the sole authority for PR-less packets (it
+    /// answers `merge_no_pull_request` off the settled fold), and the
+    /// merger parks such a packet deterministically instead of the queue
+    /// hiding it. The queue-build filtering pre-dated the fold-first
+    /// repair and still starved: the work#1414 run carried an open PR
+    /// and BOTH stored copies lacked the number. The merge field's own
+    /// queue is untouched.
+    #[tokio::test]
+    async fn closable_queue_keeps_prless_merge_enabled_runs_for_the_merge_door() {
         use fabro_types::{OrchestrationField, OrchestrationVerdict};
 
         use crate::platform_records::{PlatformRecord, RunOrchestrationRecord};
@@ -2689,8 +2771,9 @@ mod tests {
 
         let now = dt("2026-11-05T13:00:00Z");
         // The merger's worklist (requires merge=enabled): the PR-less
-        // run never lists — the resolve pass is never handed an
-        // unmergeable packet.
+        // run LISTS — the resolve pass is handed the packet, and the
+        // merge door (or the merger's own mechanical park arm) is the
+        // authority that refuses it.
         let merger_queue = store
             .adjudication_queue(
                 OrchestrationField::Closable,
@@ -2702,31 +2785,41 @@ mod tests {
             )
             .await
             .expect("the merger worklist reads");
+        let mut merger_ids = merger_queue.iter().map(|run| run.id).collect::<Vec<_>>();
+        merger_ids.sort();
+        let mut merger_want = vec![with_pr.spec.run_id, prless_pending.spec.run_id];
+        merger_want.sort();
         assert_eq!(
-            merger_queue.iter().map(|run| run.id).collect::<Vec<_>>(),
-            vec![with_pr.spec.run_id],
-            "the closable queue serves PR-carrying merge-enabled runs only"
+            merger_ids, merger_want,
+            "the merger's worklist lists merge-enabled runs regardless of stored PR \
+             copies — the door refuses the PR-less packet, never the queue"
         );
 
-        // The plain closable anti-join (no requirement) excludes the
-        // PR-less merge-enabled runs too — the invariant is the queue's,
-        // not the requirement's — while the parked run stays queued.
+        // The plain closable anti-join (no requirement) keeps the
+        // PR-less merge-enabled run too, beside the PR-carrying one and
+        // the parked run.
         let closable_queue = store
             .adjudication_queue(OrchestrationField::Closable, None, None, 50, now, &[])
             .await
             .expect("the closable queue reads");
         let mut closable_ids = closable_queue.iter().map(|run| run.id).collect::<Vec<_>>();
         closable_ids.sort();
-        let mut want = vec![with_pr.spec.run_id, parked.spec.run_id];
+        let mut want = vec![
+            with_pr.spec.run_id,
+            parked.spec.run_id,
+            prless_pending.spec.run_id,
+        ];
         want.sort();
         assert_eq!(
             closable_ids, want,
-            "PR-less merge-enabled runs leave the closable queue; a parked merge \
-             verdict (not enabled) keeps queueing"
+            "the PR-less merge-enabled run keeps queueing on the plain closable \
+             queue — the invariant is the merge door's, not the queue's"
         );
 
-        // The settled-verdict queue (the closing pass) excludes the
-        // PR-less merge-enabled run as well.
+        // The settled-verdict queue (the closing pass) lists the PR-less
+        // merge-enabled run as well — its closable verdict is settled
+        // enabled, and the closing pass's own admission pre-check
+        // (work#2144) governs what it closes.
         let closing = store
             .verdict_queue(
                 OrchestrationField::Closable,
@@ -2737,9 +2830,11 @@ mod tests {
             )
             .await
             .expect("the closing-pass queue reads");
-        assert!(
-            closing.is_empty(),
-            "the PR-less merge-enabled run never lists on the closing-pass worklist"
+        assert_eq!(
+            closing.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![prless_settled.spec.run_id],
+            "the PR-less merge-enabled run lists on the closing-pass worklist — the \
+             closing pass's own pre-check governs the close, not a queue-side PR filter"
         );
 
         // The merge field's own queue is untouched by the invariant: the

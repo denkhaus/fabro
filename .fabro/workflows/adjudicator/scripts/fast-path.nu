@@ -42,7 +42,20 @@
 # blocked review settles it merge=verified, the item closing on the
 # verdict. A park carrying a pull request never takes the LLM-free
 # `enabled` (the merger's worklist keeps the terminal set): it packets.
-# A park without one refuses like every empty run.
+#
+# ZERO-WORK SHAPE (work#2171, ADR-0061 decision 5): a run that claimed
+# NO work item and carries NO pull request delivered nothing — the
+# lane-backpressure parks whose painpoints echoed the drained lane (the
+# 2026-12-11 storm). Since work#2169 the fire-time pool read applies
+# the grant guards, so the shape is unrepresentable on new flow; its
+# arms RETIRED here: no packet (the LLM never judges a mechanical
+# shape), no refused mark (the refusal released a claim that was never
+# held and settled nothing but the queue read). The entry is skipped —
+# the operator dispositions the backlog parks through the existing
+# doors (ADR-0057: the gear is never the reaper). The routed-note
+# classes are EXEMPT: the lane-drained marker is a worklist concern
+# (the tranche-demand filing, ADR-0044's one exception), not a
+# zero-work verdict input.
 #
 # HUMAN_NEEDED (work#1072, stage-F consequence): a run whose terminal
 # kind is human_needed parks DIRECTLY, LLM-free — the deadlock exit
@@ -282,11 +295,15 @@ def item-moved-after-run [item_updated: any, completed_at: any]: nothing -> bool
 # One verdict write through the door (HARD: a failed mark fails the
 # stage — the engine retries the whole sweep; marks are idempotent at
 # the fold, a re-sweep is gap-safe). The wrapper is the shared policy
-# (#1132); this alias carries the script's FIELD. The optional note is
+# (#1132); this alias carries the script's FIELD. mark-run-hard answers
+# whether the verdict wrote (false on the verdict door's settled
+# answer, work#2171 — the benign skip); the sweep's marks need no
+# caller-side handling beyond the skip mark-run-hard already did. The
+# optional note is
 # the park's WHY (work#1419 fold): mark-run-hard carries it verbatim
 # onto the verdict-rationale channel — an empty note keeps the bare
 # verdict.
-def mark-run [run_id: string, verdict: string, note: string = '']: nothing -> nothing {
+def mark-run [run_id: string, verdict: string, note: string = '']: nothing -> bool {
     mark-run-hard $CALLER $FIELD $run_id $verdict $note
 }
 
@@ -301,6 +318,7 @@ def main [--smoke]: nothing -> nothing {
     mut skipped_parked = []
     mut parked_waiting = []
     mut parked_sweep = []
+    mut skipped_zero_work = []
     for entry in $entries {
         let run_id = $entry.run.id
         let work_item = ($entry | get -o work_item | default '')
@@ -331,17 +349,17 @@ def main [--smoke]: nothing -> nothing {
             let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at)) and (not $landed)
             # work#1953: the parked sweep surface — EVERY parked entry
             # the queue holds (gated AND re-entered alike) rides the
-            # adjudication record with the claim's item/project and the
-            # shape signal (the planner's `already landed:` note, the
-            # park-cause record the evidence stage and the journal
-            # carry), for the settle stage's stale-park sweep. The
-            # direct parks below (human-needed, already-landed) were
-            # PENDING at read time and join NEXT lap's sweep.
+            # adjudication record with the claim's item/project for the
+            # settle stage's stale-park sweep. The direct parks below
+            # (human-needed, already-landed) were PENDING at read time
+            # and join NEXT lap's sweep. work#2171: the already-landed
+            # shape signal left the surface with the no_filing triage
+            # arm it fed — the sweep's disposition keys on the item's
+            # closed state alone.
             $parked_sweep = ($parked_sweep | append {
                 run_id: $run_id,
                 work_item: (null-if-empty $work_item),
                 project: (null-if-empty $project),
-                already_landed: $landed,
             })
             if $gated {
                 $parked_waiting = ($parked_waiting | append $run_id)
@@ -397,6 +415,22 @@ def main [--smoke]: nothing -> nothing {
         }
         let painpoints = (distinct-painpoints $observations)
         let routed = (routed-notes $observations)
+        if ($work_item | is-empty) and (not $has_pr) and ($routed | is-empty) {
+            # work#2171 (ADR-0061 decision 5): the zero-work shape — no
+            # claimed item, no pull request, no routed marker. The run
+            # delivered nothing and the deterministic plane owns the
+            # class (the fire-time grant guards, work#2169, make it
+            # unrepresentable on new flow). SKIP: no packet — the LLM
+            # pass judges content, never the mechanical no-PR shape the
+            # 2026-12-11 lap burned its budget re-refusing — and no
+            # refused mark — the refusal would settle nothing but the
+            # queue read and release a claim that was never held. The
+            # backlog parks stand for the operator (ADR-0057). The
+            # routed classes stay exempt above: the lane-drained filing
+            # is a worklist concern, not a zero-work verdict.
+            $skipped_zero_work = ($skipped_zero_work | append $run_id)
+            continue
+        }
         let radius_count = (read-radius $project $work_item | length)
         if ($painpoints | is-empty) and ($routed | is-empty) and $radius_count == 0 {
             # The trivial mass: mark directly, no LLM call.
@@ -404,8 +438,12 @@ def main [--smoke]: nothing -> nothing {
             # admits) never takes the LLM-free `enabled` — the merger's
             # worklist keeps the terminal set, so an enabled park would
             # leave every queue unmerged. The pull-request shape goes to
-            # the agent pass; the no-pull-request park refuses like
-            # every empty run.
+            # the agent pass; the no-pull-request shape here carries a
+            # claimed item (the zero-work shape skipped above), a real
+            # failed lap the queue must settle: refused releases nothing
+            # the reconciler's failed-family arm has not already
+            # released pre-verdict (work#1620), and the refusal is what
+            # keeps the entry from stranding in the worklist.
             let blocked_reason = ($entry.run | get -o lifecycle | default {} | get -o status | default {} | get -o blocked_reason | default null)
             if $has_pr and (is-finished-park $terminal_kind $blocked_reason) {
                 $packets = ($packets | append (packet $run_id $work_item "pending" $painpoints $routed $observations $radius_count $has_pr))
@@ -435,8 +473,8 @@ def main [--smoke]: nothing -> nothing {
     # the board tile — the operator reads what THIS pass did without
     # opening the run, the parked classes named (work#1419: the park is
     # the attention signal). Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting($more)"
-    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\); \(($parked_sweep | length)\) parked sweep entries \(work#1953\)"
+    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting; \(($skipped_zero_work | length)\) zero-work skipped($more)"
+    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\); \(($skipped_zero_work | length)\) zero-work skipped \(work#2171\); \(($parked_sweep | length)\) parked sweep entries \(work#1953\)"
 
     # The packet-list contract (work#1615): the reconcile stage after
     # the agent pass classifies exactly THESE runs from the queue
@@ -464,8 +502,12 @@ def main [--smoke]: nothing -> nothing {
         parked_waiting: $parked_waiting,
         # work#1953: the stale-park sweep surface for the settle stage —
         # every parked entry the queue holds, with the claim's
-        # item/project and the already-landed shape signal.
+        # item/project.
         parked_sweep: $parked_sweep,
+        # work#2171: the zero-work shapes (no claimed item, no pull
+        # request) the sweep skipped — never packeted, never refused,
+        # the operator's backlog doors own them.
+        skipped_zero_work: $skipped_zero_work,
         batch_size: $batch,
         remaining_in_queue: $remaining,
     }

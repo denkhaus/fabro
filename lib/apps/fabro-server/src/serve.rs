@@ -803,6 +803,10 @@ where
     spawn_run_publish_supervisor(Arc::clone(&state));
     spawn_run_terminal_cleanup_supervisor(Arc::clone(&state));
     let work_reconciler = server::work_reconciler::spawn(Arc::clone(&state));
+    // The flow plane's watchdog (denkhaus/work#2170): an independent
+    // vantage over the reconciler's pass clock — the watched loop
+    // cannot watch itself.
+    let flow_plane_watchdog = server::line_health::spawn_flow_plane_watchdog(Arc::clone(&state));
     spawn_run_retention_supervisor(Arc::clone(&state));
     spawn_env_build_reaper(Arc::clone(&state));
     spawn_run_stall_watchdog(Arc::clone(&state));
@@ -978,6 +982,7 @@ where
         cleanup_handle.abort();
         pull_request_creation_supervisor.abort();
         work_reconciler.abort();
+        flow_plane_watchdog.abort();
     }
     if let Err(join_err) = pull_request_creation_supervisor.await {
         if !join_err.is_cancelled() {

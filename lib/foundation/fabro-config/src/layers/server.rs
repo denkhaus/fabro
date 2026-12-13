@@ -40,6 +40,8 @@ pub struct ServerLayer {
     pub logging:      Option<ServerLoggingLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrations: Option<ServerIntegrationsLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_plane:   Option<ServerFlowPlaneLayer>,
 }
 
 /// `[server.listen]` — shared bind transport.
@@ -228,6 +230,20 @@ pub struct ServerRunChannelLayer {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir:     Option<String>,
+}
+
+/// `[server.flow_plane]` — the deterministic flow plane's liveness
+/// declaration (ADR-0061 decision 7, work#2170): the work reconciler's
+/// pass-age verdict thresholds. Absent fields resolve to `None`, and
+/// the server derives the engine default from its own constants (the
+/// reconciler's pass interval and boot delay) — no prose copy here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
+#[serde(deny_unknown_fields)]
+pub struct ServerFlowPlaneLayer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_passes:  Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_minutes: Option<u64>,
 }
 
 /// `[server.logging]` — process-owned logging configuration for the server.

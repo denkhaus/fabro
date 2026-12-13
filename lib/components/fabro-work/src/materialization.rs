@@ -1106,6 +1106,17 @@ impl TrackerProvider for MaterializedTracker {
         Ok(item)
     }
 
+    async fn add_labels(
+        &self,
+        project: &WorkProject,
+        item_key: &str,
+        labels: &[String],
+    ) -> anyhow::Result<WorkItem> {
+        let item = self.forge.add_labels(project, item_key, labels).await?;
+        self.materialize_write(project, &item).await?;
+        Ok(item)
+    }
+
     async fn close(
         &self,
         project: &WorkProject,

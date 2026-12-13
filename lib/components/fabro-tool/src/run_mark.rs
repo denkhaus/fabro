@@ -83,7 +83,11 @@ pub struct FabroRunMarkParams {
     /// escalation the next pass resumes), or `verified` (a `merge`-only
     /// verdict: the adjudicator verified the run's park — the demand is
     /// already satisfied or its basis stale; the run leaves the queue,
-    /// its claim holds until the close lands it).
+    /// its claim holds until the close lands it). The settle rule
+    /// (work#1968): an already-landed park settles `merge=verified`,
+    /// NEVER a repeated `parked` — a re-park re-serves the packet every
+    /// lap; `parked` stays for evidence that fails verification or
+    /// shapes that are not the already-landed class (work#2165).
     pub verdict: FabroOrchestrationVerdict,
 }
 

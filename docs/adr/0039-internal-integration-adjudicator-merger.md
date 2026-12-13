@@ -74,7 +74,12 @@ will not use.
    below). `parked` in both fields is an operator escalation
    (adjudication policy fork; unresolvable merge conflict). Dataset
    fields are the ONLY coupling between workflows — no messaging
-   conventions.
+   conventions. Amended by ADR-0061 (landed 2026-12-12, PRs
+   #958–#965): the writer is no longer last-write-wins — the mark door
+   classifies every write against the transition table
+   (`fabro_types::verdict_grammar`): a settled field takes no further
+   write, and `refused` → `enabled` is legal only under the pool
+   re-admission evidence shape.
 7. **Mechanical fast path, agent where judgment is needed**: the
    trivial case (no markers, no painpoints, empty radius) closes
    mechanically without an LLM call; the agent pass runs only where

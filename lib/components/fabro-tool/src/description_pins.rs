@@ -12,12 +12,13 @@
 
 use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
 use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
+use fabro_types::verdict_grammar::VERDICT_SETTLED_WIRE_CODE;
 use fabro_types::{
     MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS, MAX_WORKFLOW_VERSION_BYTES,
-    MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, RUN_FILE_READ_MAX_BYTES,
-    RunStatusKind,
+    MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES, OrchestrationVerdict,
+    RUN_FILE_READ_MAX_BYTES, RunStatusKind,
 };
-use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
+use fabro_work::{AcceptanceState, LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
 use crate::ask::MAX_QUESTION_CHARS;
 use crate::ask_operator::{
@@ -56,8 +57,9 @@ use crate::{
     FABRO_RUN_WAIT_TOOL_NAME, FABRO_SESSION_READ_TOOL_NAME, FABRO_SESSION_SEARCH_TOOL_NAME,
     FABRO_WORK_CLOSE_TOOL_NAME, FABRO_WORK_COMMENT_CREATE_TOOL_NAME, FABRO_WORK_COMMENTS_TOOL_NAME,
     FABRO_WORK_CREATE_TOOL_NAME, FABRO_WORK_LIST_TOOL_NAME, FABRO_WORK_NEXT_TOOL_NAME,
-    FABRO_WORK_RADIUS_TOOL_NAME, FABRO_WORK_RELEASE_TOOL_NAME, FABRO_WORK_SHOW_TOOL_NAME,
-    FABRO_WORK_UPDATE_TOOL_NAME, FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
+    FABRO_WORK_RADIUS_TOOL_NAME, FABRO_WORK_RELANE_TOOL_NAME, FABRO_WORK_RELEASE_TOOL_NAME,
+    FABRO_WORK_SHOW_TOOL_NAME, FABRO_WORK_UPDATE_TOOL_NAME,
+    FABRO_WORKFLOW_VERSION_CREATE_TOOL_NAME,
 };
 
 /// One row: the tool name, then `(what is limited, the fragment the
@@ -168,6 +170,51 @@ fn pins() -> Pins {
             (
                 "verified hold",
                 "its claim HOLDS until the close lands it".to_string(),
+            ),
+            // The already-landed settle rule (denkhaus/work#2165, PR
+            // #958) and the transition table (denkhaus/work#2172) pin
+            // different layers of the same door: the settle rule is the
+            // adjudicator's WHEN-to-write discipline, the table is what
+            // the door accepts. Both survive.
+            (
+                "already-landed settle",
+                "settles merge=verified, NEVER a repeated parked".to_string(),
+            ),
+            // The transition table (denkhaus/work#2172): the settled set
+            // is formatted from [`OrchestrationVerdict::SETTLED`] — the
+            // classifier refuses on `is_settled`, so prose and refusal
+            // read one predicate. Pin fragments match the description
+            // with its backticks removed, so the fragment carries none.
+            (
+                "settled set",
+                OrchestrationVerdict::SETTLED
+                    .into_iter()
+                    .map(|verdict| verdict.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            ("settled writes", "accepts NO further write".to_string()),
+            ("settled re-mark", "the same value included".to_string()),
+            ("settled code", VERDICT_SETTLED_WIRE_CODE.to_string()),
+            (
+                "legal writes",
+                "Pending (no verdict yet) and parked".to_string(),
+            ),
+            // The evidence-based exception (operator decision of
+            // 2026-12-12): the pool repair flip, gated on the fold state
+            // named from [`AcceptanceState::NoClaimOpenItem`] — the same
+            // shape the queue's walk decides on.
+            ("repair pair", "from refused to enabled".to_string()),
+            (
+                "repair shape",
+                format!(
+                    "terminal, unarchived, an OPEN pull request, a released claim, item fold {}",
+                    AcceptanceState::NoClaimOpenItem
+                ),
+            ),
+            (
+                "repair gate",
+                "without that evidence the flip answers".to_string(),
             ),
             ("target", "full run id".to_string()),
             ("grant", "refuses a field".to_string()),
@@ -413,6 +460,21 @@ fn pins() -> Pins {
         (FABRO_WORK_RELEASE_TOOL_NAME, vec![
             ("claim", "claim id".to_string()),
             ("reason", "reason is refused".to_string()),
+        ]),
+        (FABRO_WORK_RELANE_TOOL_NAME, vec![
+            ("fixed placement", "the placement is FIXED".to_string()),
+            ("ops label", fabro_work::OPS_TOPIC_LABEL.to_string()),
+            ("no lane parameter", "the call names no lane".to_string()),
+            (
+                "blank values",
+                "a blank value of either is refused".to_string(),
+            ),
+            ("lock wins", "the lock always wins".to_string()),
+            ("ambiguity", "The door cannot judge ambiguity".to_string()),
+            ("release-only arm", "stays release-only".to_string()),
+            ("audit trace", "lands an audit comment".to_string()),
+            ("user door", "the operator's door".to_string()),
+            ("project", "project to use this run's project".to_string()),
         ]),
         (FABRO_ASK_TOOL_NAME, vec![
             ("question chars", format!("at most {MAX_QUESTION_CHARS}")),

@@ -38,7 +38,7 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs, shim-env, SHIM
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-closing-pass-smoke')}
 
@@ -345,14 +345,31 @@ write-shim-state $park_state {
         {runId: "01BLOCKEDVERIFIED00000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the verified blocked park", pullRequest: null, claimedItem: "denkhaus/work#9", project: "fabro"}
         {runId: "01BLOCKEDCLOSED0000000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the verified park on a closed item", pullRequest: null, claimedItem: "denkhaus/work#10", project: "fabro"}
     ],
-    marks: [
-        {runId: "01BLOCKEDVERIFIED00000000", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
-        {runId: "01BLOCKEDCLOSED0000000000", field: "merge", verdict: "verified", byRun: $ADJUDICATOR_RUN}
-    ],
+    marks: [],
     observations: [],
     radius: {},
     comments: {},
     merges: [],
+}
+# work#2165: the verdict travels the DOOR, not the fixture — the agent
+# pass's settle choice (merge=verified, never a repeated parked) is
+# written through the verdict door exactly as fabro_run_mark does, with
+# the agent run as the writer (the provenance the close door vouches
+# through), and the pass reads it off the worklist afterward.
+let park_settle = (do {
+    with-env (shim-env $SHIM $park_state) {
+        with-env {FABRO_RUN_ID: $ADJUDICATOR_RUN} {
+            ^nu $SHIM run mark "01BLOCKEDVERIFIED00000000" merge=verified --server "http://127.0.0.1:1"
+            ^nu $SHIM run mark "01BLOCKEDCLOSED0000000000" merge=verified --server "http://127.0.0.1:1"
+        }
+    }
+} | complete)
+if $park_settle.exit_code != 0 {
+    fail $"the agent settle marks must record through the verdict door: ($park_settle.stderr | str substring 0..300)"
+}
+let park_marks = ((open --raw $park_state | from json | get -o marks | default []) | where {|m| $m.field == "merge" and $m.verdict == "verified" })
+if ($park_marks | length) != 2 or (($park_marks | where {|m| $m.byRun == $ADJUDICATOR_RUN }) | length) != 2 {
+    fail $"both settles carry the agent run as the writer: ($park_marks | to json -r)"
 }
 let park = (drive-envelope ($SCRIPTS_DIR | path join "closing-pass.nu") $park_state [] $ADJUDICATOR_RUN)
 if $park.exit_code != 0 {
@@ -414,7 +431,7 @@ pin-argvs $dead [
 
 rm -f $state
 end-fail-gate
-print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, admission pre-check filters the claim-less and re-claimed entries before any door call (work#2144), the #2122 refusal backstop stays for the door-only provenance class, entry project on every door, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), verified finished parks close their item and resolve off the blocked column (work#2155), argv grammar"
+print "adjudicator-closing-pass-smoke: ok — verdict-flipped reads (closable=enabled and merge=verified, work#1968), radius pre-check defers the waiter (no close call), empty-radius lands, admission pre-check filters the claim-less and re-claimed entries before any door call (work#2144), the #2122 refusal backstop stays for the door-only provenance class, entry project on every door, closes-when proof guard defers the bench waiter with the clause NAMED and the proof-recorded twin lands (work#2022), verified finished parks close their item and resolve off the blocked column (work#2155) with the verdict written through the door (work#2165), argv grammar"
 
 # Sourcing closing-pass.nu imports its `def main`; nu auto-invokes it
 # after the top level runs — exit explicitly so the smoke never reaches

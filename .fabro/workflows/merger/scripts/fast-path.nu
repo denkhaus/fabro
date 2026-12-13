@@ -52,8 +52,11 @@ const WORKFLOW = 'develop'
 # stage — the engine retries the whole sweep; marks are idempotent at
 # the fold, a re-sweep is gap-safe).
 # The verdict write (HARD: the wrapper is the shared policy, #1132);
-# this alias carries the script's FIELD.
-def mark-run [run_id: string, verdict: string]: nothing -> nothing {
+# this alias carries the script's FIELD. mark-run-hard answers whether
+# the verdict wrote (false on the verdict door's settled answer,
+# work#2171); this sweep ignores the answer — a settled skip needs no
+# caller-side handling beyond the skip mark-run-hard already did.
+def mark-run [run_id: string, verdict: string]: nothing -> bool {
     mark-run-hard $CALLER $FIELD $run_id $verdict
 }
 

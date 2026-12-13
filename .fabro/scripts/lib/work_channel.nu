@@ -432,16 +432,41 @@ export def read-queue-hard [caller: string, field: string, workflow: string, ver
 # re-sweep re-writes it). An empty note keeps the bare verdict — the
 # old behavior, byte-identical, so the merger fast path and the
 # closing pass (callers that pass no note) are unaffected.
-export def mark-run-hard [caller: string, field: string, run_id: string, verdict: string, note: string = '']: nothing -> nothing {
+# One verdict write through the door (HARD: a failed mark fails the
+# stage — the engine retries the whole sweep; marks are idempotent at
+# the fold, a re-sweep is gap-safe). Returns whether the verdict WROTE:
+# false when the verdict door answered settled (the benign skip — the
+# caller records no rationale for a write the door refused, work#2171).
+# The optional note is the park's WHY (work#1419 fold): mark-run-hard
+# carries it verbatim onto the verdict-rationale channel — an empty
+# note keeps the bare verdict.
+export def mark-run-hard [caller: string, field: string, run_id: string, verdict: string, note: string = '']: nothing -> bool {
     let srv = (server $caller)
     let res = (cli $caller (run-mark-argv $srv $run_id $field $verdict))
     if $res.exit_code != 0 {
-        print -e $"($caller): run mark failed for ($run_id) \(($verdict)\): ($res.stderr | str trim | str substring 0..240)"
+        # The verdict door's settled answer (denkhaus/work#2172, the
+        # workflow-side contract, work#2171): the door validates the
+        # proposed verdict against the acceptance fold and REFUSES an
+        # illegal write with the typed `verdict_settled` code. The door's
+        # answer is the authority — the run is already settled, the write
+        # is a no-op, and the caller's packet is gone from the queue (a
+        # settled verdict leaves the anti-join). Treated as a benign
+        # settled-skip, NEVER a stage failure: a hard exit would retry the
+        # whole sweep against the same settled run every lap — the
+        # retry-loop the door exists to end. The code rides the rendered
+        # detail's end, bracketed (fabro #1118), matched by token, never
+        # by prose.
+        let err = ($res.stderr | str trim)
+        if ($err | str lowercase | str contains 'verdict_settled') {
+            print $"($caller): ($run_id) already settled on ($field) — the door's answer is the authority, the packet drops \(verdict_settled\)"
+            return false
+        }
+        print -e $"($caller): run mark failed for ($run_id) \(($verdict)\): ($err | str substring 0..240)"
         exit 1
     }
     print $"($caller): marked ($run_id) \($field = ($verdict)\)"
     let why = ($note | str trim)
-    if ($why | is-empty) { return }
+    if ($why | is-empty) { return true }
     # The verdict-rationale head grammar is the lap-transport module's
     # (work#2126): one renderer, the same bytes the settled-runs reader
     # and the verdict-note cleanup (work#1409) parse. Plain-string
@@ -453,6 +478,7 @@ export def mark-run-hard [caller: string, field: string, run_id: string, verdict
         print -e $"($caller): verdict rationale record failed for ($run_id): ($rec.stderr | str trim | str substring 0..240)"
         exit 1
     }
+    true
 }
 
 # The routing envelope tail: the smoke drive prints the record bare (a

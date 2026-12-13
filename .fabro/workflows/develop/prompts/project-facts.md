@@ -39,7 +39,11 @@ in the journal, never silently work around it.
   An item whose fix surface is outside this repository, or that waits
   on a deploy or a live observation, belongs UNLANED with the `ops`
   topic label — the operator's queue, served by no gear: never record
-  or file it as `lane:develop` (denkhaus/work#2154).
+  or file it as `lane:develop` (denkhaus/work#2154). An already-filed
+  item of this class (a misroute) the develop planner re-routes there
+  with `fabro_work_relane` — the evidence sentence is mandatory and
+  the move lands audited on the item; a judgment-call misroute stays
+  release-only, and a locked item is never moved by a run.
 - Quality gate: `just qualitygate` — a `qualitygate` recipe in the project
   justfile. The workflow stays agnostic about what the gate checks.
 - Rust toolchain pin (fmt/clippy run on the pinned nightly; tests run

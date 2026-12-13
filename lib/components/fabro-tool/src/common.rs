@@ -391,6 +391,18 @@ pub trait FabroToolBackend: Send + Sync {
         Err(work_tool_unavailable_error(FABRO_WORK_RELEASE_TOOL_NAME))
     }
 
+    /// `fabro_work_relane` (denkhaus/work#2154): the run re-lane door —
+    /// the fixed no-lane + ops placement, lock-refused, audit-commented
+    /// server-side.
+    async fn work_relane(
+        &self,
+        _project: &str,
+        _item_key: &str,
+        _evidence: &str,
+    ) -> anyhow::Result<types::WorkItem> {
+        Err(work_tool_unavailable_error(FABRO_WORK_RELANE_TOOL_NAME))
+    }
+
     /// `fabro_observation_record` (ADR-0038): append one
     /// `observation.recorded` platform record for the run, tied to the
     /// stage `position` names, and return the record's `seq` (the
@@ -704,6 +716,7 @@ pub const FABRO_WORK_CREATE_TOOL_NAME: &str = "fabro_work_create";
 pub const FABRO_WORK_CLOSE_TOOL_NAME: &str = "fabro_work_close";
 pub const FABRO_WORK_UPDATE_TOOL_NAME: &str = "fabro_work_update";
 pub const FABRO_WORK_RELEASE_TOOL_NAME: &str = "fabro_work_release";
+pub const FABRO_WORK_RELANE_TOOL_NAME: &str = "fabro_work_relane";
 pub const FABRO_RUN_QUEUE_TOOL_NAME: &str = "fabro_run_queue";
 pub const FABRO_RUN_MERGE_TOOL_NAME: &str = "fabro_run_merge";
 pub const FABRO_RUN_PUSH_RESOLUTION_TOOL_NAME: &str = "fabro_run_push_resolution";
@@ -732,12 +745,13 @@ macro_rules! description {
 static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
     use fabro_store::platform_records::MAX_OBSERVATION_TEXT_CHARS;
     use fabro_store::session_transcript::{DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS};
+    use fabro_types::verdict_grammar::VERDICT_SETTLED_WIRE_CODE;
     use fabro_types::{
         BENCH_ORIGIN_LABEL_KEY, MAX_PAIR_MESSAGE_BYTES, MAX_RUN_TITLE_CHARS,
         MAX_WORKFLOW_VERSION_BYTES, MAX_WORKFLOW_VERSION_FILE_BYTES, MAX_WORKFLOW_VERSION_FILES,
-        RUN_FILE_READ_MAX_BYTES, RunStatusKind,
+        OrchestrationVerdict, RUN_FILE_READ_MAX_BYTES, RunStatusKind,
     };
-    use fabro_work::{LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
+    use fabro_work::{AcceptanceState, LABEL_DOOR_LABEL, RUN_BRANCH_PREFIX};
 
     use crate::ask::MAX_QUESTION_CHARS;
     use crate::ask_operator::{
@@ -876,16 +890,38 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
         ),
         tool_definition::<crate::FabroRunMarkParams>(
             FABRO_RUN_MARK_TOOL_NAME,
-            "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
-             `closable`, verdict `enabled`, `refused`, `parked`, or `verified` — `parked` is \
-             an operator escalation the next pass resumes, and `verified` is `merge` only: \
-             the adjudicator verified the target's park (its demand is already satisfied or \
-             its basis stale), so the target leaves the queue while its claim HOLDS until the \
-             close lands it (a `refused` verdict would release the claim first). The server \
-             refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
-             `run` is the target's full run id; blank is refused. The server refuses a field \
-             this run's workflow did not declare under `[run.grants]`, and a run marking \
-             itself.",
+            description!(
+                "Mark one orchestration field of ANOTHER run with a verdict (ADR-0039): `merge` or \
+                 `closable`, verdict `enabled`, `refused`, `parked`, or `verified` — `parked` is \
+                 an operator escalation the next pass resumes, and `verified` is `merge` only: \
+                 the adjudicator verified the target's park (its demand is already satisfied or \
+                 its basis stale), so the target leaves the queue while its claim HOLDS until the \
+                 close lands it (a `refused` verdict would release the claim first). The settle \
+                 rule (work#1968): an already-landed park — its notes carry the planner's \
+                 `already landed:` evidence note and the tree verifies it — settles \
+                 `merge=verified`, NEVER a repeated `parked`; a re-park re-serves the packet \
+                 every lap. `parked` stays for evidence that fails verification or shapes that \
+                 are not the already-landed class. The server \
+                 refuses `verified` on `closable` with `orchestration_verified_not_closable`. \
+                 The write is a transition table: a field whose latest verdict is settled \
+                 ({}) accepts NO further write, the same value included — a re-mark answers \
+                 409 `{VERDICT_SETTLED_WIRE_CODE}`. Pending (no verdict yet) and parked fields \
+                 accept any verdict (park evidence updates, park resolution); the table is per \
+                 field. The one settled exception is the pool repair flip: `merge` from \
+                 `refused` to `enabled` lands only while the target carries the pool \
+                 re-admission evidence shape (terminal, unarchived, an OPEN pull request, a \
+                 released claim, item fold `{}`); without that evidence the flip answers \
+                 `{VERDICT_SETTLED_WIRE_CODE}` like every settled write. \
+                 `run` is the target's full run id; blank is refused. The server refuses a field \
+                 this run's workflow did not declare under `[run.grants]`, and a run marking \
+                 itself.",
+                OrchestrationVerdict::SETTLED
+                    .into_iter()
+                    .map(|verdict| format!("`{verdict}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                AcceptanceState::NoClaimOpenItem,
+            ),
         ),
         tool_definition::<crate::FabroRunQueueParams>(
             FABRO_RUN_QUEUE_TOOL_NAME,
@@ -1164,6 +1200,25 @@ static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(|| {
             "Release a claim back to the queue with the reason (misroute, stale basis, planner \
              skip): `claim` is the claim id fabro_work_next returned; a blank claim or a blank \
              reason is refused.",
+        ),
+        tool_definition::<crate::FabroWorkRelaneParams>(
+            FABRO_WORK_RELANE_TOOL_NAME,
+            description!(
+                "Move an UNAMBIGUOUSLY misrouted work item to the operator's queue: the \
+                 placement is FIXED — every lane label comes off and the free-form `{}` topic \
+                 label goes on (the same route an out-of-repo or deploy-conditioned follow-on \
+                 files with); the call names no lane, so no other move is possible. `itemKey` \
+                 and `evidence` are required; a blank value of either is refused. An \
+                 operator-locked item is refused with item_locked — the lock always wins. The \
+                 door cannot judge ambiguity: the misroute must be unambiguous from the item's \
+                 own text or the repo's declared facts (PROJECT_FACTS); a judgment-call item \
+                 stays release-only (fabro_work_release). Every accepted move lands an audit \
+                 comment on the item naming the old lane, the new placement and your evidence \
+                 sentence — write the evidence a human triager needs. General lane moves stay \
+                 the operator's door; this tool is the one narrow exception (operator decision \
+                 2026-12-12, work#2154). Omit `project` to use this run's project.",
+                fabro_work::OPS_TOPIC_LABEL,
+            ),
         ),
         tool_definition::<crate::FabroAskParams>(
             FABRO_ASK_TOOL_NAME,
@@ -1445,6 +1500,7 @@ mod tests {
             FABRO_WORK_CLOSE_TOOL_NAME,
             FABRO_WORK_UPDATE_TOOL_NAME,
             FABRO_WORK_RELEASE_TOOL_NAME,
+            FABRO_WORK_RELANE_TOOL_NAME,
             FABRO_ASK_TOOL_NAME,
             FABRO_SESSION_SEARCH_TOOL_NAME,
             FABRO_SESSION_READ_TOOL_NAME,

@@ -202,6 +202,31 @@ impl WorkflowGraph {
         self.workflow.edges.len()
     }
 
+    /// Every declared node's id, in declaration order.
+    pub fn node_ids(&self) -> impl Iterator<Item = &str> {
+        self.workflow.nodes.iter().map(|node| node.id.as_str())
+    }
+
+    /// A node's attribute as written (`text` semantics: any scalar reads
+    /// as its text), absent when the node is unknown or the attribute is
+    /// not set.
+    #[must_use]
+    pub fn node_attr(&self, node: &str, key: &str) -> Option<String> {
+        self.workflow
+            .nodes
+            .iter()
+            .find(|declared| declared.id == node)
+            .and_then(|declared| declared.attrs.text(key))
+    }
+
+    /// Every expanded edge as `(from, to)`, in declaration order.
+    pub fn edge_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.workflow
+            .edges
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+    }
+
     fn graph_str(&self, key: &str) -> Option<&str> {
         self.workflow
             .attrs

@@ -66,6 +66,7 @@ pub mod transcript;
 pub mod usage;
 pub mod usage_rollup;
 pub mod variable;
+pub mod verdict_grammar;
 pub mod work_item;
 pub mod workflow_path;
 pub mod workflow_version;

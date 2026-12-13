@@ -156,6 +156,37 @@ def main [] {
     cd $here
     expect 'git-mode-default-base' $res 1 ['uncheckedParts' 'mock.rs'] []
 
+    # 8. the snake_case collision class (denkhaus/work#2170): a
+    #    bystander whose CODE shares the sibling's bare identifier — or
+    #    carries the name as a quoted NON-wire string (the workflow
+    #    title `RunGraph::new("run_channel")` shape) — is never a mock
+    #    builder: the quoted-key-with-colon grep skips both, the lint
+    #    stays green ("never invents work").
+    let base8 = (spec [(schema-block 'ServerNamespace' [run_channel scheduler] [run_channel scheduler flow_plane])])
+    let head8 = (spec [(schema-block 'ServerNamespace' [run_channel scheduler flow_plane] [run_channel scheduler flow_plane])])
+    write ($c6 | path join 'base8.yaml') $base8
+    write ($c6 | path join 'head8.yaml') $head8
+    write ($c6 | path join 'run_channel_module.rs') 'pub mod run_channel { pub struct RunChannel; } fn spawn_run_channel() { let scheduler = 1; RunGraph::new("run_channel"); }'
+    expect 'snake-case-code-collision' (run-lint ($c6 | path join 'base8.yaml') ($c6 | path join 'head8.yaml') $c6) 0 ['no file mentions any sibling property'] ['run_channel_module.rs']
+
+    # 9. the shared-key class (denkhaus/work#2170): a schema whose EVERY
+    #    sibling names a property of another schema has no distinctive
+    #    sibling — a bystander sharing the key with a DIFFERENT schema's
+    #    own mock is never flagged; the lint hands the grep to the human
+    #    (AGENTS.md) and stays green.
+    let base9 = (spec [
+        (schema-block 'ServerNamespace' [artifacts scheduler] [artifacts scheduler flow_plane])
+        (schema-block 'RunSpec' [artifacts scheduler include] [artifacts scheduler include])
+    ])
+    let head9 = (spec [
+        (schema-block 'ServerNamespace' [artifacts scheduler flow_plane] [artifacts scheduler flow_plane])
+        (schema-block 'RunSpec' [artifacts scheduler include] [artifacts scheduler include])
+    ])
+    write ($c6 | path join 'base9.yaml') $base9
+    write ($c6 | path join 'head9.yaml') $head9
+    write ($c6 | path join 'run_spec_mock.rs') 'fn inspect_json() { json!({"artifacts": {"include": []}, "scheduler": {}}) }'
+    expect 'shared-key-sibling' (run-lint ($c6 | path join 'base9.yaml') ($c6 | path join 'head9.yaml') $c6) 0 ['no identifier-safe sibling property'] ['run_spec_mock.rs']
+
     rm -rf $root
     print 'api-mock-sync-fixtures: all cases green'
 }

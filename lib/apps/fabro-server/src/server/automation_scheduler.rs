@@ -3394,6 +3394,15 @@ dockerfile = { path = "Dockerfile" }
                 .expect("captured health notices lock should not be poisoned")
                 .push(notice.clone());
         }
+
+        async fn notify_flow_plane_alarm(
+            &self,
+            _notice: &crate::server::line_health::FlowPlaneAlarmNotice,
+        ) {
+            // The flow plane's alarm is the line-health suite's
+            // concern; the automation suite only drives the trigger
+            // arms.
+        }
     }
 
     /// denkhaus/work#1931: a declared policy with a tight stall window and

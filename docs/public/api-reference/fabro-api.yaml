@@ -4653,6 +4653,27 @@ paths:
         caller's workflow is not on the allowlist; or the field is not
         the caller's to write; or the caller is not a workflow run at
         all), `404` (`run not found`), `400` (invalid field or verdict).
+
+        The write is a transition table, not last-write-wins
+        (denkhaus/work#2172): the door reads the target's latest verdict
+        on the field and refuses a write a settled field cannot take.
+        A field whose latest verdict is settled — `enabled`, `refused`,
+        or `verified` — accepts no further write, the same value
+        included (a second mark pollutes the verdict record stream).
+        `pending` (no verdict yet) and `parked` (an open operator
+        escalation: evidence updates, park resolution) accept any
+        verdict. The table is per field: a settled `merge` never
+        closes `closable`.
+
+        The one settled exception is the pool re-admission repair flip
+        (denkhaus/work#2115/#2125, operator decision of 2026-12-12):
+        `merge` from `refused` to `enabled` lands only while the target
+        carries the pool re-admission evidence shape — terminal,
+        unarchived, an OPEN pull request, a released claim, and its
+        item fold reading `no_claim_open_item` (the same inputs the
+        merge queue's re-admission walk checks). Without that evidence
+        the flip answers `409` with code `verdict_settled` like every
+        other settled write.
       parameters:
         - $ref: "#/components/parameters/RunId"
       requestBody:
@@ -4688,6 +4709,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Run not found
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The field's latest verdict is settled — the transition table takes no further write on it, the same value included (code `verdict_settled`)
           headers:
             x-request-id:
               $ref: "#/components/headers/XRequestId"
@@ -7218,6 +7248,27 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemStatsResponse"
 
+  /api/v1/system/line-health:
+    get:
+      operationId: getSystemLineHealth
+      tags: [System]
+      summary: Retrieve Line Health
+      description: >-
+        The line-health surface (ADR-0061 decision 7, denkhaus/work#2170):
+        the deterministic flow plane's liveness verdict for the work
+        reconciler in the ADR-0060 alarm shape, plus the landing-gate
+        metrics over the trailing 24-hour window. The awaiting-merge
+        escalation (`awaiting_merge_stalled`) rides inside the reconciler
+        pass, so the pass-age verdict covers it — there is deliberately
+        no second escalation liveness.
+      responses:
+        "200":
+          description: Line health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LineHealthResponse"
+
   /api/v1/system/repair/runs:
     get:
       operationId: getSystemRepairRuns
@@ -9113,8 +9164,12 @@ paths:
         item between the project's declared lanes or removes it from every
         lane (`lane` omitted/null). The lane name is validated against the
         project's laneLabels like `lane` on create. User-only: a run
-        worker principal is refused — lane moves are the human surface,
-        never an agent-run capability.
+        worker principal is refused — general lane moves are the human
+        surface. The ONE narrow exception is the run's re-lane door
+        (`relaneWorkItem`): since the operator decision of 2026-12-12
+        (denkhaus/work#2154) a run may move an unambiguously misrouted
+        item to the declared no-lane + ops placement, never to any other
+        lane.
       requestBody:
         required: true
         content:
@@ -9135,7 +9190,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Caller is not a user (run workers may not move lanes)
+          description: Caller is not a user (run workers may not move lanes; the narrow run exception is relaneWorkItem)
           content:
             application/json:
               schema:
@@ -9200,6 +9255,73 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Tracker provider failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Tracker provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/projects/{projectId}/work-items/relane:
+    parameters:
+      - $ref: "#/components/parameters/WorkProjectId"
+    post:
+      operationId: relaneWorkItem
+      tags: [Work Items]
+      summary: Re-lane an unambiguously misrouted work item to the operator queue
+      description: >-
+        The run re-lane door (denkhaus/work#2154, operator decision
+        2026-12-12 — the narrow exception to the lane-move posture of
+        denkhaus/work#1065): moves a misrouted item to the ONE declared
+        placement — every lane label comes off and the free-form `ops`
+        topic label goes on, the same route an out-of-repo or
+        deploy-conditioned follow-on files with. The placement is fixed:
+        the request names no lane. An operator-locked item is refused
+        with 409 (`item_locked`) — the lock always wins. The `evidence`
+        sentence is mandatory and lands as the provenance-marked audit
+        comment on the item, naming the old lane, the new placement and
+        the evidence. The door cannot judge ambiguity: whether the
+        misroute is unambiguous from the item's own text or the repo's
+        declared facts is the calling workflow prompt's judgment rule —
+        a judgment-call item stays release-only. General lane moves
+        remain the user door (`laneWorkItem`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemRelaneRequest"
+      responses:
+        "200":
+          description: Work item re-laned to the operator queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Malformed request body (blank itemKey or evidence)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work project or item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The item carries an operator lock (item_locked) — the lock always wins
           content:
             application/json:
               schema:
@@ -20775,6 +20897,7 @@ components:
         - run_channel
         - logging
         - integrations
+        - flow_plane
       properties:
         listen:
           $ref: "#/components/schemas/ServerListenSettings"
@@ -20802,6 +20925,36 @@ components:
           $ref: "#/components/schemas/ServerLoggingSettings"
         integrations:
           $ref: "#/components/schemas/ServerIntegrationsSettings"
+        flow_plane:
+          $ref: "#/components/schemas/ServerFlowPlaneSettings"
+          description: The deterministic flow plane's liveness declaration (ADR-0061 decision 7).
+
+    ServerFlowPlaneSettings:
+      description: |
+        The `[server.flow_plane]` settings namespace (ADR-0061 decision
+        7, work#2170): the work reconciler's pass-age liveness declared
+        in the ADR-0060 alarm shape. Every field is optional; null uses
+        the engine default derived from the reconciler's own constants
+        (the pass interval and the boot delay), never a second prose
+        copy of them.
+      type: object
+      required: [stall_passes, grace_minutes]
+      properties:
+        stall_passes:
+          type: ["integer", "null"]
+          description: >-
+            The stall window as a multiple of the reconciler's pass
+            interval (30 s). Null uses the engine default (10 passes —
+            5 minutes at the default interval): long enough to tolerate
+            a pass whose forge arms stretch minutes, short enough to
+            alarm a wedged loop well inside the 2-hour escalation bound.
+        grace_minutes:
+          type: ["integer", "null"]
+          description: >-
+            The fresh-startup grace window in minutes: while no pass has
+            completed yet, a server younger than this reads `grace`
+            instead of `stalled`. Null uses the engine default (the
+            reconciler's 5-minute boot delay plus one stall window).
 
     ServerRetentionSettings:
       description: |
@@ -22465,6 +22618,120 @@ components:
               type: boolean
               description: Whether the disk brake widened the pass's window.
 
+    LineHealthResponse:
+      description: >-
+        The line-health surface (ADR-0061 decision 7): the flow plane's
+        liveness verdict and the landing-gate metrics. The metrics read
+        NEW flow only — a swept backlog never moves them.
+      type: object
+      required: [flow_plane, metrics]
+      properties:
+        flow_plane:
+          $ref: "#/components/schemas/FlowPlaneHealth"
+        metrics:
+          $ref: "#/components/schemas/LineMetrics"
+
+    FlowPlaneHealth:
+      description: >-
+        The work reconciler's liveness verdict in the ADR-0060 alarm
+        vocabulary. There is no exempt arm: the reconciler always runs —
+        a wedged pass loop is a `stalled` alarm (one WARN event plus one
+        aggregated notification per episode, latched, re-armed on
+        recovery). The `awaiting_merge_stalled` escalation rides inside
+        the reconciler pass, so this pass-age verdict covers it; there
+        is no second escalation liveness.
+      type: object
+      required:
+        [component, state, stall_window_seconds, grace_seconds, last_pass_at, pass_age_seconds]
+      properties:
+        component:
+          type: string
+          description: The watched server loop. Exactly `work_reconciler` today.
+        state:
+          type: string
+          enum: [healthy, grace, stalled]
+          description: >-
+            `healthy` — a pass completed within the declared stall
+            window; `grace` — fresh startup, no pass yet, inside the
+            grace window (the reconciler's boot delay plus one stall
+            window by default); `stalled` — ALARM: no pass within the
+            declared window.
+        stall_window_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The effective stall window: `stall_passes` (declared in
+            `[server.flow_plane]`, default 10) times the reconciler's
+            pass interval (30 s).
+        grace_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The effective fresh-startup grace window: `grace_minutes`
+            (declared in `[server.flow_plane]`) or, unset, the
+            reconciler's boot delay plus one stall window.
+        last_pass_at:
+          type: ["string", "null"]
+          format: date-time
+          description: When the reconciler last completed a pass; null before the first pass.
+        pass_age_seconds:
+          type: ["integer", "null"]
+          format: int64
+          description: Age of the last completed pass at evaluation time; null before the first pass.
+
+    LineMetrics:
+      description: >-
+        The ADR-0061 landing-gate numbers over the trailing 24-hour
+        window, computed server-side from the existing tables (run
+        summaries, platform records, the claim ledger) — no new state.
+        Gates pass at `zero_work_parks_24h = 0` and `starved_claims = 0`.
+      type: object
+      required: [zero_work_parks_24h, starved_claims, merge_latency_p50_p95_hours, blocked_count]
+      properties:
+        zero_work_parks_24h:
+          type: integer
+          format: int64
+          description: >-
+            Runs that entered the blocked column in the trailing 24
+            hours whose run claimed no work item (no claim row in the
+            ledger, live or terminal). Post-#2169 the shared admission
+            predicate should keep this at 0; any nonzero value is a
+            doomed-lap regression.
+        starved_claims:
+          type: integer
+          format: int64
+          description: >-
+            Claims in `awaiting_merge` whose entry into the state (read
+            off the claim's transition history) lies past the escalation
+            bound (`AWAITING_MERGE_ESCALATION_AFTER`, 2 h) and that are
+            still unresolved — the starvation the escalation names.
+        merge_latency_p50_p95_hours:
+          type: ["object", "null"]
+          description: >-
+            Merge latency on runs whose pull request merged in the
+            trailing 24 hours — PR created (the `pull_request.created`
+            record) to PR merged (the `pull_request.merged` record).
+            Null when no PR merged in the window.
+          required: [sample_count, p50_hours, p95_hours]
+          properties:
+            sample_count:
+              type: integer
+              format: int64
+              description: How many merged-in-window runs carry the sample.
+            p50_hours:
+              type: number
+              description: The 50th percentile of PR-created → PR-merged, in hours.
+            p95_hours:
+              type: number
+              description: The 95th percentile of PR-created → PR-merged, in hours.
+        blocked_count:
+          type: integer
+          format: int64
+          description: >-
+            The blocked column's current size — runs whose status kind
+            is `blocked` right now. The landing gate watches this fall
+            without operator action.
+
     SystemFilesystemUsage:
       description: One probed filesystem path.
       type: object
@@ -23612,6 +23879,25 @@ components:
         body:
           type: string
           description: New body, wholesale (the caller re-emits the full corrected body); omitted leaves it unchanged.
+
+    WorkItemRelaneRequest:
+      description: >-
+        Re-lane an unambiguously misrouted work item to the declared
+        no-lane + `ops` placement (denkhaus/work#2154, operator decision
+        2026-12-12). The evidence sentence is mandatory: it lands as the
+        audit comment on the item.
+      type: object
+      required:
+        - itemKey
+        - evidence
+      properties:
+        itemKey:
+          type: string
+        evidence:
+          type: string
+          description: >-
+            The evidence sentence naming why the misroute is unambiguous
+            from the item's own text or the repo's declared facts.
 
     WorkItemLaneRequest:
       description: >-

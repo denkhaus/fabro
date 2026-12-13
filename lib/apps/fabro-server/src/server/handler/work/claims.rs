@@ -25,14 +25,14 @@ use fabro_work::{
     WorkItemFilter, WorkProject,
 };
 
-use super::super::super::{acceptance, run_records, work_reconciler};
+use super::super::super::{acceptance, run_records};
 use super::{
     api_item, bind_claim_to_caller, bind_granted_run_id, not_found, resolve_caller_project,
     store_error, tracker_failed, tracker_for,
 };
 use crate::error::ApiError;
 use crate::principal_middleware::{RequestAuth, RequiredRunManagementActor};
-use crate::server::{AppState, work_claim_pool};
+use crate::server::{AppState, work_claim_pool, work_pool_scan};
 
 pub(in crate::server::handler) async fn list_claims(
     auth: RequiredRunManagementActor,
@@ -244,9 +244,10 @@ pub(in crate::server::handler) async fn grant_claim(
     // re-implement work that is waiting to land. The claim pool's
     // prior-claim arm is the first net; this door's refusal is the
     // second, the same two-net posture the blocker door runs.
-    if let Some(prior) = awaiting_prior_claim(&state, &project.project_id, &request.item_key)
-        .await
-        .map_err(store_error)?
+    if let Some(prior) =
+        work_pool_scan::awaiting_prior_claim(&state, &project.project_id, &request.item_key)
+            .await
+            .map_err(store_error)?
     {
         tracing::warn!(
             item_key = %request.item_key,
@@ -478,15 +479,14 @@ pub(in crate::server::handler) async fn claim_next(
         })
         .await
         .map_err(tracker_failed)?;
-    let live_claims: std::collections::HashMap<String, fabro_work::WorkClaim> = state
-        .work_store()
-        .active_claims(&project.project_id)
+    // The pool guards (denkhaus/work#2169): ONE home shared with the
+    // fire-time worklist — `work_pool_scan` owns the prelude (operator
+    // locks, blocked-by edges, live claims, stale basis) and the
+    // per-candidate guard sequence, so `work_next` and the scheduler's
+    // `when_empty` read answer the same question with the same guards.
+    let mut scan = work_pool_scan::scan_pool_guards(&state, project)
         .await
-        .map_err(store_error)?
-        .into_iter()
-        .map(|claim| (claim.item_key.clone(), claim))
-        .collect();
-    let mut claimed: std::collections::HashSet<String> = live_claims.keys().cloned().collect();
+        .map_err(store_error)?;
 
     // Misroute skip (denkhaus/work#1179): a run that released an item —
     // misroute, stale basis, planner skip — is never re-granted the same
@@ -497,67 +497,16 @@ pub(in crate::server::handler) async fn claim_next(
     // lane can land and never surfaces the lower-priority landable
     // candidates; with it, a run that declined every open lane item
     // gets an empty claim. The skip is per run; another run stays free
-    // to claim the skipped item.
-    let released_by_run = state
+    // to claim the skipped item. It is the ONE guard the fire-time scan
+    // does not share: a fresh lap has no release history.
+    let mut per_run_skip: std::collections::HashSet<String> = state
         .work_store()
         .released_claims_of_run(&run_id)
         .await
-        .map_err(store_error)?;
-    claimed.extend(released_by_run.into_iter().map(|claim| claim.item_key));
-
-    // Durable stale-basis skip (denkhaus/work#1377): an item whose
-    // LATEST release is a stale-basis verdict stays out of the pool —
-    // the per-run skip above deliberately does not protect other runs
-    // (#1186), so the next lap would otherwise re-offer, re-verify, and
-    // re-burn a full run on a landed-but-open item until the human
-    // triage closes it. The verdict expires when the ITEM moves past it
-    // (any touch bumps `updated_at`; an unknown timestamp counts as
-    // unmoved — suppressing a possibly actionable item is the cheap
-    // error, re-burning a run is the expensive one) and dies with the
-    // item's closure. The human triage close stays the only way the
-    // item leaves the tracker.
-    let stale_basis = state
-        .work_store()
-        .stale_basis_verdicts(&project.project_id)
-        .await
-        .map_err(store_error)?;
-
-    // Operator lock door (denkhaus/work#1420): an item carrying an
-    // operator-held lock is not grantable — regardless of lane, with no
-    // expiry (the operator lifts it). The same pool layer as the
-    // stale-basis skip above; the grant door's own refusal (the store's
-    // `grant`) is the second net. The lane is untouched by the lock, so
-    // the item still lists under its lane for re-routing decisions.
-    let locked_items: std::collections::HashSet<String> = state
-        .work_store()
-        .locked_items(&project.project_id)
-        .await
         .map_err(store_error)?
         .into_iter()
+        .map(|claim| claim.item_key)
         .collect();
-
-    // Dependency-edge door (denkhaus/work#1682): an item with an OPEN
-    // blocker is not grantable — the edge is the native Blocked-By
-    // mechanism, and the blocker's landing (its close) is what opens
-    // the item again. The same pool layer as the lock above; the grant
-    // door's own refusal is the second net. A closed blocker is inert,
-    // so the open-ness is resolved per blocker through the tracker and
-    // cached for the walk (one read per distinct blocker per pool pass).
-    let edge_blockers: HashMap<String, Vec<String>> = {
-        let mut map: HashMap<String, Vec<String>> = HashMap::new();
-        for edge in state
-            .work_store()
-            .edges(&project.project_id)
-            .await
-            .map_err(store_error)?
-        {
-            map.entry(edge.blocked_key)
-                .or_default()
-                .push(edge.blocking_key);
-        }
-        map
-    };
-    let mut blocker_open: HashMap<String, bool> = HashMap::new();
 
     // Lane backpressure (fabro-4580, ADR-0032; denkhaus/work#2123): a
     // pending merge no longer freezes the lane. When the lane's
@@ -587,133 +536,25 @@ pub(in crate::server::handler) async fn claim_next(
         };
 
     for item in items {
-        if locked_items.contains(&item.item_key) {
-            tracing::debug!(
-                item_key = %item.item_key,
-                "work pool: candidate item carries an operator lock; skipped (work#1420)"
-            );
+        if per_run_skip.contains(&item.item_key) {
             continue;
         }
-        if let Some(blockers) = edge_blockers.get(&item.item_key) {
-            let mut blocked = false;
-            for blocker in blockers {
-                let open = if let Some(open) = blocker_open.get(blocker) {
-                    *open
-                } else {
-                    let open = tracker
-                        .get(project, blocker)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|item| item.state == "open");
-                    blocker_open.insert(blocker.clone(), open);
-                    open
-                };
-                if open {
-                    blocked = true;
-                    break;
-                }
-            }
-            if blocked {
-                tracing::debug!(
-                    item_key = %item.item_key,
-                    "work pool: candidate item is blocked by an open item; skipped (work#1682)"
-                );
-                continue;
-            }
-        }
-        if claimed.contains(&item.item_key) {
-            // The claim-hold arm of the pool policy (denkhaus/work#1457,
-            // ADR-0045 P1): a candidate whose live claim HOLDS stays out
-            // of the pool — the park pin included (work#1419,
-            // work#1448): a parked `human_needed` run's claim yields to
-            // nothing but its operator's disposition, never to a fresh
-            // lap's grant (the production burn on denkhaus/work#1312).
-            // A live claim whose hold has lapsed (`hold_reason` answers
-            // None — a refused verdict or the failed family's
-            // pre-verdict release, denkhaus/work#1620, pending the
-            // reconciler's heal)
-            // falls through to the grant attempt: the ledger stays the
-            // arbiter (ADR-0032 decision 2) and the unique index refuses
-            // a true collision. Released-by-run entries in `claimed` are
-            // the misroute skip (#1179/#1186) — no hold to consult.
-            if let Some(claim) = live_claims.get(&item.item_key) {
-                if live_claim_holds(&state, claim).await {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-        }
-        // The prior-claim chain lock (denkhaus/work#2100, ADR-0039
-        // round-1 decision 5 — the lock span is claim to
-        // merge-complete): a candidate with no live claim whose latest
-        // prior claim released while its run's pull request still
-        // awaits the merge verdict stays out of the pool — a fresh
-        // grant would re-implement work that is waiting to land (the
-        // 2026-12-09 incident: a terminal run's open PR, verdict
-        // pending for 6h, and the next lap re-claimed the item). Live
-        // claims are the hold arm above; a read failure holds the item
-        // (fail closed, the hold arm's unreadable-projection posture).
-        if !live_claims.contains_key(&item.item_key) {
-            match awaiting_prior_claim(&state, &project.project_id, &item.item_key).await {
-                Ok(Some(prior)) => {
-                    tracing::debug!(
-                        item_key = %item.item_key,
-                        prior_run = %prior.run_id,
-                        prior_claim = %prior.claim_id,
-                        "work pool: prior claim run awaits the merge verdict; skipped (work#2100)"
-                    );
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        item_key = %item.item_key,
-                        error = ?error,
-                        "work pool: prior claim history read failed; holding the item"
-                    );
-                    continue;
-                }
-            }
-        }
-        if let Some(released_at) = stale_basis.get(&item.item_key) {
-            let moved_past = item
-                .updated_at
-                .is_some_and(|updated| updated > *released_at);
-            if !moved_past {
-                continue;
-            }
-        }
-        // The closed-item net (denkhaus/work#2153): the pool walks the
-        // materialized view, which moves only on fabro's own writes —
-        // a foreign close (a pull request's close keyword) leaves the
-        // row saying open, and the pool handed denkhaus/work#2023 to a
-        // develop lap 21 hours after its close. So the state is
-        // re-read LIVE before the grant. The port has no batched read;
-        // this sits behind every cheap skip and the walk returns at the
-        // first grant, so a granting pass costs ONE tracker call (the
-        // price of a batched listing), a stale row costs one call ONCE
-        // (the live read moves the view row to closed, and the item
-        // leaves the open listing), and a pass that grants nothing
-        // costs none. A failed read propagates with its classification
-        // (one call, then the caller waits out the announced window).
-        let item = match tracker.get_live(project, &item.item_key).await {
-            // The live answer is the fresher item: hand it to the run.
-            Ok(Some(live)) if live.state != "closed" => live,
-            Ok(Some(_)) => {
-                tracing::warn!(
-                    item_key = %item.item_key,
-                    "work pool: the view lists a closed item as open; skipped and re-materialized \
-                     (work#2153)"
-                );
-                continue;
-            }
-            // Absent at the tracker: not a state — the view's item
-            // stands, the projection fails loudly on it.
-            Ok(None) => item,
-            Err(error) => return Err(tracker_failed(error)),
+        // The shared guard sequence (denkhaus/work#2169): operator
+        // locks, open blocked-by edges, live claim holds, prior-claim
+        // chain locks, stale basis, and the live closed-item net — the
+        // walk's cheap skips in `work_pool_scan`, verbatim. A surviving
+        // candidate hands the LIVE item to the grant attempt; a tracker
+        // failure propagates with its classification.
+        let Some(item) =
+            work_pool_scan::pool_guard_item(&state, project, tracker.as_ref(), &mut scan, item)
+                .await
+                .map_err(tracker_failed)?
+        else {
+            continue;
         };
+        // The live closed-item net rode in the shared guard
+        // (denkhaus/work#2169): `pool_guard_item` re-read the item LIVE
+        // and handed the fresher answer.
         match state
             .work_store()
             .grant(&GrantRequest {
@@ -804,7 +645,10 @@ pub(in crate::server::handler) async fn claim_next(
                 .into_response());
             }
             GrantOutcome::Conflict(_) => {
-                claimed.insert(item.item_key.clone());
+                // The grant raced a concurrent claim; the item's key
+                // joins the walk's skip set so a later page cannot
+                // re-offer it.
+                per_run_skip.insert(item.item_key.clone());
             }
         }
     }
@@ -869,42 +713,6 @@ pub(in crate::server::handler) async fn claim_next(
     .into_response())
 }
 
-/// The pool policy's hold classification for one live claim
-/// (denkhaus/work#1457): fetches the owning run's status and its latest
-/// merge verdict, then asks the claim-hold seam (`fabro_work::hold_reason`).
-/// `true` = the claim holds and the item stays out of the pool. A run the
-/// store cannot serve counts as holding: the reconciler's orphan grace
-/// owns that release, and the pool never races a claim it cannot classify.
-async fn live_claim_holds(state: &AppState, claim: &fabro_work::WorkClaim) -> bool {
-    let Some(projection) = run_records::projection(state, claim.run_id)
-        .await
-        .ok()
-        .flatten()
-    else {
-        tracing::debug!(
-            claim_id = %claim.claim_id,
-            run_id = %claim.run_id,
-            item_key = %claim.item_key,
-            "work pool: candidate's claim names a run without a served projection; holding"
-        );
-        return true;
-    };
-    let verdict = work_reconciler::merge_verdict_of_run(state, claim.run_id).await;
-    match fabro_work::hold_reason(claim, projection.status, verdict) {
-        Some(reason) => {
-            tracing::debug!(
-                claim_id = %claim.claim_id,
-                run_id = %claim.run_id,
-                item_key = %claim.item_key,
-                hold = %reason,
-                "work pool: candidate item is claimed and holds"
-            );
-            true
-        }
-        None => false,
-    }
-}
-
 /// The grant door's closed-item refusal (denkhaus/work#2153): the item's
 /// state re-read LIVE at the tracker — the listing a caller picked the
 /// key from may be a view row a foreign close (a pull request's close
@@ -940,35 +748,6 @@ async fn refuse_closed_item(
         Err(error) => Err(tracker_failed(error)),
     }
 }
-
-/// The prior-claim chain lock's row resolver (denkhaus/work#2100, ADR-0039
-/// round-1 decision 5): the item's LATEST claim, when it RELEASED while its
-/// run's pull request still awaits the merge verdict — the prior claim
-/// [`fabro_work::prior_claim_awaits_verdict`] names. Returns the awaiting
-/// prior claim (for the refusal's message), or `None` when the item is
-/// free. A live latest claim is the hold arm's own case and a landed one
-/// is the closing pass's input — neither awaits. Inputs are local rows
-/// (the claim history, the run's verdict, the PR projection), never the
-/// tracker.
-async fn awaiting_prior_claim(
-    state: &AppState,
-    project_id: &str,
-    item_key: &str,
-) -> Result<Option<WorkClaim>, fabro_work::Error> {
-    let mut history = state
-        .work_store()
-        .claims_for_item(project_id, item_key)
-        .await?;
-    // `claims_for_item` is oldest-first: the latest claim is the item's
-    // current chain position.
-    let Some(prior) = history.pop() else {
-        return Ok(None);
-    };
-    let verdict = work_reconciler::merge_verdict_of_run(state, prior.run_id).await;
-    let pr_state = acceptance::claim_pr_state(state, &prior).await;
-    Ok(fabro_work::prior_claim_awaits_verdict(&prior, verdict, pr_state).then_some(prior))
-}
-
 /// Append a work record to the run's stream, best effort: the claim in the
 /// store is the authority; the record is audit. A failed append is logged,
 /// never fatal to the claim path.

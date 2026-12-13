@@ -12,7 +12,7 @@
 const SCRIPTS_DIR = (path self | path dirname)
 
 use ../../../scripts/lib/smoke_harness.nu [
-    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs
+    start-fail-log, fail, end-fail-gate, write-shim-state, drive, drive-envelope, refuses-missing-server, pin-argvs, shim-env, SHIM
 ]
 load-env {SMOKE_FAIL_LOG: (start-fail-log 'adjudicator-fast-path-smoke')}
 
@@ -148,8 +148,21 @@ if $enabled_ids != ["01DEFERREDBEARING00000000000", "01TRIVIALPR0000000000000000
     fail $"the enabled marks must be the trivial PR run and the deferred-bearing run: ($enabled_ids | to json -r)"
 }
 let refused = ($merge_marks | where {|m| $m.verdict == "refused"})
-if ($refused | length) != 1 or $refused.0.runId != "01TRIVIALNOPR0000000000000000" {
-    fail $"the trivial no-pull-request run must be the only refused mark: ($merge_marks | to json -r)"
+if ($refused | length) != 0 {
+    fail $"the sweep fixture carries no item-less no-PR run that still refuses — the zero-work shape skips, the item-carrying failed lap is the only refuse class \(work#2171\): ($refused | to json -r)"
+}
+# work#2171: the zero-work shape — no claimed item, no pull request —
+# skips: no mark (the refusal settled nothing but the queue read and
+# released a claim that was never held) and no packet (the LLM pass
+# judges content, never the mechanical shape).
+if ("01TRIVIALNOPR0000000000000000" in ($marks | get -o runId | default [])) {
+    fail "the zero-work run must never be marked — the refuse-for-nothing arm retired (work#2171)"
+}
+if ("01TRIVIALNOPR0000000000000000" in ($adjudication.packets | get -o run_id | default [])) {
+    fail "the zero-work run must never packet — the lane-backpressure echo packets retired (work#2171)"
+}
+if ($adjudication.skipped_zero_work | default []) != ["01TRIVIALNOPR0000000000000000"] {
+    fail $"the envelope names the zero-work skips: ($adjudication | to json -r)"
 }
 
 # work#1775: the deferred-bearing run stays OUT of the forcing set —
@@ -217,8 +230,8 @@ if $sweep_ids != ["01PARKEDRUN00000000000000000", "01PARKEDSTALE00000000000000",
     fail $"the parked sweep surface covers every parked queue entry in queue order: ($sweep_ids | to json -r)"
 }
 let stale_entry = ($sweep_entries | where {|e| $e.run_id == "01PARKEDSTALE00000000000000"} | get 0)
-if ($stale_entry.work_item != "denkhaus/work#6") or ($stale_entry.project != "fabro") or ($stale_entry.already_landed != false) {
-    fail $"a sweep entry carries the claim's item, project, and shape signal: ($stale_entry | to json -r)"
+if ($stale_entry.work_item != "denkhaus/work#6") or ($stale_entry.project != "fabro") {
+    fail $"a sweep entry carries the claim's item and project \(work#2171: the already-landed signal left the surface with the triage arm\): ($stale_entry | to json -r)"
 }
 # The gated park's observations were read for the shape signal (the
 # already-landed note is the planner's park-cause record).
@@ -334,8 +347,8 @@ if ($human_rationales | is-not-empty) {
 let mark_calls = ($log | where {|l|
     (($l.argv | get -o 0 | default '') == 'run') and (($l.argv | get -o 1 | default '') == 'mark')
 })
-if ($mark_calls | length) != 6 {
-    fail $"exactly the six sweep marks must ride the log \(two enabled — the trivial PR run and the deferred-bearing one \(work#1775\) — refused, three parks\): ($mark_calls | to json -r)"
+if ($mark_calls | length) != 5 {
+    fail $"exactly the five sweep marks must ride the log \(two enabled — the trivial PR run and the deferred-bearing one \(work#1775\) — three parks; the zero-work shape marks nothing, work#2171\): ($mark_calls | to json -r)"
 }
 for call in $mark_calls {
     if ($call.argv | length) != 4 {
@@ -489,8 +502,8 @@ if $parked_only_record == null {
 if ($parked_only_record | get -o packets | default []) != [] {
     fail $"the parked-only lap serves no packets: ($parked_only_record | to json -r)"
 }
-if ($parked_only_record | get -o parked_sweep | default []) != [{run_id: "01GATEDLANDED0000000000000", work_item: "denkhaus/work#6", project: "fabro", already_landed: false}] {
-    fail $"the gated park rides the sweep surface with its shape signal: ($parked_only_record | to json -r)"
+if ($parked_only_record | get -o parked_sweep | default []) != [{run_id: "01GATEDLANDED0000000000000", work_item: "denkhaus/work#6", project: "fabro"}] {
+    fail $"the gated park rides the sweep surface with its claim \(work#2171: no shape signal\): ($parked_only_record | to json -r)"
 }
 # The fast path never re-marks a parked run (the settle stage owns the
 # stale-park sweep).
@@ -552,8 +565,11 @@ rm -f $landed_reentry_state
 # merger's worklist keeps the terminal set) — it packets; a park
 # without one refuses like every empty run; an active block never
 # lists. LAP 2: the park re-enters UNGATED (work#1968) as a packet for
-# the blocked review, whose merge=verified settles it — the closing
-# pass then closes the item and releases the claim (its own smoke).
+# the blocked review, whose merge=verified settles it — and the settle
+# chain closes here (work#2165): the agent's verified verdict rides the
+# verdict door, the closing pass closes the item and releases the
+# claim, and the park resolves off the blocked column. No third lap: a
+# settled run is out of the merge queue.
 const BLOCKED_LANDED_NOTE = "already landed: denkhaus/work#9 — fix in 0a07bacd9; per criterion: c1 PASS (worktree); residual: none"
 const blocked_fixture = {
     items: [
@@ -593,8 +609,14 @@ if ($lap1.envelope | get -o preferred_next_label) != "Runs pending adjudication"
 if ($lap1_record | get -o parked_already_landed | default []) != ["01BLOCKEDLANDED0000000000"] {
     fail $"lap 1 must park the already-landed blocked run: ($lap1_record | to json -r)"
 }
-if ($lap1_record | get -o marked_refused | default []) != ["01BLOCKEDNOPR000000000000000"] {
-    fail $"the claim-less park without a pull request refuses like every empty run: ($lap1_record | to json -r)"
+# work#2171: the claim-less park without a pull request is the zero-work
+# shape — skipped, never refused, never packeted. The backlog parks
+# stand for the operator's doors.
+if ($lap1_record | get -o marked_refused | default []) != [] {
+    fail $"the refuse-for-nothing arm retired — the claim-less park without a pull request skips \(work#2171\): ($lap1_record | to json -r)"
+}
+if ($lap1_record | get -o skipped_zero_work | default []) != ["01BLOCKEDNOPR000000000000000"] {
+    fail $"the zero-work skip is named on the record: ($lap1_record | to json -r)"
 }
 if ($lap1_record | get -o packets | default [] | get -o run_id | default []) != ["01BLOCKEDWITHPR0000000000000"] {
     fail $"only the pull-request park packets — the LLM-free enabled is never a park's: ($lap1_record | to json -r)"
@@ -635,19 +657,145 @@ if $landed_packet.verdict != "parked" or $landed_packet.work_item != "denkhaus/w
 if (($lap2_record | get -o parked_waiting | default []) | is-not-empty) {
     fail $"the already-landed park re-enters UNGATED \(work#1968\): ($lap2_record | to json -r)"
 }
-if (($lap2_record | get -o parked_sweep | default [] | where {|e| $e.run_id == "01BLOCKEDLANDED0000000000" and $e.already_landed == true }) | length) != 1 {
-    fail $"the park rides the sweep surface with its already-landed signal: ($lap2_record | to json -r)"
+if (($lap2_record | get -o parked_sweep | default [] | where {|e| $e.run_id == "01BLOCKEDLANDED0000000000" }) | length) != 1 {
+    fail $"the park rides the sweep surface with its claim: ($lap2_record | to json -r)"
 }
-# The refused park left the queue (its verdict settled it); the
-# fast path never re-marks a parked run.
+# The skipped zero-work park stays queued (nothing settled it — the
+# operator's doors own it) and never packets.
+if (($lap2_record | get -o skipped_zero_work | default []) | is-empty) or ("01BLOCKEDNOPR000000000000000" in ($lap2_packets | get -o run_id | default [])) {
+    fail "the skipped zero-work park neither packets nor resolves — it waits for the operator (work#2171)"
+}
+# The fast path never re-marks a parked run: exactly one mark (lap 1's
+# park) across both laps.
 let lap2_marks = ((open --raw $blocked_state | from json | get -o marks | default []) | where {|m| $m.byRun == $ADJUDICATOR_RUN })
 if ((($lap2_marks | where {|m| $m.runId == "01BLOCKEDLANDED0000000000"}) | length) != 1) {
     fail $"the parked run carries exactly one mark across both laps: ($lap2_marks | to json -r)"
 }
-if ("01BLOCKEDNOPR000000000000000" in ($lap2_packets | get -o run_id | default [])) {
-    fail "the refused park left the queue"
+
+# --- work#2165: the settle closes the loop. Lap 2's packet is the agent
+# pass's work: the blocked review verifies the planner's note against
+# the tree and the agent's verdict choice is merge=verified, NEVER a
+# repeated parked (the prompt and the verdict-tool pins teach the rule —
+# the adjudicate-contract smoke owns those needles). The shim carries
+# the mark exactly as fabro_run_mark would (the agent pass's writer run
+# id rides the mark), the closing pass then reads the verified
+# worklist, closes the item on the verdict (the claim lands through the
+# door), and resolves the finished park off the blocked column. NO third
+# lap: the verified verdict settles the run out of the merge queue, so
+# the packet cannot re-serve.
+let agent_settle = (do {
+    with-env (shim-env $SHIM $blocked_state) {
+        with-env {FABRO_RUN_ID: $ADJUDICATOR_RUN} {
+            ^nu $SHIM run mark "01BLOCKEDLANDED0000000000" merge=verified --server "http://127.0.0.1:1"
+        }
+    }
+} | complete)
+if $agent_settle.exit_code != 0 {
+    fail $"the agent pass's settle mark must record through the verdict door: ($agent_settle.stderr | str substring 0..300)"
+}
+let chain_marks = ((open --raw $blocked_state | from json | get -o marks | default []) | where {|m| $m.runId == "01BLOCKEDLANDED0000000000" })
+if (($chain_marks | where {|m| $m.verdict == "parked"}) | length) != 1 {
+    fail $"the fast path's lap-1 park is the run's ONLY parked mark — the agent never repeats it \(work#2165\): ($chain_marks | to json -r)"
+}
+if (($chain_marks | where {|m| $m.field == "merge" and $m.verdict == "verified" and $m.byRun == $ADJUDICATOR_RUN }) | length) != 1 {
+    fail $"the agent pass settles the packet merge=verified: ($chain_marks | to json -r)"
+}
+let chain_closing = (drive-envelope ($SCRIPTS_DIR | path join "closing-pass.nu") $blocked_state [] $ADJUDICATOR_RUN)
+if $chain_closing.exit_code != 0 {
+    fail $"the closing pass must land the settled park's item: ($chain_closing.stderr | str substring 0..300)"
+}
+let chain_rec = ($chain_closing.envelope | get -o context_updates | default {} | get -o "output.closing" | default null)
+if ($chain_rec | get -o landed | default []) != ["denkhaus/work#9"] {
+    fail $"the settled park's item closes on the verdict: ($chain_rec | to json -r)"
+}
+if ($chain_rec | get -o resolved_parks | default []) != ["01BLOCKEDLANDED0000000000"] {
+    fail $"the settled park resolves off the blocked column — the claim landed, nothing holds it: ($chain_rec | to json -r)"
+}
+let chain_state = (open --raw $blocked_state | from json)
+let chain_item = ($chain_state | get -o items | default [] | where {|it| $it.itemKey == "denkhaus/work#9"} | get -o 0 | default {})
+if ($chain_item | get -o state | default '') != "closed" {
+    fail $"the item closed on the verdict: ($chain_state | get -o items | to json -r)"
+}
+let chain_status = ($chain_state | get -o runs | default [] | where {|r| $r.runId == "01BLOCKEDLANDED0000000000"} | get -o 0 | default {} | get -o status | default '')
+if ($chain_status | str starts-with "blocked") {
+    fail $"the settled park left the blocked column: ($chain_status)"
 }
 rm -f $blocked_state
+
+# --- work#2171: the zero-work packet class retires. The production
+# shape of the 2026-12-11 storm: a finished park that claimed NO work
+# item and carries NO pull request, its painpoint an ECHO of the lane
+# backpressure (the drained-lane park route's own text). Before the
+# retirement the painpoint forced a packet and the agent pass burned a
+# full firing writing a mechanical refused verdict per shape. Now the
+# shape skips before any packet or mark — LLM-free, permanently.
+let zero_work_state = (mktemp -t adjudicator-zero-work.XXXXXX.json)
+write-shim-state $zero_work_state {
+    items: [], claims: [], nextKey: 9300, log: [],
+    runs: [
+        {runId: "01ZEROWORKPARK00000000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the backpressure park", pullRequest: null, claimedItem: null, project: null}
+        {runId: "01ZEROWORKFAIL00000000000", workflowSlug: "develop", status: "failed", title: "the engine-failure lap", pullRequest: null, claimedItem: null, project: null}
+        # The CONTROL: the same shape carrying the routed lane-drained
+        # marker still packets — the tranche-demand filing is a
+        # worklist concern, never a zero-work verdict (work#2171 keeps
+        # the ADR-0044 exception).
+        {runId: "01LANEDRAINED000000000000", workflowSlug: "develop", status: "succeeded", title: "the drained-lane pass", pullRequest: null, claimedItem: null, project: null}
+    ],
+    marks: [],
+    observations: [
+        {runId: "01ZEROWORKPARK00000000000", seq: 1, category: "painpoint", text: "Lane backpressure recurrence: fabro_work_next(develop) answered blocked — the lane is drained behind the pending merge; park this lap and wait for the merge verdict"}
+        {runId: "01LANEDRAINED000000000000", seq: 1, category: "note", text: "fact=lane-drained lane=develop\nthe develop lane holds no open item; no claim attempted"}
+    ],
+    radius: {}
+}
+let zero_work = (drive-envelope ($SCRIPTS_DIR | path join "fast-path.nu") $zero_work_state [] $ADJUDICATOR_RUN)
+if $zero_work.exit_code != 0 {
+    fail $"the zero-work sweep must exit 0: ($zero_work.stderr | str substring 0..300)"
+}
+let zw_record = ($zero_work.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+if $zw_record == null {
+    fail "the zero-work lap must carry output.adjudication"
+}
+if ($zw_record | get -o skipped_zero_work | default []) != ["01ZEROWORKPARK00000000000", "01ZEROWORKFAIL00000000000"] {
+    fail $"both zero-work shapes skip — the backpressure park and the item-less failure alike: ($zw_record | to json -r)"
+}
+if ($zw_record | get -o packets | default [] | get -o run_id | default []) != ["01LANEDRAINED000000000000"] {
+    fail $"the routed lane-drained marker still packets \(the one worklist filing, ADR-0044's exception\): ($zw_record | to json -r)"
+}
+let zw_marks = (open --raw $zero_work_state | from json | get -o marks | default [])
+if ($zw_marks | is-not-empty) {
+    fail $"the zero-work lap marks nothing: ($zw_marks | to json -r)"
+}
+rm -f $zero_work_state
+
+# --- work#2171: the verdict door's settled answer (work#2172, in
+# review) is the benign settled-skip in the fast path too. The shim's
+# markFail harness refuses the trivial enabled mark with the typed
+# `verdict_settled` code; the sweep must NOT fail, NOT retry, and NOT
+# packet the run — the door's answer is the authority.
+let door_state = (mktemp -t adjudicator-door-settled.XXXXXX.json)
+write-shim-state $door_state {
+    items: [], claims: [], nextKey: 9301, log: [],
+    runs: [
+        {runId: "01DOORSETTLED000000000000", workflowSlug: "develop", status: "succeeded", title: "the already-settled run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 801}, claimedItem: "denkhaus/work#1", project: "fabro"}
+    ],
+    marks: [],
+    observations: [],
+    radius: {},
+    markFail: {"01DOORSETTLED000000000000": "verdict_settled"},
+}
+let door_lap = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $door_state [] $ADJUDICATOR_RUN)
+if $door_lap.exit_code != 0 {
+    fail $"the verdict door's settled answer must never fail the sweep \(work#2171\): ($door_lap.stderr | str substring 0..300)"
+}
+if not ($door_lap.stdout | str contains "already settled") {
+    fail $"the settled-skip names the door's answer: ($door_lap.stdout | str substring 0..300)"
+}
+let door_state_after = (open --raw $door_state | from json)
+if (($door_state_after | get -o marks | default []) | is-not-empty) {
+    fail "a settled-refused mark records no verdict — the door refused the write"
+}
+rm -f $door_state
 
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
@@ -766,7 +914,7 @@ rm -f $graph_ok $graph_none
 
 rm -f $state $empty_state
 end-fail-gate
-print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), fact-head dedupe, filter, routing envelope"
+print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), the zero-work shapes skip LLM-free and the lane-drained filing still packets (work#2171), the verdict door's settled answer is the benign settled-skip (work#2171), the settle chain lands: agent verdict merge=verified, item closes, park resolves, no third lap (work#2165), fact-head dedupe, filter, routing envelope"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

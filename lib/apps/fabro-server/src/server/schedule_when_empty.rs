@@ -18,8 +18,6 @@
 //! claim pool with no bound project): a workflow declares a worklist
 //! because it matters, so its absence is no reason to stay quiet.
 
-use std::collections::HashSet;
-
 use chrono::Utc;
 use fabro_automation::{Automation, AutomationTriggerId, ScheduleSkipReason, ScheduleSkipState};
 use fabro_github::pull_request_forge::GitHubPullRequestForge;
@@ -30,7 +28,7 @@ use fabro_types::settings::schedule::{ScheduleNamespace, VerdictRequirement, Whe
 use fabro_util::error as error_util;
 use fabro_work::{PullRequestForge, WorkItemFilter};
 
-use super::{AppState, work_claim_pool};
+use super::{AppState, work_claim_pool, work_pool_scan};
 use crate::automation_materializer::{
     AutomationWorkflowDefinitionError, AutomationWorkflowDefinitionInput,
 };
@@ -82,8 +80,8 @@ pub(crate) enum WorklistError {
         #[source]
         source:     anyhow::Error,
     },
-    #[error("the active claims of work project {project_id:?} could not be read")]
-    ActiveClaims {
+    #[error("the pool guard scan of work project {project_id:?} failed")]
+    PoolGuards {
         project_id: String,
         #[source]
         source:     fabro_work::Error,
@@ -345,7 +343,11 @@ async fn read_worklist(
 /// Free work items of the automation's bound work project. Absent
 /// `lanes`: every lane the project declares. The lane read pages through
 /// the lane exactly as the claim door sees it, so claimed items in front
-/// of free work never read as "empty".
+/// of free work never read as "empty" — and, since denkhaus/work#2169,
+/// through the SAME grant guards the claim door applies: a lane whose
+/// every free item fails a grant guard reads as Empty. The fail-open
+/// contract is unchanged: a read error fires; only a positive
+/// "nothing grantable" skips.
 async fn read_claim_pool(
     state: &AppState,
     automation: &Automation,
@@ -394,17 +396,12 @@ async fn read_claim_pool(
             project_id: project_id.clone(),
             source,
         })?;
-    let claimed: HashSet<String> = state
-        .work_store()
-        .active_claims(&project.project_id)
+    let mut scan = work_pool_scan::scan_pool_guards(state, &project)
         .await
-        .map_err(|source| WorklistError::ActiveClaims {
+        .map_err(|source| WorklistError::PoolGuards {
             project_id: project_id.clone(),
             source,
-        })?
-        .into_iter()
-        .map(|claim| claim.item_key)
-        .collect();
+        })?;
     for lane in lanes {
         let mut page = 1;
         loop {
@@ -425,10 +422,29 @@ async fn read_claim_pool(
                     lane: lane.clone(),
                     source,
                 })?;
-            if items.iter().any(|item| !claimed.contains(&item.item_key)) {
-                return Ok(Worklist::HoldsWork);
+            let page_len = items.len();
+            for item in items {
+                // The shared grant-guard sequence (denkhaus/work#2169):
+                // the fire-time read answers the grant door's question,
+                // not the narrower "unclaimed" one.
+                if work_pool_scan::pool_guard_item(
+                    state,
+                    &project,
+                    tracker.as_ref(),
+                    &mut scan,
+                    item,
+                )
+                .await
+                .map_err(|source| WorklistError::LaneRead {
+                    lane: lane.clone(),
+                    source,
+                })?
+                .is_some()
+                {
+                    return Ok(Worklist::HoldsWork);
+                }
             }
-            if items.len() < work_claim_pool::CLAIM_POOL.page {
+            if page_len < work_claim_pool::CLAIM_POOL.page {
                 break;
             }
             page += 1;
@@ -476,6 +492,7 @@ mod tests {
     use fabro_automation::{AutomationId, AutomationRevision, AutomationTrigger};
     use fabro_store::platform_records::{ObservationState, PlatformRecord};
     use fabro_types::settings::schedule::WhenEmptyCondition;
+    use fabro_work::{TrackerProvider, WorkItem};
 
     use super::*;
 
@@ -734,5 +751,216 @@ mod tests {
             matches!(result, Err(WorklistError::ForgeNotConfigured)),
             "an unreadable declared worklist must fire, never skip: {result:?}"
         );
+    }
+
+    /// The fire-time pool read (denkhaus/work#2169): the shared grant
+    /// guards. An item the grant door would refuse (here: an operator
+    /// lock, work#1420) must NOT hold the fire back — the pre-#2169 read
+    /// knew only the claimed set, read HoldsWork, and the scheduler's
+    /// gear fired a doomed lap every tick into the fully-guarded lane
+    /// (the 2026-12-10/11 storm: 79 zero-work parks).
+    #[tokio::test]
+    async fn an_operator_locked_item_reads_the_pool_empty() {
+        let state = pool_state();
+        state
+            .work_store()
+            .upsert_project(&pool_project())
+            .await
+            .expect("project seed");
+        state
+            .work_store()
+            .lock_item("pool-test", "denkhaus/work#42")
+            .await
+            .expect("lock seed");
+
+        let skip = declared_worklists_empty(
+            state.as_ref(),
+            &automation_bound_to_pool_project(),
+            &schedule(&[WhenEmptyCondition::ClaimPool {
+                lanes: Some(vec!["loop".to_string()]),
+            }]),
+        )
+        .await
+        .expect("the pool read decides");
+        assert!(
+            skip,
+            "an item behind a grant guard is not work: the fire must skip instead of \
+             starting a lap work_next would refuse"
+        );
+    }
+
+    /// The guard parity arm: a genuinely free, unguarded item still
+    /// holds the fire — the shared scan must not over-skip.
+    #[tokio::test]
+    async fn a_free_unguarded_item_still_holds_the_pool_open() {
+        let state = pool_state();
+        state
+            .work_store()
+            .upsert_project(&pool_project())
+            .await
+            .expect("project seed");
+
+        let skip = declared_worklists_empty(
+            state.as_ref(),
+            &automation_bound_to_pool_project(),
+            &schedule(&[WhenEmptyCondition::ClaimPool {
+                lanes: Some(vec!["loop".to_string()]),
+            }]),
+        )
+        .await
+        .expect("the pool read decides");
+        assert!(
+            !skip,
+            "a free unguarded item is work — the guard scan must not read a grantable \
+             lane as empty"
+        );
+    }
+
+    /// The pool tests' automation: the same shape as [`automation`], but
+    /// bound to the work project the fixtures register.
+    fn automation_bound_to_pool_project() -> Automation {
+        let mut automation = automation();
+        automation.work_project = Some("pool-test".to_string());
+        automation
+    }
+
+    fn pool_project() -> fabro_work::WorkProject {
+        fabro_work::WorkProject {
+            project_id:               "pool-test".to_string(),
+            display_name:             "Pool Test".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              None,
+            project_label:            "project:pool-test".to_string(),
+            lane_labels:              [("loop".to_string(), "lane:loop".to_string())]
+                .into_iter()
+                .collect(),
+            claim_label_prefix:       "pool-test:run:".to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 1,
+        }
+    }
+
+    /// A state whose tracker seam serves one open item — the fire-time
+    /// pool read's fixture (the tracker override seats it under the
+    /// work_tracker_for_project seam; no forge is involved).
+    fn pool_state() -> std::sync::Arc<AppState> {
+        crate::test_support::TestAppStateBuilder::new()
+            .runtime_settings(
+                crate::test_support::default_test_server_settings(),
+                fabro_config::RunLayer::default(),
+            )
+            .env_lookup(|_| None)
+            .vault_entries([(fabro_static::EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .work_tracker(std::sync::Arc::new(SingleOpenItemTracker {
+                item_key: "denkhaus/work#42".to_string(),
+            })
+                as std::sync::Arc<dyn fabro_work::TrackerProvider>)
+            .build()
+    }
+
+    /// One open item on the `loop` lane, served live. Nothing else: the
+    /// pool scan's tracker reads are `list` (the lane listing) and
+    /// `get_live` (the fresher item a surviving candidate hands over).
+    struct SingleOpenItemTracker {
+        item_key: String,
+    }
+
+    #[async_trait::async_trait]
+    impl TrackerProvider for SingleOpenItemTracker {
+        async fn list(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _filter: WorkItemFilter,
+        ) -> anyhow::Result<Vec<WorkItem>> {
+            Ok(vec![self.item()])
+        }
+
+        async fn get(
+            &self,
+            _project: &fabro_work::WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            Ok((item_key == self.item_key).then(|| self.item()))
+        }
+
+        async fn get_live(
+            &self,
+            project: &fabro_work::WorkProject,
+            item_key: &str,
+        ) -> anyhow::Result<Option<WorkItem>> {
+            self.get(project, item_key).await
+        }
+
+        async fn create(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _draft: fabro_work::WorkItemDraft,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn update(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _title: Option<&str>,
+            _body: Option<&str>,
+        ) -> anyhow::Result<WorkItem> {
+            anyhow::bail!("not needed")
+        }
+
+        async fn close(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _reason: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn comment(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _body: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn project_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn clear_claim(
+            &self,
+            _project: &fabro_work::WorkProject,
+            _item_key: &str,
+            _run_id: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SingleOpenItemTracker {
+        fn item(&self) -> WorkItem {
+            WorkItem {
+                item_key:   self.item_key.clone(),
+                title:      "the guarded item".to_string(),
+                body:       "the spec".to_string(),
+                state:      "open".to_string(),
+                labels:     vec!["lane:loop".to_string()],
+                priority:   1,
+                url:        "https://github.com/denkhaus/work/issues/42".to_string(),
+                updated_at: Some(Utc::now()),
+                created_at: None,
+                closed_at:  None,
+            }
+        }
     }
 }
