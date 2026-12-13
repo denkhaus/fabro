@@ -161,6 +161,38 @@ if not ($map | str starts-with "\n== stat map") {
 if not ((stat-map-section [] []) | str contains "(no changed files since run base)") {
     fail "stat-map-section empty input must render the none note"
 }
+# print-chunked (work#1669): the stat map prints ONE LINE PER WRITE —
+# the EAGAIN class at large changed-file counts dies with the single
+# big write — and the bytes stay EXACTLY `print`'s (a newline-terminated
+# section string plus the one newline `print` appends): the output
+# contract never moves. Probed through a child nu (print writes process
+# stdout; a pipe in this process cannot capture it), the probe file
+# under mktemp -d outside the worktree, removed after.
+do {
+    let probe_dir = (mktemp -d)
+    let chunk_probe = ($probe_dir | path join 'chunk.nu')
+    let print_probe = ($probe_dir | path join 'print.nu')
+    let source_line = ("source " + ($SCRIPTS_DIR | path join 'evidence.nu'))
+    ($source_line + "\n" + 'print-chunked "line1\nline2\n"' + "\n" + "exit 0" + "\n") | save -f $chunk_probe
+    ('print "line1\nline2\n"' + "\n" + "exit 0" + "\n") | save -f $print_probe
+    let chunked = (do { ^nu $chunk_probe } | complete)
+    let printed = (do { ^nu $print_probe } | complete)
+    if $chunked.exit_code != 0 {
+        fail $"print-chunked probe failed: ($chunked.stderr)"
+    }
+    if $chunked.stdout != $printed.stdout {
+        fail $"print-chunked must be byte-identical to print: ($chunked.stdout) vs ($printed.stdout)"
+    }
+    if $chunked.stdout != "line1\nline2\n\n" {
+        fail $"print-chunked byte shape: ($chunked.stdout)"
+    }
+    rm -rf $probe_dir
+}
+# And the wiring: main prints the stat map through the chunked writer
+# (source scan, the same code-only strip the absence pins use).
+if not ($ev_code | str contains 'print-chunked $stat_map') {
+    fail "main must print the stat map through print-chunked (work#1669)"
+}
 # work#2004: the per-file pull-door classification beside the stat map —
 # a fixture row without a dirty field is [diff-covered] (pure-fixture
 # compatibility), a dirty churn row is EXPLICITLY classified as dirty

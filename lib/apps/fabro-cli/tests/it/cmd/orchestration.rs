@@ -429,7 +429,7 @@ fn work_radius_json_is_the_record_the_fast_path_parses() {
         then.status(200)
             .header("content-type", "application/json")
             .body(
-                r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/7"},"radius":[],"residual":[]}"#,
+                r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/7"},"radius":[],"residualRadius":[]}"#,
             );
     });
     let url = server.base_url();
@@ -469,7 +469,7 @@ fn work_radius_text_prints_residual_pointers_behind_blockers() {
         then.status(200)
             .header("content-type", "application/json")
             .body(
-                r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/7"},"radius":[{"itemKey":"denkhaus/work#9","title":"Watchdog tuning","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/9"}],"residual":[{"itemKey":"denkhaus/work#11","title":"Loop docs","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/11"}]}"#,
+                r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/7"},"radius":[{"itemKey":"denkhaus/work#9","title":"Watchdog tuning","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/9"}],"residualRadius":[{"itemKey":"denkhaus/work#11","title":"Loop docs","body":"b","state":"open","labels":[],"priority":2,"url":"https://example.invalid/i/11"}]}"#,
             );
     });
     let url = server.base_url();

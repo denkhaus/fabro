@@ -468,6 +468,22 @@ def claimed-item [work_item: bool]: nothing -> any {
 # section printers — one metadata record each (output text is contract)
 # ---------------------------------------------------------------------------
 
+# Chunked stdout write (work#1669): the stat map is printed ONE LINE PER
+# write, never one big string. A single write sized by the whole map
+# hits the EAGAIN class at large changed-file counts (~800+, the ad23
+# incident's emit-chunk guard family); per-line writes keep every flush
+# small. BYTE-IDENTICAL to `print $text` (the section strings are
+# newline-terminated): `split row "\n"` keeps the trailing empty
+# segment, so each line's own "\n" rebuilds the text and the trailing
+# empty segment's write is exactly the newline `print` appends — the
+# output contract (evidence-smoke) never changes. NOT a resurrected
+# emit-chunk GUARD: no truncation, no cap, no drop — every line lands.
+def print-chunked [text: string]: nothing -> nothing {
+    for line in ($text | split row "\n") {
+        print -n $"($line)\n"
+    }
+}
+
 def integrity-section [
     base_short: string
     seed_desc: string
@@ -683,7 +699,7 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
 
     print ($no_base_note | str trim -r -c "\n")
     print $integrity
-    print $stat_map
+    print-chunked $stat_map
     print $files
     print $churn
     if ($anomaly | is-not-empty) { print $anomaly }

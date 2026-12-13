@@ -8598,9 +8598,13 @@ paths:
             `prio:<priority>` tracker label in addition to the project
             (and lane) labels, in both list and search modes — the same
             label mechanism the tracker's lane and raw-label filters ride
-            (denkhaus/work#1665).
+            (denkhaus/work#1665). The value is an enum: a free-form
+            string never builds a `prio:` label (a comma-bearing value
+            would inject labels into the tracker query — work#1669); the
+            server refuses values outside the enum.
           schema:
             type: string
+            enum: [p0, p1, p2, p3]
         - name: sort
           in: query
           required: false
@@ -9058,7 +9062,7 @@ paths:
         minus the item itself. One level; no recursion. Soft residuals
         (work#1434): links riding PAINPOINT-category observations are
         painpoint dispositions — independent follow-up asks — and ride
-        `residual` instead of `radius`; they never block the close.
+        `residualRadius` instead of `radius`; they never block the close.
         This is the SAME computation the close handler enforces (the
         close refuses with `409` while the blocking radius is open) —
         one implementation, two readers: the close gate and the
@@ -18126,7 +18130,7 @@ components:
 
     WorkItemRadiusResponse:
       type: object
-      required: [item, radius, residual]
+      required: [item, radius, residualRadius]
       properties:
         item:
           $ref: "#/components/schemas/WorkItem"
@@ -18138,7 +18142,7 @@ components:
             The BLOCKING radius: open items linked through
             non-painpoint observations — these refuse the close until
             they close or a forced close overrides.
-        residual:
+        residualRadius:
           type: array
           items:
             $ref: "#/components/schemas/WorkItem"

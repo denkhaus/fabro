@@ -48,9 +48,9 @@ pub(in crate::server::handler) async fn get_work_item_radius(
         .ok_or_else(|| ApiError::not_found("Work item not found."))?;
     let radius = closure_radius(&state, project, &item_key).await?;
     Ok(Json(WorkItemRadiusResponse {
-        item:     api_item(item),
-        radius:   radius.blocking,
-        residual: radius.residual,
+        item:            api_item(item),
+        radius:          radius.blocking,
+        residual_radius: radius.residual,
     })
     .into_response())
 }

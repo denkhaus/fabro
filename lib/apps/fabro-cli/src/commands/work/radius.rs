@@ -3,7 +3,7 @@
 //! observations of its runs, the same computation the close gate
 //! enforces. The adjudicator's fast path demands an empty radius for
 //! the trivial case; this verb is the script-facing read. Painpoint-born
-//! links are soft residuals (work#1434): they ride `residual` and never
+//! links are soft residuals (work#1434): they ride `residualRadius` and never
 //! block.
 
 use anyhow::Result;
@@ -34,7 +34,7 @@ pub(super) async fn radius_command(args: &WorkRadiusArgs, ctx: &CommandContext) 
         // Soft residuals still show (work#1434): the empty BLOCKING
         // radius is the gate's truth, the residual pointers stay
         // visible so the follow-ups are not lost in the silence.
-        for residual in &radius.residual {
+        for residual in &radius.residual_radius {
             fabro_util::printout!(
                 printer,
                 "  residual pointer (painpoint/deferred-born, does not block): {} ({})",
@@ -74,7 +74,7 @@ pub(super) async fn radius_command(args: &WorkRadiusArgs, ctx: &CommandContext) 
     // residual pointers print here too, in the close's
     // did-not-block line shape, so an operator mid-unlink
     // archaeology never loses them behind the table.
-    for residual in &radius.residual {
+    for residual in &radius.residual_radius {
         fabro_util::printout!(
             printer,
             "  residual pointer (painpoint/deferred-born, did not block): {} ({})",

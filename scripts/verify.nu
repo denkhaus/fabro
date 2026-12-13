@@ -487,8 +487,7 @@ def stage-implementer [] {
     # base re-run has nothing to classify.
     if (($t.vendor.churn | is-not-empty) and ($t.vendor.content | is-empty)) {
         print $"verify: FAIL vendor-whitespace — ($t.vendor.churn | length) vendored file\(s\) changed whitespace-only \(formatting churn\): ($t.vendor.churn | str join ', ')"
-        print 'vendored snapshots are exempt from formatting drift by design — the repo fmt/clippy tiers never touch vendor/, and neither may a run'
-        print 'content changes must ride `just vendor export`; revert the churn (git checkout -- <path>) or redo the change through the fork'
+        for line in (vendor-churn-remedy-lines) { print $line }
         $env.LAST_VERIFY_FAIL = "vendor-whitespace"
         exit 1
     }

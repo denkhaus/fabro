@@ -85,3 +85,13 @@ sandbox is disposable; the trunk is the asset.
 - Workflow/graph/prompt assets ride the run checkout immediately — so
   the assets and the binary MUST land atomically in the same window,
   with the manual laps held until the deploy proves the new semantics.
+- The check transcript (`check-transcript.nu`, work#1669) is the
+  recorded PROOF of every implementer per-criterion check — the
+  command, its output, its exit code — but no layer reads it
+  mechanically: the reviewer judges from the pulled diffs and the
+  criterion report, and the transcript is the evidence a PASS line
+  names, never an input a gate consumes. It is therefore ephemeral BY
+  DECISION: it dies with the sandbox, and a proof that must outlive the
+  run rides the checkpoint diff or the tracker instead. A mechanical
+  reader is the only justified resurrection — a retention note, not a
+  new capture budget (the deleted emit-chunk family stays deleted).

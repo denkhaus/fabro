@@ -29,5 +29,5 @@ export interface WorkItemRadiusResponse {
     /**
      * The soft residual pointers (work#1434): open items linked only through painpoint-category observations — painpoint dispositions that never block the parent\'s close.
      */
-    'residual': Array<WorkItem>;
+    'residualRadius': Array<WorkItem>;
 }

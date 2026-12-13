@@ -755,7 +755,7 @@ pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
             "{} radius: empty — nothing blocks its closure",
             result.item.item_key
         );
-        for residual in &result.residual {
+        for residual in &result.residual_radius {
             let _ = write!(
                 listed,
                 "\n{} — {} [{}] prio {} (painpoint/deferred-born residual, does not block)",
@@ -780,7 +780,7 @@ pub fn work_radius_text(result: &WorkItemRadiusResponse) -> String {
     // residual pointers print here too, in the close's
     // did-not-block line shape, so a text reader never loses them
     // behind the blockers.
-    for residual in &result.residual {
+    for residual in &result.residual_radius {
         let _ = write!(
             listed,
             "\nresidual pointer (painpoint/deferred-born, did not block): {} ({})",
@@ -1864,9 +1864,9 @@ mod tests {
     #[test]
     fn the_radius_renderer_reports_the_item_and_its_open_items() {
         let listed = work_radius_text(&WorkItemRadiusResponse {
-            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
-            radius:   vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
-            residual: Vec::new(),
+            item:            work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:          vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
+            residual_radius: Vec::new(),
         });
         assert_eq!(
             listed.lines().next(),
@@ -1879,9 +1879,9 @@ mod tests {
         );
 
         let empty = work_radius_text(&WorkItemRadiusResponse {
-            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
-            radius:   Vec::new(),
-            residual: Vec::new(),
+            item:            work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:          Vec::new(),
+            residual_radius: Vec::new(),
         });
         assert!(
             empty.contains("nothing blocks its closure"),
@@ -1891,9 +1891,9 @@ mod tests {
         // Soft residuals (work#1434): an empty BLOCKING radius with a
         // painpoint-born residual still names the pointer.
         let soft = work_radius_text(&WorkItemRadiusResponse {
-            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
-            radius:   Vec::new(),
-            residual: vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
+            item:            work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:          Vec::new(),
+            residual_radius: vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
         });
         assert!(
             soft.contains("nothing blocks its closure"),
@@ -1911,9 +1911,9 @@ mod tests {
         // prints both — the residual pointer rides behind the
         // blockers in the close's did-not-block line shape.
         let mixed = work_radius_text(&WorkItemRadiusResponse {
-            item:     work_item("denkhaus/work#7", "Adjudicate", "open"),
-            radius:   vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
-            residual: vec![work_item("denkhaus/work#11", "Loop docs", "open")],
+            item:            work_item("denkhaus/work#7", "Adjudicate", "open"),
+            radius:          vec![work_item("denkhaus/work#9", "Watchdog tuning", "open")],
+            residual_radius: vec![work_item("denkhaus/work#11", "Loop docs", "open")],
         });
         assert!(
             mixed.contains("denkhaus/work#7 radius: 1 open work item(s):"),
