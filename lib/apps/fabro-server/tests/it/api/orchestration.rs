@@ -5163,7 +5163,7 @@ async fn the_removal_door_deletes_one_record_for_a_user_only() {
     // A worker principal is refused: the door is the operator's, the
     // link/unlink posture — run workers never erase observation history.
     let worker_token = state.test_issue_worker_token_with_run_tools(&run);
-    let response = remove(&app, &worker_token, run, noise.seq as i64).await;
+    let response = remove(&app, &worker_token, run, noise.seq.cast_signed()).await;
     let body = response_json(response, StatusCode::FORBIDDEN, "worker refused").await;
     assert_eq!(
         body["errors"][0]["code"].as_str().expect("code"),
@@ -5174,10 +5174,10 @@ async fn the_removal_door_deletes_one_record_for_a_user_only() {
     // The user removes the noise record: the response echoes the
     // identity, and BOTH halves of the stored record go.
     let user_token = fabro_server::test_support::TEST_DEV_TOKEN;
-    let response = remove(&app, user_token, run, noise.seq as i64).await;
+    let response = remove(&app, user_token, run, noise.seq.cast_signed()).await;
     let body = response_json(response, StatusCode::OK, "user removes").await;
     assert_eq!(body["runId"].as_str(), Some(run.to_string().as_str()));
-    assert_eq!(body["seq"].as_i64(), Some(noise.seq as i64));
+    assert_eq!(body["seq"].as_i64(), Some(noise.seq.cast_signed()));
     let remaining = records
         .read_kind(
             &run,
@@ -5226,7 +5226,7 @@ async fn the_removal_door_deletes_one_record_for_a_user_only() {
     );
 
     // An absent identity is the manage door's 404, teaching code and all.
-    let response = remove(&app, user_token, run, noise.seq as i64).await;
+    let response = remove(&app, user_token, run, noise.seq.cast_signed()).await;
     let body = response_json(response, StatusCode::NOT_FOUND, "absent record refuses").await;
     assert_eq!(
         body["errors"][0]["code"].as_str().expect("code"),
