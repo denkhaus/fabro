@@ -31,9 +31,17 @@ export interface RunQueueEntry {
      */
     'project'?: string;
     /**
-     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close.
+     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close. This column is the QUERIED field\'s echo (denkhaus/work#1616), naming whichever field the field query parameter selected, so a reader cannot tell the merge verdict from the closable verdict from this column alone — read merge_verdict and closable_verdict, which name their field.
      */
     'verdict': RunQueueEntryVerdictEnum;
+    /**
+     * The run\'s latest verdict on the MERGE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the merge field.
+     */
+    'merge_verdict': RunQueueEntryMergeVerdictEnum;
+    /**
+     * The run\'s latest verdict on the CLOSABLE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the closable field. The 2026-11-22 incident class (#1615): a field=closable row reading verdict=pending with merge_verdict=enabled means the merger owns the run — the merge verdict is settled, the closable verdict is not.
+     */
+    'closable_verdict': RunQueueEntryClosableVerdictEnum;
     /**
      * The acceptance fold of the entry\'s claimed work item (denkhaus/work#1555): the derived, never-stored reader for the done-state across tracker state, claim ledger, run verdicts and PR projection. Null when the run never claimed a work item. Both production failure classes are named states: `closed_unlanded` (item closed while no claim ever landed — the closed-with-unlanded-halves class, work#1463) and `closable_landed` (integrated, item not closed — the landed-but-open class when nothing closes it).
      */
@@ -49,6 +57,24 @@ export const RunQueueEntryVerdictEnum = {
 } as const;
 
 export type RunQueueEntryVerdictEnum = typeof RunQueueEntryVerdictEnum[keyof typeof RunQueueEntryVerdictEnum];
+export const RunQueueEntryMergeVerdictEnum = {
+    PENDING: 'pending',
+    PARKED: 'parked',
+    ENABLED: 'enabled',
+    REFUSED: 'refused',
+    VERIFIED: 'verified'
+} as const;
+
+export type RunQueueEntryMergeVerdictEnum = typeof RunQueueEntryMergeVerdictEnum[keyof typeof RunQueueEntryMergeVerdictEnum];
+export const RunQueueEntryClosableVerdictEnum = {
+    PENDING: 'pending',
+    PARKED: 'parked',
+    ENABLED: 'enabled',
+    REFUSED: 'refused',
+    VERIFIED: 'verified'
+} as const;
+
+export type RunQueueEntryClosableVerdictEnum = typeof RunQueueEntryClosableVerdictEnum[keyof typeof RunQueueEntryClosableVerdictEnum];
 export const RunQueueEntryAcceptanceEnum = {
     NO_CLAIM_OPEN_ITEM: 'no_claim_open_item',
     NO_CLAIM_CLOSED_ITEM: 'no_claim_closed_item',

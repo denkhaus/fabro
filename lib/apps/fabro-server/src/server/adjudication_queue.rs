@@ -33,7 +33,10 @@ use std::future::Future;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use fabro_api::types::{RunQueueEntry, RunQueueEntryAcceptance, RunQueueEntryVerdict};
+use fabro_api::types::{
+    RunQueueEntry, RunQueueEntryAcceptance, RunQueueEntryClosableVerdict,
+    RunQueueEntryMergeVerdict, RunQueueEntryVerdict,
+};
 use fabro_store::{RunSummaryListQuery, RunSummarySort, RunSummaryVisibility};
 use fabro_types::{
     OrchestrationField, OrchestrationVerdict, PullRequestState, RunId, RunStatusKind,
@@ -171,6 +174,15 @@ pub(crate) async fn queue(
             Some(OrchestrationVerdict::Verified) => RunQueueEntryVerdict::Verified,
             _ => RunQueueEntryVerdict::Pending,
         };
+        // The field-named verdict columns (denkhaus/work#1616): the
+        // ambiguous queried-field echo above kept a reader from telling
+        // the merge verdict from the closable verdict — the 2026-11-22
+        // #1615 incident read a closable-pending row as "the merge
+        // verdict is unset". Both columns come from the SAME verdict-map
+        // pair the whole assembly reads once, so the decoration costs no
+        // extra store round-trip.
+        let merge_verdict = wire_merge_verdict(merge_verdicts.get(&run.id));
+        let closable_verdict = wire_closable_verdict(closable_verdicts.get(&run.id));
         let (work_item, project, acceptance) = match claim_by_run.get(&run.id) {
             Some(claim) => {
                 // The claimed entry carries the item's acceptance fold
@@ -193,10 +205,38 @@ pub(crate) async fn queue(
             project,
             run,
             verdict,
+            merge_verdict,
+            closable_verdict,
             acceptance,
         });
     }
     Ok(QueuePage { entries, has_more })
+}
+
+/// The MERGE field's verdict column (denkhaus/work#1616): the same
+/// absent-means-pending fold the queried-field echo applies, on the
+/// merge field's own map.
+fn wire_merge_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryMergeVerdict {
+    match verdict {
+        Some(OrchestrationVerdict::Parked) => RunQueueEntryMergeVerdict::Parked,
+        Some(OrchestrationVerdict::Enabled) => RunQueueEntryMergeVerdict::Enabled,
+        Some(OrchestrationVerdict::Refused) => RunQueueEntryMergeVerdict::Refused,
+        Some(OrchestrationVerdict::Verified) => RunQueueEntryMergeVerdict::Verified,
+        _ => RunQueueEntryMergeVerdict::Pending,
+    }
+}
+
+/// The CLOSABLE field's verdict column (denkhaus/work#1616): the same
+/// absent-means-pending fold the queried-field echo applies, on the
+/// closable field's own map.
+fn wire_closable_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryClosableVerdict {
+    match verdict {
+        Some(OrchestrationVerdict::Parked) => RunQueueEntryClosableVerdict::Parked,
+        Some(OrchestrationVerdict::Enabled) => RunQueueEntryClosableVerdict::Enabled,
+        Some(OrchestrationVerdict::Refused) => RunQueueEntryClosableVerdict::Refused,
+        Some(OrchestrationVerdict::Verified) => RunQueueEntryClosableVerdict::Verified,
+        _ => RunQueueEntryClosableVerdict::Pending,
+    }
 }
 
 /// How many pool re-admission candidates one walk inspects

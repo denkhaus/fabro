@@ -158,28 +158,37 @@ fn settled_verdict_twin(verdict: OrchestrationVerdict) -> Result<FabroSettledVer
 #[derive(Debug, Serialize)]
 pub struct RunQueueSummary {
     /// The queued run's id.
-    pub run:          String,
+    pub run:              String,
     /// The run's workflow slug, when it names one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub workflow:     Option<String>,
+    pub workflow:         Option<String>,
     /// The run's lifecycle status.
-    pub status:       String,
+    pub status:           String,
     /// The run's title.
-    pub title:        String,
+    pub title:            String,
     /// The run's latest verdict on the queried field: `pending` (never
     /// adjudicated) or `parked` (an open operator escalation).
-    pub verdict:      String,
+    pub verdict:          String,
+    /// The run's latest verdict on the MERGE field
+    /// (denkhaus/work#1616): the field-named column that makes the two
+    /// verdicts distinguishable — the queried-field echo alone could be
+    /// read as either one.
+    pub merge_verdict:    String,
+    /// The run's latest verdict on the CLOSABLE field
+    /// (denkhaus/work#1616): the field-named column that makes the two
+    /// verdicts distinguishable.
+    pub closable_verdict: String,
     /// The work item of the run's latest claim, when it claimed one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_item:    Option<String>,
+    pub work_item:        Option<String>,
     /// The project of the run's latest claim, when it claimed one —
     /// scoped doors (the closure radius) read with THIS id (work#1113).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub project:      Option<String>,
+    pub project:          Option<String>,
     /// The run's pull request URL, when it carries one — the trivial
     /// split's evidence (`enabled` with a PR, `refused` without).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pull_request: Option<String>,
+    pub pull_request:     Option<String>,
 }
 
 /// The queue read: the field it was read on and its entries in the
@@ -217,14 +226,16 @@ pub async fn run_queue(
         entries: entries
             .into_iter()
             .map(|entry| RunQueueSummary {
-                run:          entry.run.id.to_string(),
-                workflow:     entry.run.workflow.slug,
-                status:       entry.run.lifecycle.status.to_string(),
-                title:        entry.run.title,
-                verdict:      entry.verdict.to_string(),
-                work_item:    entry.work_item,
-                project:      entry.project,
-                pull_request: entry
+                run:              entry.run.id.to_string(),
+                workflow:         entry.run.workflow.slug,
+                status:           entry.run.lifecycle.status.to_string(),
+                title:            entry.run.title,
+                verdict:          entry.verdict.to_string(),
+                merge_verdict:    entry.merge_verdict.to_string(),
+                closable_verdict: entry.closable_verdict.to_string(),
+                work_item:        entry.work_item,
+                project:          entry.project,
+                pull_request:     entry
                     .run
                     .pull_request
                     .as_ref()
@@ -249,13 +260,19 @@ pub fn run_queue_text(result: &RunQueueResult) -> String {
         result.field
     );
     for entry in &result.entries {
+        // The line carries both field-named verdicts (denkhaus/work#1616):
+        // the queried-field echo alone never tells a reader which
+        // verdict they are reading.
         let _ = write!(
             listed,
-            "\n{} [{}] workflow={} verdict={} work_item={} pr={} — {}",
+            "\n{} [{}] workflow={} verdict={} merge_verdict={} closable_verdict={} \
+             work_item={} pr={} — {}",
             entry.run,
             entry.status,
             entry.workflow.as_deref().unwrap_or("-"),
             entry.verdict,
+            entry.merge_verdict,
+            entry.closable_verdict,
             entry.work_item.as_deref().unwrap_or("none"),
             entry.pull_request.as_deref().unwrap_or("none"),
             entry.title,
@@ -334,14 +351,16 @@ mod tests {
 
     fn summary(run: &str, verdict: &str, work_item: Option<&str>) -> RunQueueSummary {
         RunQueueSummary {
-            run:          run.to_string(),
-            workflow:     Some("develop".to_string()),
-            status:       "succeeded".to_string(),
-            title:        "queued run".to_string(),
-            verdict:      verdict.to_string(),
-            work_item:    work_item.map(str::to_string),
-            project:      work_item.map(|_| "fabro".to_string()),
-            pull_request: None,
+            run:              run.to_string(),
+            workflow:         Some("develop".to_string()),
+            status:           "succeeded".to_string(),
+            title:            "queued run".to_string(),
+            verdict:          verdict.to_string(),
+            merge_verdict:    verdict.to_string(),
+            closable_verdict: verdict.to_string(),
+            work_item:        work_item.map(str::to_string),
+            project:          work_item.map(|_| "fabro".to_string()),
+            pull_request:     None,
         }
     }
 
@@ -381,12 +400,13 @@ mod tests {
         assert!(
             listed.contains(
                 "01M5844J1FDD [succeeded] workflow=develop verdict=pending \
+                 merge_verdict=pending closable_verdict=pending \
                  work_item=denkhaus/work#7 pr=none — queued run"
             ),
             "the line carries the packet's facts: {listed}"
         );
         assert!(
-            listed.contains("verdict=parked work_item=none"),
+            listed.contains("verdict=parked merge_verdict=parked closable_verdict=parked"),
             "a run without a claim renders its absence: {listed}"
         );
 
@@ -397,6 +417,26 @@ mod tests {
         assert!(
             empty.contains("every terminal run carries a settled verdict"),
             "the empty arm is natural completion: {empty}"
+        );
+    }
+
+    /// The field-named verdict columns (denkhaus/work#1616): the
+    /// 2026-11-22 incident shape — a `--field closable` pending row
+    /// whose MERGE verdict is enabled — must render both verdicts, so
+    /// a reader never mistakes the closable verdict for the merge
+    /// verdict.
+    #[test]
+    fn the_line_distinguishes_the_merge_verdict_from_the_closable_verdict() {
+        let mut incident = summary("01M5844J1FDD", "pending", Some("denkhaus/work#7"));
+        incident.merge_verdict = "enabled".to_string();
+        incident.closable_verdict = "pending".to_string();
+        let listed = run_queue_text(&RunQueueResult {
+            field:   FabroOrchestrationField::Closable,
+            entries: vec![incident],
+        });
+        assert!(
+            listed.contains("verdict=pending merge_verdict=enabled closable_verdict=pending"),
+            "the merger's ownership is readable from the line: {listed}"
         );
     }
 }
