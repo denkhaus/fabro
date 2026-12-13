@@ -34,10 +34,7 @@ export function CollapsibleFile({
 
       <div className={open ? "" : "hidden"}>
         <div className="border-t border-line" />
-        <File
-          file={file}
-          options={{ theme: "pierre-dark", disableFileHeader: true }}
-        />
+        <File file={file} options={{ theme: "pierre-dark", disableFileHeader: true }} />
       </div>
     </div>
   );

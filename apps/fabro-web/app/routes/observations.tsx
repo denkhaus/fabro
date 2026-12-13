@@ -3,14 +3,23 @@ import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { TrashIcon } from "@heroicons/react/16/solid";
 
-import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
+import {
+  DataTable,
+  estimatePageTotal,
+  type DataTableColumn,
+  type DataTableFilter,
+} from "../components/data-table";
 import { ObservationTriageDetail } from "../components/observation-triage-detail";
 import { useToast } from "../components/toast";
 import { ConfirmDialog } from "../components/ui";
 import { observationsApi } from "../lib/api-client";
 import { queryKeys } from "../lib/query-keys";
 import { formatAbsoluteDateTime } from "../lib/format";
-import { categoryBadgeClass, workItemLinkClass, WORK_ITEM_LINK_STALE_TITLE } from "../components/badges";
+import {
+  categoryBadgeClass,
+  workItemLinkClass,
+  WORK_ITEM_LINK_STALE_TITLE,
+} from "../components/badges";
 
 /**
  * The global observations view (denkhaus/work#1200): every run's
@@ -146,9 +155,7 @@ const COLUMNS: Array<DataTableColumn<FeedRow>> = [
   {
     id: "text",
     header: "Observation",
-    cell: (row) => (
-      <span className="line-clamp-2 whitespace-pre-wrap text-fg-2">{row.text}</span>
-    ),
+    cell: (row) => <span className="line-clamp-2 whitespace-pre-wrap text-fg-2">{row.text}</span>,
   },
   {
     id: "items",
@@ -367,8 +374,8 @@ export default function ObservationsFeedView() {
             <span className="font-mono text-fg-2">
               {pendingRemoval?.runId} {pendingRemoval?.seq}
             </span>{" "}
-            from every observations surface. The record is unrecoverable — removal is
-            for noise and stale records the operator cleared.
+            from every observations surface. The record is unrecoverable — removal is for noise and
+            stale records the operator cleared.
           </>
         }
         confirmLabel="Remove record"

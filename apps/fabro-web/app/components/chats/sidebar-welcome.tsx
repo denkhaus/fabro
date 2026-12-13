@@ -59,14 +59,9 @@ export default function SidebarWelcome() {
                   type="button"
                   className="flex w-full items-start gap-3 rounded-xl bg-panel-alt/60 px-4 py-3.5 text-left ring-1 ring-line transition-colors hover:bg-panel-alt hover:ring-line-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
                 >
-                  <example.Icon
-                    aria-hidden="true"
-                    className="size-4 h-lh shrink-0 fill-fg-3"
-                  />
+                  <example.Icon aria-hidden="true" className="size-4 h-lh shrink-0 fill-fg-3" />
                   <div className="flex flex-col gap-1">
-                    <p className="text-sm font-medium text-fg">
-                      {example.heading}
-                    </p>
+                    <p className="text-sm font-medium text-fg">{example.heading}</p>
                     <p className="text-xs text-fg-3">{example.description}</p>
                   </div>
                 </button>

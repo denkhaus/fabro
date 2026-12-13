@@ -20,12 +20,7 @@ export type ChatContentPart =
     };
 
 export type JsonValue =
-  | null
-  | string
-  | number
-  | boolean
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
 
 export type ChatRole = "user" | "assistant" | "system";
 

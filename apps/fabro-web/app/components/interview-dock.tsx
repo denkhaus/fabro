@@ -1,25 +1,12 @@
 import { useCallback, useState } from "react";
-import {
-  ArrowRightIcon,
-  CheckIcon,
-  ChevronRightIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowRightIcon, CheckIcon, ChevronRightIcon } from "@heroicons/react/20/solid";
 import { QuestionType } from "@qltysh/fabro-api-client";
-import type {
-  ApiQuestion,
-  InterviewOption,
-} from "@qltysh/fabro-api-client";
+import type { ApiQuestion, InterviewOption } from "@qltysh/fabro-api-client";
 
-import {
-  useSubmitInterviewAnswer,
-  type SubmitInterviewAnswerArg,
-} from "../lib/mutations";
+import { useSubmitInterviewAnswer, type SubmitInterviewAnswerArg } from "../lib/mutations";
 import { ApiError } from "../lib/api-client";
 import { displayLabel } from "./interview-label";
-import {
-  ReviewTargetQuestion,
-  safeReviewTarget,
-} from "./review-target-question";
+import { ReviewTargetQuestion, safeReviewTarget } from "./review-target-question";
 import { Markdown } from "./stage-renderers/primitives";
 import {
   DockComposer,
@@ -29,10 +16,7 @@ import {
   DOCK_HEADER_BUTTON,
 } from "./run-dock";
 import { Spinner } from "./state";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-} from "./ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS } from "./ui";
 
 /**
  * Options stack into a list once a label is long enough that a row of pills
@@ -68,9 +52,7 @@ export function InterviewDock({ runId, questions }: InterviewDockProps) {
       runId={runId}
       question={question}
       moreCount={moreCount}
-      onCycle={() =>
-        setActiveIndex((index) => (index + 1) % questions.length)
-      }
+      onCycle={() => setActiveIndex((index) => (index + 1) % questions.length)}
     />
   );
 }
@@ -117,11 +99,7 @@ function InterviewQuestionDock({
       onCollapsedChange={setCollapsed}
       headerActions={
         moreCount > 0 && (
-          <button
-            type="button"
-            onClick={onCycle}
-            className={DOCK_HEADER_BUTTON}
-          >
+          <button type="button" onClick={onCycle} className={DOCK_HEADER_BUTTON}>
             <span className="tabular-nums">{moreCount}</span> more pending
             <ArrowRightIcon className="size-3" aria-hidden="true" />
           </button>
@@ -130,25 +108,16 @@ function InterviewQuestionDock({
       body={
         <>
           {reviewTarget ? (
-            <ReviewTargetQuestion
-              target={reviewTarget}
-              className={QUESTION_TEXT}
-            />
+            <ReviewTargetQuestion target={reviewTarget} className={QUESTION_TEXT} />
           ) : (
             <p className={QUESTION_TEXT}>{question.text}</p>
           )}
-          {question.context_display && (
-            <ContextPanel text={question.context_display} />
-          )}
+          {question.context_display && <ContextPanel text={question.context_display} />}
         </>
       }
       actions={
         <>
-          <QuestionBody
-            question={question}
-            submitting={submitting}
-            onSubmit={submit}
-          />
+          <QuestionBody question={question} submitting={submitting} onSubmit={submit} />
           {error && <ErrorMessage message={error} />}
         </>
       }
@@ -165,7 +134,10 @@ function InterviewQuestionDock({
  */
 function ContextPanel({ text }: { text: string }) {
   return (
-    <details open className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line">
+    <details
+      open
+      className="group rounded-lg bg-panel-alt outline-1 -outline-offset-1 outline-line"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[0.6875rem] tracking-wide text-fg-muted uppercase transition-colors hover:text-fg-3 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-teal-500 [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon
           className="size-3 shrink-0 transition-transform group-open:rotate-90"
@@ -215,11 +187,7 @@ function QuestionBody({
       return <ConfirmationBody submitting={submitting} onSubmit={onSubmit} />;
     case QuestionType.MULTI_SELECT:
       return (
-        <MultiSelectBody
-          options={question.options}
-          submitting={submitting}
-          onSubmit={onSubmit}
-        />
+        <MultiSelectBody options={question.options} submitting={submitting} onSubmit={onSubmit} />
       );
     case QuestionType.MULTIPLE_CHOICE:
       return (
@@ -319,9 +287,7 @@ export function shouldStackOptions(options: InterviewOption[]): boolean {
 }
 
 function optionListClass(stacked: boolean): string {
-  return stacked
-    ? "flex flex-col items-stretch gap-2"
-    : "flex flex-wrap items-center gap-2";
+  return stacked ? "flex flex-col items-stretch gap-2" : "flex flex-wrap items-center gap-2";
 }
 
 function ChoiceBody({
@@ -347,9 +313,7 @@ function ChoiceBody({
               type="button"
               disabled={submitting}
               onClick={() => void onSubmit({ kind: "selected", option_key: option.key })}
-              className={
-                stacked ? `${DOCK_CHOICE_BUTTON} justify-start` : DOCK_CHOICE_BUTTON
-              }
+              className={stacked ? `${DOCK_CHOICE_BUTTON} justify-start` : DOCK_CHOICE_BUTTON}
             >
               <OptionLabel option={option} />
             </button>
@@ -360,11 +324,7 @@ function ChoiceBody({
         <FreeformAnswer
           submitting={submitting}
           onSubmit={onSubmit}
-          placeholder={
-            options.length > 0
-              ? "Or write a custom response…"
-              : "Write your response…"
-          }
+          placeholder={options.length > 0 ? "Or write a custom response…" : "Write your response…"}
         />
       )}
     </div>
@@ -420,9 +380,7 @@ function MultiSelectBody({
         })}
       </div>
       <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-fg-muted tabular-nums">
-          {selectedKeys.length} selected
-        </p>
+        <p className="text-xs text-fg-muted tabular-nums">{selectedKeys.length} selected</p>
         <button
           type="button"
           disabled={submitting || selectedKeys.length === 0}
@@ -484,9 +442,7 @@ function OptionLabel({ option }: { option: InterviewOption }) {
 
 function interviewSubmitErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    return error.requestId
-      ? `${error.message} Request ID: ${error.requestId}`
-      : error.message;
+    return error.requestId ? `${error.message} Request ID: ${error.requestId}` : error.message;
   }
   return error instanceof Error ? error.message : "Couldn't submit your answer.";
 }

@@ -10,11 +10,7 @@ import {
   isMcpServerFormValid,
   type McpServerFormValues,
 } from "../components/mcp-server-form";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 import { ApiError, apiData, mcpServersApi } from "../lib/api-client";
 import { upsertMcpServerInList } from "../lib/mcp-server-cache";

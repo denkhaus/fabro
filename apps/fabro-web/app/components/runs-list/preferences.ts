@@ -190,21 +190,21 @@ export interface RunsWorkspacePreferences {
 
 export function defaultRunsWorkspacePreferences(): RunsWorkspacePreferences {
   return {
-    version:       RUNS_PREFERENCES_VERSION,
-    view:          "columns",
-    search:        "",
-    repo:          "all",
-    workflow:      "all",
-    created:       "all",
-    status:        new Set<BoardColumn>(),
-    archived:      false,
-    deletables:    false,
-    sort:          "created_at",
-    direction:     "desc",
+    version: RUNS_PREFERENCES_VERSION,
+    view: "columns",
+    search: "",
+    repo: "all",
+    workflow: "all",
+    created: "all",
+    status: new Set<BoardColumn>(),
+    archived: false,
+    deletables: false,
+    sort: "created_at",
+    direction: "desc",
     deletableSort: null,
-    size:          DEFAULT_LIST_PAGE_SIZE,
-    hide:          defaultHideString(),
-    page:          1,
+    size: DEFAULT_LIST_PAGE_SIZE,
+    hide: defaultHideString(),
+    page: 1,
   };
 }
 
@@ -238,27 +238,24 @@ function normalizeStoredRunsWorkspacePreferences(value: unknown): RunsWorkspaceP
 
   const size = record.size;
 
-  const { status, archived } = normalizeStoredStatusAndArchived(
-    record.status,
-    record.archived,
-  );
+  const { status, archived } = normalizeStoredStatusAndArchived(record.status, record.archived);
 
   return {
-    version:       RUNS_PREFERENCES_VERSION,
-    view:          parseView(stringValue(record.view)),
-    search:        stringValue(record.search) ?? "",
-    repo:          filterPreference(stringValue(record.repo)),
-    workflow:      filterPreference(stringValue(record.workflow)),
-    created:       parseCreatedFilter(stringValue(record.created)),
+    version: RUNS_PREFERENCES_VERSION,
+    view: parseView(stringValue(record.view)),
+    search: stringValue(record.search) ?? "",
+    repo: filterPreference(stringValue(record.repo)),
+    workflow: filterPreference(stringValue(record.workflow)),
+    created: parseCreatedFilter(stringValue(record.created)),
     status,
     archived,
-    deletables:    record.deletables === true || record.deletables === "1",
-    sort:          parseSort(stringValue(record.sort)),
-    direction:     parseDirection(stringValue(record.direction)),
+    deletables: record.deletables === true || record.deletables === "1",
+    sort: parseSort(stringValue(record.sort)),
+    direction: parseDirection(stringValue(record.direction)),
     deletableSort: parseDeletableSort(stringValue(record.deletableSort)),
-    size:          parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
-    hide:          normalizeStoredHide(stringValue(record.hide)),
-    page:          1,
+    size: parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
+    hide: normalizeStoredHide(stringValue(record.hide)),
+    page: 1,
   };
 }
 
@@ -273,7 +270,12 @@ function normalizeStoredStatusAndArchived(
   let status = new Set<BoardColumn>();
   if (typeof storedStatus === "string") {
     status = parseStatusFilter(storedStatus);
-    if ((storedStatus.split(",").map((s) => s.trim())).includes("archived")) {
+    if (
+      storedStatus
+        .split(",")
+        .map((s) => s.trim())
+        .includes("archived")
+    ) {
       archived = true;
     }
   }
@@ -294,21 +296,21 @@ export function runsWorkspacePreferencesFromSearchParams(
 ): RunsWorkspacePreferences {
   const rawStatus = searchParams.get("status");
   return {
-    version:       RUNS_PREFERENCES_VERSION,
-    view:          parseView(searchParams.get("view")),
-    search:        searchParams.get("search") ?? "",
-    repo:          filterPreference(searchParams.get("repo")),
-    workflow:      filterPreference(searchParams.get("workflow")),
-    created:       parseCreatedFilter(searchParams.get("created")),
-    status:        rawStatus == null ? new Set<BoardColumn>() : parseStatusFilter(rawStatus),
-    archived:      searchParams.get("archived") === "1",
-    deletables:    searchParams.get("deletables") === "1",
-    sort:          parseSort(searchParams.get("sort")),
-    direction:     parseDirection(searchParams.get("direction")),
+    version: RUNS_PREFERENCES_VERSION,
+    view: parseView(searchParams.get("view")),
+    search: searchParams.get("search") ?? "",
+    repo: filterPreference(searchParams.get("repo")),
+    workflow: filterPreference(searchParams.get("workflow")),
+    created: parseCreatedFilter(searchParams.get("created")),
+    status: rawStatus == null ? new Set<BoardColumn>() : parseStatusFilter(rawStatus),
+    archived: searchParams.get("archived") === "1",
+    deletables: searchParams.get("deletables") === "1",
+    sort: parseSort(searchParams.get("sort")),
+    direction: parseDirection(searchParams.get("direction")),
     deletableSort: parseDeletableSort(searchParams.get("deletable")),
-    size:          parsePageSize(searchParams.get("size")),
-    hide:          readHideField(searchParams),
-    page:          parsePage(searchParams.get("page")),
+    size: parsePageSize(searchParams.get("size")),
+    hide: readHideField(searchParams),
+    page: parsePage(searchParams.get("page")),
   };
 }
 
@@ -412,15 +414,15 @@ export interface ChildRunsListPreferences {
 
 export function defaultChildRunsListPreferences(): ChildRunsListPreferences {
   return {
-    version:   CHILD_RUNS_LIST_PREFERENCES_VERSION,
-    search:    "",
-    created:   "all",
-    archived:  false,
-    sort:      "created_at",
+    version: CHILD_RUNS_LIST_PREFERENCES_VERSION,
+    search: "",
+    created: "all",
+    archived: false,
+    sort: "created_at",
     direction: "desc",
-    size:      DEFAULT_LIST_PAGE_SIZE,
-    hide:      defaultHideString(),
-    page:      1,
+    size: DEFAULT_LIST_PAGE_SIZE,
+    hide: defaultHideString(),
+    page: 1,
   };
 }
 
@@ -433,15 +435,15 @@ function normalizeStoredChildRunsListPreferences(value: unknown): ChildRunsListP
   const size = record.size;
 
   return {
-    version:   CHILD_RUNS_LIST_PREFERENCES_VERSION,
-    search:    stringValue(record.search) ?? "",
-    created:   parseCreatedFilter(stringValue(record.created)),
-    archived:  record.archived === true || record.archived === "1",
-    sort:      parseSort(stringValue(record.sort)),
+    version: CHILD_RUNS_LIST_PREFERENCES_VERSION,
+    search: stringValue(record.search) ?? "",
+    created: parseCreatedFilter(stringValue(record.created)),
+    archived: record.archived === true || record.archived === "1",
+    sort: parseSort(stringValue(record.sort)),
     direction: parseDirection(stringValue(record.direction)),
-    size:      parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
-    hide:      normalizeStoredHide(stringValue(record.hide)),
-    page:      1,
+    size: parsePageSize(typeof size === "number" || typeof size === "string" ? String(size) : null),
+    hide: normalizeStoredHide(stringValue(record.hide)),
+    page: 1,
   };
 }
 
@@ -449,15 +451,15 @@ export function childRunsListPreferencesFromSearchParams(
   searchParams: URLSearchParams,
 ): ChildRunsListPreferences {
   return {
-    version:   CHILD_RUNS_LIST_PREFERENCES_VERSION,
-    search:    searchParams.get("search") ?? "",
-    created:   parseCreatedFilter(searchParams.get("created")),
-    archived:  searchParams.get("archived") === "1",
-    sort:      parseSort(searchParams.get("sort")),
+    version: CHILD_RUNS_LIST_PREFERENCES_VERSION,
+    search: searchParams.get("search") ?? "",
+    created: parseCreatedFilter(searchParams.get("created")),
+    archived: searchParams.get("archived") === "1",
+    sort: parseSort(searchParams.get("sort")),
     direction: parseDirection(searchParams.get("direction")),
-    size:      parsePageSize(searchParams.get("size")),
-    hide:      readHideField(searchParams),
-    page:      parsePage(searchParams.get("page")),
+    size: parsePageSize(searchParams.get("size")),
+    hide: readHideField(searchParams),
+    page: parsePage(searchParams.get("page")),
   };
 }
 

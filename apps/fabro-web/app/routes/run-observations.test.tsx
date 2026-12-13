@@ -23,16 +23,17 @@ mock.module("../lib/queries", () => ({
 
 const { default: RunObservationsRoute } = await import("./run-observations");
 
-function renderObservations(
-  observations: unknown[],
-): TestRenderer.ReactTestRenderer {
+function renderObservations(observations: unknown[]): TestRenderer.ReactTestRenderer {
   currentObservations = { observations } as RunObservationList;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-  const router = createMemoryRouter([
-    { path: "/runs/:id/observations", element: <RunObservationsRoute /> },
-    { path: "/runs/:id/stages/:stageId", element: <div>stage view</div> },
-  ], { initialEntries: ["/runs/run_1/observations"] });
+  const router = createMemoryRouter(
+    [
+      { path: "/runs/:id/observations", element: <RunObservationsRoute /> },
+      { path: "/runs/:id/stages/:stageId", element: <div>stage view</div> },
+    ],
+    { initialEntries: ["/runs/run_1/observations"] },
+  );
 
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   TestRenderer.act(() => {
@@ -50,7 +51,9 @@ function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>
 
 /// Collects every anchor in the rendered tree with its className, title
 /// and text — the work-item link pins read their state color off it.
-function workItemAnchors(node: unknown): Array<{ className?: string; title?: string; text: string }> {
+function workItemAnchors(
+  node: unknown,
+): Array<{ className?: string; title?: string; text: string }> {
   const found: Array<{ className?: string; title?: string; text: string }> = [];
   function walk(node: unknown): void {
     if (!node || typeof node !== "object") return;
@@ -78,7 +81,10 @@ function workItemAnchors(node: unknown): Array<{ className?: string; title?: str
   return found;
 }
 
-function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; text: string } {
+function anchorFor(
+  renderer: TestRenderer.ReactTestRenderer,
+  key: string,
+): { className?: string; title?: string; text: string } {
   const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
   expect(anchor).toBeDefined();
   return anchor!;
@@ -242,7 +248,11 @@ describe("RunObservations", () => {
         recorded_at: "2026-11-08T00:00:00Z",
         stage: null,
         linked_work_items: [
-          { item_key: "denkhaus/work#12", item_state: "open", item_url: "https://tracker.example/issues/12" },
+          {
+            item_key: "denkhaus/work#12",
+            item_state: "open",
+            item_url: "https://tracker.example/issues/12",
+          },
           { item_key: "denkhaus/work#13", item_state: null, item_url: null },
         ],
       },
@@ -415,8 +425,7 @@ describe("RunObservations server-derived state and triage drawer (work#2031)", (
   function dataRows(renderer: TestRenderer.ReactTestRenderer) {
     return renderer.root.findAll(
       (node) =>
-        node.type === "tr" &&
-        typeof (node.props as { onClick?: unknown }).onClick === "function",
+        node.type === "tr" && typeof (node.props as { onClick?: unknown }).onClick === "function",
     );
   }
 
@@ -595,9 +604,11 @@ describe("RunObservations decision bar (work#2057)", () => {
   });
 
   function barRows(renderer: TestRenderer.ReactTestRenderer) {
-    return renderer.root.findAll((node) => node.type === "tr").filter(
-      (node) => String((node.props as { className?: string }).className ?? "").includes("border-l-[3px]"),
-    );
+    return renderer.root
+      .findAll((node) => node.type === "tr")
+      .filter((node) =>
+        String((node.props as { className?: string }).className ?? "").includes("border-l-[3px]"),
+      );
   }
 
   test("a decided record's row carries the orange bar, an undecided one the equal transparent border", () => {

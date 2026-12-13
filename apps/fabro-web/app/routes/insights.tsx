@@ -49,8 +49,12 @@ function mapHistoryEntries(result: PaginatedHistoryEntryList | undefined): Histo
 export default function InsightsLayout() {
   const savedQueriesQuery = useInsightsQueries();
   const historyQuery = useInsightsHistory();
-  const savedQueries = mapSavedQueries(savedQueriesQuery.data as PaginatedSavedQueryList | undefined);
-  const historyEntries = mapHistoryEntries(historyQuery.data as PaginatedHistoryEntryList | undefined);
+  const savedQueries = mapSavedQueries(
+    savedQueriesQuery.data as PaginatedSavedQueryList | undefined,
+  );
+  const historyEntries = mapHistoryEntries(
+    historyQuery.data as PaginatedHistoryEntryList | undefined,
+  );
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -81,9 +85,7 @@ export default function InsightsLayout() {
                   }}
                   className="flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-overlay"
                 >
-                  <span className="text-sm font-medium text-fg-2">
-                    {q.name}
-                  </span>
+                  <span className="text-sm font-medium text-fg-2">{q.name}</span>
                   <span className="truncate font-mono text-[10px] text-fg-muted">
                     {q.sql.split("\n")[0]}
                   </span>
@@ -106,9 +108,7 @@ export default function InsightsLayout() {
                   }}
                   className="flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-overlay"
                 >
-                  <span className="truncate font-mono text-[10px] text-fg-3">
-                    {entry.sql}
-                  </span>
+                  <span className="truncate font-mono text-[10px] text-fg-3">{entry.sql}</span>
                   <span className="font-mono text-[10px] text-fg-muted">
                     {timeAgo(entry.timestamp)} · {entry.rowsReturned} rows
                   </span>

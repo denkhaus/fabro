@@ -27,8 +27,8 @@ export function meta() {
 const DESCRIPTION = (
   <>
     Server URLs, listen address, and scheduler limits. Edit via{" "}
-    <code className="font-mono text-fg-2">settings.toml</code>; changes take
-    effect on the next server restart.
+    <code className="font-mono text-fg-2">settings.toml</code>; changes take effect on the next
+    server restart.
   </>
 );
 
@@ -105,11 +105,7 @@ function SystemPanel() {
         <OperatingSystemValue info={info} />
       </Row>
       <Row title="Uptime" help="Elapsed time since this server process started.">
-        {info.uptime_secs != null ? (
-          formatDurationSecs(info.uptime_secs)
-        ) : (
-          <Muted>Unknown</Muted>
-        )}
+        {info.uptime_secs != null ? formatDurationSecs(info.uptime_secs) : <Muted>Unknown</Muted>}
       </Row>
     </Panel>
   );

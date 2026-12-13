@@ -27,15 +27,11 @@ function instanceText(instance: TestRenderer.ReactTestInstance): string {
   return parts.join("");
 }
 
-function findEditButton(
-  tree: TestRenderer.ReactTestRenderer,
-): TestRenderer.ReactTestInstance {
+function findEditButton(tree: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
   return tree.root.findByProps({ "aria-label": "Edit run title" });
 }
 
-function findInput(
-  tree: TestRenderer.ReactTestRenderer,
-): TestRenderer.ReactTestInstance {
+function findInput(tree: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
   return tree.root.findByProps({ "aria-label": "Run title" });
 }
 
@@ -57,7 +53,11 @@ describe("EditableRunTitle", () => {
     const submitted: unknown[] = [];
     const originalAdapter = generatedAxios.defaults.adapter;
     generatedAxios.defaults.adapter = async (config) => {
-      submitted.push({ url: config.url, method: config.method, body: JSON.parse(String(config.data)) });
+      submitted.push({
+        url: config.url,
+        method: config.method,
+        body: JSON.parse(String(config.data)),
+      });
       return {
         data: { id: "run-1", title: "Renamed title" },
         status: 200,

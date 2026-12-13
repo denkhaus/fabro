@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import type {
-  SystemIntegrationsResponse,
-  SystemIntegrationStatus,
-} from "@qltysh/fabro-api-client";
+import type { SystemIntegrationsResponse, SystemIntegrationStatus } from "@qltysh/fabro-api-client";
 import TestRenderer, { act } from "react-test-renderer";
 import { setupReactTestEnv } from "../lib/test-utils";
 
@@ -38,22 +35,20 @@ function textContent(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>)
   return node.children?.map(textContent).join("") ?? "";
 }
 
-function sampleStatus(
-  overrides: Partial<SystemIntegrationStatus> = {},
-): SystemIntegrationStatus {
+function sampleStatus(overrides: Partial<SystemIntegrationStatus> = {}): SystemIntegrationStatus {
   return {
-    provider:            "slack",
-    enabled:             true,
-    configured:          true,
-    status:              "connected",
+    provider: "slack",
+    enabled: true,
+    configured: true,
+    status: "connected",
     missing_credentials: [],
-    connection:          {
-      kind:              "socket_mode",
-      status:            "connected",
+    connection: {
+      kind: "socket_mode",
+      status: "connected",
       last_connected_at: "2026-05-26T04:00:00Z",
-      last_error:        null,
+      last_error: null,
     },
-    metadata:            {},
+    metadata: {},
     ...overrides,
   };
 }
@@ -64,10 +59,10 @@ function sampleIntegrations(
   return {
     data: [
       sampleStatus({
-        provider:   "github",
-        status:     "configured",
+        provider: "github",
+        status: "configured",
         connection: null,
-        metadata:   { strategy: "app", slug: "fabro-sh" },
+        metadata: { strategy: "app", slug: "fabro-sh" },
       }),
       sampleStatus({
         metadata: { default_channel: "#fabro" },
@@ -107,10 +102,10 @@ describe("SettingsIntegrations route", () => {
 
   test("renders missing Slack credential names", () => {
     systemIntegrations = sampleIntegrations({
-      configured:          false,
-      status:              "missing_credentials",
+      configured: false,
+      status: "missing_credentials",
       missing_credentials: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"],
-      connection:          null,
+      connection: null,
     });
 
     const renderer = renderSettingsIntegrations();

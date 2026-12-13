@@ -129,17 +129,14 @@ export function useAuthConfig() {
 }
 
 export function useAuthMe() {
-  return useSWR<AuthMeResponse>(
-    queryKeys.auth.me(),
-    () => apiData(() => authApi.getAuthMe()),
-    { dedupingInterval: 10_000 },
-  );
+  return useSWR<AuthMeResponse>(queryKeys.auth.me(), () => apiData(() => authApi.getAuthMe()), {
+    dedupingInterval: 10_000,
+  });
 }
 
 export function useAuthSessions() {
-  return useSWR<AuthSessionsResponse>(
-    queryKeys.auth.sessions(),
-    () => apiData(() => authApi.listAuthSessions()),
+  return useSWR<AuthSessionsResponse>(queryKeys.auth.sessions(), () =>
+    apiData(() => authApi.listAuthSessions()),
   );
 }
 
@@ -232,9 +229,8 @@ export function useRun(id: string | undefined, refreshInterval?: number) {
 }
 
 export function useRunState(id: string | undefined) {
-  return useSWR<RunProjection | null>(
-    id ? queryKeys.runs.state(id) : null,
-    () => apiNullableData(() => runInternalsApi.getRunState(id!)),
+  return useSWR<RunProjection | null>(id ? queryKeys.runs.state(id) : null, () =>
+    apiNullableData(() => runInternalsApi.getRunState(id!)),
   );
 }
 
@@ -247,12 +243,7 @@ export function useRunFiles(
     () =>
       apiNullableData(() =>
         selection.kind === "scope"
-          ? runOutputsApi.listRunFiles(
-              id!,
-              undefined,
-              undefined,
-              selection.scope,
-            )
+          ? runOutputsApi.listRunFiles(id!, undefined, undefined, selection.scope)
           : runOutputsApi.listRunFiles(
               id!,
               undefined,
@@ -275,23 +266,20 @@ export function useRunCommits(id: string | undefined) {
 }
 
 export function useRunStages(id: string | undefined) {
-  return useSWR<PaginatedRunStageList | null>(
-    id ? queryKeys.runs.stages(id) : null,
-    () => apiNullableData(() => runInternalsApi.listRunStages(id!)),
+  return useSWR<PaginatedRunStageList | null>(id ? queryKeys.runs.stages(id) : null, () =>
+    apiNullableData(() => runInternalsApi.listRunStages(id!)),
   );
 }
 
 export function useRunGraph(id: string | undefined, direction?: RunGraphDirection) {
-  return useSWR<string | null>(
-    id ? queryKeys.runs.graph(id, direction) : null,
-    () => apiNullableData(() => runsApi.retrieveRunGraph(id!, direction)),
+  return useSWR<string | null>(id ? queryKeys.runs.graph(id, direction) : null, () =>
+    apiNullableData(() => runsApi.retrieveRunGraph(id!, direction)),
   );
 }
 
 export function useRunGraphSource(id: string | undefined, enabled: boolean) {
-  return useSWR<string | null>(
-    id && enabled ? queryKeys.runs.graphSource(id) : null,
-    () => apiNullableData(() => runsApi.retrieveRunGraphSource(id!)),
+  return useSWR<string | null>(id && enabled ? queryKeys.runs.graphSource(id) : null, () =>
+    apiNullableData(() => runsApi.retrieveRunGraphSource(id!)),
   );
 }
 
@@ -304,9 +292,8 @@ export function useRunLogs(id: string | undefined, refreshInterval?: number) {
 }
 
 export function useRunArtifacts(id: string | undefined) {
-  return useSWR<RunArtifactListResponse | null>(
-    id ? queryKeys.runs.artifacts(id) : null,
-    () => apiNullableData(() => runInternalsApi.listRunArtifacts(id!)),
+  return useSWR<RunArtifactListResponse | null>(id ? queryKeys.runs.artifacts(id) : null, () =>
+    apiNullableData(() => runInternalsApi.listRunArtifacts(id!)),
   );
 }
 
@@ -319,31 +306,24 @@ export function useRunSettings<T = WorkflowSettings>(id: string | undefined) {
 }
 
 export function useRunUsage(id: string | undefined) {
-  return useSWR<RunUsage>(
-    id ? queryKeys.runs.usage(id) : null,
-    () => apiData(() => runOutputsApi.retrieveRunUsage(id!)),
+  return useSWR<RunUsage>(id ? queryKeys.runs.usage(id) : null, () =>
+    apiData(() => runOutputsApi.retrieveRunUsage(id!)),
   );
 }
 
 export function useRunObservations(id: string | undefined) {
-  return useSWR<RunObservationList>(
-    id ? queryKeys.runs.observations(id) : null,
-    () => apiData(() => runsApi.listRunObservations(id!)),
+  return useSWR<RunObservationList>(id ? queryKeys.runs.observations(id) : null, () =>
+    apiData(() => runsApi.listRunObservations(id!)),
   );
 }
 
 export function useRunSandboxDetails(id: string | undefined) {
-  return useSWR<SandboxDetails | null>(
-    id ? queryKeys.runs.sandbox(id) : null,
-    () => apiNullableData(() => humanInTheLoopApi.retrieveRunSandbox(id!)),
+  return useSWR<SandboxDetails | null>(id ? queryKeys.runs.sandbox(id) : null, () =>
+    apiNullableData(() => humanInTheLoopApi.retrieveRunSandbox(id!)),
   );
 }
 
-export function useSandboxFiles(
-  id: string | undefined,
-  path: string | undefined,
-  depth?: number,
-) {
+export function useSandboxFiles(id: string | undefined, path: string | undefined, depth?: number) {
   return useSWR<SandboxFileListResponse>(
     id && path ? queryKeys.runs.sandboxFiles(id, path, depth) : null,
     () => apiData(() => humanInTheLoopApi.listSandboxFiles(id!, path!, depth)),
@@ -367,17 +347,14 @@ export function useSandboxVncPreview(id: string | undefined, enabled: boolean) {
   );
 }
 
-export function useSandboxFile(
-  id: string | undefined,
-  path: string | null | undefined,
-) {
+export function useSandboxFile(id: string | undefined, path: string | null | undefined) {
   return useSWR<ArrayBuffer>(
     id && path ? queryKeys.runs.sandboxFile(id, path) : null,
     async () => {
       const url = `/api/v1/runs/${encodeURIComponent(id!)}/sandbox/file`;
       const response = await apiResponse(() =>
         generatedAxios.get<ArrayBuffer>(url, {
-          params:       { path: path! },
+          params: { path: path! },
           responseType: "arraybuffer",
         }),
       );
@@ -400,16 +377,12 @@ export function useRunQuestions(id: string | undefined, enabled: boolean) {
 // Fetches live pull request details from GitHub. The header popover mounts the
 // consumer of this hook only on hover, so the request stays lazy.
 export function useRunPullRequest(id: string | undefined) {
-  return useSWR<PullRequestResponse | null>(
-    id ? queryKeys.runs.pullRequest(id) : null,
-    () => apiNullableData(() => runsApi.getRunPullRequest(id!)),
+  return useSWR<PullRequestResponse | null>(id ? queryKeys.runs.pullRequest(id) : null, () =>
+    apiNullableData(() => runsApi.getRunPullRequest(id!)),
   );
 }
 
-export function useRunStageContextWindow(
-  id: string | undefined,
-  stageId: string | undefined,
-) {
+export function useRunStageContextWindow(id: string | undefined, stageId: string | undefined) {
   return useSWR<StageContextWindow | null>(
     id && stageId ? queryKeys.runs.stageContextWindow(id, stageId) : null,
     () => apiNullableData(() => runInternalsApi.getRunStageContextWindow(id!, stageId!)),
@@ -427,9 +400,7 @@ async function fetchRunStream(id: string): Promise<RunStreamItem[]> {
   const items: RunStreamItem[] = [];
   let after = 0;
   for (let pages = 0; pages < STREAM_MAX_PAGES; pages += 1) {
-    const page = await apiData(() =>
-      runInternalsApi.listRunEvents(id, STREAM_PAGE_LIMIT, after),
-    );
+    const page = await apiData(() => runInternalsApi.listRunEvents(id, STREAM_PAGE_LIMIT, after));
     if (page.data.length === 0) return items;
     items.push(...page.data);
     const last = page.data[page.data.length - 1];
@@ -444,18 +415,10 @@ async function fetchRunStream(id: string): Promise<RunStreamItem[]> {
 
 /** A run's stream: Petri's events and Fabro's platform records, in order. */
 export function useRunStream(id: string | undefined) {
-  return useSWR<RunStreamItem[]>(
-    id ? queryKeys.runs.stream(id) : null,
-    () => fetchRunStream(id!),
-  );
+  return useSWR<RunStreamItem[]>(id ? queryKeys.runs.stream(id) : null, () => fetchRunStream(id!));
 }
 
-function fetchRunCommandLog(
-  id: string,
-  stageId: string,
-  offset: number,
-  limit?: number,
-) {
+function fetchRunCommandLog(id: string, stageId: string, offset: number, limit?: number) {
   return apiData<CommandLogResponse>(() =>
     runInternalsApi.getRunStageCommandLog(id, stageId, offset, limit),
   );
@@ -473,21 +436,19 @@ export function useRunStageLog(
 }
 
 export function useAutomations() {
-  return useSWR<AutomationListResponse>(
-    queryKeys.automations.list(),
-    () => apiData(() => automationsApi.listAutomations()),
+  return useSWR<AutomationListResponse>(queryKeys.automations.list(), () =>
+    apiData(() => automationsApi.listAutomations()),
   );
 }
 
 export function useAutomation(id: string | undefined) {
-  return useSWR<Automation | null>(
-    id ? queryKeys.automations.detail(id) : null,
-    () => apiNullableData(() => automationsApi.retrieveAutomation(id!)),
+  return useSWR<Automation | null>(id ? queryKeys.automations.detail(id) : null, () =>
+    apiNullableData(() => automationsApi.retrieveAutomation(id!)),
   );
 }
 
 export interface AutomationRunsPageOptions {
-  limit?:  number;
+  limit?: number;
   offset?: number;
 }
 
@@ -505,16 +466,14 @@ export function useAutomationRuns(id: string | undefined, opts: AutomationRunsPa
  * one is refused by the API, so the picker and the server agree.
  */
 export function useWorkProjects() {
-  return useSWR<WorkProjectListResponse>(
-    queryKeys.workProjects.list(),
-    () => apiData(() => workItemsApi.listWorkProjects()),
+  return useSWR<WorkProjectListResponse>(queryKeys.workProjects.list(), () =>
+    apiData(() => workItemsApi.listWorkProjects()),
   );
 }
 
 export function useEnvironments() {
-  return useSWR<EnvironmentListResponse>(
-    queryKeys.environments.list(),
-    () => apiData(() => environmentsApi.listEnvironments()),
+  return useSWR<EnvironmentListResponse>(queryKeys.environments.list(), () =>
+    apiData(() => environmentsApi.listEnvironments()),
   );
 }
 
@@ -526,9 +485,8 @@ export function useEnvironment(id: string | undefined) {
 }
 
 export function useMcpServers() {
-  return useSWR<McpServerListResponse>(
-    queryKeys.mcpServers.list(),
-    () => apiData(() => mcpServersApi.listMcpServers()),
+  return useSWR<McpServerListResponse>(queryKeys.mcpServers.list(), () =>
+    apiData(() => mcpServersApi.listMcpServers()),
   );
 }
 
@@ -556,9 +514,8 @@ export function useWorkflow(name: string | undefined) {
 }
 
 export function useWorkflowRuns(name: string | undefined) {
-  return useSWR<PaginatedRunList | null>(
-    name ? queryKeys.workflows.runs(name) : null,
-    () => apiNullableData(() => workflowsApi.listWorkflowRuns(name!)),
+  return useSWR<PaginatedRunList | null>(name ? queryKeys.workflows.runs(name) : null, () =>
+    apiNullableData(() => workflowsApi.listWorkflowRuns(name!)),
   );
 }
 
@@ -600,12 +557,7 @@ export function useModels(provider: string, query: string) {
     () =>
       fetchAllPages("models", (limit, offset) =>
         apiData(() =>
-          modelsApi.listModels(
-            provider || undefined,
-            query || undefined,
-            limit,
-            offset,
-          ),
+          modelsApi.listModels(provider || undefined, query || undefined, limit, offset),
         ),
       ),
     immutableOptions,
@@ -613,23 +565,20 @@ export function useModels(provider: string, query: string) {
 }
 
 export function useSecrets() {
-  return useSWR<SecretListResponse>(
-    queryKeys.secrets.list(),
-    () => apiData(() => secretsApi.listSecrets()),
+  return useSWR<SecretListResponse>(queryKeys.secrets.list(), () =>
+    apiData(() => secretsApi.listSecrets()),
   );
 }
 
 export function useVariables() {
-  return useSWR<VariableListResponse>(
-    queryKeys.variables.list(),
-    () => apiData(() => variablesApi.listVariables()),
+  return useSWR<VariableListResponse>(queryKeys.variables.list(), () =>
+    apiData(() => variablesApi.listVariables()),
   );
 }
 
 export function useVariable(name: string | undefined) {
-  return useSWR<Variable | null>(
-    name ? queryKeys.variables.detail(name) : null,
-    () => apiNullableData(() => variablesApi.getVariable(name!)),
+  return useSWR<Variable | null>(name ? queryKeys.variables.detail(name) : null, () =>
+    apiNullableData(() => variablesApi.getVariable(name!)),
   );
 }
 
@@ -662,10 +611,7 @@ export function useRunAskSessions(runId: string | null) {
  * mounted, no revalidation may restart the fetch the live thread was built
  * from — and the gate in `AskFabroConversation` releases on `isLoading`,
  * which never re-arms for a mount-time revalidation. */
-export function useAskSessionTranscript(
-  sessionId: string | null,
-  mountToken?: string,
-) {
+export function useAskSessionTranscript(sessionId: string | null, mountToken?: string) {
   return useSWR<ThreadMessageLike[]>(
     sessionId ? queryKeys.ask.transcript(sessionId, mountToken) : null,
     () => loadSessionTranscript(sessionId!),

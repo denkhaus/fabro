@@ -4,17 +4,11 @@ import {
   type SubmitTurnRequest,
 } from "@qltysh/fabro-api-client";
 
-import {
-  apiErrorFromFetchResponse,
-  generatedApiConfiguration,
-} from "./api-client";
+import { apiErrorFromFetchResponse, generatedApiConfiguration } from "./api-client";
 
 export type SessionStreamEvent = SessionEvent;
 
-type FetchLike = (
-  input: string,
-  init?: RequestInit,
-) => Promise<Response>;
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 interface SessionStreamOptions {
   sessionId: string;
@@ -47,9 +41,11 @@ export async function streamSessionTurn({
   const body: SubmitTurnRequest = { input };
   if (turnId) body.turn_id = turnId;
 
-  const request = await SessionsApiAxiosParamCreator(
-    generatedApiConfiguration,
-  ).submitSessionTurn(sessionId, body, { signal });
+  const request = await SessionsApiAxiosParamCreator(generatedApiConfiguration).submitSessionTurn(
+    sessionId,
+    body,
+    { signal },
+  );
   const response = await fetchImpl(request.url, fetchInitFromAxiosRequest(request.options));
   await throwIfApiError(response);
 
@@ -64,9 +60,11 @@ export async function attachSessionEvents({
   fetchImpl = fetch,
   onEvent,
 }: AttachSessionEventsOptions): Promise<void> {
-  const request = await SessionsApiAxiosParamCreator(
-    generatedApiConfiguration,
-  ).attachSessionEvents(sessionId, sinceSeq, { signal });
+  const request = await SessionsApiAxiosParamCreator(generatedApiConfiguration).attachSessionEvents(
+    sessionId,
+    sinceSeq,
+    { signal },
+  );
   const response = await fetchImpl(request.url, fetchInitFromAxiosRequest(request.options));
   await throwIfApiError(response);
 
@@ -91,9 +89,7 @@ function fetchInitFromAxiosRequest(options: {
     signal: options.signal as AbortSignal | undefined,
   };
   if (options.data !== undefined) {
-    init.body = typeof options.data === "string"
-      ? options.data
-      : JSON.stringify(options.data);
+    init.body = typeof options.data === "string" ? options.data : JSON.stringify(options.data);
   }
   return init;
 }
@@ -120,10 +116,7 @@ async function readEventStream(
   drainSseBuffer(`${buffer}\n\n`, onEvent);
 }
 
-function drainSseBuffer(
-  buffer: string,
-  onEvent: (event: SessionStreamEvent) => void,
-): string {
+function drainSseBuffer(buffer: string, onEvent: (event: SessionStreamEvent) => void): string {
   let cursor = 0;
   while (true) {
     const match = /\r?\n\r?\n/g.exec(buffer.slice(cursor));

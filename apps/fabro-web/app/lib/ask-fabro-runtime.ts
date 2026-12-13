@@ -4,10 +4,7 @@ import type {
   ThreadAssistantMessagePart,
 } from "@assistant-ui/react";
 
-import {
-  streamSessionTurn,
-  type SessionStreamEvent,
-} from "./session-stream";
+import { streamSessionTurn, type SessionStreamEvent } from "./session-stream";
 import { ApiError, sessionsApi } from "./api-client";
 
 export interface AskFabroAdapterOptions {
@@ -70,14 +67,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Apply a single `SessionEvent` to the accumulator. Returns true if the
  * accumulator changed and a fresh `ChatModelRunResult` should be yielded.
  */
-export function applyTurnEvent(
-  acc: TurnAccumulator,
-  event: SessionStreamEvent,
-): boolean {
+export function applyTurnEvent(acc: TurnAccumulator, event: SessionStreamEvent): boolean {
   const eventName = event.event;
-  const props: Record<string, unknown> = isRecord(event.properties)
-    ? event.properties
-    : {};
+  const props: Record<string, unknown> = isRecord(event.properties) ? event.properties : {};
 
   if (eventName === "run.session.assistant_delta") {
     const delta = typeof props.delta === "string" ? props.delta : "";
@@ -133,14 +125,11 @@ export function applyTurnEvent(
   }
 
   if (eventName === "run.session.tool_call.started") {
-    const toolCallId = typeof props.tool_call_id === "string"
-      ? props.tool_call_id
-      : "";
+    const toolCallId = typeof props.tool_call_id === "string" ? props.tool_call_id : "";
     const toolName = typeof props.tool_name === "string" ? props.tool_name : "";
     if (!toolCallId || !toolName) return false;
     const argsValue = props.arguments;
-    const args =
-      argsValue && typeof argsValue === "object" ? (argsValue as object) : {};
+    const args = argsValue && typeof argsValue === "object" ? (argsValue as object) : {};
     acc.parts.push({
       type: "tool-call",
       toolCallId,
@@ -156,9 +145,7 @@ export function applyTurnEvent(
   }
 
   if (eventName === "run.session.tool_call.completed") {
-    const toolCallId = typeof props.tool_call_id === "string"
-      ? props.tool_call_id
-      : "";
+    const toolCallId = typeof props.tool_call_id === "string" ? props.tool_call_id : "";
     if (!toolCallId) return false;
     const index = acc.toolCallIndex.get(toolCallId);
     if (index == null) return false;
@@ -179,13 +166,9 @@ function defaultCreateSession(
 ): Promise<{ id: string }> {
   if (runId === undefined) {
     // The runless door (work#1678): the global supervisor's conversation.
-    return sessionsApi
-      .createSession(body)
-      .then((response) => ({ id: response.data.id }));
+    return sessionsApi.createSession(body).then((response) => ({ id: response.data.id }));
   }
-  return sessionsApi
-    .createRunSession(runId, body)
-    .then((response) => ({ id: response.data.id }));
+  return sessionsApi.createRunSession(runId, body).then((response) => ({ id: response.data.id }));
 }
 
 interface UserContentPart {
@@ -220,12 +203,9 @@ function lastUserText(
  * the server-side session index — work#1452) and turns are submitted via
  * streamed SSE.
  */
-export function createAskFabroAdapter(
-  options: AskFabroAdapterOptions,
-): ChatModelAdapter {
+export function createAskFabroAdapter(options: AskFabroAdapterOptions): ChatModelAdapter {
   const streamImpl = options.streamSessionTurnImpl ?? streamSessionTurn;
-  const createSession: CreateSession =
-    options.createSession ?? defaultCreateSession;
+  const createSession: CreateSession = options.createSession ?? defaultCreateSession;
 
   let sessionId: string | null = options.initialSessionId ?? null;
 

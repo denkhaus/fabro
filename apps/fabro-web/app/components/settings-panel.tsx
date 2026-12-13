@@ -7,9 +7,7 @@ export function Panel({ title, children }: { title: string; children: ReactNode 
   return (
     <section className="overflow-hidden rounded-md border border-line bg-panel/40">
       <header className="border-b border-line bg-overlay px-4 py-2.5">
-        <h2 className="text-xs font-medium uppercase tracking-wider text-fg-muted">
-          {title}
-        </h2>
+        <h2 className="text-xs font-medium uppercase tracking-wider text-fg-muted">{title}</h2>
       </header>
       <div className="divide-y divide-line">{children}</div>
     </section>
@@ -42,9 +40,7 @@ export function Row({
     <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start gap-x-6 gap-y-1 px-4 py-3.5">
       <div className="min-w-0">
         <div className="text-sm text-fg-2">{title}</div>
-        {help ? (
-          <div className="mt-0.5 text-xs/5 text-fg-3 text-pretty">{help}</div>
-        ) : null}
+        {help ? <div className="mt-0.5 text-xs/5 text-fg-3 text-pretty">{help}</div> : null}
       </div>
       <div className="min-w-0 self-center text-sm text-fg">{children}</div>
     </div>
@@ -85,10 +81,7 @@ export function SettingsPageIntro({
   setView?: (v: SettingsView) => void;
 }) {
   const trailing =
-    action ??
-    (view !== undefined && setView ? (
-      <ViewToggle view={view} setView={setView} />
-    ) : null);
+    action ?? (view !== undefined && setView ? <ViewToggle view={view} setView={setView} /> : null);
 
   return (
     <div className="flex items-start justify-between gap-6">
@@ -128,18 +121,9 @@ export function ViewToggle({
   );
 }
 
-export function Mono({
-  children,
-  title,
-}: {
-  children: ReactNode;
-  title?: string;
-}) {
+export function Mono({ children, title }: { children: ReactNode; title?: string }) {
   return (
-    <div
-      className="truncate font-mono text-xs text-fg-2"
-      title={title}
-    >
+    <div className="truncate font-mono text-xs text-fg-2" title={title}>
       {children}
     </div>
   );
@@ -174,9 +158,7 @@ export function Toggle({ on }: { on: boolean }) {
   return (
     <span className="inline-flex items-center gap-2">
       <Dot on={on} />
-      <span className={on ? "text-fg" : "text-fg-muted"}>
-        {on ? "Enabled" : "Disabled"}
-      </span>
+      <span className={on ? "text-fg" : "text-fg-muted"}>{on ? "Enabled" : "Disabled"}</span>
     </span>
   );
 }
@@ -195,13 +177,7 @@ export function UrlValue({ url }: { url: string }) {
   );
 }
 
-export function ObjectStoreRows({
-  store,
-  prefix,
-}: {
-  store: ObjectStoreSettings;
-  prefix: string;
-}) {
+export function ObjectStoreRows({ store, prefix }: { store: ObjectStoreSettings; prefix: string }) {
   const prefixRow = (
     <Row title="Prefix" help="Key prefix appended to every object path.">
       {prefix ? <Mono>{prefix}</Mono> : <Muted>None</Muted>}
@@ -256,9 +232,7 @@ export function UsernameList({ names }: { names: string[] }) {
       {visible.map((n) => (
         <Badge key={n}>{n}</Badge>
       ))}
-      {remaining > 0 ? (
-        <span className="text-xs text-fg-muted">+{remaining} more</span>
-      ) : null}
+      {remaining > 0 ? <span className="text-xs text-fg-muted">+{remaining} more</span> : null}
     </span>
   );
 }
@@ -277,8 +251,7 @@ export function Count({
   if (n === 0) return <Muted>None</Muted>;
   return (
     <span className="text-fg-2">
-      <span className="font-mono tabular-nums text-fg">{n}</span>{" "}
-      {n === 1 ? singular : pluralLabel}
+      <span className="font-mono tabular-nums text-fg">{n}</span> {n === 1 ? singular : pluralLabel}
       {suffix ? <span className="ml-1 text-fg-muted">{suffix}</span> : null}
     </span>
   );

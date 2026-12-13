@@ -5,10 +5,7 @@ import { loadPetriFixture } from "./petri-fixtures";
 import { streamItemName } from "./petri-stream";
 import { queryKeysForStreamItem, subscribeToRunEvents } from "./run-events";
 import { makePetriItem, makePlatformItem } from "./test-utils";
-import {
-  createCrossTabSseCoordinator,
-  type BroadcastChannelLike,
-} from "./cross-tab-sse";
+import { createCrossTabSseCoordinator, type BroadcastChannelLike } from "./cross-tab-sse";
 import { queryKeys } from "./query-keys";
 import type { EventSourceLike } from "./sse";
 
@@ -71,10 +68,16 @@ describe("queryKeysForStreamItem", () => {
 
   test("a platform notice refreshes the run summary; the terminal lifecycle record is immediate", () => {
     const notice = parallel.stream.find(
-      (item) => item.kind === "platform" && (item.item as { record: { kind: string } }).record.kind === "run.notice",
+      (item) =>
+        item.kind === "platform" &&
+        (item.item as { record: { kind: string } }).record.kind === "run.notice",
     )!;
     expect(queryKeysForStreamItem(runId, notice)).toEqual({
-      keys: [queryKeys.runs.detail(runId), queryKeys.runs.state(runId), queryKeys.runs.stream(runId)],
+      keys: [
+        queryKeys.runs.detail(runId),
+        queryKeys.runs.state(runId),
+        queryKeys.runs.stream(runId),
+      ],
       immediate: false,
     });
     const terminal = parallel.stream[parallel.stream.length - 1];
@@ -86,13 +89,17 @@ describe("queryKeysForStreamItem", () => {
 
   test("a question and its answer refresh the questions list", () => {
     const question = gate.stream.find(
-      (item) => (item.item as { derived?: { parsed?: { kind?: string } } }).derived?.parsed?.kind === "question",
+      (item) =>
+        (item.item as { derived?: { parsed?: { kind?: string } } }).derived?.parsed?.kind ===
+        "question",
     )!;
     expect(queryKeysForStreamItem(runId, question).keys[0]).toEqual(
       queryKeys.runs.questions(runId, 25, 0),
     );
     const answer = gate.stream.find(
-      (item) => (item.item as { record?: { body?: { event?: string } } }).record?.body?.event === "control.requested",
+      (item) =>
+        (item.item as { record?: { body?: { event?: string } } }).record?.body?.event ===
+        "control.requested",
     )!;
     expect(queryKeysForStreamItem(runId, answer).keys).toContainEqual(
       queryKeys.runs.stageEvents(runId, "gate@1"),
@@ -196,7 +203,11 @@ describe("subscribeToRunEvents", () => {
     source.emit(
       makePlatformItem(
         1,
-        { kind: "run.lifecycle", transition: "failed", status: { kind: "failed", reason: "error" } },
+        {
+          kind: "run.lifecycle",
+          transition: "failed",
+          status: { kind: "failed", reason: "error" },
+        },
         { run_id: "run-terminal" },
       ),
     );
@@ -227,13 +238,23 @@ describe("subscribeToRunEvents", () => {
       return Promise.resolve();
     };
 
-    const firstCleanup = subscribeToRunEvents("run-refcount", mutate, (url) => {
-      created.push(url);
-      return source;
-    }, { debounceMs: 0, coordinator });
-    const secondCleanup = subscribeToRunEvents("run-refcount", mutate, () => {
-      throw new Error("source should be reused");
-    }, { debounceMs: 0, coordinator });
+    const firstCleanup = subscribeToRunEvents(
+      "run-refcount",
+      mutate,
+      (url) => {
+        created.push(url);
+        return source;
+      },
+      { debounceMs: 0, coordinator },
+    );
+    const secondCleanup = subscribeToRunEvents(
+      "run-refcount",
+      mutate,
+      () => {
+        throw new Error("source should be reused");
+      },
+      { debounceMs: 0, coordinator },
+    );
 
     expect(created).toEqual(["/api/v1/runs/run-refcount/attach"]);
 
@@ -268,18 +289,27 @@ describe("subscribeToRunEvents", () => {
       debounceMs: 0,
       coordinator,
     });
-    const secondCleanup = subscribeToRunEvents("run-shared-payload", callbackMutate, () => {
-      throw new Error("source should be reused");
-    }, {
-      debounceMs: 0,
-      coordinator,
-      onItem: (item) => {
-        seen.push(streamItemName(item));
+    const secondCleanup = subscribeToRunEvents(
+      "run-shared-payload",
+      callbackMutate,
+      () => {
+        throw new Error("source should be reused");
       },
-    });
+      {
+        debounceMs: 0,
+        coordinator,
+        onItem: (item) => {
+          seen.push(streamItemName(item));
+        },
+      },
+    );
 
     source.emit(
-      makePlatformItem(1, { kind: "run.notice", code: "steer_refused" }, { run_id: "run-shared-payload" }),
+      makePlatformItem(
+        1,
+        { kind: "run.notice", code: "steer_refused" },
+        { run_id: "run-shared-payload" },
+      ),
     );
 
     expect(seen).toEqual(["run.notice"]);
@@ -317,7 +347,11 @@ describe("subscribeToRunEvents", () => {
     source.emit(
       makePlatformItem(
         1,
-        { kind: "run.lifecycle", transition: "dead", status: { kind: "dead", reason: "lease_lost" } },
+        {
+          kind: "run.lifecycle",
+          transition: "dead",
+          status: { kind: "dead", reason: "lease_lost" },
+        },
         { run_id: "run-terminal" },
       ),
     );

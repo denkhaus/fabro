@@ -50,7 +50,9 @@ export function consumeInstallGithubErrorFromUrl(url: string): {
 
   parsed.searchParams.delete("error");
   return {
-    error: INSTALL_GITHUB_ERROR_MESSAGES[errorCode] ?? "GitHub App setup failed. Continue again to retry.",
+    error:
+      INSTALL_GITHUB_ERROR_MESSAGES[errorCode] ??
+      "GitHub App setup failed. Continue again to retry.",
     sanitizedUrl: parsed.toString(),
   };
 }

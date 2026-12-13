@@ -1,16 +1,9 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
-import {
-  createMemoryRouter,
-  RouterProvider,
-  useParams,
-} from "react-router";
+import { createMemoryRouter, RouterProvider, useParams } from "react-router";
 import { toast as sonnerToast } from "sonner";
-import {
-  AskFabroUnavailableReasonEnum,
-  QuestionType,
-} from "@qltysh/fabro-api-client";
+import { AskFabroUnavailableReasonEnum, QuestionType } from "@qltysh/fabro-api-client";
 
 import { ToastProvider } from "../components/toast";
 import { DemoModeProvider } from "../lib/demo-mode";
@@ -23,9 +16,7 @@ let currentBoardRuns: any[] = [];
 let deleteRunApiResult: Promise<unknown> | null = null;
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-const deleteRunApiMock = mock((_id: string) =>
-  deleteRunApiResult ?? Promise.resolve({}),
-);
+const deleteRunApiMock = mock((_id: string) => deleteRunApiResult ?? Promise.resolve({}));
 const mutateRunListCachesMock = mock((_mutate: unknown) => undefined);
 const swrMutateMock = mock((_key: unknown) => Promise.resolve(undefined));
 const questionQueryMock = mock((_runId: string, _enabled: boolean) => ({ data: currentQuestions }));
@@ -38,18 +29,14 @@ const submitAnswerHookMock = mock((_runId: string) => ({
 mock.module("@headlessui/react", () => ({
   Dialog: ({ open, children }: any) =>
     open ? createElement("div", { role: "dialog" }, children) : null,
-  DialogPanel: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  DialogTitle: ({ children, ...props }: any) =>
-    createElement("h2", props, children),
+  DialogPanel: ({ children, ...props }: any) => createElement("div", props, children),
+  DialogTitle: ({ children, ...props }: any) => createElement("h2", props, children),
   Menu: ({ as: Component = "div", children, ...props }: any) =>
     createElement(Component, props, children),
   MenuButton: ({ children, onClick, ...props }: any) =>
     createElement("button", { ...props, onClick: onClick ?? (() => undefined) }, children),
   MenuItem: ({ children }: any) =>
-    typeof children === "function"
-      ? children({ close: () => undefined })
-      : children,
+    typeof children === "function" ? children({ close: () => undefined }) : children,
   MenuItems: ({ children, anchor: _anchor, transition: _transition, ...props }: any) =>
     createElement("div", props, children),
 }));
@@ -65,27 +52,27 @@ mock.module("../lib/queries", () => ({
   useAuthConfig: () => ({ data: { methods: [] } }),
   useSystemInfo: () => ({ data: null }),
   useRun: () => ({
-    data:      currentRunSummary,
+    data: currentRunSummary,
     isLoading: false,
   }),
   useRunSettings: () => ({
-    data:      null,
+    data: null,
     isLoading: false,
   }),
   useRunQuestions: questionQueryMock,
   useRunPullRequest: () => ({
-    data:      null,
+    data: null,
     isLoading: false,
   }),
   useRunState: () => ({
     data: currentRunState,
   }),
   useRunFiles: () => ({
-    data:         null,
-    error:        null,
-    isLoading:    false,
+    data: null,
+    error: null,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve(null)),
+    mutate: mock(() => Promise.resolve(null)),
   }),
 }));
 
@@ -147,50 +134,44 @@ mock.module("../components/chats/ask-fabro-sidebar", () => ({
     width: number;
   }) =>
     createElement("aside", {
-      "aria-label":         "Ask Fabro",
-      "aria-hidden":        !isOpen,
-      "data-run-id":        runId,
+      "aria-label": "Ask Fabro",
+      "aria-hidden": !isOpen,
+      "data-run-id": runId,
       "data-default-model": defaultModel,
-      "data-width":         width,
+      "data-width": width,
     }),
 }));
 
 const mutationState = () => ({
-  data:       null,
-  error:      null,
+  data: null,
+  error: null,
   isMutating: false,
-  reset:      mock(() => undefined),
-  trigger:    mock(() => Promise.resolve(undefined)),
+  reset: mock(() => undefined),
+  trigger: mock(() => Promise.resolve(undefined)),
 });
 
 const reallibmutations = await import("../lib/mutations");
 mock.module("../lib/mutations", () => ({
   ...reallibmutations,
-  useArchiveRun:           mutationState,
-  useApproveRun:           mutationState,
-  useCancelRun:            mutationState,
-  useDenyRun:              mutationState,
-  useInterruptRun:         mutationState,
-  usePreviewRun:           mutationState,
-  useSteerRun:             mutationState,
+  useArchiveRun: mutationState,
+  useApproveRun: mutationState,
+  useCancelRun: mutationState,
+  useDenyRun: mutationState,
+  useInterruptRun: mutationState,
+  usePreviewRun: mutationState,
+  useSteerRun: mutationState,
   useSubmitInterviewAnswer: submitAnswerHookMock,
-  useUpdateRunTitle:       mutationState,
-  useUnarchiveRun:         mutationState,
+  useUpdateRunTitle: mutationState,
+  useUnarchiveRun: mutationState,
 }));
 
-import {
-  actionMenuSeparatorVisibility,
-  focusSteerAfterMenuClose,
-} from "./run-detail/actions";
+import { actionMenuSeparatorVisibility, focusSteerAfterMenuClose } from "./run-detail/actions";
 import {
   handleLifecycleToastResult,
   lifecycleActionVisibility,
 } from "./run-detail/lifecycle-toasts";
 
-const {
-  default: RunDetail,
-  resolveDockClearance,
-} = await import("./run-detail");
+const { default: RunDetail, resolveDockClearance } = await import("./run-detail");
 const { default: Runs } = await import("./runs");
 mock.restore();
 type LifecycleToastState = import("./run-detail/lifecycle-toasts").LifecycleToastState;
@@ -203,15 +184,9 @@ describe("resolveDockClearance", () => {
     const measurement = { identity: "run_1:steer", height: 108 };
 
     expect(resolveDockClearance(null, measurement, false)).toBe("0px");
-    expect(
-      resolveDockClearance("run_1:interview", measurement, true),
-    ).toBe("18rem");
-    expect(resolveDockClearance("run_2:steer", measurement, false)).toBe(
-      "5rem",
-    );
-    expect(resolveDockClearance("run_1:steer", measurement, false)).toBe(
-      "108px",
-    );
+    expect(resolveDockClearance("run_1:interview", measurement, true)).toBe("18rem");
+    expect(resolveDockClearance("run_2:steer", measurement, false)).toBe("5rem");
+    expect(resolveDockClearance("run_1:steer", measurement, false)).toBe("108px");
   });
 });
 
@@ -245,54 +220,54 @@ function makeRunSummary({
             : { kind: status };
   const archived = status === "archived";
   return {
-    id:               "run_1",
-    goal:             "Run 1",
+    id: "run_1",
+    goal: "Run 1",
     title,
-    workflow:         { slug: "default", name: "Default", graph_name: null, node_count: 0, edge_count: 0 },
+    workflow: { slug: "default", name: "Default", graph_name: null, node_count: 0, edge_count: 0 },
     automation,
-    repository:       { name: "fabro", origin_url: null, provider: "unknown" },
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
-      status:          archived ? { kind: "succeeded", reason: "completed" } : apiStatus,
-      approval:        null,
+    repository: { name: "fabro", origin_url: null, provider: "unknown" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: archived ? { kind: "succeeded", reason: "completed" } : apiStatus,
+      approval: null,
       pending_control: pendingControl,
-      queue_position:  null,
-      error:           null,
+      queue_position: null,
+      error: null,
       archived,
-      archived_at:     archived ? "2026-04-20T12:05:00Z" : null,
+      archived_at: archived ? "2026-04-20T12:05:00Z" : null,
     },
-    sandbox:          null,
-    models:           [],
+    sandbox: null,
+    models: [],
     source_directory: null,
-    timestamps:       {
-      created_at:     "2026-04-20T12:00:00Z",
-      started_at:     null,
-      last_event_at:  null,
-      completed_at:   null,
+    timestamps: {
+      created_at: "2026-04-20T12:00:00Z",
+      started_at: null,
+      last_event_at: null,
+      completed_at: null,
     },
-    timing:           null,
-    usage:          makeUsage(),
-    size:             "XS",
-    diff:             diffSummary,
-    pull_request:     pullRequest,
+    timing: null,
+    usage: makeUsage(),
+    size: "XS",
+    diff: diffSummary,
+    pull_request: pullRequest,
     current_question: null,
-    superseded_by:    null,
-    retried_from:     null,
-    ask_fabro:        askFabro,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    ask_fabro: askFabro,
+    links: { web: null },
   };
 }
 
 function makeQuestion() {
   return {
-    id:              "q_1",
-    text:            "Approve?",
-    stage:           "review",
-    question_type:   QuestionType.YES_NO,
-    options:         [],
-    allow_freeform:  false,
+    id: "q_1",
+    text: "Approve?",
+    stage: "review",
+    question_type: QuestionType.YES_NO,
+    options: [],
+    allow_freeform: false,
     timeout_seconds: null,
     context_display: null,
   };
@@ -339,30 +314,30 @@ async function renderRunDetailHarness({
   const router = createMemoryRouter(
     [
       {
-        path:    "/runs",
+        path: "/runs",
         element: h(Runs),
       },
       {
-        path:    "/runs/:id",
+        path: "/runs/:id",
         element: h(RunDetailWithParams),
         children: [
           {
-            index:   true,
+            index: true,
             element: h("div", { "data-child-route": "overview" }, "Overview"),
           },
           {
-            path:    "files",
-            handle:  { fullHeight: true },
+            path: "files",
+            handle: { fullHeight: true },
             element: h("div", { "data-child-route": "files" }, "Files"),
           },
         ],
       },
       {
-        path:    "/automations/new",
+        path: "/automations/new",
         element: h("div", { "data-route": "automations-new" }, "New automation"),
       },
       {
-        path:    "/automations/:automationId",
+        path: "/automations/:automationId",
         element: h("div", { "data-route": "automation-detail" }, "Automation detail"),
       },
     ],
@@ -372,20 +347,14 @@ async function renderRunDetailHarness({
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   await act(async () => {
     renderer = TestRenderer.create(
-      h(
-        DemoModeProvider,
-        { value: false },
-        h(ToastProvider, null, h(RouterProvider, { router })),
-      ),
+      h(DemoModeProvider, { value: false }, h(ToastProvider, null, h(RouterProvider, { router }))),
     );
   });
   mountedRenderers.push(renderer!);
   return { renderer: renderer!, router };
 }
 
-async function renderRunDetail(
-  options: Parameters<typeof renderRunDetailHarness>[0],
-) {
+async function renderRunDetail(options: Parameters<typeof renderRunDetailHarness>[0]) {
   const { renderer } = await renderRunDetailHarness(options);
   return renderer;
 }
@@ -398,8 +367,7 @@ function hasClasses(value: unknown, classes: string[]) {
 function tabCountBadges(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(
     (node) =>
-      node.type === "span" &&
-      hasClasses(node.props.className, ["rounded-full", "tabular-nums"]),
+      node.type === "span" && hasClasses(node.props.className, ["rounded-full", "tabular-nums"]),
   );
 }
 
@@ -409,9 +377,7 @@ function askFabroButtons(renderer: TestRenderer.ReactTestRenderer) {
   );
 }
 
-function textFromNode(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(textFromNode).join(" ");
@@ -426,26 +392,22 @@ async function flushSonnerUpdates() {
 }
 
 function textFromTestNode(node: TestRenderer.ReactTestInstance): string {
-  return node.children.map((child) => {
-    if (typeof child === "string") return child;
-    if (typeof child === "number") return String(child);
-    return textFromTestNode(child);
-  }).join("");
+  return node.children
+    .map((child) => {
+      if (typeof child === "string") return child;
+      if (typeof child === "number") return String(child);
+      return textFromTestNode(child);
+    })
+    .join("");
 }
 
-function findButtonsByText(
-  renderer: TestRenderer.ReactTestRenderer,
-  text: string,
-) {
+function findButtonsByText(renderer: TestRenderer.ReactTestRenderer, text: string) {
   return renderer.root.findAll(
     (node) => node.type === "button" && textFromTestNode(node).includes(text),
   );
 }
 
-function findButtonByText(
-  renderer: TestRenderer.ReactTestRenderer,
-  text: string,
-) {
+function findButtonByText(renderer: TestRenderer.ReactTestRenderer, text: string) {
   return findButtonsByText(renderer, text)[0];
 }
 
@@ -461,14 +423,18 @@ function deferred<T>() {
 
 describe("lifecycleActionVisibility", () => {
   test("shows cancel for active cancellable states and hides it elsewhere", () => {
-    expect(lifecycleActionVisibility({ lifecycleStatus: "submitted" }).showPrimaryCancel).toBe(true);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "submitted" }).showPrimaryCancel).toBe(
+      true,
+    );
     expect(lifecycleActionVisibility({ lifecycleStatus: "pending" }).showPrimaryCancel).toBe(true);
     expect(lifecycleActionVisibility({ lifecycleStatus: "runnable" }).showPrimaryCancel).toBe(true);
     expect(lifecycleActionVisibility({ lifecycleStatus: "starting" }).showPrimaryCancel).toBe(true);
     expect(lifecycleActionVisibility({ lifecycleStatus: "running" }).showPrimaryCancel).toBe(true);
     expect(lifecycleActionVisibility({ lifecycleStatus: "paused" }).showPrimaryCancel).toBe(true);
     expect(lifecycleActionVisibility({ lifecycleStatus: "blocked" }).showPrimaryCancel).toBe(true);
-    expect(lifecycleActionVisibility({ lifecycleStatus: "succeeded" }).showPrimaryCancel).toBe(false);
+    expect(lifecycleActionVisibility({ lifecycleStatus: "succeeded" }).showPrimaryCancel).toBe(
+      false,
+    );
     expect(lifecycleActionVisibility({ lifecycleStatus: "failed" }).showPrimaryCancel).toBe(false);
     expect(lifecycleActionVisibility({ lifecycleStatus: "dead" }).showPrimaryCancel).toBe(false);
   });
@@ -487,9 +453,10 @@ describe("lifecycleActionVisibility", () => {
     expect(
       lifecycleActionVisibility({ lifecycleStatus: "succeeded", archived: true }),
     ).toMatchObject({ showArchive: false, showUnarchive: true });
-    expect(
-      lifecycleActionVisibility({ lifecycleStatus: "failed", archived: true }),
-    ).toMatchObject({ showArchive: false, showUnarchive: true });
+    expect(lifecycleActionVisibility({ lifecycleStatus: "failed", archived: true })).toMatchObject({
+      showArchive: false,
+      showUnarchive: true,
+    });
     expect(
       lifecycleActionVisibility({ lifecycleStatus: "succeeded", archived: false }),
     ).toMatchObject({ showArchive: true, showUnarchive: false });
@@ -500,12 +467,12 @@ describe("actionMenuSeparatorVisibility", () => {
   test("does not render adjacent dividers when destructive actions follow ops directly", () => {
     expect(
       actionMenuSeparatorVisibility({
-        operations:   3,
-        lifecycle:    0,
-        destructive:  1,
+        operations: 3,
+        lifecycle: 0,
+        destructive: 1,
       }),
     ).toEqual({
-      afterOperations:   true,
+      afterOperations: true,
       beforeDestructive: false,
     });
   });
@@ -513,12 +480,12 @@ describe("actionMenuSeparatorVisibility", () => {
   test("renders both dividers when lifecycle actions sit between ops and destructive actions", () => {
     expect(
       actionMenuSeparatorVisibility({
-        operations:   3,
-        lifecycle:    1,
-        destructive:  1,
+        operations: 3,
+        lifecycle: 1,
+        destructive: 1,
       }),
     ).toEqual({
-      afterOperations:   true,
+      afterOperations: true,
       beforeDestructive: true,
     });
   });
@@ -548,10 +515,10 @@ describe("handleLifecycleToastResult", () => {
   const initialState: LifecycleToastState = {
     activeArchiveToastId: null,
     lastProcessed: {
-      cancel:    null,
-      approve:   null,
-      deny:      null,
-      archive:   null,
+      cancel: null,
+      approve: null,
+      deny: null,
+      archive: null,
       unarchive: null,
     },
   };
@@ -620,10 +587,10 @@ describe("handleLifecycleToastResult", () => {
     const stateWithActiveToast: LifecycleToastState = {
       activeArchiveToastId: "toast-9",
       lastProcessed: {
-        cancel:    null,
-        approve:   null,
-        deny:      null,
-        archive:   null,
+        cancel: null,
+        approve: null,
+        deny: null,
+        archive: null,
         unarchive: null,
       },
     };
@@ -752,10 +719,10 @@ describe("RunDetail full-height child routes", () => {
   test("shows the Files Changed tab badge from run summary diff stats", async () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1/files",
-      diffSummary:  {
+      diffSummary: {
         files_changed: 7,
-        additions:     30,
-        deletions:     11,
+        additions: 30,
+        deletions: 11,
       },
     });
 
@@ -769,14 +736,13 @@ describe("RunDetail full-height child routes", () => {
     });
 
     const observationLinks = renderer.root.findAll(
-      (node) =>
-        node.type === "a" &&
-        node.props.href === "/runs/run_1/observations",
+      (node) => node.type === "a" && node.props.href === "/runs/run_1/observations",
     );
     expect(observationLinks.length).toBeGreaterThan(0);
   });
 
-  test("hides the Sandbox tab for a planned sandbox without an instance", async () => {    currentRunState = {
+  test("hides the Sandbox tab for a planned sandbox without an instance", async () => {
+    currentRunState = {
       sandbox: {
         kind: "planned",
         plan: { provider: "docker", image: null, snapshot: null },
@@ -787,9 +753,7 @@ describe("RunDetail full-height child routes", () => {
     });
 
     const sandboxLinks = renderer.root.findAll(
-      (node) =>
-        node.type === "a" &&
-        node.props.href === "/runs/run_1/sandbox",
+      (node) => node.type === "a" && node.props.href === "/runs/run_1/sandbox",
     );
     expect(sandboxLinks).toHaveLength(0);
   });
@@ -800,28 +764,30 @@ describe("RunDetail full-height child routes", () => {
         sandbox: {
           kind,
           plan: { provider: "docker", image: null, snapshot: null },
-          instance: kind === "ready"
-            ? {
-              provider: "docker",
-              image: null,
-              snapshot: null,
-              runtime: {
-                id: "container-1",
-                working_directory: "/workspace",
-                repo_cloned: null,
-                clone_origin_url: null,
-                clone_branch: null,
-              },
-            }
-            : undefined,
-          failure: kind === "failed"
-            ? {
-              provider: "docker",
-              error: "Docker daemon unavailable",
-              causes: [],
-              duration_ms: 42,
-            }
-            : undefined,
+          instance:
+            kind === "ready"
+              ? {
+                  provider: "docker",
+                  image: null,
+                  snapshot: null,
+                  runtime: {
+                    id: "container-1",
+                    working_directory: "/workspace",
+                    repo_cloned: null,
+                    clone_origin_url: null,
+                    clone_branch: null,
+                  },
+                }
+              : undefined,
+          failure:
+            kind === "failed"
+              ? {
+                  provider: "docker",
+                  error: "Docker daemon unavailable",
+                  causes: [],
+                  duration_ms: 42,
+                }
+              : undefined,
         },
       };
       const renderer = await renderRunDetail({
@@ -843,7 +809,7 @@ describe("RunDetail full-height child routes", () => {
       sandbox: {
         provider: "docker",
         runtime: {
-          id:                "container-1",
+          id: "container-1",
           working_directory: "/workspace",
         },
       },
@@ -868,17 +834,15 @@ describe("RunDetail full-height child routes", () => {
     });
 
     const sandboxLinks = renderer.root.findAll(
-      (node) =>
-        node.type === "a" &&
-        node.props.href === "/runs/run_1/sandbox",
+      (node) => node.type === "a" && node.props.href === "/runs/run_1/sandbox",
     );
     expect(sandboxLinks).toHaveLength(0);
   });
 
   test("keeps cancellation visibly pending from durable server state", async () => {
     const renderer = await renderRunDetail({
-      initialEntry:   "/runs/run_1",
-      status:         "running",
+      initialEntry: "/runs/run_1",
+      status: "running",
       pendingControl: "cancel",
     });
 
@@ -898,15 +862,11 @@ describe("RunDetail full-height child routes", () => {
     };
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1",
-      status:       "running",
+      status: "running",
     });
 
-    const statuses = renderer.root.findAll(
-      (node) => node.props.role === "status",
-    );
-    expect(statuses.map(textFromTestNode)).toContain(
-      "Interrupted — waiting for steering",
-    );
+    const statuses = renderer.root.findAll((node) => node.props.role === "status");
+    expect(statuses.map(textFromTestNode)).toContain("Interrupted — waiting for steering");
   });
 
   test("defers steer bar focus until after the Actions menu item click settles", async () => {
@@ -946,7 +906,7 @@ describe("RunDetail full-height child routes", () => {
   test("automation-created runs navigate to the existing automation instead of duplicate creation", async () => {
     const { renderer, router } = await renderRunDetailHarness({
       initialEntry: "/runs/run_1",
-      automation:   { id: "fix build", name: "Fix Build", trigger_id: "manual" },
+      automation: { id: "fix build", name: "Fix Build", trigger_id: "manual" },
     });
 
     expect(findButtonsByText(renderer, "View automation")).toHaveLength(1);
@@ -964,7 +924,7 @@ describe("RunDetail full-height child routes", () => {
     deleteRunApiResult = deletion.promise;
     const { renderer, router } = await renderRunDetailHarness({
       initialEntry: "/runs/run_1",
-      status:       "archived",
+      status: "archived",
     });
 
     const actionsButton = findButtonByText(renderer, "Actions");
@@ -972,9 +932,9 @@ describe("RunDetail full-height child routes", () => {
 
     await act(async () => {
       actionsButton!.props.onClick({
-        currentTarget:    { parentElement: null },
+        currentTarget: { parentElement: null },
         defaultPrevented: false,
-        preventDefault:  () => undefined,
+        preventDefault: () => undefined,
       });
     });
 
@@ -1016,9 +976,9 @@ describe("RunDetail full-height child routes", () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1",
       askFabro: {
-        available:          false,
+        available: false,
         unavailable_reason: AskFabroUnavailableReasonEnum.NO_SANDBOX,
-        default_model:      null,
+        default_model: null,
       },
     });
 
@@ -1036,9 +996,9 @@ describe("RunDetail full-height child routes", () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1",
       askFabro: {
-        available:          true,
+        available: true,
         unavailable_reason: null,
-        default_model:      "gpt-5",
+        default_model: "gpt-5",
       },
     });
 
@@ -1077,23 +1037,20 @@ describe("RunDetail full-height child routes", () => {
 
     const links = renderer.root.findAll(
       (node) =>
-        node.type === "a" &&
-        node.props.href === "https://github.com/fabro-sh/fabro/pull/123",
+        node.type === "a" && node.props.href === "https://github.com/fabro-sh/fabro/pull/123",
     );
 
     expect(links).toHaveLength(1);
     expect(links[0].props.target).toBe("_blank");
     const numberSpan = links[0].findByType("span");
-    expect(
-      numberSpan.children.filter((child) => typeof child !== "object").join(""),
-    ).toBe("#123");
+    expect(numberSpan.children.filter((child) => typeof child !== "object").join("")).toBe("#123");
   });
 
   test("keeps the pending interview clear of the interview dock without an h-72 sibling", async () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1/files",
-      status:       "human_needed",
-      questions:    [makeQuestion()],
+      status: "human_needed",
+      questions: [makeQuestion()],
     });
 
     const spacers = renderer.root.findAll(
@@ -1102,16 +1059,13 @@ describe("RunDetail full-height child routes", () => {
     expect(spacers).toHaveLength(0);
 
     const dock = renderer.root.findAll(
-      (node) =>
-        node.type === "section" &&
-        node.props["aria-label"] === "Interview question",
+      (node) => node.type === "section" && node.props["aria-label"] === "Interview question",
     );
     expect(dock).toHaveLength(1);
 
     const clearanceOwners = renderer.root.findAll(
       (node) =>
-        node.type === "div" &&
-        node.props.style?.["--fabro-interview-dock-clearance"] === "18rem",
+        node.type === "div" && node.props.style?.["--fabro-interview-dock-clearance"] === "18rem",
     );
     expect(clearanceOwners.length).toBeGreaterThan(0);
   });
@@ -1119,7 +1073,7 @@ describe("RunDetail full-height child routes", () => {
   test("renders inline <code> in the run title heading for Markdown-formatted titles", async () => {
     const renderer = await renderRunDetail({
       initialEntry: "/runs/run_1",
-      title:        "Move from `[server.integrations.github]` to `[run.integrations.github]`",
+      title: "Move from `[server.integrations.github]` to `[run.integrations.github]`",
     });
 
     const headings = renderer.root.findAll(
@@ -1132,14 +1086,8 @@ describe("RunDetail full-height child routes", () => {
     const codes = headings[0]!.findAllByType("code");
     expect(codes).toHaveLength(2);
     expect(
-      codes
-        .map((code) =>
-          code.children.filter((child) => typeof child === "string").join(""),
-        ),
-    ).toEqual([
-      "[server.integrations.github]",
-      "[run.integrations.github]",
-    ]);
+      codes.map((code) => code.children.filter((child) => typeof child === "string").join("")),
+    ).toEqual(["[server.integrations.github]", "[run.integrations.github]"]);
   });
 
   test("preserves document-flow layout for child routes without fullHeight", async () => {
@@ -1157,10 +1105,7 @@ describe("RunDetail full-height child routes", () => {
     const outletWrappers = renderer.root.findAll(
       (node) =>
         node.type === "div" &&
-        hasClasses(node.props.className, [
-          "pt-3",
-          "pb-[var(--fabro-interview-dock-clearance)]",
-        ]),
+        hasClasses(node.props.className, ["pt-3", "pb-[var(--fabro-interview-dock-clearance)]"]),
     );
     expect(outletWrappers).toHaveLength(1);
   });

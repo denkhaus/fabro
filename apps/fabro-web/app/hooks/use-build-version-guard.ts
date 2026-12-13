@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useToast } from "../components/toast";
-import {
-  documentBuildId,
-  isStaleBuild,
-  useLatestBuildId,
-} from "../lib/build-version";
+import { documentBuildId, isStaleBuild, useLatestBuildId } from "../lib/build-version";
 
 const NEW_VERSION_MESSAGE = "A new version of Fabro is available.";
 

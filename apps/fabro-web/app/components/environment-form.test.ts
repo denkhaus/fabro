@@ -14,9 +14,9 @@ function form(overrides: Partial<EnvironmentFormValues>): EnvironmentFormValues 
 describe("environment image source", () => {
   test("image source requires a non-empty image reference", () => {
     expect(isEnvironmentFormValid(form({ imageSource: "image", dockerRef: "" }))).toBe(false);
-    expect(
-      isEnvironmentFormValid(form({ imageSource: "image", dockerRef: "ubuntu:24.04" })),
-    ).toBe(true);
+    expect(isEnvironmentFormValid(form({ imageSource: "image", dockerRef: "ubuntu:24.04" }))).toBe(
+      true,
+    );
   });
 
   test("dockerfile source requires non-empty Dockerfile contents", () => {

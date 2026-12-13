@@ -8,20 +8,13 @@ import {
 } from "@heroicons/react/20/solid";
 
 import type { Stage } from "../stage-sidebar";
-import {
-  ReviewTargetQuestion,
-  safeReviewTarget,
-} from "../review-target-question";
+import { ReviewTargetQuestion, safeReviewTarget } from "../review-target-question";
 import { Tooltip } from "../ui";
 import { formatAbsoluteTs, formatDurationMs } from "../../lib/format";
 import { ACTIVE_STAGE_STATES } from "../../lib/stage-sidebar";
 import { Markdown } from "./primitives";
 import { StageMetaBar } from "./meta-bar";
-import type {
-  HumanInterviewPair,
-  HumanResolution,
-  InterviewOption,
-} from "./helpers";
+import type { HumanInterviewPair, HumanResolution, InterviewOption } from "./helpers";
 
 function questionTypeLabel(type: string): string {
   switch (type) {
@@ -57,9 +50,7 @@ function ResolutionBlock({
       <div className="rounded-lg bg-teal-500/5 p-4 outline-1 -outline-offset-1 outline-teal-500/20">
         <div className="mb-2 flex items-center gap-2 text-xs">
           <CheckCircleIcon className="size-3.5 text-teal-500" aria-hidden="true" />
-          <span className="font-medium uppercase tracking-wider text-teal-500">
-            Answered
-          </span>
+          <span className="font-medium uppercase tracking-wider text-teal-500">Answered</span>
           {resolution.actor && (
             <span className="text-fg-muted">
               by <span className="font-mono text-fg-3">{resolution.actor}</span>
@@ -114,9 +105,7 @@ function ResolutionBlock({
           {formatDurationMs(resolution.durationMs)}
         </span>
       </div>
-      {resolution.reason && (
-        <p className="mt-2 text-sm text-fg-3">Reason: {resolution.reason}</p>
-      )}
+      {resolution.reason && <p className="mt-2 text-sm text-fg-3">Reason: {resolution.reason}</p>}
     </div>
   );
 }
@@ -126,10 +115,7 @@ function PendingBlock({ stageActive }: { stageActive: boolean }) {
     <div className="rounded-lg bg-overlay-strong p-4 outline-1 -outline-offset-1 outline-line-strong">
       <div className="flex items-center gap-2 text-xs">
         {stageActive ? (
-          <ArrowPathIcon
-            className="size-3.5 animate-spin text-teal-500"
-            aria-hidden="true"
-          />
+          <ArrowPathIcon className="size-3.5 animate-spin text-teal-500" aria-hidden="true" />
         ) : (
           <ClockIcon className="size-3.5 text-fg-muted" aria-hidden="true" />
         )}
@@ -141,13 +127,7 @@ function PendingBlock({ stageActive }: { stageActive: boolean }) {
   );
 }
 
-function QuestionBlock({
-  pair,
-  stageActive,
-}: {
-  pair: HumanInterviewPair;
-  stageActive: boolean;
-}) {
+function QuestionBlock({ pair, stageActive }: { pair: HumanInterviewPair; stageActive: boolean }) {
   const { question, resolution } = pair;
   const reviewTarget = safeReviewTarget(question.reviewTarget);
   return (
@@ -171,10 +151,7 @@ function QuestionBlock({
 
       <div className="rounded-lg bg-panel p-4 outline-1 -outline-offset-1 outline-line">
         {reviewTarget ? (
-          <ReviewTargetQuestion
-            target={reviewTarget}
-            className="text-sm/6 text-fg-2"
-          />
+          <ReviewTargetQuestion target={reviewTarget} className="text-sm/6 text-fg-2" />
         ) : (
           <Markdown content={question.question} />
         )}

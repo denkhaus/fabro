@@ -88,12 +88,8 @@ describe("createScriptedAdapter", () => {
 
 describe("toThreadMessages", () => {
   test("converts a user text message", () => {
-    const out = toThreadMessages([
-      { role: "user", content: [{ type: "text", text: "hi" }] },
-    ]);
-    expect(out).toEqual([
-      { role: "user", content: [{ type: "text", text: "hi" }] },
-    ]);
+    const out = toThreadMessages([{ role: "user", content: [{ type: "text", text: "hi" }] }]);
+    expect(out).toEqual([{ role: "user", content: [{ type: "text", text: "hi" }] }]);
   });
 
   test("converts an assistant message with paired tool_call + tool_result", () => {
@@ -110,7 +106,7 @@ describe("toThreadMessages", () => {
           {
             type: "tool_result",
             tool_call_id: "t1",
-            content: [{ type: "text", text: "{\"ok\":true}" }],
+            content: [{ type: "text", text: '{"ok":true}' }],
           },
         ],
       },

@@ -1,10 +1,5 @@
 import type { RefObject } from "react";
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from "@headlessui/react";
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from "@headlessui/react";
 import { ArrowPathIcon } from "@heroicons/react/20/solid";
 import { CheckIcon, ChevronUpDownIcon } from "@heroicons/react/16/solid";
 import type { RunFileScope } from "../../lib/query-keys";
@@ -23,8 +18,7 @@ type ChangeSummary = {
 };
 
 export type DiffPickerValue =
-  | { kind: "scope"; scope: RunFileScope }
-  | { kind: "commit"; sha: string };
+  { kind: "scope"; scope: RunFileScope } | { kind: "commit"; sha: string };
 
 export type DiffCommitOption = {
   sha: string;
@@ -69,24 +63,15 @@ export function Toolbar({
   diffStyleForced: boolean;
 }) {
   const { totalChanged, additions, deletions } = changeSummary;
-  const refreshTitle = refreshing
-    ? "Refreshing"
-    : refreshDisabled
-      ? "Up to date"
-      : "Refresh";
+  const refreshTitle = refreshing ? "Refreshing" : refreshDisabled ? "Up to date" : "Refresh";
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line pb-3">
       <div className="flex min-w-0 items-center gap-3">
         {showScopePicker ? (
-          <DiffSelectionPicker
-            value={selection}
-            commits={commits}
-            onChange={onPickerChange}
-          />
+          <DiffSelectionPicker value={selection} commits={commits} onChange={onPickerChange} />
         ) : null}
         <p className="text-base font-semibold text-fg">
-          <span className="tabular-nums">{totalChanged}</span>
-          {" "}
+          <span className="tabular-nums">{totalChanged}</span>{" "}
           {totalChanged === 1 ? "file" : "files"} changed
         </p>
         {totalChanged > 0 && (additions > 0 || deletions > 0) ? (
@@ -98,18 +83,11 @@ export function Toolbar({
       </div>
       <div className="flex items-center gap-3 text-xs">
         {freshness ? (
-          <span
-            aria-live="polite"
-            className="hidden min-w-0 truncate text-fg-muted md:inline"
-          >
+          <span aria-live="polite" className="hidden min-w-0 truncate text-fg-muted md:inline">
             {freshness}
           </span>
         ) : null}
-        <DiffLayoutToggle
-          value={diffStyle}
-          onChange={onDiffStyleChange}
-          forced={diffStyleForced}
-        />
+        <DiffLayoutToggle value={diffStyle} onChange={onDiffStyleChange} forced={diffStyleForced} />
         <button
           ref={refreshButtonRef}
           type="button"
@@ -151,10 +129,8 @@ function DiffSelectionPicker({
   const selectedValue = pickerValueKey(value);
   const selectedLabel =
     value.kind === "scope"
-      ? (scopeOptions.find((o) => o.value === value.scope) ?? scopeOptions[0])
-          .label
-      : (commits.find((commit) => commit.sha === value.sha)?.label ??
-        value.sha.slice(0, 7));
+      ? (scopeOptions.find((o) => o.value === value.scope) ?? scopeOptions[0]).label
+      : (commits.find((commit) => commit.sha === value.sha)?.label ?? value.sha.slice(0, 7));
   return (
     <Listbox value={selectedValue} onChange={(next) => onChange(parsePickerValue(next))}>
       <div className="relative">
@@ -178,22 +154,15 @@ function DiffSelectionPicker({
             >
               {({ selected }) => (
                 <>
-                  <span className={selected ? "font-medium" : ""}>
-                    {option.label}
-                  </span>
+                  <span className={selected ? "font-medium" : ""}>{option.label}</span>
                   {selected ? (
-                    <CheckIcon
-                      className="size-3.5 text-teal-300"
-                      aria-hidden="true"
-                    />
+                    <CheckIcon className="size-3.5 text-teal-300" aria-hidden="true" />
                   ) : null}
                 </>
               )}
             </ListboxOption>
           ))}
-          {commits.length > 0 ? (
-            <hr className="my-1 border-t border-line" />
-          ) : null}
+          {commits.length > 0 ? <hr className="my-1 border-t border-line" /> : null}
           {commits.map((commit) => (
             <ListboxOption
               key={commit.sha}
@@ -207,10 +176,7 @@ function DiffSelectionPicker({
                     {commit.label}
                   </span>
                   {selected ? (
-                    <CheckIcon
-                      className="size-3.5 shrink-0 text-teal-300"
-                      aria-hidden="true"
-                    />
+                    <CheckIcon className="size-3.5 shrink-0 text-teal-300" aria-hidden="true" />
                   ) : null}
                 </>
               )}
@@ -246,8 +212,7 @@ function DiffLayoutToggle({
   onChange: (style: DiffStyle) => void;
   forced: boolean;
 }) {
-  const btn =
-    "rounded px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60";
+  const btn = "rounded px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60";
   const active = "bg-overlay-strong text-fg";
   const inactive = "text-fg-3 hover:text-fg";
   return (

@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  mock,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createElement, createRef } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 
@@ -79,8 +72,7 @@ afterEach(() => {
   if (originalResizeObserver) {
     globalThis.ResizeObserver = originalResizeObserver;
   } else {
-    delete (globalThis as { ResizeObserver?: typeof ResizeObserver })
-      .ResizeObserver;
+    delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
   }
   teardownReactEnv?.();
   teardownReactEnv = undefined;
@@ -88,17 +80,12 @@ afterEach(() => {
 
 describe("RunDetailDockedControls", () => {
   test("reports border-box height only when the height changes", () => {
-    const onHeightChange = mock(
-      (_identity: string, _height: number | null) => undefined,
-    );
+    const onHeightChange = mock((_identity: string, _height: number | null) => undefined);
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
-      renderer = TestRenderer.create(
-        renderDock({ identity: "run-1:steer", onHeightChange }),
-        {
-          createNodeMock: () => dockNode,
-        },
-      );
+      renderer = TestRenderer.create(renderDock({ identity: "run-1:steer", onHeightChange }), {
+        createNodeMock: () => dockNode,
+      });
     });
     mountedRenderers.push(renderer);
     const callback = observerCallbacks[0]!;
@@ -115,22 +102,15 @@ describe("RunDetailDockedControls", () => {
   });
 
   test("clears the old identity when the dock changes or hides", () => {
-    const onHeightChange = mock(
-      (_identity: string, _height: number | null) => undefined,
-    );
+    const onHeightChange = mock((_identity: string, _height: number | null) => undefined);
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
-      renderer = TestRenderer.create(
-        renderDock({ identity: "run-1:steer", onHeightChange }),
-        {
-          createNodeMock: () => dockNode,
-        },
-      );
+      renderer = TestRenderer.create(renderDock({ identity: "run-1:steer", onHeightChange }), {
+        createNodeMock: () => dockNode,
+      });
     });
     mountedRenderers.push(renderer);
-    act(() =>
-      observerCallbacks[0]!([resizeEntry(108)], {} as ResizeObserver),
-    );
+    act(() => observerCallbacks[0]!([resizeEntry(108)], {} as ResizeObserver));
 
     act(() => {
       renderer.update(
@@ -141,9 +121,7 @@ describe("RunDetailDockedControls", () => {
         }),
       );
     });
-    act(() =>
-      observerCallbacks[1]!([resizeEntry(220)], {} as ResizeObserver),
-    );
+    act(() => observerCallbacks[1]!([resizeEntry(220)], {} as ResizeObserver));
     act(() => {
       renderer.update(renderDock({ identity: null, onHeightChange }));
     });

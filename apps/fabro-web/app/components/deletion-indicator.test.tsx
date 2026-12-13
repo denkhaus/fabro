@@ -15,15 +15,18 @@ function wire(
   meaning: string,
   blockingItems?: DeletionBlockerDetail["blocking_items"],
 ): DeletionBlockerDetail {
-  return blockingItems == null ? { code, meaning } : { code, meaning, blocking_items: blockingItems };
+  return blockingItems == null
+    ? { code, meaning }
+    : { code, meaning, blocking_items: blockingItems };
 }
 
-function renderBadge(deletable?: boolean | null, blockers?: readonly DeletionBlockerDetail[] | null) {
+function renderBadge(
+  deletable?: boolean | null,
+  blockers?: readonly DeletionBlockerDetail[] | null,
+) {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
-    renderer = TestRenderer.create(
-      <DeletionBadge deletable={deletable} blockers={blockers} />,
-    );
+    renderer = TestRenderer.create(<DeletionBadge deletable={deletable} blockers={blockers} />);
   });
   return renderer;
 }
@@ -75,9 +78,7 @@ describe("DeletionBadge (the runs-list chip, work#1842)", () => {
       ]),
     ]);
     const json = renderer.toJSON() as { props: { title: string } };
-    expect(json.props.title).toContain(
-      "a directly linked item is open (denkhaus/work#5 is open)",
-    );
+    expect(json.props.title).toContain("a directly linked item is open (denkhaus/work#5 is open)");
   });
 
   test("duplicate codes are not deduplicated here — the count is the reasons' length", () => {
@@ -124,7 +125,9 @@ describe("DeletionIndicatorValue (the run overview's plain text)", () => {
       renderer = TestRenderer.create(
         <DeletionIndicatorValue
           deletable={false}
-          blockers={[wire("untriaged_observations", "A record's derived triage state is `untriaged`.")]}
+          blockers={[
+            wire("untriaged_observations", "A record's derived triage state is `untriaged`."),
+          ]}
         />,
       );
     });
@@ -136,9 +139,7 @@ describe("DeletionIndicatorValue (the run overview's plain text)", () => {
   test("blocked without readable codes names the refusal alone", () => {
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
-      renderer = TestRenderer.create(
-        <DeletionIndicatorValue deletable={false} blockers={null} />,
-      );
+      renderer = TestRenderer.create(<DeletionIndicatorValue deletable={false} blockers={null} />);
     });
     expect(JSON.stringify(renderer.toJSON())).toContain("Not deletable.");
   });

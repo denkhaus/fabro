@@ -9,9 +9,7 @@ let teardownReactEnv: (() => void) | undefined;
 let originalResizeObserver: typeof ResizeObserver | undefined;
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-function textFromNode(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(textFromNode).join(" ");
@@ -19,11 +17,13 @@ function textFromNode(
 }
 
 function textFromTestNode(node: TestRenderer.ReactTestInstance): string {
-  return node.children.map((child) => {
-    if (typeof child === "string") return child;
-    if (typeof child === "number") return String(child);
-    return textFromTestNode(child);
-  }).join("");
+  return node.children
+    .map((child) => {
+      if (typeof child === "string") return child;
+      if (typeof child === "number") return String(child);
+      return textFromTestNode(child);
+    })
+    .join("");
 }
 
 function buttonByText(renderer: TestRenderer.ReactTestRenderer, text: string) {
@@ -33,10 +33,9 @@ function buttonByText(renderer: TestRenderer.ReactTestRenderer, text: string) {
 }
 
 async function renderInsightsEditor() {
-  const router = createMemoryRouter(
-    [{ path: "/insights", element: <InsightsEditor /> }],
-    { initialEntries: ["/insights"] },
-  );
+  const router = createMemoryRouter([{ path: "/insights", element: <InsightsEditor /> }], {
+    initialEntries: ["/insights"],
+  });
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
     renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -104,9 +103,9 @@ describe("InsightsEditor", () => {
       const latestTextarea = renderer.root.findByProps({ "aria-label": "SQL query" });
       await act(async () => {
         latestTextarea.props.onKeyDown({
-          key:            "Enter",
-          metaKey:        true,
-          ctrlKey:        false,
+          key: "Enter",
+          metaKey: true,
+          ctrlKey: false,
           preventDefault: () => undefined,
         });
       });

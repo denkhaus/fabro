@@ -1,17 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import TestRenderer, { act } from "react-test-renderer";
 import { SWRConfig } from "swr";
-import {
-  type ApiQuestion,
-  QuestionType,
-  ReviewTargetKind,
-} from "@qltysh/fabro-api-client";
+import { type ApiQuestion, QuestionType, ReviewTargetKind } from "@qltysh/fabro-api-client";
 
-import {
-  contextPreview,
-  InterviewDock,
-  shouldStackOptions,
-} from "./interview-dock";
+import { contextPreview, InterviewDock, shouldStackOptions } from "./interview-dock";
 import { displayLabel } from "./interview-label";
 import { generatedAxios } from "../lib/api-client";
 
@@ -19,9 +11,7 @@ function render(node: React.ReactNode): TestRenderer.ReactTestRenderer {
   let tree: TestRenderer.ReactTestRenderer | undefined;
   act(() => {
     tree = TestRenderer.create(
-      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-        {node}
-      </SWRConfig>,
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>{node}</SWRConfig>,
     );
   });
   return tree!;
@@ -70,9 +60,7 @@ function makeQuestion(overrides: Partial<ApiQuestion> = {}): ApiQuestion {
 
 describe("InterviewDock", () => {
   test("renders question text and stage in the header", () => {
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[makeQuestion()]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[makeQuestion()]} />);
     const text = textContent(tree.toJSON());
     expect(text).toContain("Approve the deployment plan?");
     expect(text).toContain("approve_plan");
@@ -80,8 +68,7 @@ describe("InterviewDock", () => {
   });
 
   test("renders the review target as the link in the question", () => {
-    const url =
-      "https://quarry.lithos.computer/tmp/0123456789abcdef0123456789abcdef";
+    const url = "https://quarry.lithos.computer/tmp/0123456789abcdef0123456789abcdef";
     const tree = render(
       <InterviewDock
         runId="run-1"
@@ -132,9 +119,7 @@ describe("InterviewDock", () => {
   });
 
   test("yes/no question shows two buttons", () => {
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[makeQuestion()]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[makeQuestion()]} />);
     const buttons = buttonsByText(tree);
     expect(buttons.Yes).toBeDefined();
     expect(buttons.No).toBeDefined();
@@ -155,9 +140,7 @@ describe("InterviewDock", () => {
     };
 
     try {
-      const tree = render(
-        <InterviewDock runId="run-1" questions={[makeQuestion()]} />,
-      );
+      const tree = render(<InterviewDock runId="run-1" questions={[makeQuestion()]} />);
       const buttons = buttonsByText(tree);
 
       await act(async () => {
@@ -183,9 +166,7 @@ describe("InterviewDock", () => {
         { key: "R", label: "[R] Revise" },
       ],
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const buttons = buttonsByText(tree);
     expect(buttons.Approve).toBeDefined();
     expect(buttons.Revise).toBeDefined();
@@ -204,9 +185,7 @@ describe("InterviewDock", () => {
         { key: "R", label: "[R] Revise" },
       ],
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const text = textContent(tree.toJSON());
     expect(text).toContain("Approve");
     expect(text).toContain("Deploy the current patch");
@@ -223,9 +202,7 @@ describe("InterviewDock", () => {
     const question = makeQuestion({
       question_type: QuestionType.FREEFORM,
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const textareas = tree.root.findAllByType("textarea");
     expect(textareas).toHaveLength(1);
     const sendButton = tree.root.findByProps({ type: "submit" });
@@ -240,9 +217,7 @@ describe("InterviewDock", () => {
         { key: "b", label: "[B] Bananas" },
       ],
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const buttons = buttonsByText(tree);
     const submit = buttons["Submit selection"];
     expect(submit).toBeDefined();
@@ -261,9 +236,7 @@ describe("InterviewDock", () => {
       allow_freeform: true,
       options: [{ key: "A", label: "[A] Approve" }],
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     expect(buttonsByText(tree).Approve).toBeDefined();
     expect(tree.root.findAllByType("textarea")).toHaveLength(1);
   });
@@ -293,27 +266,19 @@ describe("InterviewDock", () => {
     const question = makeQuestion({
       context_display: "## Plan\n\nDeploy, then verify.",
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const text = textContent(tree.toJSON());
     expect(text).toContain("Context from preceding stage");
-    const markdown = tree.root.findAll(
-      (node) => node.props.dangerouslySetInnerHTML !== undefined,
-    );
+    const markdown = tree.root.findAll((node) => node.props.dangerouslySetInnerHTML !== undefined);
     expect(markdown).toHaveLength(1);
-    expect(markdown[0]!.props.dangerouslySetInnerHTML.__html).toContain(
-      "<h2>Plan</h2>",
-    );
+    expect(markdown[0]!.props.dangerouslySetInnerHTML.__html).toContain("<h2>Plan</h2>");
   });
 
   test("context renders as Markdown above the controls, open by default so the pitch is read before answering", () => {
     const question = makeQuestion({
       context_display: "## Why this question\n\nThe deploy is hot.",
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     const details = tree.root.findAllByType("details");
     expect(details).toHaveLength(1);
     expect(details[0]!.props.open).toBeTruthy();
@@ -325,16 +290,12 @@ describe("InterviewDock", () => {
       question_type: QuestionType.MULTIPLE_CHOICE,
       options: [{ key: "A", label: "[A] Approve" }],
     });
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[question]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[question]} />);
     expect(textContent(tree.toJSON())).not.toContain("Pick one");
   });
 
   test("collapsing hides the answer controls but keeps the header", () => {
-    const tree = render(
-      <InterviewDock runId="run-1" questions={[makeQuestion()]} />,
-    );
+    const tree = render(<InterviewDock runId="run-1" questions={[makeQuestion()]} />);
     const toggle = tree.root.findByProps({ "aria-label": "Collapse Interview question" });
 
     act(() => {
@@ -356,9 +317,7 @@ describe("InterviewDock", () => {
     const tree = render(<InterviewDock runId="run-1" questions={questions} />);
 
     act(() => {
-      tree.root
-        .findByProps({ "aria-label": "Collapse Interview question" })
-        .props.onClick();
+      tree.root.findByProps({ "aria-label": "Collapse Interview question" }).props.onClick();
     });
     act(() => {
       buttonsByText(tree)["1 more pending"]!.props.onClick();
@@ -392,9 +351,7 @@ describe("shouldStackOptions", () => {
 
   test("stacks when any option carries a description", () => {
     expect(
-      shouldStackOptions([
-        { key: "a", label: "Approve", description: "Deploy the current patch" },
-      ]),
+      shouldStackOptions([{ key: "a", label: "Approve", description: "Deploy the current patch" }]),
     ).toBe(true);
   });
 });

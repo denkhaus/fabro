@@ -11,12 +11,23 @@ import type {
   Run,
   WorkItem,
 } from "@qltysh/fabro-api-client";
-import { DataTable, estimatePageTotal, type DataTableColumn, type DataTableFilter } from "../components/data-table";
+import {
+  DataTable,
+  estimatePageTotal,
+  type DataTableColumn,
+  type DataTableFilter,
+} from "../components/data-table";
 import { EmptyState, ErrorState, LoadingState } from "../components/state";
 import { Markdown } from "../components/stage-renderers/primitives";
 import { WorkItemLockBadge } from "../components/work-item-lock-badge";
 import { formatAbsoluteDateTime, formatAbsoluteTs, formatRelativeTime } from "../lib/format";
-import { labelBadgeClass, prioBadgeClass, trackerItemState, typeBadgeClass, workItemLinkClass } from "../components/badges";
+import {
+  labelBadgeClass,
+  prioBadgeClass,
+  trackerItemState,
+  typeBadgeClass,
+  workItemLinkClass,
+} from "../components/badges";
 
 /**
  * The work items view (denkhaus/work#1199): the tracker's read surface
@@ -87,7 +98,10 @@ function filedCell(row: WorkItemRow): React.ReactNode {
   }
   const iso = new Date(row.filedAt).toISOString();
   return (
-    <span className="whitespace-nowrap font-mono text-xs text-fg-muted" title={formatAbsoluteTs(iso)}>
+    <span
+      className="whitespace-nowrap font-mono text-xs text-fg-muted"
+      title={formatAbsoluteTs(iso)}
+    >
       {formatRelativeTime(iso)}
     </span>
   );
@@ -236,13 +250,13 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
     id: "type",
     header: "Type",
     cell: (row) =>
-      row.type === "—" ? (
-        ""
-      ) : (
-        <span className={typeBadgeClass(row.type)}>{row.type}</span>
-      ),
+      row.type === "—" ? "" : <span className={typeBadgeClass(row.type)}>{row.type}</span>,
   },
-  { id: "lane", header: "Lane", cell: (row) => (row.lane === "—" ? "" : <span className="font-mono">{row.lane}</span>) },
+  {
+    id: "lane",
+    header: "Lane",
+    cell: (row) => (row.lane === "—" ? "" : <span className="font-mono">{row.lane}</span>),
+  },
 ];
 
 const PRIORITY_OPTIONS = [
@@ -303,9 +317,7 @@ export default function WorkItemsView() {
           // (denkhaus/work#1665) — the same label mechanism as the lane
           // and raw label filters. The spec enum (work#1669) types the
           // client parameter; the select's options are exactly p0-p3.
-          filters.priority
-            ? (filters.priority as ListWorkItemsPriorityEnum)
-            : undefined,
+          filters.priority ? (filters.priority as ListWorkItemsPriorityEnum) : undefined,
           column as ListWorkItemsSortEnum | undefined,
           direction as ListWorkItemsDirectionEnum | undefined,
           // The status filter is the state param (denkhaus/work#1665).
@@ -484,7 +496,11 @@ export function WorkItemDetail() {
   // Key-addressed fetch (denkhaus/work#1235): the list's text query
   // searches title and body, so the detail reads its own door. The
   // generated client orders the QUERY param first: (itemKey, projectId).
-  const { data: item, isLoading, error } = useSWR(
+  const {
+    data: item,
+    isLoading,
+    error,
+  } = useSWR(
     ["work-item", key],
     async () => (await workItemsApi.getWorkItem(key ?? "", "fabro")).data ?? null,
   );

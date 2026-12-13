@@ -1,22 +1,11 @@
-import {
-  useCallback,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
-import {
-  useLocation,
-  useMatches,
-  useNavigate,
-} from "react-router";
+import { useCallback, useRef, useState, type CSSProperties } from "react";
+import { useLocation, useMatches, useNavigate } from "react-router";
 import { AgentSessionActivity } from "@qltysh/fabro-api-client";
 
 import { type SteerBarHandle } from "../components/steer-bar";
 import { ErrorState } from "../components/state";
 import { useToast } from "../components/toast";
-import {
-  ConfirmDialog,
-} from "../components/ui";
+import { ConfirmDialog } from "../components/ui";
 import { mutateRunListCaches } from "../lib/board-cache";
 import { useDemoMode } from "../lib/demo-mode";
 import { useTickingNow } from "../lib/time";
@@ -41,14 +30,8 @@ import {
   isCancellationPending,
   type LifecycleAction,
 } from "../lib/run-actions";
-import {
-  type ActionGroups,
-  focusSteerAfterMenuClose,
-} from "./run-detail/actions";
-import {
-  RunDetailAskFabroShell,
-  RunDetailDockedControls,
-} from "./run-detail/docked-controls";
+import { type ActionGroups, focusSteerAfterMenuClose } from "./run-detail/actions";
+import { RunDetailAskFabroShell, RunDetailDockedControls } from "./run-detail/docked-controls";
 import { RunDetailHeader } from "./run-detail/header";
 import {
   createLifecycleToastState,
@@ -118,8 +101,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const { mutate } = useSWRConfig();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
-  const [dockMeasurement, setDockMeasurement] =
-    useState<DockMeasurement | null>(null);
+  const [dockMeasurement, setDockMeasurement] = useState<DockMeasurement | null>(null);
   const { push, dismiss } = useToast();
   const lifecycleToastStateRef = useRef(createLifecycleToastState());
   const filesCount = runQuery.data?.diff?.files_changed ?? null;
@@ -128,10 +110,11 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // (one per stage fold); positionless server-origin records join the
   // tab's own list but not this count — the badge is an affordance,
   // not an audit.
-  const observationsCount = Object.values(runStateQuery.data?.stages ?? {}).reduce(
-    (count, stage) => count + (stage.observations?.length ?? 0),
-    0,
-  ) || null;
+  const observationsCount =
+    Object.values(runStateQuery.data?.stages ?? {}).reduce(
+      (count, stage) => count + (stage.observations?.length ?? 0),
+      0,
+    ) || null;
   const hasSandbox = runHasSandbox(runStateQuery.data);
   // The coding agent's fold says a round was interrupted and the prompt
   // waits for a steer; the stage's state says the stage is still running,
@@ -139,8 +122,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   // before the fold saw its prompts end.
   const waitingForSteer = Object.values(runStateQuery.data?.stages ?? {}).some(
     (stage) =>
-      stage.state === "running" &&
-      stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
+      stage.state === "running" && stage.agent?.activity === AgentSessionActivity.WAITING_FOR_STEER,
   );
   const tabs = buildRunDetailTabs({
     hasSandbox,
@@ -159,16 +141,8 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   useRunToasts(params.id);
 
   const handleLifecycleMutationResult = useCallback(
-    (
-      intent: LifecycleAction,
-      result: LifecycleMutationResult | undefined,
-    ) => {
-      updateLifecycleToastState(
-        intent,
-        result,
-        lifecycleToastStateRef,
-        { push, dismiss },
-      );
+    (intent: LifecycleAction, result: LifecycleMutationResult | undefined) => {
+      updateLifecycleToastState(intent, result, lifecycleToastStateRef, { push, dismiss });
     },
     [dismiss, push],
   );
@@ -179,15 +153,12 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     },
     [handleLifecycleMutationResult],
   );
-  const handleDockHeightChange = useCallback(
-    (identity: string, height: number | null) => {
-      setDockMeasurement((current) => {
-        if (height !== null) return { identity, height };
-        return current?.identity === identity ? null : current;
-      });
-    },
-    [],
-  );
+  const handleDockHeightChange = useCallback((identity: string, height: number | null) => {
+    setDockMeasurement((current) => {
+      if (height !== null) return { identity, height };
+      return current?.identity === identity ? null : current;
+    });
+  }, []);
 
   if (runQuery.isLoading && !run) {
     return <div className="py-12" />;
@@ -216,7 +187,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     const previewWindow = window.open("about:blank", "_blank");
     try {
       const result = await previewMutation.trigger({
-        port:            3000,
+        port: 3000,
         expires_in_secs: 3600,
       });
       if (result?.intent === "preview") {
@@ -251,38 +222,40 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   const automationId = summary.automation?.id ?? null;
   const automationAction = automationId
     ? {
-      key:      "view-automation",
-      label:    "View automation",
-      onSelect: () => navigate(`/automations/${encodeURIComponent(automationId)}`),
-    }
+        key: "view-automation",
+        label: "View automation",
+        onSelect: () => navigate(`/automations/${encodeURIComponent(automationId)}`),
+      }
     : {
-      key:      "create-automation",
-      label:    "Create automation from run",
-      onSelect: () => navigate(`/automations/new?from_run=${encodeURIComponent(params.id)}`),
-    };
+        key: "create-automation",
+        label: "Create automation from run",
+        onSelect: () => navigate(`/automations/new?from_run=${encodeURIComponent(params.id)}`),
+      };
   const actionGroups: ActionGroups = {
     operations: [
       ...(hasSandbox
-        ? [{
-          key:          "preview",
-          label:        "Preview",
-          pendingLabel: "Opening…",
-          pending:      previewPending,
-          onSelect:     () => void handlePreview(),
-        }]
+        ? [
+            {
+              key: "preview",
+              label: "Preview",
+              pendingLabel: "Opening…",
+              pending: previewPending,
+              onSelect: () => void handlePreview(),
+            },
+          ]
         : []),
       automationAction,
       {
-        key:          "interrupt",
-        label:        "Send interrupt",
+        key: "interrupt",
+        label: "Send interrupt",
         pendingLabel: "Interrupting…",
-        pending:      interruptMutation.isMutating,
-        disabled:     statusKind !== "running" || waitingForSteer,
-        onSelect:     () => void interruptMutation.trigger(),
+        pending: interruptMutation.isMutating,
+        disabled: statusKind !== "running" || waitingForSteer,
+        onSelect: () => void interruptMutation.trigger(),
       },
       {
-        key:      "steer",
-        label:    "Send steering…",
+        key: "steer",
+        label: "Send steering…",
         disabled: statusKind !== "running" || hasPendingQuestions,
         onSelect: () => {
           focusSteerAfterMenuClose(() => steerBarRef.current?.focus());
@@ -291,51 +264,61 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     ],
     lifecycle: [
       ...(visibility.showArchive
-        ? [{
-          key:          "archive",
-          label:        "Archive",
-          pendingLabel: "Archiving…",
-          pending:      archivePending,
-          onSelect:     () => void triggerLifecycleAction("archive", archiveMutation.trigger),
-        }]
+        ? [
+            {
+              key: "archive",
+              label: "Archive",
+              pendingLabel: "Archiving…",
+              pending: archivePending,
+              onSelect: () => void triggerLifecycleAction("archive", archiveMutation.trigger),
+            },
+          ]
         : []),
       ...(visibility.showUnarchive
-        ? [{
-          key:          "unarchive",
-          label:        "Unarchive",
-          pendingLabel: "Restoring…",
-          pending:      unarchivePending,
-          onSelect:     () => void triggerLifecycleAction("unarchive", unarchiveMutation.trigger),
-        }]
+        ? [
+            {
+              key: "unarchive",
+              label: "Unarchive",
+              pendingLabel: "Restoring…",
+              pending: unarchivePending,
+              onSelect: () => void triggerLifecycleAction("unarchive", unarchiveMutation.trigger),
+            },
+          ]
         : []),
     ],
     destructive: [
       ...(approvalActionVisible
-        ? [{
-          key:          "deny",
-          label:        "Deny",
-          pendingLabel: "Denying…",
-          pending:      denyPending,
-          onSelect:     () => void triggerLifecycleAction("deny", denyMutation.trigger),
-        }]
+        ? [
+            {
+              key: "deny",
+              label: "Deny",
+              pendingLabel: "Denying…",
+              pending: denyPending,
+              onSelect: () => void triggerLifecycleAction("deny", denyMutation.trigger),
+            },
+          ]
         : []),
       ...(visibility.showPrimaryCancel
-        ? [{
-          key:          "cancel",
-          label:        "Cancel",
-          pendingLabel: "Cancelling…",
-          pending:      cancelPending,
-          onSelect:     () => void triggerLifecycleAction("cancel", cancelMutation.trigger),
-        }]
+        ? [
+            {
+              key: "cancel",
+              label: "Cancel",
+              pendingLabel: "Cancelling…",
+              pending: cancelPending,
+              onSelect: () => void triggerLifecycleAction("cancel", cancelMutation.trigger),
+            },
+          ]
         : []),
       ...(visibility.showDelete
-        ? [{
-          key:          "delete",
-          label:        "Delete",
-          pendingLabel: "Deleting…",
-          pending:      deletePending,
-          onSelect:     () => setDeleteDialogOpen(true),
-        }]
+        ? [
+            {
+              key: "delete",
+              label: "Delete",
+              pendingLabel: "Deleting…",
+              pending: deletePending,
+              onSelect: () => setDeleteDialogOpen(true),
+            },
+          ]
         : []),
     ],
   };
@@ -347,11 +330,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
     : hideSteerBar
       ? null
       : `${params.id}:steer`;
-  const dockClearance = resolveDockClearance(
-    dockIdentity,
-    dockMeasurement,
-    hasPendingQuestions,
-  );
+  const dockClearance = resolveDockClearance(dockIdentity, dockMeasurement, hasPendingQuestions);
   const rootStyle = {
     "--fabro-interview-dock-clearance": dockClearance,
   } as CSSProperties;
@@ -359,10 +338,7 @@ export default function RunDetail({ params }: { params: { id: string } }) {
   return (
     <RunDetailAskFabroShell runId={params.id} askFabro={askFabro}>
       {({ askTrigger, sidebarWidth, isResizing }) => (
-        <div
-          className={fullHeight ? "flex h-full min-h-0 flex-col" : undefined}
-          style={rootStyle}
-        >
+        <div className={fullHeight ? "flex h-full min-h-0 flex-col" : undefined} style={rootStyle}>
           <RunDetailHeader
             runId={params.id}
             run={run}
@@ -389,9 +365,10 @@ export default function RunDetail({ params }: { params: { id: string } }) {
             title="Delete run permanently?"
             description={
               <>
-                This permanently removes <span className="font-mono text-fg-2">{run.title}</span> — its run
-                record, its sandbox and durable state, its salvage windows, and its observations and
-                journal. The run is unrecoverable: archive keeps the record, delete does not.
+                This permanently removes <span className="font-mono text-fg-2">{run.title}</span> —
+                its run record, its sandbox and durable state, its salvage windows, and its
+                observations and journal. The run is unrecoverable: archive keeps the record, delete
+                does not.
               </>
             }
             confirmLabel="Delete run"

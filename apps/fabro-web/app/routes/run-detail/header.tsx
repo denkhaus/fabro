@@ -30,11 +30,7 @@ import type {
   WorkflowRef,
 } from "@qltysh/fabro-api-client";
 import type { Run } from "../../data/runs";
-import {
-  formatAbsoluteTs,
-  formatDurationMs,
-  formatRelativeTime,
-} from "../../lib/format";
+import { formatAbsoluteTs, formatDurationMs, formatRelativeTime } from "../../lib/format";
 import { classNames } from "../../lib/class-names";
 import { useRunPullRequest } from "../../lib/queries";
 import { sandboxRuntime } from "../../lib/run-sandbox-lifecycle";
@@ -92,9 +88,7 @@ export function RunDetailHeader({
       {run.workflow}
     </span>
   );
-  const sizeChip = (
-    <SizeChip size={summary.size} totalUsdMicros={summary.usage.cost?.usd_micros} />
-  );
+  const sizeChip = <SizeChip size={summary.size} totalUsdMicros={summary.usage.cost?.usd_micros} />;
 
   return (
     <>
@@ -104,7 +98,9 @@ export function RunDetailHeader({
           fullHeight && "shrink-0",
         )}
       >
-        <Link to="/runs" className="text-fg-3 hover:text-fg">Runs</Link>
+        <Link to="/runs" className="text-fg-3 hover:text-fg">
+          Runs
+        </Link>
         <ChevronRightIcon className="size-3" />
         <Link
           to={`/runs?workflow=${encodeURIComponent(run.workflow)}`}
@@ -117,10 +113,7 @@ export function RunDetailHeader({
       </nav>
 
       <div
-        className={classNames(
-          "mb-6 flex flex-wrap items-start gap-4",
-          fullHeight && "shrink-0",
-        )}
+        className={classNames("mb-6 flex flex-wrap items-start gap-4", fullHeight && "shrink-0")}
       >
         <div className="min-w-0 flex-1">
           <EditableRunTitle runId={runId} title={run.title} />
@@ -148,9 +141,7 @@ export function RunDetailHeader({
             )}
             {showWorkflowPopover ? (
               <HoverCard
-                content={
-                  <WorkflowPopover workflow={summary.workflow} labels={summary.labels} />
-                }
+                content={<WorkflowPopover workflow={summary.workflow} labels={summary.labels} />}
               >
                 {workflowChip}
               </HoverCard>
@@ -337,9 +328,7 @@ function DurationPopover({
           <dd className="mt-0.5 font-mono text-fg">{formatDurationMs(sinceCreatedMs)}</dd>
         </div>
         <div>
-          <dt className="text-fg-3">
-            Active (inference + tools){isRunning ? " — estimated" : ""}
-          </dt>
+          <dt className="text-fg-3">Active (inference + tools){isRunning ? " — estimated" : ""}</dt>
           <dd className="mt-0.5 font-mono text-fg">{formatDurationMs(timing.active_time_ms)}</dd>
           <dd className="mt-0.5 text-fg-3">
             {formatDurationMs(timing.inference_time_ms)} inference ·{" "}
@@ -364,8 +353,7 @@ function prStateBadge(details: PullRequestDetails): { label: string; className: 
 function PullRequestPopover({ runId }: { runId: string }) {
   const prQuery = useRunPullRequest(runId);
   const response = prQuery.data;
-  const details =
-    response?.meta.details_status === "available" ? response.data.details : null;
+  const details = response?.meta.details_status === "available" ? response.data.details : null;
 
   let body: ReactNode;
   if (prQuery.isLoading) {

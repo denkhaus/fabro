@@ -49,12 +49,7 @@ export function PullRequestChip({
   }
 
   return (
-    <a
-      href={url}
-      target="_blank"
-      rel="noreferrer"
-      className={`${className} hover:text-fg`}
-    >
+    <a href={url} target="_blank" rel="noreferrer" className={`${className} hover:text-fg`}>
       {content}
     </a>
   );

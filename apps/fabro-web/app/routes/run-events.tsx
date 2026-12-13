@@ -58,10 +58,7 @@ export default function RunEvents() {
       { replace: true },
     );
   };
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
 
   return (
     <div className="-mr-4 -mt-3 flex min-h-0 flex-1 sm:-mr-6 lg:-mr-8">
@@ -70,10 +67,7 @@ export default function RunEvents() {
       </div>
 
       <div className="relative w-px shrink-0">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 -bottom-6 bg-line"
-        />
+        <div aria-hidden="true" className="absolute inset-x-0 top-0 -bottom-6 bg-line" />
       </div>
 
       {view === "waterfall" ? (
@@ -97,10 +91,7 @@ export default function RunEvents() {
           rows={streamRows}
           error={streamQuery.error}
           onRetry={() => void streamQuery.mutate()}
-          runStart={
-            runQuery.data?.timestamps.started_at ??
-            runQuery.data?.timestamps.created_at
-          }
+          runStart={runQuery.data?.timestamps.started_at ?? runQuery.data?.timestamps.created_at}
           view={view}
           onChangeView={setView}
         />
@@ -109,13 +100,7 @@ export default function RunEvents() {
   );
 }
 
-function ViewToggle({
-  value,
-  onChange,
-}: {
-  value: ViewMode;
-  onChange: (v: ViewMode) => void;
-}) {
+function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (v: ViewMode) => void }) {
   const options: ReadonlyArray<{ value: ViewMode; label: string }> = [
     { value: "waterfall", label: "Waterfall" },
     { value: "events", label: "Events" },
@@ -131,9 +116,7 @@ function ViewToggle({
             onClick={() => onChange(opt.value)}
             aria-pressed={active}
             className={`rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-500 ${
-              active
-                ? "bg-overlay-strong text-fg"
-                : "text-fg-muted hover:text-fg-2"
+              active ? "bg-overlay-strong text-fg" : "text-fg-muted hover:text-fg-2"
             }`}
           >
             {opt.label}
@@ -169,8 +152,7 @@ function WaterfallPane({
   onChangeView: (v: ViewMode) => void;
 }) {
   const error = eventsError ?? stagesError;
-  const ready =
-    phases !== undefined && stagesData !== undefined && createdAt !== undefined;
+  const ready = phases !== undefined && stagesData !== undefined && createdAt !== undefined;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-3">
@@ -248,7 +230,7 @@ export function StreamEventsView({
   }, [all, selectedCategories, search]);
 
   const openRow = useMemo<DebugRow | null>(
-    () => (openSeq != null ? all.find((row) => row.seq === openSeq) ?? null : null),
+    () => (openSeq != null ? (all.find((row) => row.seq === openSeq) ?? null) : null),
     [all, openSeq],
   );
   const openPayload = useMemo(
@@ -267,8 +249,7 @@ export function StreamEventsView({
   );
 
   const allCategoriesSelected =
-    selectedCategories.length === 0 ||
-    selectedCategories.length === availableCategories.length;
+    selectedCategories.length === 0 || selectedCategories.length === availableCategories.length;
   const isFiltering = !allCategoriesSelected || search.length > 0;
 
   function clearFilters() {
@@ -340,9 +321,7 @@ export function StreamEventsView({
               />
             </div>
           ) : filtered.length === 0 ? (
-            <div className="px-2 py-6 text-sm text-fg-muted">
-              No events match these filters.
-            </div>
+            <div className="px-2 py-6 text-sm text-fg-muted">No events match these filters.</div>
           ) : (
             filtered.map((row) => (
               <StreamEventRow
@@ -376,17 +355,9 @@ function StreamEventRow({
 }) {
   return (
     <div className="grid grid-cols-[1fr_auto] items-center">
-      <DebugEventRow
-        event={row}
-        runStart={runStart}
-        selected={selected}
-        onSelect={onSelect}
-      />
+      <DebugEventRow event={row} runStart={runStart} selected={selected} onSelect={onSelect} />
       {row.stageLabel && (
-        <span
-          data-stage={row.stageLabel}
-          className="pr-5 font-mono text-[11px] text-fg-muted"
-        >
+        <span data-stage={row.stageLabel} className="pr-5 font-mono text-[11px] text-fg-muted">
           {row.stageLabel}
         </span>
       )}

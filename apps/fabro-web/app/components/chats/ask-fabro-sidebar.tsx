@@ -51,7 +51,7 @@ export default function AskFabroSidebar({
   // brand-new one (lazily created on its first turn).
   const [fresh, setFresh] = useState(false);
   const resume = useRunAskSessions(fresh ? null : runId);
-  const resumedSessionId = fresh ? null : resume.data?.data[0]?.id ?? null;
+  const resumedSessionId = fresh ? null : (resume.data?.data[0]?.id ?? null);
 
   const [isDragging, setIsDragging] = useState(false);
   // Pointer X and width captured at drag start, so each move resolves to an
@@ -72,9 +72,7 @@ export default function AskFabroSidebar({
     // The handle is on the left edge of a right-docked panel: dragging left
     // (clientX decreasing) widens it.
     const next = origin.width + (origin.x - event.clientX);
-    onWidthChange(
-      Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_WIDTH, next)),
-    );
+    onWidthChange(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_WIDTH, next)));
   };
 
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -91,9 +89,7 @@ export default function AskFabroSidebar({
       aria-hidden={!isOpen}
       style={{ width: isOpen ? width : 0 }}
       className={`h-full shrink-0 overflow-hidden ${
-        isDragging
-          ? ""
-          : "transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+        isDragging ? "" : "transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
       }`}
     >
       <div
@@ -116,9 +112,7 @@ export default function AskFabroSidebar({
           <span
             aria-hidden
             className={`absolute inset-y-0 left-0 w-0.5 transition-colors ${
-              isDragging
-                ? "bg-teal-500"
-                : "bg-transparent group-hover:bg-teal-500/60"
+              isDragging ? "bg-teal-500" : "bg-transparent group-hover:bg-teal-500/60"
             }`}
           />
         </div>

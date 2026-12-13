@@ -2,10 +2,7 @@ import { useEffect } from "react";
 import type { RunStreamItem } from "@qltysh/fabro-api-client";
 import { useSWRConfig, type Key } from "swr";
 
-import {
-  subscribeToCrossTabSse,
-  type CrossTabSseCoordinator,
-} from "./cross-tab-sse";
+import { subscribeToCrossTabSse, type CrossTabSseCoordinator } from "./cross-tab-sse";
 import {
   isStreamItemPayload,
   isTerminalLifecycleItem,
@@ -59,7 +56,10 @@ export function queryKeysForStreamItem(
 ): { keys: Key[]; immediate: boolean } {
   const stageId = petriStageLabel(item);
   const stageKeys: Key[] = stageId
-    ? [queryKeys.runs.stageEvents(runId, stageId), queryKeys.runs.stageContextWindow(runId, stageId)]
+    ? [
+        queryKeys.runs.stageEvents(runId, stageId),
+        queryKeys.runs.stageContextWindow(runId, stageId),
+      ]
     : [];
   const stream = queryKeys.runs.stream(runId);
 
@@ -90,7 +90,10 @@ export function queryKeysForStreamItem(
           immediate: false,
         };
       default:
-        return { keys: [queryKeys.runs.detail(runId), queryKeys.runs.state(runId), stream], immediate: false };
+        return {
+          keys: [queryKeys.runs.detail(runId), queryKeys.runs.state(runId), stream],
+          immediate: false,
+        };
     }
   }
 
@@ -104,7 +107,10 @@ export function queryKeysForStreamItem(
     case "invocation.finished":
     case "invocation.cancel.requested":
     case "run.stalled":
-      return { keys: [queryKeys.runs.detail(runId), queryKeys.runs.state(runId), stream], immediate: false };
+      return {
+        keys: [queryKeys.runs.detail(runId), queryKeys.runs.state(runId), stream],
+        immediate: false,
+      };
     case "visit.started":
     case "visit.completed":
     case "retry.scheduled":

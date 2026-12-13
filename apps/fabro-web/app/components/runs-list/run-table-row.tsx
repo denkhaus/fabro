@@ -37,7 +37,7 @@ function ObservationCategoryCell({
   totalOnly = false,
 }: {
   counts: { total: number; untriaged: number } | undefined;
-  noun:   string;
+  noun: string;
   totalOnly?: boolean;
 }) {
   const triaged = counts ? counts.total - counts.untriaged : 0;
@@ -90,10 +90,10 @@ export function RunTableRow({
   selected,
   onToggleSelected,
 }: {
-  run:               RunWithStatus;
-  hiddenColumns:     Set<ToggleableColumn>;
-  selected:          boolean;
-  onToggleSelected:  (id: string) => void;
+  run: RunWithStatus;
+  hiddenColumns: Set<ToggleableColumn>;
+  selected: boolean;
+  onToggleSelected: (id: string) => void;
 }) {
   const statusDisplay = columnStatusDisplay[run.status];
   const creator = principalDisplay(run.createdBy);
@@ -102,11 +102,15 @@ export function RunTableRow({
   // visible; hidden, the title chip keeps it. Keyed on the archived
   // flag, never the lifecycle label — the state is the label.
   const lifecycleLabel = run.archived
-    ? (show("archived") ? null : "Archived")
+    ? show("archived")
+      ? null
+      : "Archived"
     : listLifecycleStatusLabel(run);
 
   return (
-    <tr className={`group relative border-b border-line transition-colors last:border-b-0 ${selected ? "bg-overlay/30" : "hover:bg-overlay/40"}`}>
+    <tr
+      className={`group relative border-b border-line transition-colors last:border-b-0 ${selected ? "bg-overlay/30" : "hover:bg-overlay/40"}`}
+    >
       <td className="relative z-10 w-8 whitespace-nowrap px-3 py-2.5">
         <SelectionCheckbox
           checked={selected}
@@ -116,7 +120,10 @@ export function RunTableRow({
       </td>
       <td className="whitespace-nowrap px-3 py-2.5">
         <span className="inline-flex items-center gap-2">
-          <span className={`size-1.5 shrink-0 rounded-full ${statusDisplay.dot}`} aria-hidden="true" />
+          <span
+            className={`size-1.5 shrink-0 rounded-full ${statusDisplay.dot}`}
+            aria-hidden="true"
+          />
           <span className={`font-mono text-xs ${statusDisplay.text}`}>{run.statusLabel}</span>
         </span>
       </td>
@@ -186,10 +193,7 @@ export function RunTableRow({
             // released and the summary's field cleared, but the seed id
             // still names the item — the key renders linked in the
             // neutral color; no live state is this row's to paint.
-            <WorkItemLink
-              itemKey={run.claimedSeedId}
-              className="relative z-10 hover:underline"
-            />
+            <WorkItemLink itemKey={run.claimedSeedId} className="relative z-10 hover:underline" />
           ) : (
             <span className="text-fg-muted">—</span>
           )}
@@ -205,7 +209,9 @@ export function RunTableRow({
         <ObservationCategoryCell counts={run.observationCounts?.deferred} noun="deferred" />
       )}
       {show("workflow") && (
-        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-fg-3">{run.workflow}</td>
+        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-fg-3">
+          {run.workflow}
+        </td>
       )}
       {show("created") && (
         <td
@@ -230,24 +236,34 @@ export function RunTableRow({
       )}
       {show("size") && (
         <td className="relative z-10 px-3 py-2.5 text-center whitespace-nowrap">
-          {run.size != null && (
-            <SizeChip size={run.size} totalUsdMicros={run.totalUsdMicros} />
-          )}
+          {run.size != null && <SizeChip size={run.size} totalUsdMicros={run.totalUsdMicros} />}
         </td>
       )}
       {show("changes") && (
         <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums">
-          {run.additions != null && <span className="text-mint">+{run.additions.toLocaleString()}</span>}
+          {run.additions != null && (
+            <span className="text-mint">+{run.additions.toLocaleString()}</span>
+          )}
           {run.additions != null && run.deletions != null && " "}
-          {run.deletions != null && <span className="text-coral">-{run.deletions.toLocaleString()}</span>}
+          {run.deletions != null && (
+            <span className="text-coral">-{run.deletions.toLocaleString()}</span>
+          )}
         </td>
       )}
       {show("pr") && (
         <td className="whitespace-nowrap px-3 py-2.5 text-right">
           {run.pullRequestUrl && run.number != null && (
             <span className="relative z-10 inline-flex items-center justify-end gap-1.5">
-              <PullRequestChip number={run.number} url={run.pullRequestUrl} state={run.pullRequestState}>
-                {run.checks != null && <span className={`size-1.5 rounded-full ${ciConfig[deriveCiStatus(run.checks)].dot}`} />}
+              <PullRequestChip
+                number={run.number}
+                url={run.pullRequestUrl}
+                state={run.pullRequestState}
+              >
+                {run.checks != null && (
+                  <span
+                    className={`size-1.5 rounded-full ${ciConfig[deriveCiStatus(run.checks)].dot}`}
+                  />
+                )}
               </PullRequestChip>
             </span>
           )}

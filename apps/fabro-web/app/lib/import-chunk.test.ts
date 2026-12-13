@@ -52,26 +52,27 @@ function installWindow({
   const hadDocument = "document" in globalThis;
   const previousDocument = (globalThis as { document?: unknown }).document;
   Object.defineProperty(globalThis, "window", {
-    value:        windowStub,
-    writable:     true,
+    value: windowStub,
+    writable: true,
     configurable: true,
   });
   Object.defineProperty(globalThis, "document", {
     value: {
-      querySelector: () => stub.buildId == null
-        ? null
-        : {
-            getAttribute: () => stub.buildId,
-          },
+      querySelector: () =>
+        stub.buildId == null
+          ? null
+          : {
+              getAttribute: () => stub.buildId,
+            },
     },
-    writable:     true,
+    writable: true,
     configurable: true,
   });
   stub.restore = () => {
     if (had) {
       Object.defineProperty(globalThis, "window", {
-        value:        prev,
-        writable:     true,
+        value: prev,
+        writable: true,
         configurable: true,
       });
     } else {
@@ -79,8 +80,8 @@ function installWindow({
     }
     if (hadDocument) {
       Object.defineProperty(globalThis, "document", {
-        value:        previousDocument,
-        writable:     true,
+        value: previousDocument,
+        writable: true,
         configurable: true,
       });
     } else {

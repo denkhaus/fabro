@@ -7,12 +7,7 @@ import type { SecretMetadata } from "@qltysh/fabro-api-client";
 import { ApiError, apiData, secretsApi } from "../lib/api-client";
 import { useSecrets } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
-import {
-  Badge,
-  Panel,
-  PanelSkeleton,
-  SettingsPageIntro,
-} from "../components/settings-panel";
+import { Badge, Panel, PanelSkeleton, SettingsPageIntro } from "../components/settings-panel";
 import { COMPACT_SECONDARY_BUTTON_CLASS, ConfirmDialog } from "../components/ui";
 import { useToast } from "../components/toast";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
@@ -88,9 +83,7 @@ function SecretsPanel({ secrets }: { secrets: SecretMetadata[] }) {
     <>
       <Panel title="Stored secrets">
         {secrets.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No secrets stored yet.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No secrets stored yet.</div>
         ) : (
           secrets.map((secret) => (
             <SecretRow
@@ -107,9 +100,8 @@ function SecretsPanel({ secrets }: { secrets: SecretMetadata[] }) {
         title="Delete secret"
         description={
           <>
-            Delete{" "}
-            <span className="font-mono text-fg-2">{pendingDeleteName}</span>? Workflow
-            runs that depend on it will no longer have access.
+            Delete <span className="font-mono text-fg-2">{pendingDeleteName}</span>? Workflow runs
+            that depend on it will no longer have access.
           </>
         }
         confirmLabel="Delete"

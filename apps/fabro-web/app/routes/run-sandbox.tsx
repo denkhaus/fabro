@@ -83,14 +83,15 @@ function nullableCount(count: number | null | undefined): string {
 
 const NETWORK_POLICY_DISPLAY: Record<string, string> = {
   provider_default: "Provider default",
-  allow_all:        "Allow all",
-  block:            "Blocked",
+  allow_all: "Allow all",
+  block: "Blocked",
 };
 
 /** The policy's name, and the entries of an allow list when it carries one. */
-function describeNetworkPolicy(
-  policy: SandboxNetworkPolicy | null | undefined,
-): { summary: string; entries: { label: string; values: string[] } | null } {
+function describeNetworkPolicy(policy: SandboxNetworkPolicy | null | undefined): {
+  summary: string;
+  entries: { label: string; values: string[] } | null;
+} {
   if (policy == null) {
     return { summary: "Unknown", entries: null };
   }
@@ -182,18 +183,12 @@ function StatusStrip({ details }: { details: SandboxDetails }) {
     providerState.length > 0 && providerState.toLowerCase() !== status.state.toLowerCase();
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-md border border-line bg-panel/60 px-4 py-3 text-sm">
-      <span className="font-mono text-xs text-fg-muted uppercase tracking-wide">
-        {provider}
-      </span>
+      <span className="font-mono text-xs text-fg-muted uppercase tracking-wide">{provider}</span>
       <span className="flex items-center gap-1.5">
         <span className={`size-2 rounded-full ${display.dot}`} />
         <span className={`font-medium ${display.text}`}>{display.label}</span>
       </span>
-      {showNative && (
-        <span className="font-mono text-xs text-fg-muted">
-          ({providerState})
-        </span>
-      )}
+      {showNative && <span className="font-mono text-xs text-fg-muted">({providerState})</span>}
     </div>
   );
 }
@@ -208,7 +203,9 @@ function OverviewPanel({ details }: { details: SandboxDetails }) {
       <Row label="Working directory" value={nullable(runtime?.working_directory)} />
       <Row
         label="Region"
-        value={status.region ? status.region : sandbox.provider === "docker" ? "local" : EMPTY_VALUE}
+        value={
+          status.region ? status.region : sandbox.provider === "docker" ? "local" : EMPTY_VALUE
+        }
       />
       <Row
         label="Image"
@@ -221,11 +218,7 @@ function OverviewPanel({ details }: { details: SandboxDetails }) {
         <LinkRow
           label="Provider"
           href={status.web_url}
-          text={
-            sandbox.provider === "daytona"
-              ? "Open in Daytona"
-              : `Open in ${sandbox.provider}`
-          }
+          text={sandbox.provider === "daytona" ? "Open in Daytona" : `Open in ${sandbox.provider}`}
         />
       )}
     </Panel>
@@ -248,9 +241,7 @@ function NetworkPanel({ network }: { network: SandboxNetworkPolicy | null | unde
   return (
     <Panel title="Network">
       <Row label="Policy" value={summary} />
-      {entries && (
-        <Row label={entries.label} value={entries.values.join(", ") || EMPTY_VALUE} />
-      )}
+      {entries && <Row label={entries.label} value={entries.values.join(", ") || EMPTY_VALUE} />}
     </Panel>
   );
 }
@@ -315,17 +306,17 @@ function SandboxLifecycleStateView({
     kind === "planned"
       ? "Run sandbox was not created."
       : kind === "failed"
-        ? failure?.error ?? display?.description
-        : display?.description
-          ?? "This run has no sandbox or its provider does not expose details.";
+        ? (failure?.error ?? display?.description)
+        : (display?.description ??
+          "This run has no sandbox or its provider does not expose details.");
 
   const action = failure?.causes?.length ? (
-        <div className={`mt-3 space-y-1 text-xs text-fg-muted ${compact ? "" : "max-w-lg"}`}>
-          {failure.causes.map((cause) => (
-            <p key={cause}>{cause}</p>
-          ))}
-        </div>
-      ) : null;
+    <div className={`mt-3 space-y-1 text-xs text-fg-muted ${compact ? "" : "max-w-lg"}`}>
+      {failure.causes.map((cause) => (
+        <p key={cause}>{cause}</p>
+      ))}
+    </div>
+  ) : null;
 
   return <EmptyState title={title} description={description} action={action} />;
 }
@@ -336,14 +327,10 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
   const lifecycleSandbox = runStateQuery.data?.sandbox ?? runQuery.data?.sandbox ?? null;
   const lifecycleReady = sandboxIsReady(lifecycleSandbox);
   const lifecycleSourcesLoading = runStateQuery.isLoading || runQuery.isLoading;
-  const shouldLoadDetails =
-    lifecycleReady || (!lifecycleSandbox && !lifecycleSourcesLoading);
+  const shouldLoadDetails = lifecycleReady || (!lifecycleSandbox && !lifecycleSourcesLoading);
   const sandboxQuery = useRunSandboxDetails(shouldLoadDetails ? params.id : undefined);
   const details = sandboxQuery.data ?? null;
-  const provider =
-    details?.sandbox.provider
-    ?? sandboxInstance(lifecycleSandbox)?.provider
-    ?? null;
+  const provider = details?.sandbox.provider ?? sandboxInstance(lifecycleSandbox)?.provider ?? null;
   const ready = lifecycleReady || !!details;
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedMode = useMemo(
@@ -355,29 +342,29 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
   const mode: SandboxMode =
     requestedMode === "vnc" && !vncTabAvailable(provider) ? "terminal" : requestedMode;
 
-  const setMode = useCallback((next: SandboxMode) => {
-    setSearchParams(
-      (current) => {
-        const params = new URLSearchParams(current);
-        if (next === "terminal") {
-          params.delete("mode");
-        } else {
-          params.set("mode", next);
-        }
-        return params;
-      },
-      { replace: true },
-    );
-  }, [setSearchParams]);
+  const setMode = useCallback(
+    (next: SandboxMode) => {
+      setSearchParams(
+        (current) => {
+          const params = new URLSearchParams(current);
+          if (next === "terminal") {
+            params.delete("mode");
+          } else {
+            params.set("mode", next);
+          }
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const modeToggle = useMemo(
-    () => ready ? (
-      <ModeToggle
-        mode={mode}
-        onChange={setMode}
-        vncAvailable={vncTabAvailable(provider)}
-      />
-    ) : null,
+    () =>
+      ready ? (
+        <ModeToggle mode={mode} onChange={setMode} vncAvailable={vncTabAvailable(provider)} />
+      ) : null,
     [mode, provider, ready, setMode],
   );
 
@@ -406,38 +393,36 @@ export default function RunSandbox({ params }: { params: { id: string } }) {
         )}
       </aside>
       <div className="flex min-w-0 min-h-0 flex-1 flex-col border-l border-line">
-        <div
-          className={`flex min-h-0 flex-1 flex-col pt-3 pl-6 ${TERMINAL_DOCK_CLEARANCE_CLASS}`}
-        >
+        <div className={`flex min-h-0 flex-1 flex-col pt-3 pl-6 ${TERMINAL_DOCK_CLEARANCE_CLASS}`}>
           {!ready ? (
             <div className="flex min-h-0 flex-1 items-center justify-center">
               <SandboxLifecycleStateView sandbox={lifecycleSandbox} />
             </div>
-          ) : (() => {
-            if (mode === "terminal") {
-              return <TerminalView runId={params.id} leading={modeToggle} />;
-            }
-            if (mode === "services") {
-              return <ServicesPanel runId={params.id} leading={modeToggle} />;
-            }
-            if (mode === "filesystem") {
-              const rootDirectory =
-                details?.sandbox?.runtime?.working_directory
-                ?? sandboxRuntime(lifecycleSandbox)?.working_directory
-                ?? null;
-              return (
-                <FilesystemPanel
-                  key={rootDirectory ?? "default-root"}
-                  runId={params.id}
-                  rootDirectory={rootDirectory}
-                  leading={modeToggle}
-                />
-              );
-            }
-            return (
-              <VncPanel runId={params.id} provider={provider} leading={modeToggle} />
-            );
-          })()}
+          ) : (
+            (() => {
+              if (mode === "terminal") {
+                return <TerminalView runId={params.id} leading={modeToggle} />;
+              }
+              if (mode === "services") {
+                return <ServicesPanel runId={params.id} leading={modeToggle} />;
+              }
+              if (mode === "filesystem") {
+                const rootDirectory =
+                  details?.sandbox?.runtime?.working_directory ??
+                  sandboxRuntime(lifecycleSandbox)?.working_directory ??
+                  null;
+                return (
+                  <FilesystemPanel
+                    key={rootDirectory ?? "default-root"}
+                    runId={params.id}
+                    rootDirectory={rootDirectory}
+                    leading={modeToggle}
+                  />
+                );
+              }
+              return <VncPanel runId={params.id} provider={provider} leading={modeToggle} />;
+            })()
+          )}
         </div>
       </div>
     </div>
@@ -473,11 +458,7 @@ function ModeToggle({ mode, onChange, vncAvailable }: ModeToggleProps) {
         onClick={() => onChange("filesystem")}
       />
       {vncAvailable && (
-        <ModeToggleButton
-          label="VNC"
-          active={mode === "vnc"}
-          onClick={() => onChange("vnc")}
-        />
+        <ModeToggleButton label="VNC" active={mode === "vnc"} onClick={() => onChange("vnc")} />
       )}
     </div>
   );
@@ -499,9 +480,7 @@ function ModeToggleButton({
       aria-selected={active}
       onClick={onClick}
       className={`rounded px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-teal-500 ${
-        active
-          ? "bg-overlay text-fg"
-          : "text-fg-3 hover:bg-overlay/50 hover:text-fg-2"
+        active ? "bg-overlay text-fg" : "text-fg-3 hover:bg-overlay/50 hover:text-fg-2"
       }`}
     >
       {label}

@@ -6,10 +6,7 @@ import {
   extractRequestId,
   normalizeRunFileScope,
 } from "./run-files";
-import {
-  buildRunCommitOptions,
-  fabroGeneratedCommitStage,
-} from "./run-files/commit-options";
+import { buildRunCommitOptions, fabroGeneratedCommitStage } from "./run-files/commit-options";
 
 function buildRunFilesPayload({
   files = [],
@@ -44,9 +41,7 @@ describe("extractRequestId", () => {
   test("reads `request_id` from errors[0] under the uniform envelope", () => {
     expect(
       extractRequestId({
-        errors: [
-          { status: "500", title: "Internal", request_id: "evt_42" },
-        ],
+        errors: [{ status: "500", title: "Internal", request_id: "evt_42" }],
       }),
     ).toBe("evt_42");
   });
@@ -57,7 +52,7 @@ describe("extractRequestId", () => {
         errors: [
           {
             status: "500",
-            title:  "Internal Server Error",
+            title: "Internal Server Error",
             detail: "Run files failed. Request ID: req_999 on shard 2.",
           },
         ],
@@ -70,17 +65,13 @@ describe("extractRequestId", () => {
     expect(extractRequestId(undefined)).toBe(null);
     expect(extractRequestId("not an object")).toBe(null);
     expect(extractRequestId({ errors: [] })).toBe(null);
-    expect(extractRequestId({ errors: [{ detail: "no id in here" }] })).toBe(
-      null,
-    );
+    expect(extractRequestId({ errors: [{ detail: "no id in here" }] })).toBe(null);
   });
 
   test("handles request_id values with hyphens and underscores", () => {
     expect(
       extractRequestId({
-        errors: [
-          { detail: "Something failed. request_id: RX-1A_2B-3C4D" },
-        ],
+        errors: [{ detail: "Something failed. request_id: RX-1A_2B-3C4D" }],
       }),
     ).toBe("RX-1A_2B-3C4D");
   });
@@ -115,16 +106,16 @@ describe("buildRunCommitOptions", () => {
   test("shortens Fabro-generated subjects to stage visits", () => {
     const commits = [
       {
-        sha:       "a".repeat(40),
+        sha: "a".repeat(40),
         short_sha: "aaaaaaa",
-        subject:   "fabro(run_1): implement (succeeded)",
-        parents:   [{ sha: "1".repeat(40), short_sha: "1111111" }],
+        subject: "fabro(run_1): implement (succeeded)",
+        parents: [{ sha: "1".repeat(40), short_sha: "1111111" }],
       },
       {
-        sha:       "b".repeat(40),
+        sha: "b".repeat(40),
         short_sha: "bbbbbbb",
-        subject:   "fabro(run_1): implement (succeeded)",
-        parents:   [{ sha: "a".repeat(40), short_sha: "aaaaaaa" }],
+        subject: "fabro(run_1): implement (succeeded)",
+        parents: [{ sha: "a".repeat(40), short_sha: "aaaaaaa" }],
       },
     ];
 
@@ -137,10 +128,10 @@ describe("buildRunCommitOptions", () => {
   test("leaves externally generated commit subjects intact", () => {
     const [option] = buildRunCommitOptions([
       {
-        sha:       "a".repeat(40),
+        sha: "a".repeat(40),
         short_sha: "aaaaaaa",
-        subject:   "Fix README typo",
-        parents:   [{ sha: "1".repeat(40), short_sha: "1111111" }],
+        subject: "Fix README typo",
+        parents: [{ sha: "1".repeat(40), short_sha: "1111111" }],
       },
     ]);
 
@@ -152,19 +143,13 @@ describe("buildRunCommitOptions", () => {
 describe("deepLinkToastMessage", () => {
   test("returns the missing-file message when the requested file is absent", () => {
     expect(
-      deepLinkToastMessage(
-        "src/missing.ts",
-        buildRunFilesPayload({ files: ["src/present.ts"] }),
-      ),
+      deepLinkToastMessage("src/missing.ts", buildRunFilesPayload({ files: ["src/present.ts"] })),
     ).toBe("File src/missing.ts is not in this run.");
   });
 
   test("returns null when the deep-linked file exists", () => {
     expect(
-      deepLinkToastMessage(
-        "src/present.ts",
-        buildRunFilesPayload({ files: ["src/present.ts"] }),
-      ),
+      deepLinkToastMessage("src/present.ts", buildRunFilesPayload({ files: ["src/present.ts"] })),
     ).toBeNull();
   });
 

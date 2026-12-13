@@ -48,10 +48,7 @@ export function persistInstallToken(token: string | null): void {
   }
 }
 
-export async function readInstallError(
-  response: Response,
-  fallback: string,
-): Promise<string> {
+export async function readInstallError(response: Response, fallback: string): Promise<string> {
   try {
     const body = (await response.clone().json()) as {
       errors?: Array<{ detail?: string }>;
@@ -89,10 +86,7 @@ function installOptions(token: string) {
   };
 }
 
-async function installCall<T>(
-  fallback: string,
-  call: () => Promise<T>,
-): Promise<T> {
+async function installCall<T>(fallback: string, call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
@@ -132,9 +126,12 @@ export async function putInstallLlm(
 
 export async function putInstallServer(token: string, canonicalUrl: string): Promise<void> {
   await installCall("install server request failed", () =>
-    apiData(() => installApi.putInstallServer({ canonical_url: canonicalUrl }, installOptions(token)), {
-      redirectOnUnauthorized: false,
-    }),
+    apiData(
+      () => installApi.putInstallServer({ canonical_url: canonicalUrl }, installOptions(token)),
+      {
+        redirectOnUnauthorized: false,
+      },
+    ),
   );
 }
 
@@ -160,10 +157,7 @@ export async function putInstallObjectStore(
   );
 }
 
-export async function testInstallSandbox(
-  token: string,
-  input: InstallSandboxInput,
-): Promise<void> {
+export async function testInstallSandbox(token: string, input: InstallSandboxInput): Promise<void> {
   await installCall("install sandbox validation failed", () =>
     apiData(() => installApi.testInstallSandbox(input, installOptions(token)), {
       redirectOnUnauthorized: false,
@@ -171,10 +165,7 @@ export async function testInstallSandbox(
   );
 }
 
-export async function putInstallSandbox(
-  token: string,
-  input: InstallSandboxInput,
-): Promise<void> {
+export async function putInstallSandbox(token: string, input: InstallSandboxInput): Promise<void> {
   await installCall("install sandbox request failed", () =>
     apiData(() => installApi.putInstallSandbox(input, installOptions(token)), {
       redirectOnUnauthorized: false,
@@ -182,14 +173,14 @@ export async function putInstallSandbox(
   );
 }
 
-export async function testInstallGithubToken(
-  token: string,
-  githubToken: string,
-): Promise<string> {
+export async function testInstallGithubToken(token: string, githubToken: string): Promise<string> {
   const body = await installCall("install github token validation failed", () =>
-    apiData(() => installApi.testInstallGithubToken({ token: githubToken }, installOptions(token)), {
-      redirectOnUnauthorized: false,
-    }),
+    apiData(
+      () => installApi.testInstallGithubToken({ token: githubToken }, installOptions(token)),
+      {
+        redirectOnUnauthorized: false,
+      },
+    ),
   );
   return body.username;
 }
@@ -200,12 +191,13 @@ export async function putInstallGithubToken(
   username: string,
 ): Promise<void> {
   await installCall("install github token request failed", () =>
-    apiData(() => installApi.putInstallGithubToken(
-      { token: githubToken, username },
-      installOptions(token),
-    ), {
-      redirectOnUnauthorized: false,
-    }),
+    apiData(
+      () =>
+        installApi.putInstallGithubToken({ token: githubToken, username }, installOptions(token)),
+      {
+        redirectOnUnauthorized: false,
+      },
+    ),
   );
 }
 

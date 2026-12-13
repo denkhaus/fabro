@@ -4,13 +4,7 @@ import { ChevronDownIcon } from "@heroicons/react/16/solid";
 import { ComputerDesktopIcon } from "@heroicons/react/24/outline";
 import type { ServerSandboxProviderSettings } from "@qltysh/fabro-api-client";
 import { useServerSettings } from "../lib/queries";
-import {
-  Dot,
-  Panel,
-  PanelSkeleton,
-  Row,
-  SettingsPageIntro,
-} from "../components/settings-panel";
+import { Dot, Panel, PanelSkeleton, Row, SettingsPageIntro } from "../components/settings-panel";
 import { plural } from "../lib/plural";
 import {
   DAYTONA_PROVIDER,
@@ -122,9 +116,7 @@ function ProvidersPanel({ settings }: { settings: ProviderSettingsMap }) {
         <ProviderRow key={provider.id} provider={provider} />
       ))}
       {showDisabledRows
-        ? disabled.map((provider) => (
-            <ProviderRow key={provider.id} provider={provider} />
-          ))
+        ? disabled.map((provider) => <ProviderRow key={provider.id} provider={provider} />)
         : null}
       {enabled.length > 0 && disabled.length > 0 ? (
         <button

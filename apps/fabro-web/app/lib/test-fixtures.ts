@@ -1,9 +1,9 @@
 import type { Cost, Principal, TokenCounts, Usage } from "@qltysh/fabro-api-client";
 
 export const TEST_PRINCIPAL: Principal = {
-  kind:        "user",
-  identity:    { issuer: "fabro:test", subject: "test-user" },
-  login:       "test",
+  kind: "user",
+  identity: { issuer: "fabro:test", subject: "test-user" },
+  login: "test",
   auth_method: "dev_token",
 };
 
@@ -19,10 +19,7 @@ export function makeTokenCounts(overrides: Partial<TokenCounts> = {}): TokenCoun
 }
 
 /** A usage with the given token buckets and, when `cost` is given, a catalog cost. */
-export function makeUsage(
-  tokens: Partial<TokenCounts> = {},
-  cost?: number | Cost,
-): Usage {
+export function makeUsage(tokens: Partial<TokenCounts> = {}, cost?: number | Cost): Usage {
   const usage: Usage = { tokens: makeTokenCounts(tokens) };
   if (typeof cost === "number") usage.cost = { usd_micros: cost, source: "catalog" };
   else if (cost) usage.cost = cost;

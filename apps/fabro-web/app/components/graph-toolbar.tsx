@@ -62,8 +62,22 @@ export function GraphToolbar({
           onClick={fitToWindow}
           className={btn}
         >
-          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" className="size-3.5" aria-hidden="true">
-            <rect x="1" y="1" width="12" height="12" rx="1.5" strokeWidth="1.5" strokeDasharray="3 2" />
+          <svg
+            viewBox="0 0 14 14"
+            fill="none"
+            stroke="currentColor"
+            className="size-3.5"
+            aria-hidden="true"
+          >
+            <rect
+              x="1"
+              y="1"
+              width="12"
+              height="12"
+              rx="1.5"
+              strokeWidth="1.5"
+              strokeDasharray="3 2"
+            />
           </svg>
         </button>
       </div>

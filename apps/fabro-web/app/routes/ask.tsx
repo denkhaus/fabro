@@ -43,9 +43,7 @@ export default function Ask() {
   // The last-active conversation (work#1686): the browser names the
   // candidate, the index decides whether it still exists — a deleted
   // memory falls back to the most recently updated session.
-  const [selectedId, setSelectedId] = useState<string | null>(() =>
-    recallAskSessionId(),
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(() => recallAskSessionId());
   const selected = restoreAskSelection(selectedId, sessions);
 
   // Explicit deletion (work#1535): confirm-less by demand — the door
@@ -80,16 +78,11 @@ export default function Ask() {
             New conversation
           </button>
         </div>
-        <nav
-          aria-label="Conversations"
-          className="flex-1 overflow-y-auto px-2 pt-2 pb-3"
-        >
+        <nav aria-label="Conversations" className="flex-1 overflow-y-auto px-2 pt-2 pb-3">
           {index.isLoading && sessions.length === 0 ? (
             <p className="px-3 py-2 text-sm text-fg-3">Loading…</p>
           ) : sessions.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-fg-3">
-              No conversations yet — start one.
-            </p>
+            <p className="px-3 py-2 text-sm text-fg-3">No conversations yet — start one.</p>
           ) : (
             sessions.map((session) => {
               const title = session.title || "Ask Fabro";
@@ -150,9 +143,7 @@ export default function Ask() {
       </aside>
       <div className="min-h-0 flex-1">
         {fresh ? (
-          <FreshConversation
-            onSessionCreated={(sessionId) => rememberAskSessionId(sessionId)}
-          />
+          <FreshConversation onSessionCreated={(sessionId) => rememberAskSessionId(sessionId)} />
         ) : selected ? (
           <AskFabroConversation
             key={selected.id}
@@ -161,10 +152,7 @@ export default function Ask() {
           />
         ) : (
           <div className="flex h-full items-center justify-center p-8">
-            <EmptyState
-              title="Pick a conversation, or start a new one."
-              action={null}
-            />
+            <EmptyState title="Pick a conversation, or start a new one." action={null} />
           </div>
         )}
       </div>
@@ -177,7 +165,9 @@ export default function Ask() {
  * the conversation determines the context, the supervisor registry the
  * reach. The session it creates on its first turn becomes the remembered
  * one (work#1686), so leaving and returning restores it. */
-function FreshConversation({ onSessionCreated }: {
+function FreshConversation({
+  onSessionCreated,
+}: {
   onSessionCreated?: (sessionId: string) => void;
 }) {
   return (

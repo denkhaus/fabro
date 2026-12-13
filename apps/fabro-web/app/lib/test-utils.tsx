@@ -25,10 +25,7 @@ export function setupReactTestEnv(): () => void {
 
   const originalConsoleError = console.error;
   console.error = ((...args: unknown[]) => {
-    if (
-      typeof args[0] === "string" &&
-      args[0].startsWith("react-test-renderer is deprecated")
-    ) {
+    if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
       return;
     }
     originalConsoleError(...args);
@@ -93,7 +90,12 @@ export function makePetriItem(
   const recordedAt = overrides.recorded_at ?? STREAM_EPOCH_MS + seq * 1000;
   const subject = stage
     ? {
-        node: { id: 0, name: stage.name, kind: "attractor/stage", meta: { kind: stage.kind ?? "agent" } },
+        node: {
+          id: 0,
+          name: stage.name,
+          kind: "attractor/stage",
+          meta: { kind: stage.kind ?? "agent" },
+        },
         firing: stage.firing ?? stage.visit ?? 1,
         visit: stage.visit ?? 1,
         attempt: 1,
@@ -195,9 +197,7 @@ export function renderHook<T>(
     return null;
   }
   act(() => {
-    TestRenderer.create(
-      createElement(options.wrapper, null, createElement(HookHost)),
-    );
+    TestRenderer.create(createElement(options.wrapper, null, createElement(HookHost)));
   });
   return { result };
 }

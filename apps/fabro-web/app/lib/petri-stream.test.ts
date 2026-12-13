@@ -89,9 +89,11 @@ describe("stream items", () => {
 
 describe("questions", () => {
   test("a gate's question pairs with its delivered answer and the answering principal", () => {
-    const pairs = parsePetriInterviewPairs(itemsForStage(gate.stream, "gate@1").concat(
-      gate.stream.filter((item) => platformRecordKind(item) === "interview.answered"),
-    ));
+    const pairs = parsePetriInterviewPairs(
+      itemsForStage(gate.stream, "gate@1").concat(
+        gate.stream.filter((item) => platformRecordKind(item) === "interview.answered"),
+      ),
+    );
     expect(pairs).toHaveLength(1);
     const [pair] = pairs;
     expect(pair.question.questionId).toBe("gate#2");
@@ -277,7 +279,11 @@ describe("stage renderers", () => {
           seq: 9,
           body: { event: "route.applied", kind: "edge", firing: 2, group: 0, edge },
         },
-        derived: { target: { name: edge === 0 ? "ok" : "bad" }, transition: "Continue", back: false },
+        derived: {
+          target: { name: edge === 0 ? "ok" : "bad" },
+          transition: "Continue",
+          back: false,
+        },
       },
     });
     expect(matchedCondition(applied(0))).toBe("outcome=succeeded");
@@ -302,7 +308,14 @@ describe("stage renderers", () => {
         id: { log: "execution", execution: 0, seq: 5, index: 0 },
         origin: "external",
         context: { invocation: 0, execution: 0 },
-        subject: { node: { id: 2, name: "say", kind: "attractor/command", meta: { kind: "command" } }, firing: 2, visit: 1, attempt: 1, generation: 0, branch: { role: "none" } },
+        subject: {
+          node: { id: 2, name: "say", kind: "attractor/command", meta: { kind: "command" } },
+          firing: 2,
+          visit: 1,
+          attempt: 1,
+          generation: 0,
+          branch: { role: "none" },
+        },
         record: {
           seq: 5,
           body: {

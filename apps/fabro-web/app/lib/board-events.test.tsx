@@ -1,14 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import {
-  shouldRefreshBoardForEvent,
-  subscribeToBoardEvents,
-} from "./board-events";
+import { shouldRefreshBoardForEvent, subscribeToBoardEvents } from "./board-events";
 import { makePlatformItem } from "./test-utils";
-import {
-  createCrossTabSseCoordinator,
-  type BroadcastChannelLike,
-} from "./cross-tab-sse";
+import { createCrossTabSseCoordinator, type BroadcastChannelLike } from "./cross-tab-sse";
 import type { Key } from "swr";
 import type { EventSourceLike } from "./sse";
 
@@ -71,12 +65,20 @@ describe("subscribeToBoardEvents", () => {
       return Promise.resolve();
     };
 
-    const firstCleanup = subscribeToBoardEvents(mutate, () => {
-      throw new Error("source should be created by coordinator");
-    }, { debounceMs: 0, coordinator });
-    const secondCleanup = subscribeToBoardEvents(mutate, () => {
-      throw new Error("source should be reused");
-    }, { debounceMs: 0, coordinator });
+    const firstCleanup = subscribeToBoardEvents(
+      mutate,
+      () => {
+        throw new Error("source should be created by coordinator");
+      },
+      { debounceMs: 0, coordinator },
+    );
+    const secondCleanup = subscribeToBoardEvents(
+      mutate,
+      () => {
+        throw new Error("source should be reused");
+      },
+      { debounceMs: 0, coordinator },
+    );
 
     await waitFor(() => created.length === 1);
     keys.length = 0;
@@ -109,13 +111,21 @@ describe("subscribeToBoardEvents", () => {
       return Promise.resolve();
     };
 
-    const firstCleanup = subscribeToBoardEvents(mutate, (url) => {
-      created.push(url);
-      return source;
-    }, { debounceMs: 0, coordinator });
-    const secondCleanup = subscribeToBoardEvents(mutate, () => {
-      throw new Error("source should be reused");
-    }, { debounceMs: 0, coordinator });
+    const firstCleanup = subscribeToBoardEvents(
+      mutate,
+      (url) => {
+        created.push(url);
+        return source;
+      },
+      { debounceMs: 0, coordinator },
+    );
+    const secondCleanup = subscribeToBoardEvents(
+      mutate,
+      () => {
+        throw new Error("source should be reused");
+      },
+      { debounceMs: 0, coordinator },
+    );
 
     source.emit(makePlatformItem(1, { kind: "run.lifecycle", transition: "running" }));
 

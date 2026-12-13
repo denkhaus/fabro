@@ -14,9 +14,7 @@ import { useElementEvent } from "../hooks/effects";
 import { useRememberedGraphView } from "../hooks/use-remembered-graph-view";
 import { GraphToolbar } from "../components/graph-toolbar";
 import { EmptyState, ErrorState } from "../components/state";
-import {
-  mapRunStagesToSidebarStages,
-} from "../lib/stage-sidebar";
+import { mapRunStagesToSidebarStages } from "../lib/stage-sidebar";
 import {
   useAnnotatedRunGraphSvg,
   type RunGraphNodeHover,
@@ -48,10 +46,7 @@ export default function RunOverview() {
   const stagesQuery = useRunStages(id);
   const graphQuery = useRunGraph(id, direction);
   const runQuery = useRun(id);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
   const graphSvg = graphQuery.data;
   const graphErrorDescription =
     graphQuery.error instanceof ApiError
@@ -61,9 +56,7 @@ export default function RunOverview() {
         : undefined;
   const apiStatus = runQuery.data?.lifecycle.status;
   const terminalOutcome: "succeeded" | "failed" | "dead" | null =
-    apiStatus?.kind === "succeeded" ||
-    apiStatus?.kind === "failed" ||
-    apiStatus?.kind === "dead"
+    apiStatus?.kind === "succeeded" || apiStatus?.kind === "failed" || apiStatus?.kind === "dead"
       ? apiStatus.kind
       : null;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -74,7 +67,12 @@ export default function RunOverview() {
   const [viewLR, setViewLR] = useRememberedGraphView(id ? `${id}-LR` : undefined);
   const view = activeDirection === "LR" ? viewLR : viewTB;
   const setView = activeDirection === "LR" ? setViewLR : setViewTB;
-  const dragState = useRef<{ startX: number; startY: number; startPanX: number; startPanY: number } | null>(null);
+  const dragState = useRef<{
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
   const [hoveredNode, setHoveredNode] = useState<RunGraphNodeHover | null>(null);
 
   const openStage = useCallback(
@@ -85,29 +83,40 @@ export default function RunOverview() {
     graphSvg,
     innerRef,
     onHoverChange: setHoveredNode,
-    onStageClick:  openStage,
+    onStageClick: openStage,
     stages,
     svgRef,
     terminalOutcome,
   });
 
-  const onPointerDown = useCallback((e: React.PointerEvent) => {
-    if (e.target instanceof Element && e.target.closest("button, .node")) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragState.current = { startX: e.clientX, startY: e.clientY, startPanX: view.pan.x, startPanY: view.pan.y };
-  }, [view.pan]);
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.target instanceof Element && e.target.closest("button, .node")) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragState.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: view.pan.x,
+        startPanY: view.pan.y,
+      };
+    },
+    [view.pan],
+  );
 
-  const onPointerMove = useCallback((e: React.PointerEvent) => {
-    const drag = dragState.current;
-    if (!drag) return;
-    setView((v) => ({
-      ...v,
-      pan: {
-        x: drag.startPanX + e.clientX - drag.startX,
-        y: drag.startPanY + e.clientY - drag.startY,
-      },
-    }));
-  }, [setView]);
+  const onPointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = dragState.current;
+      if (!drag) return;
+      setView((v) => ({
+        ...v,
+        pan: {
+          x: drag.startPanX + e.clientX - drag.startX,
+          y: drag.startPanY + e.clientY - drag.startY,
+        },
+      }));
+    },
+    [setView],
+  );
 
   const onPointerUp = useCallback(() => {
     dragState.current = null;
@@ -115,18 +124,24 @@ export default function RunOverview() {
 
   // Two-finger scroll pans; ⌘/Ctrl + scroll (and trackpad pinch, which arrives as
   // ctrl+wheel) zooms anchored at the cursor. Native listener so preventDefault sticks.
-  const onWheel = useCallback((e: WheelEvent) => {
-    const el = containerRef.current;
-    if (!el) return;
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const r = el.getBoundingClientRect();
-      const cursor = { x: e.clientX - (r.left + r.width / 2), y: e.clientY - (r.top + r.height / 2) };
-      setView((v) => zoomAtPoint(v, wheelZoomFactor(e.deltaY), cursor, activeDirection));
-    } else {
-      setView((v) => ({ ...v, pan: { x: v.pan.x - e.deltaX, y: v.pan.y - e.deltaY } }));
-    }
-  }, [activeDirection, setView]);
+  const onWheel = useCallback(
+    (e: WheelEvent) => {
+      const el = containerRef.current;
+      if (!el) return;
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const r = el.getBoundingClientRect();
+        const cursor = {
+          x: e.clientX - (r.left + r.width / 2),
+          y: e.clientY - (r.top + r.height / 2),
+        };
+        setView((v) => zoomAtPoint(v, wheelZoomFactor(e.deltaY), cursor, activeDirection));
+      } else {
+        setView((v) => ({ ...v, pan: { x: v.pan.x - e.deltaX, y: v.pan.y - e.deltaY } }));
+      }
+    },
+    [activeDirection, setView],
+  );
   // The container only exists once the graph has loaded, so gate the listener on
   // graphSvg. The effect then re-runs and binds once the container is on the page.
   useElementEvent(containerRef, "wheel", onWheel, WHEEL_LISTENER_OPTS, Boolean(graphSvg));
@@ -170,7 +185,9 @@ export default function RunOverview() {
               setDirection={setDirection}
               fitToWindow={fitToWindow}
               zoom={view.zoom}
-              onZoomBy={(factor) => setView((v) => zoomAtPoint(v, factor, undefined, activeDirection))}
+              onZoomBy={(factor) =>
+                setView((v) => zoomAtPoint(v, factor, undefined, activeDirection))
+              }
             />
 
             <div
@@ -185,7 +202,10 @@ export default function RunOverview() {
               <div
                 ref={innerRef}
                 className="flex h-full items-center justify-center [&_svg]:mx-auto [&_svg]:block"
-                style={{ transform: `translate(${view.pan.x}px, ${view.pan.y}px) scale(${view.zoom / 100})`, transformOrigin: "center center" }}
+                style={{
+                  transform: `translate(${view.pan.x}px, ${view.pan.y}px) scale(${view.zoom / 100})`,
+                  transformOrigin: "center center",
+                }}
               />
             </div>
           </div>

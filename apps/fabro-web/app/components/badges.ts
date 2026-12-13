@@ -6,8 +6,7 @@
  * The palette rides the theme tokens (coral/amber/ice/teal/mint).
  */
 
-const BADGE_BASE =
-  "rounded-full border px-1.5 py-0.5 font-mono text-[11px] tracking-wide";
+const BADGE_BASE = "rounded-full border px-1.5 py-0.5 font-mono text-[11px] tracking-wide";
 
 const TYPE_STYLES: Record<string, string> = {
   bug: "border-coral/50 text-coral",
@@ -95,8 +94,7 @@ export function trackerItemState(state: string | null | undefined): string | nul
 }
 
 /** Tooltip naming the degradation behind a stale null state (#1298). */
-export const WORK_ITEM_LINK_STALE_TITLE =
-  "live state stale — tracker read failed";
+export const WORK_ITEM_LINK_STALE_TITLE = "live state stale — tracker read failed";
 
 /**
  * The className for one work-item link (anchor or plain key text),
@@ -110,9 +108,7 @@ export function workItemLinkClass(
   stale?: boolean | null,
 ): string {
   if (itemState == null) {
-    return stale
-      ? "text-fg-3 underline decoration-dotted underline-offset-2"
-      : "text-fg-3";
+    return stale ? "text-fg-3 underline decoration-dotted underline-offset-2" : "text-fg-3";
   }
   return WORK_ITEM_STATE_TEXT[itemState] ?? "text-fg-3";
 }

@@ -5,7 +5,6 @@ import { MemoryRouter } from "react-router";
 import { makeStage } from "../lib/test-utils";
 import { StageSidebar, type Stage } from "./stage-sidebar";
 
-
 function renderSidebar(stages: Stage[]): string {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let renderer!: TestRenderer.ReactTestRenderer;
@@ -22,7 +21,7 @@ function renderSidebar(stages: Stage[]): string {
 describe("StageSidebar duration", () => {
   test("active stage duration is measured from startedAt, not page load", () => {
     const stage = makeStage({
-      status:    "running",
+      status: "running",
       startedAt: new Date(Date.now() - 90_000).toISOString(),
     });
     expect(renderSidebar([stage])).toContain("1m 30s");

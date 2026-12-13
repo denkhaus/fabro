@@ -1,9 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import type {
-  FileTree as FileTreeModel,
-  GitStatusEntry,
-} from "@pierre/trees";
+import type { FileTree as FileTreeModel, GitStatusEntry } from "@pierre/trees";
 
 /**
  * Synchronizes Pierre's imperative changed-files tree model with React-owned
@@ -55,7 +52,15 @@ export function useChangedFilesTreeSync({
         ? currentSelectedPath
         : null,
     );
-  }, [changedPathsRef, gitStatus, model, paths, pendingSelectedPathRef, selectedPathRef, syncSelection]);
+  }, [
+    changedPathsRef,
+    gitStatus,
+    model,
+    paths,
+    pendingSelectedPathRef,
+    selectedPathRef,
+    syncSelection,
+  ]);
 
   useEffect(() => {
     const pendingSelectedPath = pendingSelectedPathRef.current;

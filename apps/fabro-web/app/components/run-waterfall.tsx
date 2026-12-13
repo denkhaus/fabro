@@ -5,11 +5,7 @@ import { StageState, type RunStage } from "@qltysh/fabro-api-client";
 import { HoverCard, PopoverHeader, PopoverRow, PopoverRows } from "./ui";
 import { isVisibleStage } from "../data/runs";
 import { formatAbsoluteTs, formatDurationMs } from "../lib/format";
-import {
-  formatStageLabel,
-  stageStatusLabel,
-  stageStatusTone,
-} from "../lib/stage-sidebar";
+import { formatStageLabel, stageStatusLabel, stageStatusTone } from "../lib/stage-sidebar";
 import type { RunPhase } from "../lib/run-phases";
 import { useTickingNow } from "../lib/time";
 
@@ -105,11 +101,7 @@ function phaseRow(phase: RunPhase, nowMs: number): Row {
   };
 }
 
-function stagePopover(
-  stage: RunStage,
-  durationMs: number | null,
-  inFlight: boolean,
-): ReactNode {
+function stagePopover(stage: RunStage, durationMs: number | null, inFlight: boolean): ReactNode {
   return (
     <>
       <PopoverHeader>{formatStageLabel(stage)}</PopoverHeader>
@@ -251,13 +243,11 @@ export function RunWaterfall({
 
       <div>
         {rows.map((row) => {
-          const startPct =
-            ((row.startMs - timelineStartMs) / rangeMs) * 100;
+          const startPct = ((row.startMs - timelineStartMs) / rangeMs) * 100;
           const closedEnd = row.endMs ?? timelineEndMs;
           const rawWidthPct = ((closedEnd - row.startMs) / rangeMs) * 100;
           const widthPct = Math.max(MIN_BAR_WIDTH_PCT, rawWidthPct);
-          const durationLabel =
-            row.durationMs != null ? formatDurationMs(row.durationMs) : "";
+          const durationLabel = row.durationMs != null ? formatDurationMs(row.durationMs) : "";
           return (
             <WaterfallRow
               key={row.key}
@@ -284,15 +274,10 @@ function WaterfallRow({
   widthPct: number;
   durationLabel: string;
 }) {
-  const labelClass =
-    row.kind === "phase"
-      ? "text-fg-muted"
-      : "text-fg-2";
+  const labelClass = row.kind === "phase" ? "text-fg-muted" : "text-fg-2";
   const inner = (
     <div className="flex items-center gap-3 px-3 py-1.5 hover:bg-overlay">
-      <div className={`w-48 shrink-0 truncate font-mono text-xs ${labelClass}`}>
-        {row.label}
-      </div>
+      <div className={`w-48 shrink-0 truncate font-mono text-xs ${labelClass}`}>{row.label}</div>
       <div className="relative h-3 flex-1">
         <div
           className={`absolute top-0 h-full rounded-sm ${row.barClass}`}

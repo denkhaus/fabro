@@ -9,12 +9,7 @@ import type { Variable } from "@qltysh/fabro-api-client";
 import { ApiError, apiData, variablesApi } from "../lib/api-client";
 import { useVariables } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
-import {
-  Muted,
-  Panel,
-  PanelSkeleton,
-  SettingsPageIntro,
-} from "../components/settings-panel";
+import { Muted, Panel, PanelSkeleton, SettingsPageIntro } from "../components/settings-panel";
 import { ConfirmDialog } from "../components/ui";
 import { useToast } from "../components/toast";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
@@ -96,9 +91,7 @@ function VariablesPanel({ variables }: { variables: Variable[] }) {
     <>
       <Panel title="Stored variables">
         {variables.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No variables stored yet.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No variables stored yet.</div>
         ) : (
           variables.map((variable) => (
             <VariableRow
@@ -115,9 +108,8 @@ function VariablesPanel({ variables }: { variables: Variable[] }) {
         title="Delete variable"
         description={
           <>
-            Delete{" "}
-            <span className="font-mono text-fg-2">{pendingDeleteName}</span>? Workflow
-            runs that depend on it will no longer have access.
+            Delete <span className="font-mono text-fg-2">{pendingDeleteName}</span>? Workflow runs
+            that depend on it will no longer have access.
           </>
         }
         confirmLabel="Delete"
@@ -147,7 +139,10 @@ function VariableRow({
         <div className="truncate font-mono text-sm text-fg" title={variable.name}>
           {variable.name}
         </div>
-        <div className="mt-0.5 truncate text-xs/5 text-fg-3" title={variable.description ?? undefined}>
+        <div
+          className="mt-0.5 truncate text-xs/5 text-fg-3"
+          title={variable.description ?? undefined}
+        >
           {variable.description ? <span>{variable.description} · </span> : null}
           <span title={formatAbsoluteTs(variable.updated_at)}>
             Updated {formatRelativeTime(variable.updated_at)}

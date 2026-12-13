@@ -14,10 +14,7 @@ export default function RunSource() {
   const { id } = useParams();
   const stagesQuery = useRunStages(id);
   const sourceQuery = useRunGraphSource(id, true);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
   const dotReady = useDotLanguageReady();
 
   const source = sourceQuery.data;

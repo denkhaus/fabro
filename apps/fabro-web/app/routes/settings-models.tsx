@@ -1,37 +1,18 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import {
-  CheckCircleIcon,
-  ChevronDownIcon,
-  XCircleIcon,
-} from "@heroicons/react/16/solid";
+import { CheckCircleIcon, ChevronDownIcon, XCircleIcon } from "@heroicons/react/16/solid";
 import type { Model, Provider } from "@qltysh/fabro-api-client";
 import { apiData, modelsApi } from "../lib/api-client";
 import { useModels, useProviders } from "../lib/queries";
 import { Spinner } from "../components/state";
-import {
-  Dot,
-  Panel,
-  PanelSkeleton,
-  Row,
-  SettingsPageIntro,
-} from "../components/settings-panel";
+import { Dot, Panel, PanelSkeleton, Row, SettingsPageIntro } from "../components/settings-panel";
 import { plural } from "../lib/plural";
-import {
-  FilterButton,
-  type FilterOption,
-} from "../components/runs-list/filter-button";
-import {
-  SortHeader,
-  type SortDirection,
-} from "../components/runs-list/sort-header";
+import { FilterButton, type FilterOption } from "../components/runs-list/filter-button";
+import { SortHeader, type SortDirection } from "../components/runs-list/sort-header";
 import { Tooltip } from "../components/ui";
 import { formatContextWindow, formatTokensPerSecond } from "../lib/format";
-import {
-  modelOfferingKey,
-  modelOfferingTestArgs,
-} from "../lib/model-offerings";
+import { modelOfferingKey, modelOfferingTestArgs } from "../lib/model-offerings";
 import { useDebouncedValue } from "../hooks/effects";
 
 export function meta() {
@@ -79,9 +60,7 @@ function ProvidersPanel({ providers }: { providers: Provider[] }) {
   if (providers.length === 0) {
     return (
       <Panel title="Providers">
-        <div className="px-4 py-6 text-sm text-fg-muted">
-          No LLM providers in the catalog.
-        </div>
+        <div className="px-4 py-6 text-sm text-fg-muted">No LLM providers in the catalog.</div>
       </Panel>
     );
   }
@@ -96,9 +75,7 @@ function ProvidersPanel({ providers }: { providers: Provider[] }) {
         />
       ))}
       {showUnconfiguredRows
-        ? unconfigured.map((provider) => (
-            <ProviderRow key={provider.id} provider={provider} />
-          ))
+        ? unconfigured.map((provider) => <ProviderRow key={provider.id} provider={provider} />)
         : null}
       {configured.length > 0 && unconfigured.length > 0 ? (
         <button
@@ -112,8 +89,8 @@ function ProvidersPanel({ providers }: { providers: Provider[] }) {
               showUnconfigured ? "rotate-180" : ""
             }`}
           />
-          {showUnconfigured ? "Hide" : "Show"} {unconfigured.length}{" "}
-          unconfigured {plural(unconfigured.length, "provider", "providers")}
+          {showUnconfigured ? "Hide" : "Show"} {unconfigured.length} unconfigured{" "}
+          {plural(unconfigured.length, "provider", "providers")}
         </button>
       ) : null}
     </Panel>
@@ -124,7 +101,7 @@ function ProviderRow({
   provider,
   isPriority = false,
 }: {
-  provider:    Provider;
+  provider: Provider;
   isPriority?: boolean;
 }) {
   const name = provider.display_name || provider.id;
@@ -166,11 +143,7 @@ function ProviderLogo({ provider }: { provider: Provider }) {
 
   if (failed) {
     const initial = name.charAt(0).toUpperCase() || "?";
-    return (
-      <span className={`${chip} text-base font-medium text-page ${dim}`}>
-        {initial}
-      </span>
-    );
+    return <span className={`${chip} text-base font-medium text-page ${dim}`}>{initial}</span>;
   }
 
   return (
@@ -225,9 +198,9 @@ type RowState =
   | { phase: "error"; message: string };
 
 type Sweep = {
-  done:   number;
-  total:  number;
-  ok:     number;
+  done: number;
+  total: number;
+  ok: number;
   failed: number;
 };
 
@@ -282,9 +255,9 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
   const runSweep = useCallback(async () => {
     if (running) return;
     const offerings = rows.map((model) => ({
-      id:       model.id,
+      id: model.id,
       provider: model.provider,
-      key:      modelOfferingKey(model),
+      key: modelOfferingKey(model),
     }));
     if (offerings.length === 0) return;
 
@@ -312,19 +285,16 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
           const result = await apiData(() =>
             modelsApi.testModel(...modelOfferingTestArgs(offering)),
           );
-          if (
-            result.provider !== offering.provider ||
-            result.model_id !== offering.id
-          ) {
+          if (result.provider !== offering.provider || result.model_id !== offering.id) {
             outcome = {
-              phase:   "error",
+              phase: "error",
               message: `Server tested unexpected offering ${result.provider}/${result.model_id}`,
             };
           } else if (result.status === "ok") {
             outcome = { phase: "ok" };
           } else if (result.status === "error") {
             outcome = {
-              phase:   "error",
+              phase: "error",
               message: result.error_message ?? "Failed",
             };
           } else {
@@ -332,7 +302,7 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
           }
         } catch (err) {
           outcome = {
-            phase:   "error",
+            phase: "error",
             message: err instanceof Error ? err.message : String(err),
           };
         }
@@ -345,9 +315,9 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
         setSweep((prev) =>
           prev
             ? {
-                done:   prev.done + 1,
-                total:  prev.total,
-                ok:     prev.ok + (outcome.phase === "ok" ? 1 : 0),
+                done: prev.done + 1,
+                total: prev.total,
+                ok: prev.ok + (outcome.phase === "ok" ? 1 : 0),
                 failed: prev.failed + (outcome.phase === "error" ? 1 : 0),
               }
             : prev,
@@ -356,9 +326,7 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
     };
 
     await Promise.all(
-      Array.from({ length: Math.min(TEST_CONCURRENCY, offerings.length) }, () =>
-        worker(),
-      ),
+      Array.from({ length: Math.min(TEST_CONCURRENCY, offerings.length) }, () => worker()),
     );
   }, [rows, running]);
 
@@ -457,9 +425,7 @@ function ModelsSection({ providers }: { providers: Provider[] }) {
                 <ModelTableRow
                   key={modelOfferingKey(model)}
                   model={model}
-                  providerLabel={
-                    providerNameById.get(model.provider) ?? model.provider
-                  }
+                  providerLabel={providerNameById.get(model.provider) ?? model.provider}
                   state={results.get(modelOfferingKey(model))}
                 />
               ))}
@@ -483,15 +449,13 @@ function ModelTableRow({
   providerLabel,
   state,
 }: {
-  model:         Model;
+  model: Model;
   providerLabel: string;
-  state:         RowState | undefined;
+  state: RowState | undefined;
 }) {
   return (
     <tr className="border-b border-line last:border-b-0">
-      <td className="whitespace-nowrap px-3 py-2.5 text-fg-3">
-        {providerLabel}
-      </td>
+      <td className="whitespace-nowrap px-3 py-2.5 text-fg-3">{providerLabel}</td>
       <td className="whitespace-nowrap px-3 py-2.5">
         <ModelNameCell model={model} />
       </td>
@@ -594,14 +558,13 @@ function ModelNameCell({ model }: { model: Model }) {
 }
 
 function sortModels(
-  models:           Model[],
-  key:              ModelSortKey,
-  direction:        SortDirection,
+  models: Model[],
+  key: ModelSortKey,
+  direction: SortDirection,
   providerNameById: Map<string, string>,
 ): Model[] {
   const sign = direction === "asc" ? 1 : -1;
-  const providerLabel = (m: Model) =>
-    providerNameById.get(m.provider) ?? m.provider;
+  const providerLabel = (m: Model) => providerNameById.get(m.provider) ?? m.provider;
   const sorted = Array.from(models);
   sorted.sort((a, b) => {
     let cmp = 0;

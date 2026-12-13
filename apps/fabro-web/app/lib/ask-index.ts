@@ -87,8 +87,6 @@ export function restoreAskSelection(
   sessions: AskSessionSummary[],
 ): AskSessionSummary | null {
   const remembered =
-    rememberedId != null
-      ? sessions.find((session) => session.id === rememberedId)
-      : undefined;
+    rememberedId != null ? sessions.find((session) => session.id === rememberedId) : undefined;
   return remembered ?? sessions[0] ?? null;
 }

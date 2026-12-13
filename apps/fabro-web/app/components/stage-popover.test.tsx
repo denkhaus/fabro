@@ -10,9 +10,9 @@ import { makeStage as baseMakeStage } from "../lib/test-utils";
 
 function makeStage(overrides: Partial<Stage> = {}): Stage {
   return baseMakeStage({
-    status:       "succeeded",
-    duration:     "1m 30s",
-    startedAt:    "2026-05-24T11:58:30Z",
+    status: "succeeded",
+    duration: "1m 30s",
+    startedAt: "2026-05-24T11:58:30Z",
     providerUsed: { mode: "policy", model: "claude-opus-4-7", reasoning_effort: "high" },
     ...overrides,
   });
@@ -41,7 +41,7 @@ describe("StagePopover rendering", () => {
   test("succeeded stage shows the model and the projection's tokens", () => {
     const stage = makeStage({
       status: "succeeded",
-      usage:  makeUsage({ input: 12400, output: 3120 }),
+      usage: makeUsage({ input: 12400, output: 3120 }),
     });
     const tree = render(<StagePopover runId="run-1" stage={stage} duration="1m 30s" />);
     const text = textOf(tree);
