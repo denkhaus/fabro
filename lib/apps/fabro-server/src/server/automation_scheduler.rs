@@ -15,6 +15,7 @@ use fabro_util::error as error_util;
 use tokio::time::{sleep, timeout};
 use tracing::{Instrument, error, info, info_span, warn};
 
+use super::automation_fire::{AutomationFireRecord, AutomationFireSource};
 use super::automation_health::check_automation_health;
 use super::{AppState, handler};
 use crate::automation_materializer::AutomationRunMaterializeInput;
@@ -795,9 +796,20 @@ async fn scheduler_tick(
             automation_id = %due.automation.id,
             trigger_id = %due.trigger_id,
         );
+        let source = if due.catch_up {
+            AutomationFireSource::CatchUp
+        } else {
+            AutomationFireSource::Scheduled
+        };
         tokio::spawn(
-            fire_scheduled_automation_run(state, due.automation, due.trigger_id, due.due_at)
-                .instrument(span),
+            fire_scheduled_automation_run(
+                state,
+                due.automation,
+                due.trigger_id,
+                source,
+                due.due_at,
+            )
+            .instrument(span),
         );
     }
     // fabro-79d8 watchdog: after firing, turn a silent schedule
@@ -899,6 +911,7 @@ pub(crate) async fn fire_scheduled_automation_run(
     state: Arc<AppState>,
     automation: Automation,
     trigger_id: AutomationTriggerId,
+    source: AutomationFireSource,
     due_at: DateTime<Utc>,
 ) {
     let automation_id = automation.id.clone();
@@ -1134,6 +1147,20 @@ pub(crate) async fn fire_scheduled_automation_run(
         return;
     }
 
+    // Fire-path observability (denkhaus/work#1948): the run exists —
+    // emit the one structured record naming caller, source, automation
+    // and run BEFORE the start queueing, so a fire whose start later
+    // fails still names its actor in one log query.
+    AutomationFireRecord {
+        automation_id: &automation_id,
+        trigger_id: &trigger_id,
+        run_id: &run_id,
+        source,
+        due_at: Some(due_at),
+        caller: &actor,
+    }
+    .emit();
+
     if let Err(err) =
         handler::lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
     {
@@ -1151,12 +1178,6 @@ pub(crate) async fn fire_scheduled_automation_run(
     if automation.last_error.is_some() {
         set_scheduler_error(state.as_ref(), &automation_id, None).await;
     }
-
-    info!(
-        run_id = %run_id,
-        due_at = %due_at,
-        "Scheduled automation run queued",
-    );
 }
 
 /// A compact, bounded extraction of a create refusal's body for the
@@ -1247,10 +1268,16 @@ pub(crate) fn run_due_schedules_once<'a>(
         };
         let active = active_automation_runs(state.as_ref(), &automations).await;
         for trigger in planner.tick(&automations, &active, now) {
+            let source = if trigger.catch_up {
+                AutomationFireSource::CatchUp
+            } else {
+                AutomationFireSource::Scheduled
+            };
             Box::pin(fire_scheduled_automation_run(
                 Arc::clone(&state),
                 trigger.automation,
                 trigger.trigger_id,
+                source,
                 trigger.due_at,
             ))
             .await;
@@ -1765,7 +1792,14 @@ pub(crate) mod tests {
             .expect("the schedule trigger exists")
             .id
             .clone();
-        fire_scheduled_automation_run(state.clone(), reloaded, trigger_id, first_due_time()).await;
+        fire_scheduled_automation_run(
+            state.clone(),
+            reloaded,
+            trigger_id,
+            AutomationFireSource::Scheduled,
+            first_due_time(),
+        )
+        .await;
 
         let after = state
             .automation_store()
