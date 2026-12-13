@@ -877,6 +877,15 @@ async fn fallback_file(
 /// token carrying the supervisor capability. The read reaches
 /// the sandbox through the same inspection reconnect the sandbox tab
 /// uses, and sensitive-path entries are dropped from the listing.
+///
+/// Audit posture (work#1699): a call made THROUGH the supervisor
+/// tools carries the tool-call session events (work#1680's audit);
+/// a call made DIRECTLY against this door — plain HTTP by a
+/// supervisor-capable principal, typically the UI — emits no session
+/// event by accepted decision. Direct door calls are user-UI actions
+/// and their audit lives in the tracing logs; door-side session
+/// events would require the mint-time session-id claim work#1680
+/// deliberately skipped.
 async fn list_sandbox_tool_files(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
@@ -934,6 +943,15 @@ async fn list_sandbox_tool_files(
 /// crosses the wire for a refusal. The cap stops at this door: the
 /// operator download door (`/sandbox/file`) is deliberately unbounded
 /// (work#2039) — an explicit human download transfers the whole file.
+///
+/// Audit posture (work#1699): a call made THROUGH the supervisor
+/// tools carries the tool-call session events (work#1680's audit);
+/// a call made DIRECTLY against this door — plain HTTP by a
+/// supervisor-capable principal, typically the UI — emits no session
+/// event by accepted decision. Direct door calls are user-UI actions
+/// and their audit lives in the tracing logs; door-side session
+/// events would require the mint-time session-id claim work#1680
+/// deliberately skipped.
 async fn get_sandbox_tool_file(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
