@@ -17,6 +17,8 @@
 #     qualitygate.nu x1);
 #   - the vendor whitespace-churn partition (work#1610): snapshot files
 #     vs PINS.toml, whitespace-only diff vs content change;
+#   - the vendor-churn remedy prose (work#1669): the RED guidance
+#     lines verify.nu and qualitygate.nu print;
 #   - test-file / inline-cfg(test) classification (fabro-2f70);
 #   - the web-surface predicate (work#1304);
 #   - the vendor-surface predicate (denkhaus/work#1444);
@@ -365,6 +367,12 @@ export def vendor-snapshot-path? [p: string]: nothing -> bool {
 #   added file    (no base blob)     -> false
 #   deleted file   (no worktree file)-> false
 # Non-vendor paths (PINS.toml included) are never whitespace events.
+# CAVEAT (work#1669): strip-ALL-whitespace cannot tell formatting churn
+# from a content change that is whitespace-only BY MEANING — a string
+# literal or comment edited to different whitespace misclassifies as
+# churn. Known and accepted: the snapshots' source carries no
+# whitespace-significant strings, and the verdict is a fail-fast gate,
+# never a mutation.
 export def vendor-whitespace-only? [base: string, p: string]: nothing -> bool {
     if not (vendor-snapshot-path? $p) { return false }
     let old_blob = (do { git show $"($base):($p)" } | complete)
@@ -387,6 +395,19 @@ export def vendor-churn-split [base: string, paths: list<string>]: nothing -> re
         churn: ($snapshots | where {|p| vendor-whitespace-only? $base $p}),
         content: ($snapshots | where {|p| not (vendor-whitespace-only? $base $p)}),
     }
+}
+
+# The vendor-churn REMEDY prose (work#1669): the guidance lines every
+# whitespace-churn RED prints — ONE home, two callers (verify.nu's
+# implementer fail-fast and qualitygate.nu's vendor tier). The prose was
+# duplicated verbatim in both consumers; a duplicated remedy drifts on
+# the next teaching edit, so the builder lives here and the callers
+# print it line for line.
+export def vendor-churn-remedy-lines []: nothing -> list<string> {
+    [
+        'vendored snapshots are exempt from formatting drift by design — the repo fmt/clippy tiers never touch vendor/, and neither may a run'
+        'content changes must ride `just vendor export`; revert the churn (git checkout -- <path>) or redo the change through the fork'
+    ]
 }
 
 # The clap surface (denkhaus/work#1429): a crate's arg-surface source

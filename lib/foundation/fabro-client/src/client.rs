@@ -5468,7 +5468,7 @@ mod tests {
                 let body = if request.contains("/comments") {
                     r#"{"comments":[{"author":"octo","body":"the operator's answer"}]}"#
                 } else {
-                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residual":[]}"#
+                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residualRadius":[]}"#
                 };
                 // Slower than the 50ms control-plane budget below, well
                 // inside the comments door's own budget.
@@ -5536,7 +5536,7 @@ mod tests {
                 let body = if request.contains("/resolution") {
                     r#"{"run_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","pushed":true,"run_branch":"fabro/run/01ARZ3NDEKTSV4RRFFQ69G5FAV","head_sha":"f6602d9c8"}"#
                 } else {
-                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residual":[]}"#
+                    r#"{"item":{"itemKey":"denkhaus/work#7","title":"t","body":"b","state":"open","labels":[]},"radius":[],"residualRadius":[]}"#
                 };
                 // Slower than the 50ms control-plane budget below, well
                 // inside the resolve-push door's own transfer budget.

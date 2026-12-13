@@ -585,8 +585,7 @@ def check-vendor-whitespace [base: record]: nothing -> bool {
     }
     print $"== vendor whitespace RED — ($split.churn | length) vendored file\(s\) changed whitespace-only \(formatting churn\):"
     for p in $split.churn { print $"  ($p)" }
-    print 'vendored snapshots are exempt from formatting drift by design — the repo fmt/clippy tiers never touch vendor/, and neither may a run'
-    print 'content changes must ride `just vendor export`; revert the churn (git checkout -- <path>) or redo the change through the fork'
+    for line in (vendor-churn-remedy-lines) { print $line }
     false
 }
 

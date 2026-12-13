@@ -881,10 +881,17 @@ const deleteRunsMock = mock(() =>
     summary: { requested: 0, succeeded: 0, failed: 0 },
   }),
 );
+const archiveRunsMock = mock(() =>
+  Promise.resolve({
+    results: [],
+    summary: { requested: 0, succeeded: 0, failed: 0 },
+  }),
+);
 const realRunActions = await import("../lib/run-actions");
 mock.module("../lib/run-actions", () => ({
   ...realRunActions,
   deleteRuns: deleteRunsMock,
+  archiveRuns: archiveRunsMock,
 }));
 
 const realHeadlessui = await import("@headlessui/react");
@@ -1004,6 +1011,7 @@ describe("runs board column menu: Remove all (work#1664)", () => {
   beforeEach(() => {
     teardownReactEnv = setupReactTestEnv();
     deleteRunsMock.mockClear();
+    archiveRunsMock.mockClear();
   });
 
   afterEach(() => {
@@ -1129,6 +1137,41 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     await flushSonnerUpdates();
     expect(JSON.stringify(renderer.toJSON())).toContain("Deleted 2 runs.");
     expect(JSON.stringify(renderer.toJSON())).not.toContain("permanently?");
+  });
+
+  test("the in-flight archive relabels Archive all ALONE — Remove all keeps its idle label (work#1669)", async () => {
+    // The pending flag is one PER ACTION: a shared flag relabeled
+    // Remove all while the archive was the flight in progress.
+    let settle!: (value: { results: never[]; summary: { requested: number; succeeded: number; failed: number } }) => void;
+    archiveRunsMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const renderer = renderMenu(
+      menuColumn([menuItem("done-1", "succeeded"), menuItem("done-2", "failed")]),
+    );
+    await clickButton(buttonByLabelPrefix(renderer, "Archive all"));
+
+    const inflight = JSON.stringify(renderer.toJSON());
+    expect(inflight).toContain("Archiving 2…");
+    expect(inflight).not.toContain("Removing");
+    expect(inflight).toContain("Remove all");
+    // The whole menu is disabled while any action flies.
+    for (const button of buttonsOf(renderer)) {
+      expect(button.props.disabled).toBe(true);
+    }
+    expect(archiveRunsMock).toHaveBeenCalledTimes(1);
+    expect(archiveRunsMock.mock.calls[0][0]).toEqual(["done-1", "done-2"]);
+    expect(deleteRunsMock).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      settle({ results: [], summary: { requested: 2, succeeded: 2, failed: 0 } });
+    });
+    await flushSonnerUpdates();
+    expect(JSON.stringify(renderer.toJSON())).toContain("Archived 2 runs.");
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("Archiving");
   });
 
   test("the partial and total failure paths toast through the Delete summarizer", async () => {

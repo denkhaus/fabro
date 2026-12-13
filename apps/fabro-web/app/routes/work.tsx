@@ -5,6 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 import { workItemsApi } from "../lib/api-client";
 import type {
   ListWorkItemsDirectionEnum,
+  ListWorkItemsPriorityEnum,
   ListWorkItemsSortEnum,
   ListWorkItemsStateEnum,
   Run,
@@ -300,8 +301,11 @@ export default function WorkItemsView() {
           filters.label || undefined,
           // The priority filter rides the prio: label prefix server-side
           // (denkhaus/work#1665) — the same label mechanism as the lane
-          // and raw label filters.
-          filters.priority || undefined,
+          // and raw label filters. The spec enum (work#1669) types the
+          // client parameter; the select's options are exactly p0-p3.
+          filters.priority
+            ? (filters.priority as ListWorkItemsPriorityEnum)
+            : undefined,
           column as ListWorkItemsSortEnum | undefined,
           direction as ListWorkItemsDirectionEnum | undefined,
           // The status filter is the state param (denkhaus/work#1665).
