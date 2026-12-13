@@ -141,8 +141,11 @@ For ONE run per response, in order:
    YOUR step — the line never certifies itself. For every packet whose
    verdict state is `parked` (the already-landed park, the stale-basis
    or verification-only run, a blocked run that claimed an item), the
-   settle rule is: an already-landed packet (its fast-path rationale
-   note present, the demand verified against the tree) proposes
+   settle rule is: an already-landed packet — the planner evidence
+   note present, or the lap's own landed-evidence note recorded from
+   the tree check (work#2213, the two evidence sources the dispose
+   stage accepts, detailed below) — the demand verified against the
+   tree, proposes
    `merge=verified`, NOT `parked` — the fast path owns the initial
    park, and repeating it re-serves the packet every lap (work#2165).
    `parked` remains the proposal only for evidence that does NOT hold
@@ -157,12 +160,20 @@ For ONE run per response, in order:
      criterion in the checkout with `grep` and `read_file`: the note
      names the paths and the commit; the tree must show the behavior
      the criterion demands. A note you cannot confirm in the tree is
-     not evidence.
+     not evidence. When the packet carries NO planner evidence note,
+     your own tree check is the SECOND evidence source (work#2213):
+     record it as a note with `fabro_observation_record` whose text
+     starts with `landed-evidence:` followed by THE ITEM KEY, then the
+     fix commit, the pull request, and the per-criterion outcomes —
+     the dispose stage accepts the verified proposal on either source,
+     and a proposal carrying neither is refused.
    - **On confirmation — propose `merge=verified`.** The recommendation
      carries the per-criterion tree evidence in its `tree_checks` (one
      entry per criterion: the criterion, the commit, the paths, the
-     outcome) and cites the already-landed note among its criteria —
-     the dispose stage refuses a verified proposal without both. The
+     outcome) and cites the landed evidence among its criteria — the
+     planner's already-landed note, or your own landed-evidence note
+     when the packet carries no planner note (work#2213) — the dispose
+     stage refuses a verified proposal without both. The
      mark itself is the dispose stage's: it writes the verdict, the
      claim HOLDS through the close, and the closing pass lands the
      item close on the verified verdict (its verified worklist reads
@@ -260,7 +271,9 @@ pre-fetch failed) or you suspect it went stale mid-pass.
 
 For this pass: a `note` carrying your recommendation evidence
 (`recommend: <run> <field>=<value> because …`) or the `parked-fork:`
-question. The record is how the next pass and the operator see what you
+question, or — when the verified proposal rests on YOUR tree check
+instead of a planner note — the landed-evidence note naming the item
+key (work#2213). The record is how the next pass and the operator see what you
 proposed; the verdict note the dispose stage records is the write's own
 rationale.
 

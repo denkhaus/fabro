@@ -49,13 +49,16 @@
 #                                                  the tool checks — the
 #                                                  evidence rides the
 #                                                  proposal)
-#   verified-requires-landed-note       verified   the target's
-#                                                  observations carry the
-#                                                  planner's
+#   verified-requires-landed-note       verified   the target carries
+#                                                  the planner's
 #                                                  `already landed:` note
 #                                                  (verified is the
-#                                                  already-landed class
-#                                                  only)
+#                                                  landed-evidence
+#                                                  class: the planner
+#                                                  note OR the lap's
+#                                                  landed-evidence note
+#                                                  for the item,
+#                                                  work#2213)
 #   verified-refuses-merged-pr          verified   the fold says landed
 #                                                  work exists through
 #                                                  the merge flow (the
@@ -141,7 +144,8 @@
 # RECOMMENDATION is rule 1's disposition, never a stage failure.
 
 use ../../../scripts/lib/lap_transport.nu [
-    has-already-landed-note, parked-fork-runs, dispose-refused-note, is-ulid
+    has-already-landed-note, has-in-lap-landed-evidence, parked-fork-runs,
+    dispose-refused-note, is-ulid
 ]
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv,
@@ -159,7 +163,7 @@ const RULES = [
     {id: 'verdict-in-grammar', applies: 'all', why: 'the proposed verdict is one of the four verdicts the door writes'}
     {id: 'criteria-cited', applies: 'all', why: 'the proposal cites what it checked: non-empty criteria of claim+source records'}
     {id: 'verified-requires-tree-checks', applies: 'verified', why: 'the already-landed tree evidence rides the proposal'}
-    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the already-landed class only — the target carries the note'}
+    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the landed-evidence class — the planner note on the target or the lap landed-evidence note for the item (work#2213)'}
     {id: 'verified-refuses-merged-pr', applies: 'verified', why: 'the fold says landed work exists through the merge flow — no second vouch'}
     {id: 'refused-requires-review-evidence', applies: 'refused', why: 'the refusal names evidence beyond the packet summary and never reasons from the missing pull request'}
     {id: 'parked-requires-fork-note', applies: 'parked', why: 'the lap carries the parked-fork operator question before the park writes'}
@@ -250,10 +254,21 @@ def rule-fails [
             null
         }
         'verified-requires-landed-note' => {
-            if not (has-already-landed-note $target_observations) {
-                return 'the target carries no already-landed note — verified is the already-landed class only'
+            # work#2213: verified is the LANDED-EVIDENCE class — EITHER
+            # the planner's already-landed note on the target
+            # (work#1419/#1968) OR the lap's own landed-evidence note
+            # for the packet's item (the tree check's record). The
+            # work#2165 protection is untouched: both sources are
+            # recorded observations, never assertion, and the item
+            # reference binds the evidence to THIS packet.
+            if (has-already-landed-note $target_observations) {
+                return null
             }
-            null
+            let item = ($entry | default {} | get -o work_item | default '')
+            if (has-in-lap-landed-evidence $own_observations $item) {
+                return null
+            }
+            return 'the target carries no already-landed note and the lap records no landed evidence for the item — verified is the landed-evidence class only'
         }
         'verified-refuses-merged-pr' => {
             let entry_or_null = ($entry | default null)
@@ -407,7 +422,9 @@ def main [--smoke]: nothing -> nothing {
     } else {
         read-target-observations $run
     })
-    let own_observations = (if $verdict == 'parked' {
+    # work#2213: the lap's own observations serve the parked-fork rule
+    # AND the verified rule's in-lap landed-evidence arm.
+    let own_observations = (if $verdict in ['parked' 'verified'] {
         read-own-observations $own_run
     } else {
         []
