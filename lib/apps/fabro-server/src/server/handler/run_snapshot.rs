@@ -9,12 +9,23 @@
 //! SHA256 and byte count then ride the response as integrity proof headers,
 //! so a transfer cut mid-flight fails the consumer's verification loudly
 //! instead of passing as a good export.
+//!
+//! Every internal failure leaves an ERROR log row naming the run and the
+//! bundling stage (work#1946): the transport reports a mid-stream death to
+//! the CLIENT (an h2 reset, "stream error received: ... internal error") but
+//! hyper simply DROPS the response body when the peer goes away, so a body
+//! abandoned mid-transfer left no server-side trail at all — the quiet-cause
+//! class the item was filed on. The body stream therefore carries a drop
+//! guard that logs when the body ends before the complete bundle was handed
+//! over, and every pre-header internal failure logs at ERROR before its 500.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -22,14 +33,15 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::stream::{StreamExt, unfold};
+use fabro_types::RunId;
+use futures_util::stream::{Stream, StreamExt, unfold};
 use sha2::{Digest, Sha256};
 use tokio::fs;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command as TokioCommand;
 use tokio_util::io::ReaderStream;
-use tracing::{error, warn};
+use tracing::error;
 
 use super::super::AppState;
 use crate::error::ApiError;
@@ -62,7 +74,19 @@ async fn get_run_snapshot(
 
     let repositories = match snapshot_repositories(&snapshots_dir(&state, &id)).await {
         Ok(repositories) => repositories,
-        Err(response) => return response,
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "repository-discovery",
+                error = %error,
+                "run snapshot export failed while discovering the snapshot repository"
+            );
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read run snapshots directory: {error}"),
+            )
+            .into_response();
+        }
     };
     if repositories.len() > 1 {
         return ApiError::new(
@@ -88,7 +112,19 @@ async fn get_run_snapshot(
             .into_response();
         }
         Ok(_) => {}
-        Err(response) => return response,
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "size-measure",
+                error = %error,
+                "run snapshot export failed while measuring the snapshot repository"
+            );
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to measure run snapshot repository: {error}"),
+            )
+            .into_response();
+        }
     }
 
     // Materialize the bundle into a staging file first: the response only
@@ -100,10 +136,16 @@ async fn get_run_snapshot(
         .tempfile()
     {
         Ok(staging) => staging,
-        Err(err) => {
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "staging-create",
+                error = %error,
+                "run snapshot export failed to create the bundle staging file"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create staging file for the bundle: {err}"),
+                format!("Failed to create staging file for the bundle: {error}"),
             )
             .into_response();
         }
@@ -114,10 +156,16 @@ async fn get_run_snapshot(
     // reopens the path instead.
     let bundle_output = match staging.as_file().try_clone() {
         Ok(handle) => handle,
-        Err(err) => {
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "staging-prepare",
+                error = %error,
+                "run snapshot export failed to prepare the bundle staging file"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to prepare the bundle staging file: {err}"),
+                format!("Failed to prepare the bundle staging file: {error}"),
             )
             .into_response();
         }
@@ -134,11 +182,16 @@ async fn get_run_snapshot(
         .kill_on_drop(true);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(err) => {
-            warn!(run_id = %id, "git bundle create could not be started: {err}");
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "bundle-create",
+                error = %error,
+                "run snapshot export failed to start git bundle create"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to start git bundle: {err}"),
+                format!("Failed to start git bundle: {error}"),
             )
             .into_response();
         }
@@ -150,24 +203,33 @@ async fn get_run_snapshot(
     match child.wait().await {
         Ok(status) if status.success() => {}
         Ok(status) => {
+            // The stderr detail rides the client-facing error response; the
+            // log row keeps the exit code only (raw git output stays out of
+            // tracing — the logging strategy's prohibited-fields table).
+            error!(
+                run_id = %id,
+                stage = "bundle-create",
+                exit_code = status.code(),
+                "run snapshot export failed: git bundle create exited non-zero"
+            );
             let stderr = String::from_utf8_lossy(&stderr_bytes);
             let detail = stderr.trim();
-            warn!(
-                run_id = %id,
-                "git bundle create failed (exit {}): {detail}",
-                status.code().unwrap_or(-1),
-            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("git bundle create failed: {detail}"),
             )
             .into_response();
         }
-        Err(err) => {
-            warn!(run_id = %id, "git bundle create could not be reaped: {err}");
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "bundle-create",
+                error = %error,
+                "run snapshot export failed to reap git bundle create"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("git bundle create could not be reaped: {err}"),
+                format!("git bundle create could not be reaped: {error}"),
             )
             .into_response();
         }
@@ -177,11 +239,16 @@ async fn get_run_snapshot(
     // integrity proof the consumer verifies its received bytes against.
     let (bundle_sha256, bundle_bytes) = match hash_staged_bundle(&staging).await {
         Ok(proof) => proof,
-        Err(err) => {
-            warn!(run_id = %id, "the staged bundle could not be hashed: {err}");
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "hash",
+                error = %error,
+                "run snapshot export failed to hash the staged bundle"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to hash the staged bundle: {err}"),
+                format!("Failed to hash the staged bundle: {error}"),
             )
             .into_response();
         }
@@ -189,11 +256,16 @@ async fn get_run_snapshot(
 
     let reader = match staging.reopen() {
         Ok(reader) => File::from_std(reader),
-        Err(err) => {
-            warn!(run_id = %id, "the staged bundle could not be reopened: {err}");
+        Err(error) => {
+            error!(
+                run_id = %id,
+                stage = "reopen",
+                error = %error,
+                "run snapshot export failed to reopen the staged bundle"
+            );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to reopen the staged bundle: {err}"),
+                format!("Failed to reopen the staged bundle: {error}"),
             )
             .into_response();
         }
@@ -204,6 +276,7 @@ async fn get_run_snapshot(
     // plus the integrity headers catch it on the consumer side. HTTP trailers
     // are not available on this transport; the header hash covers the case.
     let sent = Arc::new(AtomicU64::new(0));
+    let body_sent = Arc::clone(&sent);
     let stream = ReaderStream::new(reader).map(move |chunk| match chunk {
         Ok(bytes) => {
             sent.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -212,6 +285,7 @@ async fn get_run_snapshot(
         Err(err) => {
             error!(
                 run_id = %id,
+                stage = "body-stream",
                 sent = sent.load(Ordering::Relaxed),
                 error = %err,
                 "snapshot bundle body failed mid-stream; the client must refuse it \
@@ -230,7 +304,20 @@ async fn get_run_snapshot(
         )>
     });
 
-    let mut response = Body::from_stream(stream.chain(staging_cleanup)).into_response();
+    // The quiet-cause guard (work#1946): when the peer resets the stream
+    // mid-transfer — the h2 "stream error received: ... internal error" the
+    // client sees — hyper DROPS the body without polling it again, so the
+    // failure otherwise leaves no server-side row. The guard logs an ERROR
+    // row the moment the body ends, for any reason, before the complete
+    // bundle was handed over; a body that delivered everything stays quiet.
+    let body = BodyTrail {
+        inner:    Box::pin(stream.chain(staging_cleanup)),
+        run_id:   id,
+        sent:     body_sent,
+        expected: bundle_bytes,
+    };
+
+    let mut response = Body::from_stream(body).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -259,6 +346,47 @@ async fn get_run_snapshot(
     response
 }
 
+/// The server-side trail for a response body that dies mid-stream
+/// (work#1946). The transport tells the CLIENT (the peer's h2 reset reads
+/// as "stream error received: unexpected internal error encountered") but
+/// hyper simply drops the body when the peer goes away — the read side of
+/// the stream never errors, so without this guard the failure left no
+/// server log row at all. The guard fires on drop: if fewer bytes than the
+/// hashed bundle's complete size were handed over, an ERROR row names the
+/// run, the body-stream stage, and how far the transfer got.
+struct BodyTrail<S> {
+    inner:    std::pin::Pin<Box<S>>,
+    run_id:   RunId,
+    sent:     Arc<AtomicU64>,
+    expected: u64,
+}
+
+impl<S> Stream for BodyTrail<S>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>>,
+{
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.as_mut().poll_next(cx)
+    }
+}
+
+impl<S> Drop for BodyTrail<S> {
+    fn drop(&mut self) {
+        let sent = self.sent.load(Ordering::Relaxed);
+        if sent < self.expected {
+            error!(
+                run_id = %self.run_id,
+                stage = "body-stream",
+                sent,
+                expected = self.expected,
+                "run snapshot bundle body ended before the complete bundle was sent"
+            );
+        }
+    }
+}
+
 /// SHA256 (hex) and byte count of the staged bundle, read in bounded chunks:
 /// the bundle never sits whole in memory.
 async fn hash_staged_bundle(staging: &tempfile::NamedTempFile) -> std::io::Result<(String, u64)> {
@@ -280,20 +408,16 @@ async fn hash_staged_bundle(staging: &tempfile::NamedTempFile) -> std::io::Resul
 
 /// The `*.git` bare snapshot repositories under a run's snapshots directory,
 /// in deterministic order. An unreadable directory is a server error, not a
-/// missing snapshot: the run exists but its store cannot be inspected.
-async fn snapshot_repositories(dir: &Path) -> Result<BTreeSet<PathBuf>, Response> {
+/// missing snapshot: the run exists but its store cannot be inspected. The
+/// error text travels back to the caller, which owns the run-scoped ERROR
+/// log row (work#1946) and the 500 response.
+async fn snapshot_repositories(dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let mut entries = match fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(BTreeSet::new());
         }
-        Err(err) => {
-            return Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to read run snapshots directory: {err}"),
-            )
-            .into_response());
-        }
+        Err(err) => return Err(err.to_string()),
     };
     let mut repositories = BTreeSet::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
@@ -306,22 +430,16 @@ async fn snapshot_repositories(dir: &Path) -> Result<BTreeSet<PathBuf>, Response
 }
 
 /// The on-disk size of the repository, files summed recursively (an explicit
-/// stack: a recursive async fn would need boxing for no gain).
-async fn repository_size_bytes(dir: &Path) -> Result<u64, Response> {
-    fn size_error(err: &std::io::Error) -> Response {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to measure run snapshot repository: {err}"),
-        )
-        .into_response()
-    }
-
+/// stack: a recursive async fn would need boxing for no gain). The error text
+/// travels back to the caller, which owns the run-scoped ERROR log row
+/// (work#1946) and the 500 response.
+async fn repository_size_bytes(dir: &Path) -> Result<u64, String> {
     let mut total = 0;
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let mut entries = fs::read_dir(&dir).await.map_err(|err| size_error(&err))?;
+        let mut entries = fs::read_dir(&dir).await.map_err(|err| err.to_string())?;
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let metadata = entry.metadata().await.map_err(|err| size_error(&err))?;
+            let metadata = entry.metadata().await.map_err(|err| err.to_string())?;
             if metadata.is_dir() {
                 pending.push(entry.path());
             } else {
