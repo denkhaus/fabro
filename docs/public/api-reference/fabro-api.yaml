@@ -7884,6 +7884,14 @@ paths:
       operationId: retrieveWorkProject
       tags: [Work Items]
       summary: Retrieve a work project
+      description: |
+        Read-only door with the work routes' own posture: a user reads
+        any project; the run's worker reads only its OWN project (the
+        run-target binding the work doors enforce), every other id
+        refusing `403`. The listing and every write on this surface stay
+        user-only. The worker arm is what a run-channel CLI read needs:
+        a bare-number item selector (`fabro work show 12`) composes its
+        full provider-stable key from this row.
       responses:
         "200":
           description: Work project configuration
