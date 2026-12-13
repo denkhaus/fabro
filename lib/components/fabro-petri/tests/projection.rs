@@ -2227,6 +2227,35 @@ async fn the_checked_in_develop_graph_parks_an_already_landed_finish() {
         },
         "the checked-in develop graph must park the already-landed finish in the blocked column (work#1419, work#1994)"
     );
+    // The workflow verdict rides the park cause (denkhaus/work#1929): the
+    // frozen summary is the disposition surface, and its conclusion
+    // failure must voice the already-landed verdict — the exit edge's own
+    // DOT label — not the generic "gate deadlock" fallback. The evidence
+    // half of the verdict lives in the planner's observation note; this
+    // pins the verdict text the park carries.
+    let failure = stored
+        .conclusion
+        .as_ref()
+        .and_then(|conclusion| conclusion.failure.as_ref())
+        .expect("the parked conclusion carries a failure record");
+    assert_eq!(failure.reason, FailureReason::Deadlock);
+    assert_eq!(
+        failure.detail.message, "Already landed",
+        "the park cause voices the exit edge's verdict label (work#1929)"
+    );
+    // The pin's other half (work#1929): no refused lifecycle record in the
+    // lap's window. The fold state's `status_refused` marker is the
+    // durable trace of a refusal (work#1194); the lap's stream never
+    // attempts a transition the matrix refuses.
+    let fold = petri_support::stored_fold(&scenario.pool, scenario.run_id)
+        .await
+        .expect("the fold state reads")
+        .expect("the run has a stored fold state");
+    assert!(
+        fold.get("status_refused")
+            .is_none_or(serde_json::Value::is_null),
+        "the already-landed lap must leave no refused lifecycle record: {fold}"
+    );
     assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
 }
 
@@ -2295,6 +2324,22 @@ async fn the_checked_in_develop_graph_stays_parked_through_the_engine_verdict_li
             blocked_reason: BlockedReason::Parked,
         },
         "the engine-verdict lifecycle record must not un-park an x.kind park (work#2012)"
+    );
+    // The full window INCLUDING the verdict record (denkhaus/work#1929's
+    // pin): the terminal record the server derives from the engine's green
+    // verdict is the transition the matrix refused in production
+    // (`blocked(parked) -> succeeded(completed)`, run
+    // 01M92YXEEHF9T8JFA5T2ARGKR7); following the fold's parked status, it
+    // applies cleanly and the fold state carries NO refused record — the
+    // verdict transition happened, only its status is the park's.
+    let fold = petri_support::stored_fold(&scenario.pool, scenario.run_id)
+        .await
+        .expect("the fold state reads")
+        .expect("the run has a stored fold state");
+    assert!(
+        fold.get("status_refused")
+            .is_none_or(serde_json::Value::is_null),
+        "the engine-verdict terminal record must be ACCEPTED, not refused: {fold}"
     );
     assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
 }

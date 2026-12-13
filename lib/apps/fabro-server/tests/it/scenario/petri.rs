@@ -514,6 +514,43 @@ async fn a_deadlock_park_holds_through_the_terminal_lifecycle_record() {
         projection["status"]["kind"], "blocked",
         "the worker's terminal record did not un-park the run: {projection}"
     );
+
+    // The park cause carries the workflow verdict (denkhaus/work#1929): the
+    // operator's disposition surface is the run summary, and its
+    // conclusion failure must voice the already-landed verdict — the exit
+    // edge's DOT label — so the board shows WHY the run parked, not only
+    // THAT it parked. The evidence half (item key, fix sha, per-criterion
+    // status) rides the planner's already-landed observation note, the
+    // durable surface the disposition reads.
+    let run = run_json(&app, &run_id).await;
+    assert_eq!(
+        run["lifecycle"]["conclusion_failure"]["reason"], "deadlock",
+        "the park cause names the deadlock class: {run}"
+    );
+    assert_eq!(
+        run["lifecycle"]["conclusion_failure"]["detail"]["message"], "Already landed",
+        "the park cause voices the already-landed verdict label (work#1929): {run}"
+    );
+
+    // The pin (denkhaus/work#1929): no refused lifecycle record in the
+    // window — the lap's whole stream (queue ladder, the fold's park, the
+    // server's terminal record, the worker's posted one) never attempts a
+    // transition the matrix refuses. The fold state's `status_refused`
+    // marker (work#1194) is the durable trace of a refusal; production run
+    // 01M92YXEEHF9T8JFA5T2ARGKR7 left one (`blocked(parked) ->
+    // succeeded(completed)`); this window must leave none.
+    let fold = test_support::stored_fold(
+        &state.test_petri_view_pool(),
+        run_id.parse().expect("the run id parses"),
+    )
+    .await
+    .expect("the fold state reads")
+    .expect("the run has a stored fold state");
+    assert!(
+        fold.get("status_refused")
+            .is_none_or(serde_json::Value::is_null),
+        "the already-landed lap must leave no refused lifecycle record: {fold}"
+    );
 }
 
 /// The worker path for an ordinary success: the record a worker posts
