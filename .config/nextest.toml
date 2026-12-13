@@ -3,9 +3,15 @@
 slow-timeout = { period = "1s", terminate-after = 3 }
 leak-timeout = "500ms"
 
+    # fabro-cli's dump ITs (work#2216) pass solo in ~9.5s but were
+    # hard-killed at 24s (6s x 4) by the full-workspace quality gate's
+    # parallel load — the starved-under-load class fabro-work already
+    # carries 30s x 4 room for (work#1589 fold 2): the gate and CI run
+    # the same full-suite load shape, so the default profile now grants
+    # this package the same budget the ci profile already does.
     [[profile.default.overrides]]
     filter = "package(fabro-cli)"
-    slow-timeout = { period = "6s", terminate-after = 4 }
+    slow-timeout = { period = "30s", terminate-after = 4 }
 
     # Docker scenarios allow 60s for a cold image pull; leave time for cleanup.
     # Keep this before the general server override because the first match wins.
