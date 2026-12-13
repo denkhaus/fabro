@@ -1769,7 +1769,7 @@ skip_git_hooks = true
             .expect("empty settings should resolve")
             .run;
 
-        assert_eq!(settings.checkpoint.commit_timeout_ms, 30_000);
+        assert_eq!(settings.checkpoint.commit_timeout_ms, 300_000);
     }
 
     #[test]
