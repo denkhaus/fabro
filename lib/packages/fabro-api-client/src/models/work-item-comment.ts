@@ -15,7 +15,7 @@
 
 
 /**
- * One comment on a work item (ADR-0039 stage D part 2): the answer channel a parked run\'s fork travels back on.
+ * One comment on a work item: the answer channel a parked run\'s fork travels back on.
  */
 export interface WorkItemComment {
     /**

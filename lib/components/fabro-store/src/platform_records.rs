@@ -36,7 +36,7 @@ use fabro_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Row as _, Sqlite, SqlitePool};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
 
 use crate::{Error, Result};
 
@@ -585,7 +585,9 @@ pub const MAX_OBSERVATION_TEXT_CHARS: usize = 2000;
 /// (work#1372) — the feed's filter derives it from the `runs` archive
 /// overlay, so the materialized column of an archived run's records
 /// keeps its pre-archive state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString, VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ObservationState {
@@ -1568,6 +1570,37 @@ impl PlatformRecordStore {
         Ok(())
     }
 
+    /// Remove ONE observation record by its append-only `(run_id, seq)`
+    /// identity (denkhaus/work#1550): the record row and its
+    /// MATERIALIZED triage state row go together, so no read surface
+    /// serves a state for a record that no longer exists. The answer
+    /// says whether a record was there: `false` is the caller's 404.
+    /// Work-store rows keyed to the identity (links, decisions) are
+    /// left behind as inert rows — the same state a link written for a
+    /// not-yet-appended seq sits in; they never re-materialize because
+    /// the re-derive hook only runs from write doors on a live record.
+    pub async fn remove_observation(&self, run_id: &RunId, seq: u64) -> Result<bool> {
+        let removed = sqlx::query(
+            "DELETE FROM platform_records \
+             WHERE run_id = ? AND seq = ? AND kind = ?",
+        )
+        .bind(run_id.to_string())
+        .bind(column(seq))
+        .bind(PlatformRecordKind::ObservationRecorded.to_string())
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            > 0;
+        if removed {
+            sqlx::query("DELETE FROM observation_triage_state WHERE run_id = ? AND seq = ?")
+                .bind(run_id.to_string())
+                .bind(column(seq))
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(removed)
+    }
+
     /// One record's MATERIALIZED triage state, `None` before the record's
     /// first write door ran (a record that predates the read model and a
     /// backfill that has not covered it). The pins read this door to
@@ -2400,6 +2433,64 @@ mod tests {
                 "a {category:?} observation births the wrong state"
             );
         }
+    }
+
+    /// The removal door (denkhaus/work#1550): removing one observation
+    /// record deletes the record row and its MATERIALIZED triage state
+    /// together — no read surface serves a state for a record that no
+    /// longer exists — answers `false` for an absent identity, and
+    /// leaves the run's other records untouched.
+    #[tokio::test]
+    async fn remove_observation_drops_the_record_and_its_materialized_state() {
+        let store = store();
+        let run = fixtures::RUN_1;
+        let observation = |text: &str| {
+            PlatformRecord::ObservationRecorded(ObservationRecordedRecord {
+                category:  fabro_types::ObservationCategory::Painpoint,
+                text:      text.to_string(),
+                execution: 0,
+                firing:    1,
+            })
+        };
+        let noise = store
+            .append(&run, &observation("noise to clear"), None)
+            .await
+            .expect("the noise observation stores");
+        let signal = store
+            .append(&run, &observation("signal to keep"), None)
+            .await
+            .expect("the signal observation stores");
+
+        assert!(
+            store
+                .remove_observation(&run, noise.seq)
+                .await
+                .expect("the removal runs"),
+            "a present record reports removed"
+        );
+        assert_eq!(
+            store
+                .observation_triage_state(&run, noise.seq)
+                .await
+                .expect("the removed record's state reads"),
+            None,
+            "the materialized state dies with the record"
+        );
+        assert_eq!(
+            store
+                .observation_triage_state(&run, signal.seq)
+                .await
+                .expect("the kept record's state reads"),
+            Some(ObservationState::Untriaged),
+            "the run's other records keep their rows and states"
+        );
+        assert!(
+            !store
+                .remove_observation(&run, noise.seq)
+                .await
+                .expect("the second removal runs"),
+            "an absent identity answers false, never an error"
+        );
     }
 
     /// The materialized triage read model (work#1385): the record append

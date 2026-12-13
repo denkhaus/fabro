@@ -373,7 +373,6 @@ digraph Develop {
         // prior stage quarantined must not ride it.
         x.fs_hide=".agents/**",
         // ADR-0032 phase 3, fork 7: stdin is the granted-item packet
-        // ADR-0032 phase 3, fork 7: stdin is the granted-item packet
         // (current_item_json, planner-forwarded from its tool result) —
         // the metadata stage resolves the item and diff base for
         // EXACTLY this run's item and exits non-zero on any mismatch,

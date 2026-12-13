@@ -116,6 +116,18 @@ pub(in crate::server::handler) async fn list_work_items(
             )));
         }
     };
+    // The priority filter is an enum, not a free string (work#1669):
+    // the value rides the `prio:<priority>` tracker label, so a
+    // comma-bearing free-form value would inject labels into the forge
+    // query. Refuse everything outside the canonical p0-p3 names — the
+    // spec's enum and this gate are the same list.
+    if let Some(priority) = params.priority.as_deref() {
+        if !matches!(priority, "p0" | "p1" | "p2" | "p3") {
+            return Err(ApiError::bad_request(format!(
+                "unknown priority '{priority}' (p0 | p1 | p2 | p3)"
+            )));
+        }
+    }
     // The cursor (work#1476) names the page to serve: the previous
     // response's `nextCursor` verbatim, the first page when absent. The
     // token is the 1-based page number — the same walk the tracker

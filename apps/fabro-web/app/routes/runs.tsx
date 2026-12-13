@@ -717,14 +717,17 @@ function deletableItems(items: RunItem[]): RunItem[] {
 export function ColumnActionsMenu({ column }: { column: Column }) {
   const archivable = archivableItems(column.items);
   const deletable = deletableItems(column.items);
-  const [pending, setPending] = useState(false);
+  // One pending flag PER ACTION (work#1669): a shared flag relabeled
+  // Remove all while Archive-all was the flight in progress. The value
+  // names the in-flight action; null is idle.
+  const [pendingAction, setPendingAction] = useState<"archive" | "delete" | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const { mutate } = useSWRConfig();
   const { push } = useToast();
 
   async function handleArchiveAll() {
-    if (pending || archivable.length === 0) return;
-    setPending(true);
+    if (pendingAction !== null || archivable.length === 0) return;
+    setPendingAction("archive");
     const total = archivable.length;
     try {
       const response = await archiveRuns(archivable.map((item) => item.id));
@@ -738,14 +741,14 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         }),
       );
     } finally {
-      setPending(false);
+      setPendingAction(null);
       mutateRunListCaches(mutate);
     }
   }
 
   async function handleRemoveAll() {
-    if (pending || deletable.length === 0) return;
-    setPending(true);
+    if (pendingAction !== null || deletable.length === 0) return;
+    setPendingAction("delete");
     const total = deletable.length;
     try {
       const response = await deleteRuns(deletable.map((item) => item.id));
@@ -759,7 +762,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         }),
       );
     } finally {
-      setPending(false);
+      setPendingAction(null);
       mutateRunListCaches(mutate);
     }
   }
@@ -768,7 +771,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
   // confirm dialog (work#1664); the delete fires from the dialog's
   // confirm alone.
   function onClickRemoveAll() {
-    if (pending || deletable.length === 0) return;
+    if (pendingAction !== null || deletable.length === 0) return;
     setDeleteDialogOpen(true);
   }
 
@@ -777,19 +780,19 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
     setDeleteDialogOpen(false);
   }
 
-  const archiveLabel = pending
-    ? `Archiving ${archivable.length}…`
-    : `Archive all`;
-  const removeLabel = pending
-    ? `Removing ${deletable.length}…`
-    : `Remove all`;
+  // Each label watches ITS OWN action's flight (work#1669): an
+  // in-flight archive relabels Archive all alone.
+  const archiveLabel =
+    pendingAction === "archive" ? `Archiving ${archivable.length}…` : `Archive all`;
+  const removeLabel =
+    pendingAction === "delete" ? `Removing ${deletable.length}…` : `Remove all`;
 
   return (
     <>
       <Menu as="div" className="relative ml-auto">
         <MenuButton
           type="button"
-          disabled={pending}
+          disabled={pendingAction !== null}
           title={`Actions for ${column.name}`}
           aria-label={`Actions for ${column.name}`}
           className="flex size-6 shrink-0 items-center justify-center rounded text-fg-muted transition-colors hover:bg-overlay hover:text-fg-3 disabled:cursor-not-allowed disabled:opacity-60"
@@ -805,7 +808,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
             <button
               type="button"
               onClick={handleArchiveAll}
-              disabled={pending || archivable.length === 0}
+              disabled={pendingAction !== null || archivable.length === 0}
               title={
                 archivable.length === 0
                   ? `Nothing to archive in ${column.name}: no unarchived terminal runs`
@@ -821,7 +824,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
             <button
               type="button"
               onClick={onClickRemoveAll}
-              disabled={pending || deletable.length === 0}
+              disabled={pendingAction !== null || deletable.length === 0}
               title={
                 deletable.length === 0
                   ? `Nothing to delete in ${column.name}: no terminal or archived runs`
@@ -848,7 +851,7 @@ export function ColumnActionsMenu({ column }: { column: Column }) {
         }
         confirmLabel={`Delete ${plural(deletable.length, "run", "runs")}`}
         pendingLabel="Deleting…"
-        pending={pending}
+        pending={pendingAction === "delete"}
         onConfirm={() => void onConfirmRemoveAll()}
         onCancel={() => setDeleteDialogOpen(false)}
       />

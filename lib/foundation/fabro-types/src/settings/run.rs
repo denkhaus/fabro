@@ -1049,15 +1049,15 @@ pub struct RunCheckpointSettings {
     /// `[[run.hooks]]` are unaffected.
     #[serde(default)]
     pub skip_git_hooks:    bool,
-    /// Accepted for compatibility. The per-node run-branch checkpoint commit
-    /// runs under the sandbox driver's own git command budget now that no
-    /// repository hook can prolong it. Default 30_000.
+    /// The per-git-step budget for the run-branch checkpoint commit, consumed
+    /// directly by fabro-petri's checkpoint (host-side bundle fetch into the
+    /// per-run snapshots repo and sandbox git commands). Default 300_000.
     #[serde(default = "default_checkpoint_commit_timeout_ms")]
     pub commit_timeout_ms: u64,
 }
 
 impl RunCheckpointSettings {
-    pub const DEFAULT_COMMIT_TIMEOUT_MS: u64 = 30_000;
+    pub const DEFAULT_COMMIT_TIMEOUT_MS: u64 = 300_000;
 }
 
 fn default_checkpoint_commit_timeout_ms() -> u64 {

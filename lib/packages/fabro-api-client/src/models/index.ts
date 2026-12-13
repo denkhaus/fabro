@@ -260,6 +260,8 @@ export * from './object-store-settings';
 export * from './observation-manage-request';
 export * from './observation-manage-response';
 export * from './observation-ref';
+export * from './observation-remove-request';
+export * from './observation-remove-response';
 export * from './observation-triage-decision';
 export * from './observation-work-item-link';
 export * from './operator-question-ask-request';

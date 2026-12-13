@@ -3628,7 +3628,7 @@ mod closure_radius {
             Some(0),
             "a painpoint-born link never blocks: {radius}"
         );
-        let residual = radius["residual"]
+        let residual = radius["residualRadius"]
             .as_array()
             .expect("the residual listing exists");
         assert_eq!(
@@ -3733,7 +3733,7 @@ mod closure_radius {
             Some(0),
             "a deferred-born link never blocks: {radius}"
         );
-        let residual = radius["residual"]
+        let residual = radius["residualRadius"]
             .as_array()
             .expect("the residual listing exists");
         assert_eq!(
@@ -3892,7 +3892,7 @@ mod closure_radius {
             "exactly the note-born link blocks: {radius}"
         );
         assert_eq!(blocking[0]["itemKey"], "denkhaus/work#9");
-        let residual = radius["residual"]
+        let residual = radius["residualRadius"]
             .as_array()
             .expect("the residual listing exists");
         assert_eq!(
@@ -5984,6 +5984,55 @@ mod list_sort {
             detail.contains("asc") && detail.contains("desc"),
             "the refusal names both directions: {detail}"
         );
+    }
+
+    /// The priority filter is an enum, not a free string (work#1669):
+    /// a free-form value builds a `prio:<value>` tracker label — a
+    /// comma-bearing one would inject labels into the forge query. The
+    /// canonical p0-p3 names pass; everything else is refused with the
+    /// enum list.
+    #[tokio::test]
+    async fn the_priority_filter_is_an_enum() {
+        let app = app_through_view(RecordingTracker::new(items())).await;
+        // A canonical name is accepted (the listing itself is the
+        // empty-label arm's business — this asserts no refusal).
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api("/projects/fabro/work-items?priority=p1"))
+                    .body(Body::empty())
+                    .expect("work-item test step should succeed"),
+            )
+            .await
+            .expect("work-item test step should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // (An EMPTY `priority=` reads as unset — the query deserializer
+        // drops the empty value; it is not a refusal case.)
+        for bad in ["p4", "p0,p1", "P0", "urgent"] {
+            let bad = bad.replace(' ', "%20");
+            let uri = format!("/projects/fabro/work-items?priority={bad}");
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(api(&uri))
+                        .body(Body::empty())
+                        .expect("work-item test step should succeed"),
+                )
+                .await
+                .expect("work-item test step should succeed");
+            let refused =
+                response_json(response, StatusCode::BAD_REQUEST, "unknown priority").await;
+            let detail = refused.to_string();
+            assert!(
+                detail.contains("p0 | p1 | p2 | p3"),
+                "the refusal names the enum: {detail}"
+            );
+        }
     }
 
     /// A warm sorted page costs the forge nothing, the total is exact,

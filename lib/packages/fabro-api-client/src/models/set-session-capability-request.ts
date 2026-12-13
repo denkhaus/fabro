@@ -18,7 +18,7 @@
 import type { AskFabroCapability } from './ask-fabro-capability';
 
 /**
- * The Ask Fabro capability flip\'s body (ADR-0046).
+ * The Ask Fabro capability flip\'s body.
  */
 export interface SetSessionCapabilityRequest {
     'capability': AskFabroCapability;

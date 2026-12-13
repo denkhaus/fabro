@@ -209,6 +209,92 @@ async fn seed_released_claim(state: &AppState, run_id: &RunId, item: &str) -> St
     claim_id
 }
 
+/// The ledger's LANDED claim: the run's merge completed (work#1128) —
+/// a terminal claim state whose association the deletion gatherers
+/// still read (work#2218: live or terminal, the latest claim names
+/// the run's work).
+async fn seed_landed_claim(state: &AppState, run_id: &RunId, item: &str) -> String {
+    let claim_id = seed_claim(state, run_id, item).await;
+    state
+        .work_store()
+        .land(&claim_id, None)
+        .await
+        .expect("land the claim");
+    claim_id
+}
+
+/// The run-stream audit record of the claim (the ledger in
+/// `fabro-work` is the authority; this is the stream's copy the
+/// projection fold reads).
+async fn seed_work_claimed_record(state: &AppState, run_id: &RunId, claim_id: &str, item: &str) {
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .append(
+            run_id,
+            &fabro_store::platform_records::PlatformRecord::WorkClaimed(
+                fabro_store::platform_records::WorkClaimedRecord {
+                    claim_id:   claim_id.to_string(),
+                    project_id: PROJECT.to_string(),
+                    item_key:   item.to_string(),
+                    lane:       "build".to_string(),
+                },
+            ),
+            None,
+        )
+        .await
+        .expect("seed work claimed record");
+}
+
+/// The run-stream audit record of the land: merge-complete (work#1128).
+async fn seed_work_landed_record(state: &AppState, run_id: &RunId, claim_id: &str, item: &str) {
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .append(
+            run_id,
+            &fabro_store::platform_records::PlatformRecord::WorkLanded(
+                fabro_store::platform_records::WorkLandedRecord {
+                    claim_id:   claim_id.to_string(),
+                    project_id: PROJECT.to_string(),
+                    item_key:   item.to_string(),
+                },
+            ),
+            None,
+        )
+        .await
+        .expect("seed work landed record");
+}
+
+/// Rewrites the run row through the projection fold over the run's
+/// platform records — the projector's own view pass (work#2218): the
+/// record stream, never a hand-seeded row, decides derived columns
+/// like `current_work_item` (WorkClaimed sets it, WorkLanded clears
+/// it, work#1128).
+async fn re_derive_run_row_through_the_fold(state: &AppState, run_id: &RunId) {
+    let records = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read(run_id)
+        .await
+        .expect("the run's records read");
+    let mut view = fabro_petri::projection::RunView::new();
+    view.projection = Some(terminal_projection(*run_id));
+    for record in &records {
+        view.fold(&fabro_petri::projection::Item::Platform(record), record.seq);
+    }
+    let projection = view.projection.expect("the fold kept the projection");
+    let pool = state.stores.run_summaries.pool();
+    let mut tx = pool.begin().await.expect("fold tx");
+    fabro_store::RunSummaryStore::write_petri_run_row_on_connection(&mut tx, run_id, &projection)
+        .await
+        .expect("rewrite the run row from the fold");
+    tx.commit().await.expect("fold commit");
+}
+
 async fn run_exists(state: &AppState, run_id: &RunId) -> bool {
     state
         .stores
@@ -644,6 +730,10 @@ async fn the_gatherer_reads_the_triage_state_from_the_materialized_state() {
 async fn the_gatherer_counts_a_live_claim() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    // The claimed item's view says closed so the current-item arm
+    // stays quiet (work#2218: a run's latest claim now also feeds the
+    // association) and this pin isolates the live claim alone.
+    seed_closed_item(&state, ITEM).await;
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
 
@@ -665,6 +755,9 @@ async fn the_gatherer_counts_a_live_claim() {
 async fn a_recorded_park_survives_the_server_restart_re_derivation() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    // The claimed item's view says closed so the current-item arm
+    // stays quiet (work#2218) and the park's own blockers stand alone.
+    seed_closed_item(&state, ITEM).await;
     let run_id = seed_run(&state, |projection| {
         // The fold's committed output: the run parks at
         // `blocked(parked)`, its worker concluded (work#2012's terminal
@@ -934,30 +1027,37 @@ async fn a_human_needed_run_is_refused_on_every_door() {
 async fn a_live_claim_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    // The claimed item's view says closed so the current-item arm
+    // stays quiet (work#2218) and the live claim stands alone.
+    seed_closed_item(&state, ITEM).await;
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
     assert_every_door_refuses(&state, &run_id, DeletionBlocker::LiveClaim, Vec::new()).await;
 }
 
-/// work#2055: the sweep's exact shape — a SUCCEEDED run whose summary
-/// carries a `current_work_item` that resolves to an OPEN item, with an
-/// empty link chain and a RELEASED claim, reads NOT deletable under the
-/// new named blocker (before it: deletable with empty blockers, one
-/// bulk-delete away from destroying the run's checkpoint chain).
+/// work#2218: the live case — a SUCCEEDED run whose fold-driven
+/// WorkClaimed → WorkLanded record chain cleared the row's
+/// `current_work_item` (work#1128 — the shape production writes for
+/// EVERY landed run), while the ledger's LANDED claim still names an
+/// OPEN item. work#2055's fixture hand-seeded the row's
+/// `current_work_item`, a state no fold ever writes for a landed run,
+/// so it pinned the protection on an unreachable invariant; this
+/// fixture drives the fold itself and the association reads the claim
+/// ledger — NOT deletable, one bulk-delete away from destroying the
+/// run's checkpoint chain.
 #[tokio::test]
 async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
     seed_open_item(&state, ITEM).await;
-    let run_id = seed_run(&state, |projection| {
-        projection.current_work_item = Some(ITEM.to_string());
-    })
-    .await;
-    // The claim released at the run's terminal exit — the association
-    // the summary carries is all that names the unfinished work.
-    seed_released_claim(&state, &run_id, ITEM).await;
-    // Fixture self-check: the row carries the association the sweep
-    // found on prod (the evaluator's input, not the ledger's).
+    let run_id = seed_run(&state, |_| {}).await;
+    let claim_id = seed_landed_claim(&state, &run_id, ITEM).await;
+    seed_work_claimed_record(&state, &run_id, &claim_id, ITEM).await;
+    seed_work_landed_record(&state, &run_id, &claim_id, ITEM).await;
+    re_derive_run_row_through_the_fold(&state, &run_id).await;
+    // Fixture self-check: the fold's output row carries NO
+    // `current_work_item` — the ledger's claim is the only association
+    // left, exactly the shape the live case showed on prod.
     let row = state
         .stores
         .run_summaries
@@ -966,9 +1066,8 @@ async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
         .expect("run row read")
         .expect("run row exists");
     assert_eq!(
-        row.current_work_item.as_deref(),
-        Some(ITEM),
-        "the seeded row carries the current_work_item association"
+        row.current_work_item, None,
+        "the fold cleared the row copy at WorkLanded"
     );
     assert_every_door_refuses(
         &state,
@@ -979,26 +1078,38 @@ async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
     .await;
 }
 
-/// The control arm of work#2055: a current work item the materialized
-/// view knows CLOSED does not block — the run's work landed as far as
-/// the tracker says.
+/// The close arm of work#2218's closes-when: the SAME run, after its
+/// item closes — the ledger still names the item, the view now says
+/// closed — computes deletable. The blocker dissolves exactly when
+/// the item's work is done.
 #[tokio::test]
-async fn a_closed_current_work_item_stays_deletable() {
+async fn the_same_run_becomes_deletable_once_the_item_closes() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    seed_open_item(&state, ITEM).await;
+    let run_id = seed_run(&state, |_| {}).await;
+    let claim_id = seed_landed_claim(&state, &run_id, ITEM).await;
+    seed_work_claimed_record(&state, &run_id, &claim_id, ITEM).await;
+    seed_work_landed_record(&state, &run_id, &claim_id, ITEM).await;
+    re_derive_run_row_through_the_fold(&state, &run_id).await;
+    // While the item is open: the blocker stands.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        vec![DeletionBlockerDetail::of(
+            DeletionBlocker::OpenCurrentWorkItem
+        )],
+        "the landed claim's open item blocks the delete"
+    );
+    // The item closes: the same run becomes deletable.
     seed_closed_item(&state, ITEM).await;
-    let run_id = seed_run(&state, |projection| {
-        projection.current_work_item = Some(ITEM.to_string());
-    })
-    .await;
-    seed_released_claim(&state, &run_id, ITEM).await;
-
     assert_eq!(
         deletion_blockers_of(&state, &run_id)
             .await
             .expect("the gatherer reads the run"),
         Vec::new(),
-        "a closed current work item leaves the run deletable"
+        "the run becomes deletable once its item closes"
     );
 }
 
@@ -1038,6 +1149,131 @@ async fn a_filing_blocked_observation_refuses_the_delete_on_every_door() {
         .await
         .expect("materialize filing_blocked");
     assert_every_door_refuses(&state, &run_id, DeletionBlocker::FilingBlocked, Vec::new()).await;
+}
+
+//
+// The read-time archive rule at the delete door (work#1926, on
+// work#1372's Option B): an archived run's observation records read
+// the terminal `archived` state, materialized pre-archive states
+// notwithstanding, so neither record blocker ever names an ARCHIVED
+// run — the delete verdict agrees with the feed's archived rendering.
+// The NON-archived reading stays pinned by the refusal tests above.
+//
+
+#[tokio::test]
+async fn an_archived_run_with_materialized_untriaged_records_is_deletable() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    let seq = seed_observation(&state, &run_id).await;
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .materialize_observation_triage(
+            &run_id,
+            seq,
+            fabro_store::platform_records::ObservationState::Untriaged,
+        )
+        .await
+        .expect("materialize untriaged");
+    // The archived state itself satisfies the observations blocker.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        Vec::new(),
+        "an archived run's untriaged record no longer blocks the delete"
+    );
+    delete(&app(&state), &run_id, false, StatusCode::NO_CONTENT).await;
+    assert!(!run_exists(&state, &run_id).await);
+}
+
+#[tokio::test]
+async fn an_archived_run_with_materialized_filing_blocked_records_is_deletable() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    let seq = seed_observation(&state, &run_id).await;
+    state
+        .work_store()
+        .decide_observation(&run_id, seq, "filing_blocked", "filing failed", None)
+        .await
+        .expect("seed decision");
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .materialize_observation_triage(
+            &run_id,
+            seq,
+            fabro_store::platform_records::ObservationState::FilingBlocked,
+        )
+        .await
+        .expect("materialize filing_blocked");
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        Vec::new(),
+        "an archived run's filing-blocked record no longer blocks the delete"
+    );
+    // The batch door deletes it too (conflict-free).
+    let body = batch_delete(&app(&state), &run_id, false).await;
+    assert_eq!(
+        body["results"][0]["ok"], true,
+        "the batch door deletes: {body}"
+    );
+    assert!(!run_exists(&state, &run_id).await);
+}
+
+/// The page indicator reads the same rule as the door: one page, an
+/// archived run with an untriaged record beside a NON-archived run with
+/// the same record — only the archived row settles.
+#[tokio::test]
+async fn the_page_indicator_treats_an_archived_runs_records_as_settled() {
+    let state = test_app_state_with_isolated_storage();
+    let archived = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    seed_observation(&state, &archived).await;
+    let live = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &live).await;
+    let page: Vec<fabro_types::Run> = {
+        let mut rows = Vec::new();
+        for run_id in [&archived, &live] {
+            rows.push(
+                state
+                    .stores
+                    .run_summaries
+                    .get(run_id, Utc::now())
+                    .await
+                    .expect("run row read")
+                    .expect("run row exists"),
+            );
+        }
+        rows
+    };
+    let page = handler::deletion::page_deletion(&state, &page)
+        .await
+        .expect("the page derivation reads");
+    assert_eq!(
+        page.blockers.get(&archived),
+        Some(&Vec::new()),
+        "the archived row's untriaged record no longer blocks"
+    );
+    assert_eq!(
+        page.blockers.get(&live),
+        Some(&vec![DeletionBlockerDetail::of(
+            DeletionBlocker::UntriagedObservations
+        )]),
+        "the non-archived row keeps the untriaged blocker"
+    );
 }
 
 #[tokio::test]
@@ -1262,8 +1498,10 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         projection.status = RunStatus::HumanNeeded;
     })
     .await;
-    // 3. live_claim: the run holds a claim in state granted.
+    // 3. live_claim: the run holds a claim in state granted (the item's view says
+    //    closed so the current-item arm stays quiet, work#2218).
     let claim_run = seed_run(&state, |_| {}).await;
+    seed_closed_item(&state, "denkhaus/work#31").await;
     seed_claim(&state, &claim_run, "denkhaus/work#31").await;
     // 4. untriaged_observations: a record with no link and no decision.
     let untriaged = seed_run(&state, |_| {}).await;
@@ -1316,12 +1554,10 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
             .await
             .expect("another run works the item");
     }
-    // 8. open_current_work_item (work#2055): the run's own association resolves to
-    //    an open item — the claim released, the summary still carries the item.
-    let current = seed_run(&state, |projection| {
-        projection.current_work_item = Some("denkhaus/work#75".to_string());
-    })
-    .await;
+    // 8. open_current_work_item (work#2218): the run's own association — its
+    //    ledger's latest claim, live or terminal — names an open item (the claim
+    //    released; the fold cleared the row copy long ago).
+    let current = seed_run(&state, |_| {}).await;
     seed_open_item(&state, "denkhaus/work#75").await;
     seed_released_claim(&state, &current, "denkhaus/work#75").await;
     // 9. pr_open: the run has a pull request that is not merged or closed.

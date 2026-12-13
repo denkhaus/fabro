@@ -32,7 +32,7 @@ export interface WorkItemCreateRequest {
      */
     'lane'?: string;
     /**
-     * Observation records this item files from (ADR-0044: filing IS linking). The server writes the work-item links in the same request — idempotent, dedupe at the link. Optional: an item may be filed without observations.
+     * Observation records this item files from (filing IS linking). The server writes the work-item links in the same request — idempotent, dedupe at the link. Optional: an item may be filed without observations.
      */
     'observations'?: Array<ObservationRef>;
 }

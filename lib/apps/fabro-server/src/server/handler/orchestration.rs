@@ -23,9 +23,10 @@ use axum::{Json, Router};
 use axum_extra::extract::Query as ExtraQuery;
 use fabro_api::types::{
     GlobalObservation, GlobalObservationList, ObservationManageRequest,
-    ObservationManageRequestAction, ObservationManageResponse, ObservationWorkItemLink,
-    PaginationMeta, RunMergeResponse, RunObservation, RunObservationList,
-    RunOrchestrationMarkRequest, RunOrchestrationMarkResponse, RunQueueList, RunResolveResponse,
+    ObservationManageRequestAction, ObservationManageResponse, ObservationRemoveRequest,
+    ObservationRemoveResponse, ObservationWorkItemLink, PaginationMeta, RunMergeResponse,
+    RunObservation, RunObservationList, RunOrchestrationMarkRequest, RunOrchestrationMarkResponse,
+    RunQueueList, RunResolveResponse,
 };
 use fabro_store::platform_records::{
     ObservationRecordedRecord, ObservationState, PlatformRecord, PlatformRecordKind,
@@ -67,6 +68,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/{id}/observations", get(list_observations))
         .route("/observations", get(list_global_observations))
         .route("/observations/manage", post(manage_observation))
+        .route("/observations/remove", post(remove_observation))
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -78,6 +80,23 @@ struct ObservationFeedQuery {
     sort:     Option<String>,
     limit:    Option<u32>,
     page:     Option<u32>,
+}
+
+/// Parse a feed filter's wire string through the enum's derived
+/// `EnumString`, with the 400 naming every variant from strum
+/// `VariantNames`: the wire vocabulary AND its prose list are the
+/// enum's own, never a hand-written cascade that drifts on every
+/// rename (denkhaus/work#1622, the AGENTS.md strum policy).
+fn wire_enum<T>(raw: &str, label: &str) -> Result<T, ApiError>
+where
+    T: std::str::FromStr + strum::VariantNames,
+{
+    raw.parse::<T>().map_err(|_| {
+        ApiError::bad_request(format!(
+            "unknown {label} '{raw}' ({})",
+            <T as strum::VariantNames>::VARIANTS.join(" | ")
+        ))
+    })
 }
 
 /// The global observations feed: every run's observation records in one
@@ -117,34 +136,16 @@ async fn list_global_observations(
         ),
         None => None,
     };
-    let category = match params.category.as_deref() {
-        None => None,
-        Some("painpoint") => Some(fabro_types::ObservationCategory::Painpoint),
-        Some("note") => Some(fabro_types::ObservationCategory::Note),
-        Some("deferred") => Some(fabro_types::ObservationCategory::Deferred),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown category '{other}' (painpoint | note | deferred)"
-            )));
-        }
-    };
-    let triage_filter = match params.triage.as_deref() {
-        None => None,
-        Some("none") => Some(ObservationState::None),
-        Some("untriaged") => Some(ObservationState::Untriaged),
-        Some("filed") => Some(ObservationState::Filed),
-        Some("in_progress") => Some(ObservationState::InProgress),
-        Some("closed") => Some(ObservationState::Closed),
-        Some("reviewed") => Some(ObservationState::Reviewed),
-        Some("filing_blocked") => Some(ObservationState::FilingBlocked),
-        Some("archived") => Some(ObservationState::Archived),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown state '{other}' (none | untriaged | filed | in_progress | closed \
-                 | reviewed | filing_blocked | archived)"
-            )));
-        }
-    };
+    let category = params
+        .category
+        .as_deref()
+        .map(|raw| wire_enum::<fabro_types::ObservationCategory>(raw, "category"))
+        .transpose()?;
+    let triage_filter = params
+        .triage
+        .as_deref()
+        .map(|raw| wire_enum::<ObservationState>(raw, "state"))
+        .transpose()?;
 
     let store = state.stores.run_summaries.platform_records();
     let offset = (page - 1) * page_size;
@@ -683,6 +684,76 @@ async fn manage_observation(
         decided_at: stored_decision.decided_at,
         by_run:     stored_decision.by_run.map(|run| run.to_string()),
         item_key:   None,
+    })
+    .into_response())
+}
+
+/// The per-row removal door (denkhaus/work#1550): one observation
+/// record, by its append-only `(runId, seq)` identity, deleted after
+/// the UI's explicit confirmation — the record row and its
+/// MATERIALIZED triage state go together. Destructive and
+/// unrecoverable. User-only (the link/unlink posture): a run worker
+/// principal is refused — a workflow never erases observation history.
+/// Work-store rows keyed to the identity (links, decisions) stay
+/// behind as inert rows, the same state a link written for a
+/// not-yet-appended seq sits in.
+async fn remove_observation(
+    RequiredRunManagementActor(principal): RequiredRunManagementActor,
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<ObservationRemoveRequest>,
+) -> Result<Response, ApiError> {
+    // User-only (the link/unlink posture): a workflow never erases
+    // observation history — the door is the operator's, on the UI the
+    // confirmation guards.
+    if !matches!(principal, Principal::User(_)) {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "Removing observation records is a user operation — run workers may not erase \
+             observation history (denkhaus/work#1550, the link/unlink posture)."
+                .to_string(),
+            "observation_remove_not_allowed",
+        ));
+    }
+    let run_id: RunId = request.run_id.parse().map_err(|err| {
+        ApiError::bad_request(format!("invalid runId '{}': {err}", request.run_id))
+    })?;
+    let seq = u64::try_from(request.seq).map_err(|_| {
+        ApiError::bad_request(format!(
+            "seq must be a record's non-negative per-run seq, not {}",
+            request.seq
+        ))
+    })?;
+    let removed = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .remove_observation(&run_id, seq)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = ?err, run_id = %run_id, seq, "observation removal failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Removing the observation record failed.",
+            )
+        })?;
+    if !removed {
+        return Err(ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            format!(
+                "No observation record {seq} on run {run_id} — the door keys on the record's \
+                 append-only identity."
+            ),
+            "observation_not_found",
+        ));
+    }
+    info!(
+        run_id = %run_id,
+        seq,
+        "observation record removed by the operator"
+    );
+    Ok(Json(ObservationRemoveResponse {
+        run_id: run_id.to_string(),
+        seq:    request.seq,
     })
     .into_response())
 }

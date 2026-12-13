@@ -72,7 +72,7 @@ export interface AutomationScheduleTrigger {
      */
     'enabled_at'?: string | null;
     /**
-     * The derived health state (denkhaus/work#1931): the declared policy evaluated server-side over the run history and the trigger\'s own facts. Four benign arms — `exempt` (disabled), `grace` (fresh enablement), `in_flight` (a lap is running), `healthy` (a fresh pass, skip, or a quiet with a known cause) — and two alarm arms, `stalled` (the silent stall) and `hung` (a run past the lap-latency window). A trip emits one event plus one aggregated notification; the facility never auto-repairs (ADR-0019). Read-only; input values are stripped; never persisted.
+     * The derived health state (denkhaus/work#1931): the declared policy evaluated server-side over the run history and the trigger\'s own facts. Four benign arms — `exempt` (disabled), `grace` (fresh enablement), `in_flight` (a lap is running), `healthy` (a fresh pass, skip, or a quiet with a known cause) — and two alarm arms, `stalled` (the silent stall) and `hung` (a run past the lap-latency window). A trip emits one event plus one aggregated notification; the facility never auto-repairs. Read-only; input values are stripped; never persisted.
      */
     'health'?: AutomationScheduleHealth;
 }

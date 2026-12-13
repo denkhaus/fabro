@@ -3,9 +3,33 @@
 slow-timeout = { period = "1s", terminate-after = 3 }
 leak-timeout = "500ms"
 
+    # The CLI run-execution tests (work#1669 adjacent repair): each
+    # spawns a full `fabro run` dry run on the host sandbox — 4.6-20s
+    # solo, over the 24s package kill under the full-workspace gate's
+    # parallel load (run 01M9QNH69BK22A2QJNDF9466VN tester: repeated
+    # 24s hard kills, both retries). Same "one long tail test" class
+    # as the docker scenarios below.
+    # Keep this before the general fabro-cli override because the
+    # first match wins.
+    [[profile.default.overrides]]
+    filter = """
+        package(fabro-cli) & (
+            test(=cmd::dump::dump_exports_blob_refs_and_artifacts_together)
+            | test(=cmd::dump::dump_exports_large_command_output_backed_by_blob_refs)
+            | test(=cmd::events::events_pretty_formats_small_run)
+        )
+    """
+    slow-timeout = { period = "30s", terminate-after = 3 }
+
+    # fabro-cli's dump ITs (work#2216) pass solo in ~9.5s but were
+    # hard-killed at 24s (6s x 4) by the full-workspace quality gate's
+    # parallel load — the starved-under-load class fabro-work already
+    # carries 30s x 4 room for (work#1589 fold 2): the gate and CI run
+    # the same full-suite load shape, so the default profile now grants
+    # this package the same budget the ci profile already does.
     [[profile.default.overrides]]
     filter = "package(fabro-cli)"
-    slow-timeout = { period = "6s", terminate-after = 4 }
+    slow-timeout = { period = "30s", terminate-after = 4 }
 
     # Docker scenarios allow 60s for a cold image pull; leave time for cleanup.
     # Keep this before the general server override because the first match wins.

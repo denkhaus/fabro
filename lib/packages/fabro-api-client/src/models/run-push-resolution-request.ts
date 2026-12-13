@@ -15,7 +15,7 @@
 
 
 /**
- * One resolve push through the door (ADR-0047): the commit to land on the run\'s own branch. The branch is derived from the run in the path — there is no branch parameter to pass.
+ * One resolve push through the door: the commit to land on the run\'s own branch. The branch is derived from the run in the path — there is no branch parameter to pass.
  */
 export interface RunPushResolutionRequest {
     /**

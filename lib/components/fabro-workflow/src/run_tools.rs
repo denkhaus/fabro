@@ -1708,6 +1708,8 @@ mod tests {
                     "data": [{
                         "run": pending,
                         "verdict": "pending",
+                        "merge_verdict": "pending",
+                        "closable_verdict": "pending",
                         "work_item": "denkhaus/work#7"
                     }],
                     "meta": {"has_more": false}
@@ -1736,6 +1738,10 @@ mod tests {
         assert!(body.contains(target.to_string().as_str()), "{body}");
         assert!(body.contains("denkhaus/work#7"), "{body}");
         assert!(body.contains("verdict=pending"), "{body}");
+        assert!(
+            body.contains("merge_verdict=pending closable_verdict=pending"),
+            "the line carries both field-named verdicts (work#1616): {body}"
+        );
     }
 
     /// `fabro_observation_list` (ADR-0039 stage D part 2): a run's
@@ -1812,7 +1818,7 @@ mod tests {
                 then.status(200).json_body(json!({
                     "item": work_item("denkhaus/work#7", "Adjudicate the develop line"),
                     "radius": [work_item("denkhaus/work#9", "Watchdog tuning")],
-                    "residual": []
+                    "residualRadius": []
                 }));
             })
             .await;

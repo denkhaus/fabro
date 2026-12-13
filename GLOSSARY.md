@@ -253,6 +253,13 @@ exception).
   painpoint's disposition, any workflow); the adjudicator judges RUNS
   (the merge verdict, the close).
 
+## Verdict-authorized close
+
+The close authority over claimed work items: an item closes only when
+its claim settled under `merge: verified` (an adjudicated park) or
+`closable: enabled` (an integrated pull request). The line certifies
+landed work; the manager's hand never closes.
+
 ## Triager
 
 The scheduler-driven workflow (ADR-0044) that owns GLOBAL painpoint
@@ -277,6 +284,21 @@ merge-enabled run of a repo/project — serializes, merges, resolves
 conflicts — and marks `closable` on the run record. Owns technical
 integration, never the content verdict; parks (operator escalation)
 on unresolvable conflicts.
+
+## Resolve door
+
+The merger's settle path for parked runs and conflicts: it merges
+conflict unions through a resolved write, archives settled parks, and
+writes closable verdicts. The line's door — the manager's hands stay
+off it.
+
+## Drain
+
+The line's own reduction of its blocked board: parked runs settle
+through the resolve door, their underlying work items close through
+the verdict-authorized close, and the freed claims release. The line
+manager watches the drain's rate and escalates stalls; it never drains
+by hand.
 
 ## Flow kernel
 

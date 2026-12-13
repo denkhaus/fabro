@@ -15,7 +15,7 @@
 
 
 /**
- * Link or unlink one work item to one observation record, named by its append-only (runId, seq) identity (ADR-0038).
+ * Link or unlink one work item to one observation record, named by its append-only (runId, seq) identity.
  */
 export interface WorkObservationLinkRequest {
     'itemKey': string;

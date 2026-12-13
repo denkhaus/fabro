@@ -127,6 +127,16 @@ def test-vendor-snapshot-path []: nothing -> nothing {
     assert-eq (verification_commons vendor-snapshot-path? 'vendorx/petri/x') false 'a vendor-prefixed sibling is not a snapshot file'
 }
 
+# The vendor-churn remedy prose (work#1669): ONE builder in the module,
+# both RED arms print it line for line — the two guidance lines the
+# implementer fail-fast and the qualitygate vendor tier teach.
+def test-vendor-churn-remedy-lines []: nothing -> nothing {
+    let lines = (verification_commons vendor-churn-remedy-lines)
+    assert-eq ($lines | length) 2 'the remedy is exactly two lines'
+    assert-contains ($lines | get 0) 'exempt from formatting drift' 'the first line names the exemption'
+    assert-contains ($lines | get 1) 'just vendor export' 'the second line names the export door'
+}
+
 # --- 1c. pure pins: test-file classification + web predicate ---------------
 
 def test-test-file-classification []: nothing -> nothing {
@@ -856,6 +866,7 @@ def test-no-mirror-regrows []: nothing -> nothing {
         'def vendor-snapshot-path?'
         'def vendor-whitespace-only?'
         'def vendor-churn-split'
+        'def vendor-churn-remedy-lines'
         'def red-location'
         'def inherited-red-probe'
     ]
@@ -881,6 +892,7 @@ def test-no-mirror-regrows []: nothing -> nothing {
         "str starts-with 'lib/components/fabro-dot/src/'"
         "str ends-with '/args.rs'"
         "str ends-with '/main.rs'"
+        'vendored snapshots are exempt from formatting drift'
     ]
     for pair in [
         ['verify.nu' $VERIFY_SRC]
@@ -973,6 +985,7 @@ def main []: nothing -> nothing {
     test-vendor-predicate
     test-vendor-snapshot-path
     test-vendor-churn-split
+    test-vendor-churn-remedy-lines
     test-clap-surface-predicate
     test-script-reference-predicate
     test-help-snapshot-names

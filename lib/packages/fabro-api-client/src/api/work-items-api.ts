@@ -91,9 +91,9 @@ import type { WorkProjectUpsertRequest } from '../models';
 export const WorkItemsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -136,9 +136,9 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
+         * The server mutex plus candidate selection (the `fabro_work_next` tool). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimNextRequest} workClaimNextRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -183,7 +183,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          *
          * @summary Close a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCloseRequest} workItemCloseRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -228,7 +228,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          *
          * @summary File a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCreateRequest} workItemCreateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -273,7 +273,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
          * @summary Delete a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -313,7 +313,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing minus the shelf (archived runs are SHELVED, work#1952 — the archive is the outcome shelf, not a flight state, so the door drops them before classification; the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked needs-human run is a DELIBERATE hold, not work in flight (denkhaus/work#1591) — it never blocks, but it rides `parked` so the refusal names what awaits the operator\'s disposition; a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when the `active` and `blocking` arrays are empty (parked holds never close it). Callers fail closed: an unreachable door is a refused gate, never an open one.
          * @summary The claim-hold verdict door (push gate classification)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -354,7 +354,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -398,10 +398,10 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with, ADR-0038). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
+         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
          * @summary List the runs linked to a work item
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -447,7 +447,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The server mutex. One non-terminal claim exists per item and per run; a losing concurrent grant returns outcome=conflict with the live claim.
          * @summary Atomically grant a work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimGrantRequest} workClaimGrantRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -492,7 +492,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -535,9 +535,9 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The closure-radius chain\'s link edge (ADR-0038): a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
+         * The closure-radius chain\'s link edge: a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
          * @summary Link a work item to an observation record
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -622,7 +622,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          *
          * @summary List live claims of a project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -662,7 +662,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
          * @summary List a project\'s Blocked-By dependency edges
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -702,12 +702,12 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          *
          * @summary List work items of a project (open, or text-searched)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {string} [lane] Lane name; filters by the project\&#39;s lane label.
          * @param {string} [query] Plain-keyword text search over item title and body, INCLUDING closed items (duplicate checks before filing need the closed half). Without &#x60;query&#x60; the call lists items per &#x60;state&#x60; (open by default), sorted by priority then recency; with &#x60;query&#x60; the tracker\&#39;s search ranks by relevance instead and &#x60;state&#x60; does not apply.
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
-         * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
+         * @param {ListWorkItemsPriorityEnum} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665). The value is an enum: a free-form string never builds a &#x60;prio:&#x60; label (a comma-bearing value would inject labels into the tracker query — work#1669); the server refuses values outside the enum.
          * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
          * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
@@ -718,7 +718,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listWorkItems: async (projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: ListWorkItemsPriorityEnum, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'projectId' is not null or undefined
             assertParamExists('listWorkItems', 'projectId', projectId)
             const localVarPath = `/api/v1/projects/{projectId}/work-items`
@@ -838,7 +838,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The item-lock door (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door, regardless of its lane; the lane itself stays untouched. The lock has no TTL — it stands until an operator unlocks it. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 while the item carries a live claim.
          * @summary Place the operator lock on a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -883,7 +883,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
          * @summary Set a work item\'s priority (0-4)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemPriorityRequest} workItemPriorityRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -926,9 +926,9 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization: force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -973,7 +973,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
          * @summary Re-lane an unambiguously misrouted work item to the operator queue
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRelaneRequest} workItemRelaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1104,7 +1104,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
          *
          * @summary Retrieve one work item
          * @param {string} itemKey Provider-stable item identity, e.g. &#x60;denkhaus/work#123&#x60;.
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1148,9 +1148,9 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1235,7 +1235,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1280,7 +1280,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1325,7 +1325,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * The lock door\'s lift (denkhaus/work#1420): the item becomes grantable again; the lane is untouched. Unlocking an unlocked item succeeds (the response just reports the item unlocked). User-only: a run worker principal is refused.
          * @summary Lift the operator lock from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1368,9 +1368,9 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         * Spec corrections must reach every later reader (fabro-4c81 under ADR-0032): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
+         * Spec corrections must reach every later reader (fabro-4c81): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
          * @summary Edit a work item\'s title and/or body in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemUpdateRequest} workItemUpdateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1415,7 +1415,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
         /**
          * Creates or updates the project\'s tracker configuration. The path id is authoritative; the body omits it.
          * @summary Create or replace a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkProjectUpsertRequest} workProjectUpsertRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1467,9 +1467,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = WorkItemsApiAxiosParamCreator(configuration)
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1481,9 +1481,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
+         * The server mutex plus candidate selection (the `fabro_work_next` tool). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimNextRequest} workClaimNextRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1497,7 +1497,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary Close a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCloseRequest} workItemCloseRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1511,7 +1511,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary File a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCreateRequest} workItemCreateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1525,7 +1525,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
          * @summary Delete a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1538,7 +1538,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing minus the shelf (archived runs are SHELVED, work#1952 — the archive is the outcome shelf, not a flight state, so the door drops them before classification; the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked needs-human run is a DELIBERATE hold, not work in flight (denkhaus/work#1591) — it never blocks, but it rides `parked` so the refusal names what awaits the operator\'s disposition; a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when the `active` and `blocking` arrays are empty (parked holds never close it). Callers fail closed: an unreachable door is a refused gate, never an open one.
          * @summary The claim-hold verdict door (push gate classification)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1552,7 +1552,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1563,10 +1563,10 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with, ADR-0038). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
+         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
          * @summary List the runs linked to a work item
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1579,7 +1579,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The server mutex. One non-terminal claim exists per item and per run; a losing concurrent grant returns outcome=conflict with the live claim.
          * @summary Atomically grant a work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimGrantRequest} workClaimGrantRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1593,7 +1593,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1605,9 +1605,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The closure-radius chain\'s link edge (ADR-0038): a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
+         * The closure-radius chain\'s link edge: a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
          * @summary Link a work item to an observation record
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1634,7 +1634,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary List live claims of a project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1647,7 +1647,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
          * @summary List a project\'s Blocked-By dependency edges
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1660,12 +1660,12 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary List work items of a project (open, or text-searched)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {string} [lane] Lane name; filters by the project\&#39;s lane label.
          * @param {string} [query] Plain-keyword text search over item title and body, INCLUDING closed items (duplicate checks before filing need the closed half). Without &#x60;query&#x60; the call lists items per &#x60;state&#x60; (open by default), sorted by priority then recency; with &#x60;query&#x60; the tracker\&#39;s search ranks by relevance instead and &#x60;state&#x60; does not apply.
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
-         * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
+         * @param {ListWorkItemsPriorityEnum} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665). The value is an enum: a free-form string never builds a &#x60;prio:&#x60; label (a comma-bearing value would inject labels into the tracker query — work#1669); the server refuses values outside the enum.
          * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
          * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
@@ -1676,7 +1676,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
+        async listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: ListWorkItemsPriorityEnum, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkItemListResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['WorkItemsApi.listWorkItems']?.[localVarOperationServerIndex]?.url;
@@ -1697,7 +1697,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The item-lock door (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door, regardless of its lane; the lane itself stays untouched. The lock has no TTL — it stands until an operator unlocks it. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 while the item carries a live claim.
          * @summary Place the operator lock on a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1711,7 +1711,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
          * @summary Set a work item\'s priority (0-4)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemPriorityRequest} workItemPriorityRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1723,9 +1723,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization: force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1739,7 +1739,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
          * @summary Re-lane an unambiguously misrouted work item to the operator queue
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRelaneRequest} workItemRelaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1781,7 +1781,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
          *
          * @summary Retrieve one work item
          * @param {string} itemKey Provider-stable item identity, e.g. &#x60;denkhaus/work#123&#x60;.
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1792,9 +1792,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1821,7 +1821,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1835,7 +1835,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1849,7 +1849,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * The lock door\'s lift (denkhaus/work#1420): the item becomes grantable again; the lane is untouched. Unlocking an unlocked item succeeds (the response just reports the item unlocked). User-only: a run worker principal is refused.
          * @summary Lift the operator lock from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1861,9 +1861,9 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Spec corrections must reach every later reader (fabro-4c81 under ADR-0032): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
+         * Spec corrections must reach every later reader (fabro-4c81): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
          * @summary Edit a work item\'s title and/or body in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemUpdateRequest} workItemUpdateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1877,7 +1877,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
         /**
          * Creates or updates the project\'s tracker configuration. The path id is authoritative; the body omits it.
          * @summary Create or replace a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkProjectUpsertRequest} workProjectUpsertRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1898,9 +1898,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
     const localVarFp = WorkItemsApiFp(configuration)
     return {
         /**
-         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+         * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
          * @summary Add a Blocked-By dependency edge to a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1909,9 +1909,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.blockWorkItem(projectId, workItemBlockRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
+         * The server mutex plus candidate selection (the `fabro_work_next` tool). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
          * @summary Grant the next eligible work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimNextRequest} workClaimNextRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1922,7 +1922,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          *
          * @summary Close a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCloseRequest} workItemCloseRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1933,7 +1933,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          *
          * @summary File a work item in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemCreateRequest} workItemCreateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1944,7 +1944,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
          * @summary Delete a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1954,7 +1954,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing minus the shelf (archived runs are SHELVED, work#1952 — the archive is the outcome shelf, not a flight state, so the door drops them before classification; the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked needs-human run is a DELIBERATE hold, not work in flight (denkhaus/work#1591) — it never blocks, but it rides `parked` so the refusal names what awaits the operator\'s disposition; a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when the `active` and `blocking` arrays are empty (parked holds never close it). Callers fail closed: an unreachable door is a refused gate, never an open one.
          * @summary The claim-hold verdict door (push gate classification)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1965,7 +1965,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
          * @summary Get one work item by key
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1973,10 +1973,10 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.getWorkItem(itemKey, projectId, options).then((request) => request(axios, basePath));
         },
         /**
-         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with, ADR-0038). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
+         * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
          * @summary List the runs linked to a work item
          * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -1986,7 +1986,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The server mutex. One non-terminal claim exists per item and per run; a losing concurrent grant returns outcome=conflict with the live claim.
          * @summary Atomically grant a work item to a run
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkClaimGrantRequest} workClaimGrantRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1997,7 +1997,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
          * @summary Assign a work item to a lane, or clear its lane
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLaneRequest} workItemLaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2006,9 +2006,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.laneWorkItem(projectId, workItemLaneRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The closure-radius chain\'s link edge (ADR-0038): a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
+         * The closure-radius chain\'s link edge: a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
          * @summary Link a work item to an observation record
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2029,7 +2029,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          *
          * @summary List live claims of a project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2039,7 +2039,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
          * @summary List a project\'s Blocked-By dependency edges
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2049,12 +2049,12 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          *
          * @summary List work items of a project (open, or text-searched)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {string} [lane] Lane name; filters by the project\&#39;s lane label.
          * @param {string} [query] Plain-keyword text search over item title and body, INCLUDING closed items (duplicate checks before filing need the closed half). Without &#x60;query&#x60; the call lists items per &#x60;state&#x60; (open by default), sorted by priority then recency; with &#x60;query&#x60; the tracker\&#39;s search ranks by relevance instead and &#x60;state&#x60; does not apply.
          * @param {number} [limit] Maximum items to return (1-100); also the page size.
          * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
-         * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
+         * @param {ListWorkItemsPriorityEnum} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665). The value is an enum: a free-form string never builds a &#x60;prio:&#x60; label (a comma-bearing value would inject labels into the tracker query — work#1669); the server refuses values outside the enum.
          * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
          * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
          * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
@@ -2065,7 +2065,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
+        listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: ListWorkItemsPriorityEnum, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig): AxiosPromise<WorkItemListResponse> {
             return localVarFp.listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options).then((request) => request(axios, basePath));
         },
         /**
@@ -2080,7 +2080,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The item-lock door (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door, regardless of its lane; the lane itself stays untouched. The lock has no TTL — it stands until an operator unlocks it. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 while the item carries a live claim.
          * @summary Place the operator lock on a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2091,7 +2091,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
          * @summary Set a work item\'s priority (0-4)
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemPriorityRequest} workItemPriorityRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2100,9 +2100,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.priorityWorkItem(projectId, workItemPriorityRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
+         * The refresh door of the read-view materialization: force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
          * @summary Refresh the materialized work-item view from the forge
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRefreshRequest} workItemRefreshRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2113,7 +2113,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
          * @summary Re-lane an unambiguously misrouted work item to the operator queue
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemRelaneRequest} workItemRelaneRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2146,7 +2146,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
          *
          * @summary Retrieve one work item
          * @param {string} itemKey Provider-stable item identity, e.g. &#x60;denkhaus/work#123&#x60;.
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2154,9 +2154,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.retrieveWorkItem(itemKey, projectId, options).then((request) => request(axios, basePath));
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -2177,7 +2177,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
          * @summary Remove a Blocked-By dependency edge from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemBlockRequest} workItemBlockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2188,7 +2188,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
          * @summary Remove a work-item observation link
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkObservationLinkRequest} workObservationLinkRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2199,7 +2199,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * The lock door\'s lift (denkhaus/work#1420): the item becomes grantable again; the lane is untouched. Unlocking an unlocked item succeeds (the response just reports the item unlocked). User-only: a run worker principal is refused.
          * @summary Lift the operator lock from a work item
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemLockRequest} workItemLockRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2208,9 +2208,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.unlockWorkItem(projectId, workItemLockRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Spec corrections must reach every later reader (fabro-4c81 under ADR-0032): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
+         * Spec corrections must reach every later reader (fabro-4c81): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
          * @summary Edit a work item\'s title and/or body in the project\'s tracker
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkItemUpdateRequest} workItemUpdateRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2221,7 +2221,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
         /**
          * Creates or updates the project\'s tracker configuration. The path id is authoritative; the body omits it.
          * @summary Create or replace a work project
-         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+         * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {WorkProjectUpsertRequest} workProjectUpsertRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2237,9 +2237,9 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
  */
 export class WorkItemsApi extends BaseAPI {
     /**
-     * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver, ADR-0058). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
+     * The dependency-edge door (denkhaus/work#1682): the item named by `itemKey` is not grantable by the claim pool or the grant door while the item named by `blockedBy` is open — enforcement is hard on claim only (operator decision 2026-12-07), the close door stays free; a closed blocker makes the edge inert. Idempotent for an existing edge. User-only: a run worker principal is refused (the lane-move posture). Both item keys must name this project\'s tracker repo (400; cross-repo edges land with the stage-2 foreign-key resolver). Refused with 409 when the edge would close a dependency cycle (the refusal names the chain) or when the item would block itself; both item keys must name real items (404).
      * @summary Add a Blocked-By dependency edge to a work item
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemBlockRequest} workItemBlockRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2249,9 +2249,9 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The server mutex plus candidate selection (the `fabro_work_next` tool, ADR-0032). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
+     * The server mutex plus candidate selection (the `fabro_work_next` tool). Lists the project\'s open items from its tracker, skips items with live claims, and atomically grants the highest-priority free item. A run that already holds an item gets outcome=already_held; an empty queue returns outcome=empty.
      * @summary Grant the next eligible work item to a run
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkClaimNextRequest} workClaimNextRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2263,7 +2263,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      *
      * @summary Close a work item in the project\'s tracker
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemCloseRequest} workItemCloseRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2275,7 +2275,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      *
      * @summary File a work item in the project\'s tracker
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemCreateRequest} workItemCreateRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2287,7 +2287,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * Operator-only door (a user principal; a worker principal is refused). Removes the project record and everything scoped to it in fabro\'s own database: the materialized work-item view, the operator item locks, the observation links, and the project\'s claim ledger rows (terminal history included, with their events and pending outbox entries). The runs\' own claim platform records stay as run history; observation triage decisions are keyed on the observation alone and stay as well.  Fail-closed on live claims: while the project holds a claim in `granted`, `active` or `awaiting_merge`, the door refuses with `409`, names the live count, and nothing moves — release the claims first (`fabro work release`).  The tracker repository on the forge is NOT touched: its issues and labels stay, and archiving the repository remains an operator decision.
      * @summary Delete a work project
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2298,7 +2298,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The server-owned classification the push gate consumes (denkhaus/work#1474, the loop→core promotion of the retired nu mirror): one read answers both gate conditions — the active (non-terminal) runs of the FULL listing minus the shelf (archived runs are SHELVED, work#1952 — the archive is the outcome shelf, not a flight state, so the door drops them before classification; the door classifies terminality itself, never the server\'s `is_active` scoping, so a parked `human_needed` run is never active) and the project\'s live claims that hold the line. A claim blocks while its run is genuinely in flight: live claim states only; a claim on a parked needs-human run is a DELIBERATE hold, not work in flight (denkhaus/work#1591) — it never blocks, but it rides `parked` so the refusal names what awaits the operator\'s disposition; a claim on another terminal run never blocks (the reconciler heals it — run status is the truth); a claim whose run resolves to no row of the listing is reconciler territory. The verdict computation lives in `fabro-work` (`gate_verdict`) beside the hold seam, so a waiting-family change lands there alone. `open` is true exactly when the `active` and `blocking` arrays are empty (parked holds never close it). Callers fail closed: an unreachable door is a refused gate, never an open one.
      * @summary The claim-hold verdict door (push gate classification)
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2310,7 +2310,7 @@ export class WorkItemsApi extends BaseAPI {
      * The work item at `itemKey`, including closed items. The detail read the web work view links its key column to (denkhaus/work #1235): the list\'s text `query` searches title and body, so a key-addressed fetch needs its own door. Read-only; every mutation keeps its own endpoint. The key rides a QUERY parameter — it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable (the first live proof of the path form 400\'d on the encoded slash, 2026-11-10).
      * @summary Get one work item by key
      * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2319,10 +2319,10 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with, ADR-0038). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
+     * The item\'s linked runs (denkhaus/work#1536): the runs that claimed the item, over the WHOLE claim history — released and superseded claims included, the claim ledger is the item → runs edge (the same walk the closure radius starts with). Answers the run summaries the runs list serves (the canonical `Run` shape), ordered NEWEST FIRST by each run\'s creation time. A run whose durable summary row is gone (deleted before the claim) is skipped, never an error — the summary row is the projection this door serves. The key rides a QUERY parameter for the same reason as the detail door: it is opaque and provider-stable (`owner/repo#n` today), and a slash inside a path parameter is not routable. Read-only; same authorization as the item detail read — every run-management actor of the project may read.
      * @summary List the runs linked to a work item
      * @param {string} itemKey The work item key (e.g. &#x60;owner/repo#12&#x60;).
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2333,7 +2333,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The server mutex. One non-terminal claim exists per item and per run; a losing concurrent grant returns outcome=conflict with the live claim.
      * @summary Atomically grant a work item to a run
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkClaimGrantRequest} workClaimGrantRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2345,7 +2345,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The tranche-model session operation (denkhaus/work#1065): moves an item between the project\'s declared lanes or removes it from every lane (`lane` omitted/null). The lane name is validated against the project\'s laneLabels like `lane` on create. User-only: a run worker principal is refused — general lane moves are the human surface. The ONE narrow exception is the run\'s re-lane door (`relaneWorkItem`): since the operator decision of 2026-12-12 (denkhaus/work#2154) a run may move an unambiguously misrouted item to the declared no-lane + ops placement, never to any other lane.
      * @summary Assign a work item to a lane, or clear its lane
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemLaneRequest} workItemLaneRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2355,9 +2355,9 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The closure-radius chain\'s link edge (ADR-0038): a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
+     * The closure-radius chain\'s link edge: a work item links to an observation record by its append-only (runId, seq) identity, and the link lives only in fabro\'s database. Idempotent — filing dedupes at the link, an already-linked pair reports `already_linked`, never a second row. User-only: a run worker principal is refused (the lane-move posture); the run-end hook writes links internally server-side.
      * @summary Link a work item to an observation record
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkObservationLinkRequest} workObservationLinkRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2380,7 +2380,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      *
      * @summary List live claims of a project
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2391,7 +2391,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * Every dependency edge of the project (denkhaus/work#1682), ordered by blocked key then blocking key. Workers read their own project\'s edges only (the foreign-read refusal the item doors carry).
      * @summary List a project\'s Blocked-By dependency edges
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2402,12 +2402,12 @@ export class WorkItemsApi extends BaseAPI {
     /**
      *
      * @summary List work items of a project (open, or text-searched)
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {string} [lane] Lane name; filters by the project\&#39;s lane label.
      * @param {string} [query] Plain-keyword text search over item title and body, INCLUDING closed items (duplicate checks before filing need the closed half). Without &#x60;query&#x60; the call lists items per &#x60;state&#x60; (open by default), sorted by priority then recency; with &#x60;query&#x60; the tracker\&#39;s search ranks by relevance instead and &#x60;state&#x60; does not apply.
      * @param {number} [limit] Maximum items to return (1-100); also the page size.
      * @param {string} [label] Raw tracker label name (e.g. &#x60;prio:p0&#x60;); filters by this label in addition to the project (and lane) labels, in both list and search modes.
-     * @param {string} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665).
+     * @param {ListWorkItemsPriorityEnum} [priority] Priority name (canonical values &#x60;p0&#x60;-&#x60;p3&#x60;); filters by the &#x60;prio:&lt;priority&gt;&#x60; tracker label in addition to the project (and lane) labels, in both list and search modes — the same label mechanism the tracker\&#39;s lane and raw-label filters ride (denkhaus/work#1665). The value is an enum: a free-form string never builds a &#x60;prio:&#x60; label (a comma-bearing value would inject labels into the tracker query — work#1669); the server refuses values outside the enum.
      * @param {ListWorkItemsSortEnum} [sort] Server-side sort column (denkhaus/work#1853; the list-sort convention every list door follows — the runs list\&#39;s &#x60;sort&#x60; + &#x60;direction&#x60; pair): &#x60;sort&#x3D;&lt;column&gt;&#x60; ascending, &#x60;sort&#x3D;-&lt;column&gt;&#x60; descending, with &#x60;direction&#x60; as the explicit form of the same thing. Without it the listing keeps the tracker\&#39;s own order (priority, then recency). The sort applies over the WHOLE project before paging — the materialized view orders every row, then cuts the page. Columns: &#x60;filed&#x60; (creation date, or the Original-Created trailer of an item migrated from the retired seeds tracker), &#x60;updated&#x60;, &#x60;priority&#x60;, &#x60;title&#x60;, &#x60;state&#x60;, &#x60;key&#x60;. A missing value sorts last in both directions; equal values tie by item key. An unknown column is refused with the column list.
      * @param {ListWorkItemsDirectionEnum} [direction] Which way &#x60;sort&#x60; runs (the runs list\&#39;s &#x60;direction&#x60; parameter, shared): &#x60;asc&#x60; or &#x60;desc&#x60;. Unset means &#x60;asc&#x60; on this door — the pre-#1853 meaning of a bare &#x60;updated&#x60; or &#x60;priority&#x60; (oldest / lowest first); a &#x60;-&#x60; prefix on &#x60;sort&#x60; is the same as &#x60;direction&#x3D;desc&#x60; and wins over an explicit &#x60;asc&#x60;. Ignored without a &#x60;sort&#x60;.
      * @param {ListWorkItemsStateEnum} [state] Which states the listing enumerates (work#1476): &#x60;open&#x60; (the default — every established caller\&#39;s answer), &#x60;closed&#x60;, or &#x60;all&#x60; (the full census read; friction-score enumerates the project\&#39;s whole item population through this).
@@ -2418,7 +2418,7 @@ export class WorkItemsApi extends BaseAPI {
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: string, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig) {
+    public listWorkItems(projectId: string, lane?: string, query?: string, limit?: number, label?: string, priority?: ListWorkItemsPriorityEnum, sort?: ListWorkItemsSortEnum, direction?: ListWorkItemsDirectionEnum, state?: ListWorkItemsStateEnum, cursor?: string, page?: number, blocked?: boolean, ready?: boolean, options?: RawAxiosRequestConfig) {
         return WorkItemsApiFp(this.configuration).listWorkItems(projectId, lane, query, limit, label, priority, sort, direction, state, cursor, page, blocked, ready, options).then((request) => request(this.axios, this.basePath));
     }
 
@@ -2435,7 +2435,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The item-lock door (denkhaus/work#1420): a locked item is not grantable by the claim pool or the grant door, regardless of its lane; the lane itself stays untouched. The lock has no TTL — it stands until an operator unlocks it. User-only: a run worker principal is refused (the lane-move posture). Refused with 409 while the item carries a live claim.
      * @summary Place the operator lock on a work item
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemLockRequest} workItemLockRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2447,7 +2447,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The priority-move door (denkhaus/work#1414): swaps the item\'s `prio:p0`-`prio:p4` label for the requested priority, carrying the 0-4 validation the create door enforces — a priority change after creation no longer requires raw tracker-label surgery. User-only (the lane-move posture): a run worker principal is refused, so the run tools never carry priority assignment.
      * @summary Set a work item\'s priority (0-4)
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemPriorityRequest} workItemPriorityRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2457,9 +2457,9 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * The refresh door of the read-view materialization (ADR-0050): force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
+     * The refresh door of the read-view materialization: force-load from the forge and re-materialize — one item when the body names `itemKey`, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge; ordinary reads stay write-invalidated only. The refresh is also the Blocked-By trailer backfill (work#1682): exact `Blocked-By: <key>` body-trailer lines of the refreshed items become native edges, idempotently. User-only: a run worker principal is refused (the door spends forge quota).
      * @summary Refresh the materialized work-item view from the forge
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemRefreshRequest} workItemRefreshRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2471,7 +2471,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The run re-lane door (denkhaus/work#2154, operator decision 2026-12-12 — the narrow exception to the lane-move posture of denkhaus/work#1065): moves a misrouted item to the ONE declared placement — every lane label comes off and the free-form `ops` topic label goes on, the same route an out-of-repo or deploy-conditioned follow-on files with. The placement is fixed: the request names no lane. An operator-locked item is refused with 409 (`item_locked`) — the lock always wins. The `evidence` sentence is mandatory and lands as the provenance-marked audit comment on the item, naming the old lane, the new placement and the evidence. The door cannot judge ambiguity: whether the misroute is unambiguous from the item\'s own text or the repo\'s declared facts is the calling workflow prompt\'s judgment rule — a judgment-call item stays release-only. General lane moves remain the user door (`laneWorkItem`).
      * @summary Re-lane an unambiguously misrouted work item to the operator queue
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemRelaneRequest} workItemRelaneRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2507,7 +2507,7 @@ export class WorkItemsApi extends BaseAPI {
      *
      * @summary Retrieve one work item
      * @param {string} itemKey Provider-stable item identity, e.g. &#x60;denkhaus/work#123&#x60;.
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2516,9 +2516,9 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     *
+     * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
      * @summary Retrieve a work project
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -2541,7 +2541,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The dependency-edge door\'s lift (denkhaus/work#1682): the blocked item becomes grantable again (claim-only enforcement; the close door was never gated) — its other edges, if any, still apply. Removing an absent edge succeeds — the response just reports the item without it. User-only: a run worker principal is refused.
      * @summary Remove a Blocked-By dependency edge from a work item
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemBlockRequest} workItemBlockRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2553,7 +2553,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * Removes one link edge. User-only, like link. Unlinking an absent pair is `removed: false`, not an error.
      * @summary Remove a work-item observation link
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkObservationLinkRequest} workObservationLinkRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2565,7 +2565,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * The lock door\'s lift (denkhaus/work#1420): the item becomes grantable again; the lane is untouched. Unlocking an unlocked item succeeds (the response just reports the item unlocked). User-only: a run worker principal is refused.
      * @summary Lift the operator lock from a work item
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemLockRequest} workItemLockRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2575,9 +2575,9 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     * Spec corrections must reach every later reader (fabro-4c81 under ADR-0032): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
+     * Spec corrections must reach every later reader (fabro-4c81): a planner correcting a rotted citation or superseded detail edits the item body itself, not just the run\'s brief.
      * @summary Edit a work item\'s title and/or body in the project\'s tracker
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkItemUpdateRequest} workItemUpdateRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2589,7 +2589,7 @@ export class WorkItemsApi extends BaseAPI {
     /**
      * Creates or updates the project\'s tracker configuration. The path id is authoritative; the body omits it.
      * @summary Create or replace a work project
-     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project; ADR-0032 phase 3). Do not name a literal project &#x60;self&#x60;.
+     * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {WorkProjectUpsertRequest} workProjectUpsertRequest
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2599,6 +2599,13 @@ export class WorkItemsApi extends BaseAPI {
     }
 }
 
+export const ListWorkItemsPriorityEnum = {
+    P0: 'p0',
+    P1: 'p1',
+    P2: 'p2',
+    P3: 'p3'
+} as const;
+export type ListWorkItemsPriorityEnum = typeof ListWorkItemsPriorityEnum[keyof typeof ListWorkItemsPriorityEnum];
 export const ListWorkItemsSortEnum = {
     FILED: 'filed',
     FILED2: '-filed',

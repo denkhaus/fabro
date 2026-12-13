@@ -101,6 +101,10 @@ def contract-arms []: nothing -> list<any> {
             needle: 'recommend: <run> <field>=<value> because',
             why: 'the recommendation note grammar — the evidence record the lap reads (work#2176)'
         }
+        {
+            needle: 'starts with `landed-evidence:` followed by THE ITEM KEY',
+            why: 'the in-lap landed-evidence note grammar — the second verified evidence source the dispose stage accepts beside the planner note (work#2213)'
+        }
     ]
 }
 

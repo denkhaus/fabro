@@ -41,7 +41,7 @@ export interface WorkItem {
      */
     'closedAt'?: string;
     /**
-     * The stale-served notice (denkhaus/work#1589, ADR-0050 decision 4): when the materialized view row this answer served was last fetched from the tracker, as an ISO 8601 timestamp. A caller comparing it to now learns the honest age of the content. Null when the door makes no freshness claim (write answers, providers without a view).
+     * The stale-served notice (denkhaus/work#1589): when the materialized view row this answer served was last fetched from the tracker, as an ISO 8601 timestamp. A caller comparing it to now learns the honest age of the content. Null when the door makes no freshness claim (write answers, providers without a view).
      */
     'fetchedAt'?: string;
     /**

@@ -470,16 +470,30 @@ async fn fetch_selector_head(
         // A shallow cache from the materializer's default deepens once;
         // `fetch --unshallow` makes the shared cache complete for every
         // later caller. [`GitRepoCache::prepare_worktree`] deepens before
-        // taking the lock, so this arm only catches a cache that turned
-        // shallow again under it.
+        // taking the lock, so this arm only catches a cache another
+        // process left shallow — the fetch below never re-shallows a
+        // complete cache (denkhaus/work#2217).
         run_cache_git_plan(bare_dir, build_unshallow_plan(bare_dir, clone_url, auth))
             .await
             .map_err(|source| GitCheckoutError::Unshallow { source })?;
     }
 
+    // Probed after any clone or unshallow above: a fresh depth-1 clone
+    // is shallow by construction and keeps its cut, while a complete
+    // cache must stay complete — a `--depth 1` fetch would rewrite the
+    // shared shallow file and re-shallow every worktree already
+    // delivered from this cache (the fabro-df60 race, denkhaus/work#2217).
+    let cache_is_shallow = is_shallow(bare_dir).await;
     run_cache_git_plan(
         bare_dir,
-        build_bare_fetch_plan(bare_dir, clone_url, &selector.selector(), auth, depth),
+        build_bare_fetch_plan(
+            bare_dir,
+            clone_url,
+            &selector.selector(),
+            auth,
+            depth,
+            cache_is_shallow,
+        ),
     )
     .await
     .map_err(|source| selector.checkout_error(source))?;
@@ -760,9 +774,17 @@ fn build_bare_fetch_plan(
     ref_selector: &str,
     auth: Option<&GitAuthConfig>,
     depth: WorktreeDepth,
+    cache_is_shallow: bool,
 ) -> GitCommandPlan {
     let mut argv = vec!["fetch".to_string()];
-    if depth == WorktreeDepth::Shallow {
+    // `--depth 1` on a complete repository rewrites the shared shallow
+    // file in the cache's common git dir, re-shallowing every worktree
+    // already delivered from it (the fabro-df60 race, denkhaus/work#2217).
+    // A complete cache takes no cut; the fetch stays a cheap delta and
+    // the cache stays complete after its first deepening forever. A
+    // shallow cache keeps the depth-1 cut — it stays a cheap delta
+    // until a Full prepare deepens it.
+    if depth == WorktreeDepth::Shallow && cache_is_shallow {
         argv.extend(["--depth".to_string(), "1".to_string()]);
     }
     argv.extend([
@@ -1260,6 +1282,7 @@ mod tests {
             "feature/materialize",
             None,
             WorktreeDepth::Shallow,
+            true,
         );
         assert_eq!(fetch.args, vec![
             "fetch",
@@ -1272,6 +1295,24 @@ mod tests {
         assert_eq!(fetch.current_dir.as_deref(), Some(bare_dir.as_path()));
         assert_eq!(fetch.timeout, Duration::from_mins(1));
         assert_eq!(fetch.env_value("GIT_TERMINAL_PROMPT"), Some("0"));
+
+        // A complete cache takes no depth-1 cut: the fetch must not
+        // re-shallow the shared cache (denkhaus/work#2217).
+        let fetch_complete = build_bare_fetch_plan(
+            &bare_dir,
+            &clone_url,
+            "feature/materialize",
+            None,
+            WorktreeDepth::Shallow,
+            false,
+        );
+        assert_eq!(fetch_complete.args, vec![
+            "fetch",
+            "origin",
+            "--",
+            "feature/materialize"
+        ]);
+        assert_eq!(fetch_complete.timeout, Duration::from_mins(1));
 
         let worktree = build_worktree_add_plan(
             &bare_dir,
@@ -1485,6 +1526,81 @@ mod tests {
         assert_eq!(
             signature_before, signature_after,
             "second call should reuse the bare clone, not re-clone",
+        );
+    }
+
+    /// The fabro-df60 race pin (denkhaus/work#2217): a depth-1 fetch on a
+    /// complete shared cache must not re-shallow it — the run-create
+    /// prepare deepens the cache to `Full`, a later gear fire fetches the
+    /// same cache at `Shallow`, and every worktree already delivered from
+    /// the cache must keep full history. A shallow cache still gets the
+    /// depth-1 cut: the first shallow prepare of a fresh cache leaves the
+    /// depth-1 shallow file in place. A `file://` remote keeps `--depth 1`
+    /// real (a plain path clone hardlinks complete history).
+    #[tokio::test]
+    async fn shallow_fetch_keeps_a_complete_cache_complete_and_cuts_a_shallow_one() {
+        let temp = TempDir::new().unwrap();
+        let upstream = temp.path().join("upstream.git");
+        let expected_sha = seed_upstream(&upstream);
+        let cache = GitRepoCache::new(temp.path().join("cache"));
+        let repo = repository_slug("fabro-sh/fabro");
+        let upstream_url = format!("file://{}", upstream.display());
+        let target = git_target("main", None, None);
+
+        // The engine's run-create prepare: depth Full deepens the cache.
+        let worktree_full = temp.path().join("wt-full");
+        let sha_full = cache
+            .prepare_worktree(
+                WorktreePrepareInput {
+                    repo:         &repo,
+                    selector:     GitCheckoutSelector::from(&target),
+                    auth:         None,
+                    worktree_dir: &worktree_full,
+                    depth:        WorktreeDepth::Full,
+                },
+                &upstream_url,
+            )
+            .await
+            .expect("full prepare_worktree");
+        assert_eq!(sha_full, expected_sha);
+        let bare_dir = cache.bare_dir(&repo);
+        assert!(
+            !bare_dir.join("shallow").exists(),
+            "a Full prepare leaves the cache complete"
+        );
+
+        // A concurrent gear fire's depth-1 read: the fetch must stay a
+        // delta on the complete cache, not rewrite the shallow file.
+        let worktree_shallow = temp.path().join("wt-shallow");
+        let sha_shallow = cache
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &worktree_shallow),
+                &upstream_url,
+            )
+            .await
+            .expect("shallow prepare_worktree over a complete cache");
+        assert_eq!(sha_shallow, expected_sha);
+        assert!(
+            !bare_dir.join("shallow").exists(),
+            "the depth-1 fetch must not re-shallow the complete cache"
+        );
+
+        // A shallow cache still gets the cut: the first shallow prepare
+        // of a fresh cache leaves the depth-1 shallow file in place.
+        let cache_fresh = GitRepoCache::new(temp.path().join("cache-fresh"));
+        let worktree_cut = temp.path().join("wt-cut");
+        let sha_cut = cache_fresh
+            .prepare_worktree(
+                shallow_prepare_input(&repo, &target, &worktree_cut),
+                &upstream_url,
+            )
+            .await
+            .expect("shallow prepare_worktree on a fresh cache");
+        assert_eq!(sha_cut, expected_sha);
+        let bare_dir_fresh = cache_fresh.bare_dir(&repo);
+        assert!(
+            bare_dir_fresh.join("shallow").exists(),
+            "a shallow cache must still get the depth-1 cut"
         );
     }
 
