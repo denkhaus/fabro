@@ -73,6 +73,7 @@ fn help() {
       close     Close a work item with a reason
       update    Edit a work item's title and/or body
       lane      Assign a work item to a lane, or clear its lane (`--lane none`)
+      priority  Set a work item's priority (0-4, 0 is the highest)
       lock      Place the operator lock on a work item (blocks claiming; the lane stays untouched)
       unlock    Lift the operator lock from a work item
       block     Add a Blocked-By dependency edge: the item is not claimable while the blocker is open (work#1682)
@@ -1410,6 +1411,80 @@ fn lane_refuses_an_unknown_lane_before_the_move() {
 
     project.assert();
     lane.assert_calls(0);
+}
+
+/// The priority door (work#1414): one POST with the item key and the
+/// 0-4 digit, the answer names the new priority.
+#[test]
+fn priority_sets_the_items_priority() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let priority = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/projects/fabro/work-items/priority")
+            .body_includes("\"itemKey\":\"denkhaus/work#12\"")
+            .body_includes("\"priority\":0");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(item_json("denkhaus/work#12", "a priority item", "open").to_string());
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "priority",
+        "--project",
+        "fabro",
+        "denkhaus/work#12",
+        "--priority",
+        "0",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ----- stderr -----
+    Set denkhaus/work#12 to priority p0.
+    ");
+
+    priority.assert();
+}
+
+/// The 0-4 range is refused before the server sees the request — the
+/// same validation posture as `--lane`'s registry lookup.
+#[test]
+fn priority_refuses_a_priority_outside_the_range() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let priority = server.mock(|when, then| {
+        when.method("POST")
+            .path("/api/v1/projects/fabro/work-items/priority");
+        then.status(200);
+    });
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args([
+        "work",
+        "priority",
+        "--project",
+        "fabro",
+        "denkhaus/work#12",
+        "--priority",
+        "5",
+    ]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    ----- stderr -----
+    work priority failed for denkhaus/work#12: priority must be 0-4 (0 is the highest), got 5
+      retry: the command was refused before the server answered — fix the named cause, then re-run the same command
+      × priority must be 0-4 (0 is the highest), got 5
+    ");
+
+    priority.assert_calls(0);
 }
 
 /// The project delete door's help (denkhaus/work#1832): an operator verb

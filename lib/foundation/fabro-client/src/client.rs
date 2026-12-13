@@ -2944,7 +2944,30 @@ impl Client {
         Ok(response.into_inner())
     }
 
-    /// Re-lane an unambiguously misrouted work item to the operator
+    /// Set a work item's priority (0-4), swapping its `prio:pN` label
+    /// (denkhaus/work#1414) — user-only, the lane-move posture.
+    pub async fn priority_work_item(
+        &self,
+        project_id: &str,
+        item_key: &str,
+        priority: u8,
+    ) -> Result<types::WorkItem> {
+        let response = self
+            .send_api(|client| async move {
+                client
+                    .priority_work_item()
+                    .project_id(project_id.to_string())
+                    .body(types::WorkItemPriorityRequest {
+                        item_key: item_key.to_string(),
+                        priority: i64::from(priority),
+                    })
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(response.into_inner())
+    }
+
     /// queue (denkhaus/work#2154, operator decision 2026-12-12): the
     /// run re-lane door — the placement is fixed server-side (no lane,
     /// the `ops` topic label on), a locked item is refused, and the

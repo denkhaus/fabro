@@ -16,6 +16,7 @@ mod lane;
 mod link;
 mod list;
 mod lock;
+mod priority;
 mod project;
 mod radius;
 mod refresh;
@@ -65,6 +66,11 @@ pub(crate) async fn dispatch(ns: WorkNamespace, base_ctx: &CommandContext) -> Re
             "lane",
             args.selector.trim(),
             lane::lane_command(&args, &ctx).await,
+        ),
+        WorkCommand::Priority(args) => write_failure::guard(
+            "priority",
+            args.selector.trim(),
+            priority::priority_command(&args, &ctx).await,
         ),
         WorkCommand::Lock(args) => lock::lock_command(&args, &ctx).await,
         WorkCommand::Unlock(args) => lock::unlock_command(&args, &ctx).await,

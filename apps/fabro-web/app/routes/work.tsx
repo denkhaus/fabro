@@ -1,5 +1,6 @@
 import { Link, useOutlet, useSearchParams } from "react-router";
-import useSWR from "swr";
+import { useState } from "react";
+import useSWR, { useSWRConfig } from "swr";
 
 import { workItemsApi } from "../lib/api-client";
 import type {
@@ -375,6 +376,104 @@ function LinkedRunsPanel({ itemKey }: { itemKey: string }) {
   );
 }
 
+/**
+ * The detail page's editor row (denkhaus/work#1414): the lane dropdown
+ * (the project's declared lanes + an explicit "none") wired to
+ * `laneWorkItem`, and the priority dropdown (0-4) wired to the priority
+ * door — both USER-surface moves the server refuses for run workers,
+ * so the web is the operator's click surface for them. A move
+ * refreshes the detail read through the same SWR key, so the labels
+ * follow immediately; a failed move degrades to a title-tooltipped
+ * note instead of an error banner (the read never blocks on it).
+ */
+function WorkItemEditors({ item }: { item: WorkItem }) {
+  const itemKey = item.itemKey ?? "";
+  const { data: project } = useSWR(
+    itemKey ? ["work-item-project", itemKey] : null,
+    async () => (await workItemsApi.retrieveWorkProject(PROJECT)).data ?? null,
+  );
+  const { mutate } = useSWRConfig();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function apply(move: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await move();
+      await mutate(["work-item", itemKey]);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // The lane the item's own label carries ("—" carries no lane label);
+  // the priority the item's own field carries, defaulting like the
+  // tracker's read (2) so the select always shows a valid option.
+  const lane = labelValue(item.labels ?? [], "lane:");
+  const priority = item.priority ?? 2;
+  const lanes = Object.keys(project?.laneLabels ?? {}).sort();
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs">
+      <label className="flex items-center gap-1.5 text-fg-muted">
+        Lane
+        <select
+          aria-label="Item lane"
+          value={lane === "—" ? "" : lane}
+          disabled={busy || itemKey === ""}
+          onChange={(event) =>
+            void apply(() =>
+              workItemsApi.laneWorkItem(PROJECT, {
+                itemKey,
+                lane: event.target.value === "" ? null : event.target.value,
+              }),
+            )
+          }
+          className="rounded border border-line bg-panel px-1.5 py-1 font-mono text-fg"
+        >
+          <option value="">none</option>
+          {lanes.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5 text-fg-muted">
+        Priority
+        <select
+          aria-label="Item priority"
+          value={String(priority)}
+          disabled={busy || itemKey === ""}
+          onChange={(event) =>
+            void apply(() =>
+              workItemsApi.priorityWorkItem(PROJECT, {
+                itemKey,
+                priority: Number(event.target.value),
+              }),
+            )
+          }
+          className="rounded border border-line bg-panel px-1.5 py-1 font-mono text-fg"
+        >
+          {[0, 1, 2, 3, 4].map((level) => (
+            <option key={level} value={String(level)}>
+              p{level}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error && (
+        <span className="text-red-400" title={error}>
+          move failed — see the tracker
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function WorkItemDetail() {
   const [searchParams] = useSearchParams();
   const key = searchParams.get("key");
@@ -425,6 +524,7 @@ export function WorkItemDetail() {
           </span>
         ))}
       </div>
+      <WorkItemEditors item={item} />
       {item.itemKey && <LinkedRunsPanel itemKey={item.itemKey} />}
       <div className="rounded-md border border-line bg-panel/60 px-4 py-3 text-sm">
         <Markdown content={item.body ?? ""} />

@@ -12,7 +12,8 @@ use super::work::{
     delete_project, get_gate_verdict, get_work_item, get_work_item_radius, get_work_item_runs,
     grant_claim, lane_work_item, link_observation, list_claim_events, list_claims, list_projects,
     list_work_item_comments, list_work_item_edges, list_work_items, lock_work_item,
-    refresh_work_item_view, relane_work_item, release_claim, retrieve_claim, retrieve_project,
+    priority_work_item, refresh_work_item_view, relane_work_item, release_claim, retrieve_claim,
+    retrieve_project,
     retrieve_work_item, transition_claim, unblock_work_item, unlink_observation, unlock_work_item,
     update_work_item, upsert_project,
 };
@@ -68,6 +69,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route(
             "/projects/{projectId}/work-items/lane",
             post(lane_work_item),
+        )
+        .route(
+            "/projects/{projectId}/work-items/priority",
+            post(priority_work_item),
         )
         .route(
             "/projects/{projectId}/work-items/relane",
