@@ -79,12 +79,19 @@ imported = "2026-12-11"
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"
 branch = "fabro"
+# In-tree edit ahead of the fork commit: denkhaus/work#1936 (docker
+# container-name collision retry with a distinct derived name,
+# fork_name_conflict.rs + presence pin) on top of the fork commit
+# b576b765. The fork_sha/tree_sha below still name the last EXPORTED
+# commit; run `just vendor export sandbox-driver -m "..."` on a host
+# with fork push access to land the fork commit and rewrite this
+# section to match.
 fork_sha = "b576b765f51d7931d7c306a42ec9609885479fc0"
 upstream = "lithoscomputer/sandbox-driver"
 upstream_sha = "90b0d825767105d4b42e59fdbd116c4d66b87d83"
 tree_sha = "33edf11a4470c29700f5779163317468cb038af5"
-content_sha256 = "ae7fc44220d07ded6fbc7a308b3204830486bf460261b6c862ccb50cba6e96ed"
-files = 249
+content_sha256 = "a82aa4158161881f3fcb4ce243c613b83a9e65ebc797184cfcf00cd307c67b50"
+files = 251
 crates = [
     "sandbox-driver",
     "sandbox-driver-daytona",

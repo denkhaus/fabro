@@ -10,17 +10,11 @@ import { extractRequestId } from "../../lib/api-client";
  *   - `unknown`: fallback — loader returned null (404/501/other)
  */
 export type EmptyKind =
-  | "starting"
-  | "no_changes"
-  | "failed_before_checkpoint"
-  | "diff_lost"
-  | "unknown";
+  "starting" | "no_changes" | "failed_before_checkpoint" | "diff_lost" | "unknown";
 
 export function EmptyState({ kind }: { kind: EmptyKind }) {
   return (
-    <output
-      className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted"
-    >
+    <output className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted">
       {emptyStateCopy(kind)}
     </output>
   );
@@ -109,11 +103,7 @@ function DiffSkeleton() {
   );
 }
 
-export function LoadingSkeleton({
-  reserveSidebar = false,
-}: {
-  reserveSidebar?: boolean;
-} = {}) {
+export function LoadingSkeleton({ reserveSidebar = false }: { reserveSidebar?: boolean } = {}) {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3" aria-label="Loading files">
       <div className="h-8 shrink-0 rounded-md bg-panel/60 motion-safe:animate-pulse" />
@@ -129,13 +119,7 @@ export function LoadingSkeleton({
   );
 }
 
-export function InlineErrorBanner({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry: () => void;
-}) {
+export function InlineErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="flex items-center justify-between gap-3 rounded-md border border-rose-500/30 bg-rose-950/20 px-4 py-3 text-sm text-rose-100">
       <span>{message}</span>
@@ -157,44 +141,32 @@ export function InlineErrorBanner({
  * don't drift between the two surfaces.
  */
 export function renderStatusError(args: {
-  status:    number;
+  status: number;
   requestId: string | null;
-  onRetry:   () => void;
+  onRetry: () => void;
 }): React.ReactElement {
   const { status, requestId, onRetry } = args;
   if (status === 401 || status === 403) {
     return (
-      <output
-        className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted"
-      >
+      <output className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted">
         You don't have access to this run's files.
       </output>
     );
   }
   if (status === 429 || status === 503) {
     return (
-      <InlineErrorBanner
-        message="The diff service is temporarily unavailable."
-        onRetry={onRetry}
-      />
+      <InlineErrorBanner message="The diff service is temporarily unavailable." onRetry={onRetry} />
     );
   }
   if (status >= 500) {
     const suffix = requestId ? ` Request ID: ${requestId}.` : "";
     return (
-      <output
-        className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted"
-      >
+      <output className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted">
         Something went wrong.{suffix} Please contact support if this persists.
       </output>
     );
   }
-  return (
-    <InlineErrorBanner
-      message={`Couldn't load files (${status}).`}
-      onRetry={onRetry}
-    />
-  );
+  return <InlineErrorBanner message={`Couldn't load files (${status}).`} onRetry={onRetry} />;
 }
 
 /**
@@ -206,15 +178,13 @@ export function RunFilesErrorBoundary() {
   const error = useRouteError();
   if (isRouteErrorResponse(error)) {
     return renderStatusError({
-      status:    error.status,
+      status: error.status,
       requestId: extractRequestId(error.data),
-      onRetry:   () => window.location.reload(),
+      onRetry: () => window.location.reload(),
     });
   }
   return (
-    <output
-      className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted"
-    >
+    <output className="rounded-md border border-dashed border-line bg-panel/40 px-6 py-10 text-center text-sm text-fg-muted">
       Something went wrong loading this run's files.
     </output>
   );

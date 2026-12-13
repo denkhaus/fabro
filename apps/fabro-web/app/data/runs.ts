@@ -108,17 +108,20 @@ export const columnStatuses = [
   BoardColumn.REMOVING,
 ] as const satisfies readonly BoardColumn[];
 
-export const columnStatusDisplay: Record<BoardColumn, { label: string; dot: string; text: string }> = {
-  pending:      { label: "Pending",      dot: "bg-fg-muted",  text: "text-fg-muted" },
-  runnable:     { label: "Runnable",     dot: "bg-cyan-500",  text: "text-cyan-500" },
-  initializing: { label: "Initializing", dot: "bg-amber",     text: "text-amber" },
-  running:      { label: "Running",      dot: "bg-teal-500",  text: "text-teal-500" },
-  blocked:      { label: "Blocked",      dot: "bg-amber",     text: "text-amber" },
-  human_needed: { label: "Needs human",  dot: "bg-amber",     text: "text-amber" },
-  succeeded:    { label: "Succeeded",    dot: "bg-teal-300",  text: "text-teal-300" },
-  failed:       { label: "Failed",       dot: "bg-coral",     text: "text-coral" },
-  archived:     { label: "Archived",     dot: "bg-fg-muted",  text: "text-fg-muted" },
-  removing:     { label: "Removing",     dot: "bg-fg-muted",  text: "text-fg-muted" },
+export const columnStatusDisplay: Record<
+  BoardColumn,
+  { label: string; dot: string; text: string }
+> = {
+  pending: { label: "Pending", dot: "bg-fg-muted", text: "text-fg-muted" },
+  runnable: { label: "Runnable", dot: "bg-cyan-500", text: "text-cyan-500" },
+  initializing: { label: "Initializing", dot: "bg-amber", text: "text-amber" },
+  running: { label: "Running", dot: "bg-teal-500", text: "text-teal-500" },
+  blocked: { label: "Blocked", dot: "bg-amber", text: "text-amber" },
+  human_needed: { label: "Needs human", dot: "bg-amber", text: "text-amber" },
+  succeeded: { label: "Succeeded", dot: "bg-teal-300", text: "text-teal-300" },
+  failed: { label: "Failed", dot: "bg-coral", text: "text-coral" },
+  archived: { label: "Archived", dot: "bg-fg-muted", text: "text-fg-muted" },
+  removing: { label: "Removing", dot: "bg-fg-muted", text: "text-fg-muted" },
 };
 
 export interface RunWithStatus extends RunItem {
@@ -180,9 +183,7 @@ export function mapRunListItem(item: Run): RunItem {
     lifecycleStatus,
     lifecycleStatusLabel: lifecycleStatusLabel(item.lifecycle.status),
     blockedReason:
-      item.lifecycle.status.kind === "blocked"
-        ? item.lifecycle.status.blocked_reason
-        : null,
+      item.lifecycle.status.kind === "blocked" ? item.lifecycle.status.blocked_reason : null,
     pendingControl: item.lifecycle.pending_control,
     number: item.pull_request?.number,
     pullRequestUrl: item.pull_request?.html_url,
@@ -193,8 +194,7 @@ export function mapRunListItem(item: Run): RunItem {
     resources: undefined,
     question: item.current_question?.text,
     pendingApproval:
-      item.lifecycle.status.kind === "pending"
-      && item.lifecycle.approval?.state === "pending",
+      item.lifecycle.status.kind === "pending" && item.lifecycle.approval?.state === "pending",
     sandboxId: runtime?.id ?? undefined,
     sandboxWorkingDirectory: runtime?.working_directory ?? undefined,
     sourceDirectory: item.source_directory ?? undefined,

@@ -6,7 +6,13 @@ import type { Environment } from "@qltysh/fabro-api-client";
 
 import { ApiError, apiData, automationsApi } from "../lib/api-client";
 import { queryKeys } from "../lib/query-keys";
-import { useEnvironments, useRun, useRunSettings, useRunState, useWorkProjects } from "../lib/queries";
+import {
+  useEnvironments,
+  useRun,
+  useRunSettings,
+  useRunState,
+  useWorkProjects,
+} from "../lib/queries";
 import {
   AutomationFormFields,
   EMPTY_AUTOMATION_FORM,
@@ -17,11 +23,7 @@ import {
   workflowSourceFromFormValues,
   type AutomationFormValues,
 } from "../components/automation-form";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 
 export function meta() {
@@ -62,9 +64,7 @@ export default function AutomationsNew() {
     return (
       <div className="space-y-6">
         <PageHeader />
-        <p className="rounded-lg bg-panel-alt px-4 py-3 text-sm text-fg-3">
-          Loading source run…
-        </p>
+        <p className="rounded-lg bg-panel-alt px-4 py-3 text-sm text-fg-3">Loading source run…</p>
       </div>
     );
   }
@@ -122,12 +122,13 @@ function AutomationCreateForm({
   const workProjectsLoading = workProjectsQuery.isLoading && !workProjectsQuery.data;
   const workProjectsError = Boolean(workProjectsQuery.error);
 
-  const canSubmit = isFormValid(values)
-    && !environmentsLoading
-    && !environmentsError
-    && !workProjectsLoading
-    && !workProjectsError
-    && !submitting;
+  const canSubmit =
+    isFormValid(values) &&
+    !environmentsLoading &&
+    !environmentsError &&
+    !workProjectsLoading &&
+    !workProjectsError &&
+    !submitting;
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -138,13 +139,13 @@ function AutomationCreateForm({
     try {
       await apiData(() =>
         automationsApi.createAutomation({
-          id:          values.id.trim(),
-          name:        trimmedName,
+          id: values.id.trim(),
+          name: trimmedName,
           description: values.description.trim() || null,
           environment_id: values.environmentId.trim(),
           work_project: values.workProject.trim(),
-          target:      targetFromFormValues(values),
-          workflow:    values.workflow.trim(),
+          target: targetFromFormValues(values),
+          workflow: values.workflow.trim(),
           workflow_source: workflowSourceFromFormValues(values),
           triggers: triggersFromFormValues(values),
         }),
@@ -201,8 +202,8 @@ function PageHeader() {
       </nav>
       <h2 className="text-xl font-semibold text-fg">New automation</h2>
       <p className="mt-2 max-w-prose text-sm leading-relaxed text-fg-3">
-        Define a workflow that Fabro can run on demand, on a schedule, or via the API.
-        You can refine the graph and per-stage prompts after it's created.
+        Define a workflow that Fabro can run on demand, on a schedule, or via the API. You can
+        refine the graph and per-stage prompts after it's created.
       </p>
     </div>
   );

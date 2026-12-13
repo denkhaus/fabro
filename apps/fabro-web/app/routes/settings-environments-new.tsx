@@ -13,11 +13,7 @@ import {
   parseCreatableProvider,
   type EnvironmentFormValues,
 } from "../components/environment-form";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 
 export function meta() {

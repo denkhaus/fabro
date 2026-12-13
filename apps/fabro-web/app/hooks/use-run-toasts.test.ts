@@ -40,12 +40,20 @@ describe("steeringToastMessage", () => {
 
   test("an answer delivery and every other item earn none", () => {
     expect(
-      steeringToastMessage(control(5, { deliver: { $answer: { question: "gate#2", choice: "N" } } }, true)),
+      steeringToastMessage(
+        control(5, { deliver: { $answer: { question: "gate#2", choice: "N" } } }, true),
+      ),
     ).toBeNull();
-    expect(steeringToastMessage(makePetriItem(6, { event: "step.finished", firing: 1 }, { stage }))).toBeNull();
     expect(
-      steeringToastMessage(makePlatformItem(7, { kind: "run.notice", code: "other", message: "x" })),
+      steeringToastMessage(makePetriItem(6, { event: "step.finished", firing: 1 }, { stage })),
     ).toBeNull();
-    expect(steeringToastMessage(makePlatformItem(8, { kind: "run.lifecycle", transition: "running" }))).toBeNull();
+    expect(
+      steeringToastMessage(
+        makePlatformItem(7, { kind: "run.notice", code: "other", message: "x" }),
+      ),
+    ).toBeNull();
+    expect(
+      steeringToastMessage(makePlatformItem(8, { kind: "run.lifecycle", transition: "running" })),
+    ).toBeNull();
   });
 });

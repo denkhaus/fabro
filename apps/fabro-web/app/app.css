@@ -37,45 +37,46 @@
 }
 
 @theme {
-  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-sans:
+    "Geist", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
+    "Segoe UI Symbol", "Noto Color Emoji";
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
   /* Primary — Teal */
-  --color-teal-300: #B5DDEF;
-  --color-teal-500: #67B2D7;
-  --color-teal-700: #357F9E;
+  --color-teal-300: #b5ddef;
+  --color-teal-500: #67b2d7;
+  --color-teal-700: #357f9e;
 
   /* Neutrals Dark — Navy */
-  --color-navy-950: #0F1729;
-  --color-navy-800: #252C3D;
-  --color-navy-600: #4B5768;
+  --color-navy-950: #0f1729;
+  --color-navy-800: #252c3d;
+  --color-navy-600: #4b5768;
 
   /* Neutrals Light — Ice */
-  --color-ice-50: #F7F9FB;
-  --color-ice-100: #E8EDF3;
-  --color-ice-300: #A8B5C5;
+  --color-ice-50: #f7f9fb;
+  --color-ice-100: #e8edf3;
+  --color-ice-300: #a8b5c5;
 
   /* Accent */
-  --color-mint: #5AC8A8;
-  --color-amber: #F0A45B;
-  --color-coral: #E86B6B;
+  --color-mint: #5ac8a8;
+  --color-amber: #f0a45b;
+  --color-coral: #e86b6b;
 
   /* ── Semantic tokens ── */
-  --color-page: #0F1729;
-  --color-panel: #252C3D;
+  --color-page: #0f1729;
+  --color-panel: #252c3d;
   --color-panel-alt: #1a2133;
   --color-overlay: rgba(255, 255, 255, 0.04);
-  --color-overlay-strong: rgba(255, 255, 255, 0.10);
+  --color-overlay-strong: rgba(255, 255, 255, 0.1);
   --color-fg: #ffffff;
-  --color-fg-2: #E8EDF3;
-  --color-fg-3: #A8B5C5;
-  --color-fg-muted: #4B5768;
+  --color-fg-2: #e8edf3;
+  --color-fg-3: #a8b5c5;
+  --color-fg-muted: #4b5768;
   --color-line: rgba(255, 255, 255, 0.06);
   --color-line-strong: rgba(255, 255, 255, 0.12);
   --color-focus: rgba(103, 178, 215, 0.4);
   /* Text color that sits on --color-teal-500 primary fills. */
-  --color-on-primary: #0F1729;
+  --color-on-primary: #0f1729;
 }
 
 /* ── Chart variables ── */
@@ -116,20 +117,20 @@
   --diffs-line-height: 20px;
 
   /* Surfaces */
-  --diffs-bg-buffer-override: #0F1729;
+  --diffs-bg-buffer-override: #0f1729;
   --diffs-bg-context-override: #161d2e;
   --diffs-bg-hover-override: #1c2438;
-  --diffs-bg-separator-override: #252C3D;
+  --diffs-bg-separator-override: #252c3d;
 
   /* Line numbers */
-  --diffs-fg-number-override: #4B5768;
+  --diffs-fg-number-override: #4b5768;
 
   /* Additions — mint */
-  --diffs-addition-color-override: #5AC8A8;
+  --diffs-addition-color-override: #5ac8a8;
   --diffs-fg-number-addition-override: rgba(90, 200, 168, 0.5);
 
   /* Deletions — coral */
-  --diffs-deletion-color-override: #E86B6B;
+  --diffs-deletion-color-override: #e86b6b;
   --diffs-fg-number-deletion-override: rgba(232, 107, 107, 0.5);
 }
 
@@ -137,16 +138,32 @@
 /* The server injects @media (prefers-color-scheme: dark) which won't reliably
    fire when the OS is in light mode, so we apply dark graph colors always. */
 
-.graph-svg text { fill: #c6d4e0; }
-.graph-svg [stroke="#357f9e"] { stroke: #67B2D7; }
-.graph-svg [stroke="#666666"] { stroke: #5a7a94; }
-.graph-svg polygon[fill="#357f9e"] { fill: #67B2D7; }
-.graph-svg polygon[fill="#666666"] { fill: #5a7a94; }
+.graph-svg text {
+  fill: #c6d4e0;
+}
+.graph-svg [stroke="#357f9e"] {
+  stroke: #67b2d7;
+}
+.graph-svg [stroke="#666666"] {
+  stroke: #5a7a94;
+}
+.graph-svg polygon[fill="#357f9e"] {
+  fill: #67b2d7;
+}
+.graph-svg polygon[fill="#666666"] {
+  fill: #5a7a94;
+}
 .graph-svg ellipse[fill="#ffffff"],
-.graph-svg polygon[fill="#ffffff"] { fill: #1a2b3c; }
+.graph-svg polygon[fill="#ffffff"] {
+  fill: #1a2b3c;
+}
 .graph-svg ellipse[stroke="#357f9e"],
-.graph-svg polygon[stroke="#357f9e"] { stroke: #67B2D7; }
-.graph-svg [fill="#1a1a1a"] { fill: #c6d4e0; }
+.graph-svg polygon[stroke="#357f9e"] {
+  stroke: #67b2d7;
+}
+.graph-svg [fill="#1a1a1a"] {
+  fill: #c6d4e0;
+}
 
 /* ---------------------------------------------------------------------------
  * assistant-ui theme overrides (--aui-* variables) — mapped to Fabro tokens.

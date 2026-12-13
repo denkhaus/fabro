@@ -33,7 +33,9 @@ export function RunVerdict({ runId }: { runId: string }) {
   const { data: run } = useRun(runId);
   const navigate = useNavigate();
   const { mutate } = useSWRConfig();
-  const [busy, setBusy] = useState<null | "retry" | "retry-latest" | "fork" | "archive" | "delete">(null);
+  const [busy, setBusy] = useState<null | "retry" | "retry-latest" | "fork" | "archive" | "delete">(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
@@ -43,15 +45,13 @@ export function RunVerdict({ runId }: { runId: string }) {
   const failed = status.kind === "failed" || status.kind === "dead";
   // An owner park (work#1345) is the drag-into-blocked state: non-terminal,
   // the deferred terminal verdict waits behind the dispositions below.
-  const ownerParked =
-    status.kind === "blocked" && status.blocked_reason === "owner_pending";
+  const ownerParked = status.kind === "blocked" && status.blocked_reason === "owner_pending";
   // The post-flip park (work#1908): the deadlock-exit/escalation shape in
   // the blocked column — non-terminal, the dispositions are the way out.
   const parked = status.kind === "blocked" && status.blocked_reason === "parked";
   // The first-strike soft-stop park (work#1995): a soft exit parks here —
   // the claim pins, a human reads the reason before any retry.
-  const softParked =
-    status.kind === "blocked" && status.blocked_reason === "soft_stop";
+  const softParked = status.kind === "blocked" && status.blocked_reason === "soft_stop";
   if (!humanNeeded && !failed && !ownerParked && !parked && !softParked) return null;
   const deletable = canDelete(status.kind);
 
@@ -61,7 +61,8 @@ export function RunVerdict({ runId }: { runId: string }) {
   // reads survive an owner park: the projection keeps the conclusion (the
   // recorded why) and any pending interview (the question) while parked.
   const why = run.lifecycle.error?.message ?? null;
-  const question = (run as { current_question?: { text?: string } | null }).current_question ?? null;
+  const question =
+    (run as { current_question?: { text?: string } | null }).current_question ?? null;
   const context = ownerParked
     ? "The run is parked in Blocked by the owner: a retry intent — its work-item claim holds while it waits. Retry, retry on latest, or archive clears the park; dragging it back out of Blocked restores the recorded verdict."
     : softParked
@@ -137,7 +138,9 @@ export function RunVerdict({ runId }: { runId: string }) {
           {`verdict — ${verdictLabel}`}
         </p>
         {question?.text != null ? (
-          <p className="mt-1.5 text-sm text-fg">{question.text ?? "(the question carries no text)"}</p>
+          <p className="mt-1.5 text-sm text-fg">
+            {question.text ?? "(the question carries no text)"}
+          </p>
         ) : why ? (
           <p className="mt-1.5 break-words font-mono text-xs text-fg-2">{why}</p>
         ) : (
@@ -203,9 +206,9 @@ export function RunVerdict({ runId }: { runId: string }) {
         title="Delete run permanently?"
         description={
           <>
-            This permanently removes the run — its record, its sandbox and durable state, its salvage
-            windows, and its observations and journal. The run is unrecoverable: archive keeps the
-            record, delete does not.
+            This permanently removes the run — its record, its sandbox and durable state, its
+            salvage windows, and its observations and journal. The run is unrecoverable: archive
+            keeps the record, delete does not.
           </>
         }
         confirmLabel="Delete run"

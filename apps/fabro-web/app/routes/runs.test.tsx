@@ -31,53 +31,53 @@ function boardRun(id: string, column: BoardColumn, questionText?: string): Run {
       ? { kind: "blocked" as const, blocked_reason: "human_input_required" as const }
       : column === "succeeded"
         ? { kind: "succeeded" as const, reason: "completed" }
-      : column === "failed"
-        ? { kind: "failed" as const, reason: "workflow_error" as const }
-        : column === "pending"
-          ? { kind: "pending" as const, reason: "approval_required" as const }
-          : column === "runnable"
-            ? { kind: "runnable" as const }
-            : column === "human_needed"
-              ? { kind: "human_needed" as const }
-              : column === "initializing"
-                ? { kind: "starting" as const }
-                : { kind: "running" as const };
+        : column === "failed"
+          ? { kind: "failed" as const, reason: "workflow_error" as const }
+          : column === "pending"
+            ? { kind: "pending" as const, reason: "approval_required" as const }
+            : column === "runnable"
+              ? { kind: "runnable" as const }
+              : column === "human_needed"
+                ? { kind: "human_needed" as const }
+                : column === "initializing"
+                  ? { kind: "starting" as const }
+                  : { kind: "running" as const };
   return {
     id,
-    goal:             `Run ${id}`,
-    title:            `Run ${id}`,
-    workflow:         { slug: "test", name: "Test", graph_name: null, node_count: 0, edge_count: 0 },
-    automation:       null,
-    repository:       { name: "repo", origin_url: null, provider: "unknown" },
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
+    goal: `Run ${id}`,
+    title: `Run ${id}`,
+    workflow: { slug: "test", name: "Test", graph_name: null, node_count: 0, edge_count: 0 },
+    automation: null,
+    repository: { name: "repo", origin_url: null, provider: "unknown" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
       status,
       approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
-      archived:        column === "archived",
-      archived_at:     column === "archived" ? "2026-04-19T12:05:00Z" : null,
+      queue_position: null,
+      error: null,
+      archived: column === "archived",
+      archived_at: column === "archived" ? "2026-04-19T12:05:00Z" : null,
     },
-    sandbox:          null,
-    models:           [],
+    sandbox: null,
+    models: [],
     source_directory: null,
-    timestamps:       {
-      created_at:     "2026-04-19T12:00:00Z",
-      started_at:     null,
-      last_event_at:  null,
-      completed_at:   null,
+    timestamps: {
+      created_at: "2026-04-19T12:00:00Z",
+      started_at: null,
+      last_event_at: null,
+      completed_at: null,
     },
-    usage:          makeUsage(),
-    size:             "XS",
-    diff:             null,
-    pull_request:     null,
+    usage: makeUsage(),
+    size: "XS",
+    diff: null,
+    pull_request: null,
     current_question: questionText ? { text: questionText } : null,
-    superseded_by:    null,
-    retried_from:     null,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
   };
 }
 
@@ -128,16 +128,19 @@ describe("runs route board mapping", () => {
       false,
     );
 
-    expect(columns.find((column) => column.id === "running")?.items.map((item) => item.id)).toContain("paused-run");
-    expect(columns.find((column) => column.id === "blocked")?.items.map((item) => item.id)).toContain("blocked-run");
-    expect(columns.find((column) => column.id === "blocked")?.items[0]?.question).toBe("Older unresolved question?");
+    expect(
+      columns.find((column) => column.id === "running")?.items.map((item) => item.id),
+    ).toContain("paused-run");
+    expect(
+      columns.find((column) => column.id === "blocked")?.items.map((item) => item.id),
+    ).toContain("blocked-run");
+    expect(columns.find((column) => column.id === "blocked")?.items[0]?.question).toBe(
+      "Older unresolved question?",
+    );
   });
 
   test("the board has no archived column, whatever the archive toggle says", () => {
-    const columns = buildBoardColumns(
-      { data: [boardRun("succeeded-run", "succeeded")] },
-      true,
-    );
+    const columns = buildBoardColumns({ data: [boardRun("succeeded-run", "succeeded")] }, true);
 
     expect(columns.map((column) => column.id)).toEqual([
       "pending",
@@ -166,9 +169,9 @@ describe("runs route board mapping", () => {
     expect(
       columns.find((column) => column.id === "succeeded")?.items.map((item) => item.id),
     ).toEqual(["succeeded-run", "archived-success"]);
-    expect(
-      columns.find((column) => column.id === "failed")?.items.map((item) => item.id),
-    ).toEqual(["archived-failure"]);
+    expect(columns.find((column) => column.id === "failed")?.items.map((item) => item.id)).toEqual([
+      "archived-failure",
+    ]);
     // The archive stays on the item as the overlay: the state is the
     // card's label, the archived flag is the visual treatment
     // (work#1546, decision 2).
@@ -247,10 +250,7 @@ describe("runs route board mapping", () => {
   });
 
   test("does not show a placeholder server when system info is unavailable", () => {
-    expect(runsQuickStartCommands(true)).toEqual([
-      "fabro repo init",
-      "fabro run hello",
-    ]);
+    expect(runsQuickStartCommands(true)).toEqual(["fabro repo init", "fabro run hello"]);
   });
 
   test("summarizes successful batch archive and unarchive actions", () => {
@@ -270,25 +270,25 @@ describe("runs route board mapping", () => {
       summarizeBatchLifecycleAction("Archive", { requested: 3, succeeded: 2, failed: 1 }),
     ).toEqual({
       message: "Archived 2 of 3 runs. 1 failed.",
-      tone:    "error",
+      tone: "error",
     });
     expect(
       summarizeBatchLifecycleAction("Unarchive", { requested: 2, succeeded: 0, failed: 2 }),
     ).toEqual({
       message: "Couldn't unarchive 2 runs. Try again.",
-      tone:    "error",
+      tone: "error",
     });
     expect(
       summarizeBatchLifecycleAction("Delete", { requested: 4, succeeded: 3, failed: 1 }),
     ).toEqual({
       message: "Deleted 3 of 4 runs. 1 failed.",
-      tone:    "error",
+      tone: "error",
     });
     expect(
       summarizeBatchLifecycleAction("Delete", { requested: 2, succeeded: 0, failed: 2 }),
     ).toEqual({
       message: "Couldn't delete 2 runs. Try again.",
-      tone:    "error",
+      tone: "error",
     });
   });
 });
@@ -299,7 +299,7 @@ describe("runs route filter options", () => {
     return {
       ...run,
       repository: { ...run.repository, name: repoName },
-      workflow:   { ...run.workflow, name: workflowName },
+      workflow: { ...run.workflow, name: workflowName },
     };
   }
 
@@ -311,10 +311,7 @@ describe("runs route filter options", () => {
     ].map(mapRunListItem);
 
     expect(buildFilterOptions(items, (item) => item.repo, "all")).toEqual(["alpha", "beta"]);
-    expect(buildFilterOptions(items, (item) => item.workflow, "all")).toEqual([
-      "hello",
-      "release",
-    ]);
+    expect(buildFilterOptions(items, (item) => item.workflow, "all")).toEqual(["hello", "release"]);
   });
 
   test("keeps the active selection when no loaded run matches it", () => {
@@ -347,15 +344,15 @@ describe("runs route workspace preferences", () => {
     storage.setItem(
       RUNS_PREFERENCES_STORAGE_KEY,
       JSON.stringify({
-        version:   1,
-        view:      "table",
-        created:   "tomorrow",
-        archived:  "yes",
-        sort:      "branch",
+        version: 1,
+        view: "table",
+        created: "tomorrow",
+        archived: "yes",
+        sort: "branch",
         direction: "sideways",
-        size:      999,
-        hide:      "repo,unknown,elapsed",
-        page:      12,
+        size: 999,
+        hide: "repo,unknown,elapsed",
+        page: 12,
       }),
     );
 
@@ -367,19 +364,19 @@ describe("runs route workspace preferences", () => {
     storage.setItem(
       RUNS_PREFERENCES_STORAGE_KEY,
       JSON.stringify({
-        version:   1,
-        view:      "list",
-        search:    "retry failures",
-        repo:      "qlty/fabro",
-        workflow:  "release",
-        created:   "7d",
-        status:    "running,blocked",
-        archived:  true,
-        sort:      "updated_at",
+        version: 1,
+        view: "list",
+        search: "retry failures",
+        repo: "qlty/fabro",
+        workflow: "release",
+        created: "7d",
+        status: "running,blocked",
+        archived: true,
+        sort: "updated_at",
         direction: "asc",
-        size:      50,
-        hide:      "repo,changes",
-        page:      4,
+        size: 50,
+        hide: "repo,changes",
+        page: 4,
       }),
     );
 
@@ -408,38 +405,38 @@ describe("runs route workspace preferences", () => {
 
     persistRunsWorkspacePreferences(
       {
-        version:    1,
-        view:       "columns",
-        search:     "abc",
-        repo:       "all",
-        workflow:   "all",
-        created:    "1d",
-        status:     new Set<BoardColumn>(["running", "blocked"]),
-        archived:   false,
+        version: 1,
+        view: "columns",
+        search: "abc",
+        repo: "all",
+        workflow: "all",
+        created: "1d",
+        status: new Set<BoardColumn>(["running", "blocked"]),
+        archived: false,
         deletables: true,
-        sort:       "created_at",
-        direction:  "asc",
-        size:       100,
-        hide:       "repo,workflow",
-        page:       9,
+        sort: "created_at",
+        direction: "asc",
+        size: 100,
+        hide: "repo,workflow",
+        page: 9,
       },
       storage,
     );
 
     expect(JSON.parse(storage.getItem(RUNS_PREFERENCES_STORAGE_KEY) ?? "{}")).toEqual({
-      version:    1,
-      view:       "columns",
-      search:     "abc",
-      repo:       "all",
-      workflow:   "all",
-      created:    "1d",
-      status:     "running,blocked",
-      archived:   false,
+      version: 1,
+      view: "columns",
+      search: "abc",
+      repo: "all",
+      workflow: "all",
+      created: "1d",
+      status: "running,blocked",
+      archived: false,
       deletables: true,
-      sort:       "created_at",
-      direction:  "asc",
-      size:       100,
-      hide:       "repo,workflow",
+      sort: "created_at",
+      direction: "asc",
+      size: 100,
+      hide: "repo,workflow",
     });
   });
 
@@ -523,16 +520,12 @@ describe("board tile (denkhaus/work#1164)", () => {
   });
 
   test("an unknown state keeps the shared neutral look, and a non-key seed id stays the plain chip", () => {
-    const unknown = renderTile(
-      tileItem({ workItem: "DENKHAUS/WORK#1145" }),
-    );
+    const unknown = renderTile(tileItem({ workItem: "DENKHAUS/WORK#1145" }));
     expect(unknown).toContain("/work/item?key=DENKHAUS%2FWORK%231145");
     expect(unknown).toContain("text-fg-3");
     // A seed id that is NOT a work-item key carries no tracker item to
     // link: it stays the identity chip, not a colored link.
-    const plain = renderTile(
-      tileItem({ claimedSeedId: "seed-fabro-9711", workItem: undefined }),
-    );
+    const plain = renderTile(tileItem({ claimedSeedId: "seed-fabro-9711", workItem: undefined }));
     expect(plain).not.toContain("/work/item");
     expect(plain).toContain("text-fg-muted");
     expect(plain).not.toContain("text-mint");
@@ -557,11 +550,15 @@ describe("board tile (denkhaus/work#1164)", () => {
   });
 
   test("a fresh tile brightens the time element; an old tile reads relative days", () => {
-    const fresh = renderTile(tileItem({ createdAt: new Date(Date.now() - 5 * 60_000).toISOString() }));
+    const fresh = renderTile(
+      tileItem({ createdAt: new Date(Date.now() - 5 * 60_000).toISOString() }),
+    );
     expect(fresh).toContain("5 minutes ago");
     // The fresh time element carries the brighter step.
     expect(fresh).toContain("text-fg-3");
-    const old = renderTile(tileItem({ createdAt: new Date(Date.now() - 3 * 86_400_000).toISOString() }));
+    const old = renderTile(
+      tileItem({ createdAt: new Date(Date.now() - 3 * 86_400_000).toISOString() }),
+    );
     expect(old).toContain("3 days ago");
   });
 
@@ -606,12 +603,19 @@ describe("board tile (denkhaus/work#1164)", () => {
   // decision 2): the card dims and wears the dashed border while the
   // state label carries the run state.
   test("an archived card dims with a dashed border and never wears an Archived text badge", () => {
-    const fresh = renderTile(tileItem({ lifecycleStatus: "dead", lifecycleStatusLabel: "Dead", column: "failed" }));
+    const fresh = renderTile(
+      tileItem({ lifecycleStatus: "dead", lifecycleStatusLabel: "Dead", column: "failed" }),
+    );
     expect(fresh).not.toContain("border-dashed");
     expect(fresh).not.toContain("opacity-60");
 
     const archived = renderTile(
-      tileItem({ lifecycleStatus: "dead", lifecycleStatusLabel: "Dead", column: "failed", archived: true }),
+      tileItem({
+        lifecycleStatus: "dead",
+        lifecycleStatusLabel: "Dead",
+        column: "failed",
+        archived: true,
+      }),
     );
     expect(archived).toContain("border-dashed");
     expect(archived).toContain("opacity-60");
@@ -626,7 +630,12 @@ describe("board tile (denkhaus/work#1164)", () => {
     // archive is bookkeeping. The old model let "Archived" displace
     // "Needs human" — the park read as nothing to do.
     const archived = renderTile(
-      tileItem({ lifecycleStatus: "human_needed", lifecycleStatusLabel: "Needs human", column: "human_needed", archived: true }),
+      tileItem({
+        lifecycleStatus: "human_needed",
+        lifecycleStatusLabel: "Needs human",
+        column: "human_needed",
+        archived: true,
+      }),
     );
     expect(archived).toContain("border-dashed");
     expect(archived).not.toContain(String.raw`"Archived"`);
@@ -725,10 +734,7 @@ describe("board owner-park drop resolution (work#1345)", () => {
   });
 
   test("an owner-parked run dropped on the failed column unparks", () => {
-    const columns = columnsFor([
-      ownerParkedRun("parked-run"),
-      boardRun("failed-run", "failed"),
-    ]);
+    const columns = columnsFor([ownerParkedRun("parked-run"), boardRun("failed-run", "failed")]);
     expect(resolveBoardDrop(columns, "parked-run", "column:failed")).toEqual({
       kind: "unpark",
       runId: "parked-run",
@@ -746,10 +752,7 @@ describe("board owner-park drop resolution (work#1345)", () => {
   });
 
   test("an owner-parked run dropped on succeeded is not an unpark gesture", () => {
-    const columns = columnsFor([
-      ownerParkedRun("parked-run"),
-      boardRun("done-run", "succeeded"),
-    ]);
+    const columns = columnsFor([ownerParkedRun("parked-run"), boardRun("done-run", "succeeded")]);
     expect(resolveBoardDrop(columns, "parked-run", "done-run")).toBeNull();
   });
 
@@ -778,7 +781,6 @@ describe("board owner-park drop resolution (work#1345)", () => {
   });
 });
 
-
 // ---------------------------------------------------------------------------
 // The Show-deletables toggle (work#1969): the cleanup view's control. The
 // toolbar renders it RIGHT of "Show archived" (decision 4), in the same
@@ -789,26 +791,26 @@ describe("runs toolbar Show-deletables toggle (work#1969)", () => {
     overrides: Partial<ComponentProps<typeof RunsToolbar>> = {},
   ): ComponentProps<typeof RunsToolbar> {
     return {
-      query:              "",
-      repoFilter:         "all",
-      workflowFilter:     "all",
-      createdFilter:      "all",
-      statusFilter:       new Set<BoardColumn>(),
-      includeArchived:    false,
-      deletablesOnly:     false,
-      deletableCount:     7,
-      view:               "columns",
-      hiddenColumns:      new Set<ToggleableColumn>(),
-      allRepos:           [],
-      allWorkflows:       [],
-      onQueryChange:      () => {},
+      query: "",
+      repoFilter: "all",
+      workflowFilter: "all",
+      createdFilter: "all",
+      statusFilter: new Set<BoardColumn>(),
+      includeArchived: false,
+      deletablesOnly: false,
+      deletableCount: 7,
+      view: "columns",
+      hiddenColumns: new Set<ToggleableColumn>(),
+      allRepos: [],
+      allWorkflows: [],
+      onQueryChange: () => {},
       onRepoFilterChange: () => {},
       onWorkflowFilterChange: () => {},
       onCreatedFilterChange: () => {},
       onStatusFilterChange: () => {},
       onIncludeArchivedChange: () => {},
       onDeletablesOnlyChange: () => {},
-      onViewChange:       () => {},
+      onViewChange: () => {},
       onHiddenColumnsChange: () => {},
       ...overrides,
     };
@@ -846,7 +848,9 @@ describe("runs toolbar Show-deletables toggle (work#1969)", () => {
 
   test("an unloaded run set renders no count badge", () => {
     const renderer = renderToolbar(toolbarProps({ deletableCount: null }));
-    expect(renderer.root.findAllByProps({ className: "font-mono text-xs text-fg-muted" })).toEqual([]);
+    expect(renderer.root.findAllByProps({ className: "font-mono text-xs text-fg-muted" })).toEqual(
+      [],
+    );
   });
 
   test("clicking reports the flip; the active state retitle the control", () => {
@@ -864,7 +868,6 @@ describe("runs toolbar Show-deletables toggle (work#1969)", () => {
     expect(onDeletablesOnlyChange).toHaveBeenCalledWith(false);
   });
 });
-
 
 // ---------------------------------------------------------------------------
 // Runs board column menu: "Remove all" beside "Archive all" (work#1664).
@@ -898,18 +901,13 @@ const realHeadlessui = await import("@headlessui/react");
 mock.module("@headlessui/react", () => ({
   ...realHeadlessui,
   Menu: ({ children }: any) => createElement("div", null, children),
-  MenuButton: ({ children, ...props }: any) =>
-    createElement("button", props, children),
-  MenuItems: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  MenuItem: ({ children, ...props }: any) =>
-    createElement("div", props, children),
+  MenuButton: ({ children, ...props }: any) => createElement("button", props, children),
+  MenuItems: ({ children, ...props }: any) => createElement("div", props, children),
+  MenuItem: ({ children, ...props }: any) => createElement("div", props, children),
   Dialog: ({ open, children }: any) =>
     open ? createElement("div", { role: "dialog" }, children) : null,
-  DialogPanel: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  DialogTitle: ({ children, ...props }: any) =>
-    createElement("h2", props, children),
+  DialogPanel: ({ children, ...props }: any) => createElement("div", props, children),
+  DialogTitle: ({ children, ...props }: any) => createElement("h2", props, children),
 }));
 
 const { ColumnActionsMenu } = await import("./runs");
@@ -947,9 +945,7 @@ function SonnerToastText() {
   return (
     <output aria-live="polite">
       {toasts.map((toast) => (
-        <p key={toast.id}>
-          {typeof toast.title === "function" ? toast.title() : toast.title}
-        </p>
+        <p key={toast.id}>{typeof toast.title === "function" ? toast.title() : toast.title}</p>
       ))}
     </output>
   );
@@ -983,9 +979,7 @@ function buttonByLabelPrefix(
   renderer: TestRenderer.ReactTestRenderer,
   prefix: string,
 ): TestRenderer.ReactTestInstance {
-  const matches = buttonsOf(renderer).filter((node) =>
-    textContent(node).startsWith(prefix),
-  );
+  const matches = buttonsOf(renderer).filter((node) => textContent(node).startsWith(prefix));
   expect(matches.length).toBe(1);
   return matches[0]!;
 }
@@ -1110,7 +1104,10 @@ describe("runs board column menu: Remove all (work#1664)", () => {
   });
 
   test("the in-flight delete relabels Removing N… and disables the dialog until it settles", async () => {
-    let settle!: (value: { results: never[]; summary: { requested: number; succeeded: number; failed: number } }) => void;
+    let settle!: (value: {
+      results: never[];
+      summary: { requested: number; succeeded: number; failed: number };
+    }) => void;
     deleteRunsMock.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -1142,7 +1139,10 @@ describe("runs board column menu: Remove all (work#1664)", () => {
   test("the in-flight archive relabels Archive all ALONE — Remove all keeps its idle label (work#1669)", async () => {
     // The pending flag is one PER ACTION: a shared flag relabeled
     // Remove all while the archive was the flight in progress.
-    let settle!: (value: { results: never[]; summary: { requested: number; succeeded: number; failed: number } }) => void;
+    let settle!: (value: {
+      results: never[];
+      summary: { requested: number; succeeded: number; failed: number };
+    }) => void;
     archiveRunsMock.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -1186,9 +1186,7 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     await clickButton(buttonByLabelPrefix(partial, "Remove all"));
     await clickButton(buttonByLabelPrefix(partial, "Delete runs"));
     await flushSonnerUpdates();
-    expect(JSON.stringify(partial.toJSON())).toContain(
-      "Deleted 1 of 2 runs. 1 failed.",
-    );
+    expect(JSON.stringify(partial.toJSON())).toContain("Deleted 1 of 2 runs. 1 failed.");
     act(() => partial.unmount());
 
     // Total: the request itself rejects — every run counts as failed.
@@ -1199,9 +1197,7 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     await clickButton(buttonByLabelPrefix(total, "Remove all"));
     await clickButton(buttonByLabelPrefix(total, "Delete runs"));
     await flushSonnerUpdates();
-    expect(JSON.stringify(total.toJSON())).toContain(
-      "Couldn't delete 2 runs. Try again.",
-    );
+    expect(JSON.stringify(total.toJSON())).toContain("Couldn't delete 2 runs. Try again.");
     act(() => total.unmount());
   });
 
@@ -1209,20 +1205,20 @@ describe("runs board column menu: Remove all (work#1664)", () => {
     deleteRunsMock.mockResolvedValueOnce({
       results: [
         {
-          run_id:  "blocked-1",
-          ok:      false,
+          run_id: "blocked-1",
+          ok: false,
           outcome: "conflict",
           error: {
             status: "409",
-            title:  "Conflict",
+            title: "Conflict",
             detail: "run blocked-1 is not deletable: open_linked_items, pr_open",
-            code:   "run_not_deletable",
-            meta:   {
+            code: "run_not_deletable",
+            meta: {
               deletable: false,
               deletion_blockers: [
                 { code: "open_linked_items", meaning: "A directly linked item is open." },
                 {
-                  code:    "pr_open",
+                  code: "pr_open",
                   meaning: "The run's pull request is open, or its state is unknown.",
                 },
               ],

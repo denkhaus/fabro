@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import {
-  applyTurnEvent,
-  createAskFabroAdapter,
-} from "./ask-fabro-runtime";
+import { applyTurnEvent, createAskFabroAdapter } from "./ask-fabro-runtime";
 import type { SessionStreamEvent } from "./session-stream";
 
 function event(name: string, properties: Record<string, unknown>): SessionStreamEvent {
@@ -25,12 +22,8 @@ describe("applyTurnEvent", () => {
       toolCallIndex: new Map(),
     } as Parameters<typeof applyTurnEvent>[0];
 
-    expect(
-      applyTurnEvent(acc, event("run.session.assistant_delta", { delta: "Hel" })),
-    ).toBe(true);
-    expect(
-      applyTurnEvent(acc, event("run.session.assistant_delta", { delta: "lo" })),
-    ).toBe(true);
+    expect(applyTurnEvent(acc, event("run.session.assistant_delta", { delta: "Hel" }))).toBe(true);
+    expect(applyTurnEvent(acc, event("run.session.assistant_delta", { delta: "lo" }))).toBe(true);
 
     expect(acc.parts).toEqual([{ type: "text", text: "Hello" }]);
   });
@@ -161,9 +154,9 @@ describe("applyTurnEvent", () => {
       toolCallIndex: new Map(),
     } as Parameters<typeof applyTurnEvent>[0];
 
-    expect(
-      applyTurnEvent(acc, event("run.session.turn.interrupted", { turn_id: "t_1" })),
-    ).toBe(true);
+    expect(applyTurnEvent(acc, event("run.session.turn.interrupted", { turn_id: "t_1" }))).toBe(
+      true,
+    );
     expect(acc.parts).toHaveLength(1);
     expect(acc.parts[0]).toMatchObject({ type: "text", text: "Turn interrupted." });
   });
@@ -221,9 +214,7 @@ describe("createAskFabroAdapter", () => {
         return { id: "ses_new" };
       },
       streamSessionTurnImpl: async (args: StreamArgs) => {
-        args.onEvent(
-          event("run.session.assistant_delta", { delta: "Hello" }),
-        );
+        args.onEvent(event("run.session.assistant_delta", { delta: "Hello" }));
         return { turnId: "turn_1" };
       },
     });

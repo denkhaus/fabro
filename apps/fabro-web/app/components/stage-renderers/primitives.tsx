@@ -15,12 +15,8 @@ export function DetailField({
 }) {
   return (
     <div>
-      <div className="mb-1 text-xs font-medium uppercase tracking-wider text-fg-muted">
-        {label}
-      </div>
-      <div className={mono ? "font-mono text-sm text-fg-3" : "text-sm text-fg-3"}>
-        {children}
-      </div>
+      <div className="mb-1 text-xs font-medium uppercase tracking-wider text-fg-muted">{label}</div>
+      <div className={mono ? "font-mono text-sm text-fg-3" : "text-sm text-fg-3"}>{children}</div>
     </div>
   );
 }
@@ -41,11 +37,7 @@ export function JsonBlock({ value }: { value: string }) {
   );
   return (
     <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-overlay-strong p-3 font-mono text-xs leading-relaxed text-fg-3">
-      {!pretty.text ? (
-        <span className="text-fg-muted">empty</span>
-      ) : (
-        tokens ?? pretty.text
-      )}
+      {!pretty.text ? <span className="text-fg-muted">empty</span> : (tokens ?? pretty.text)}
     </pre>
   );
 }
@@ -82,10 +74,7 @@ markedSafe.use({
 });
 
 export function Markdown({ content }: { content: string }) {
-  const html = useMemo(
-    () => markedSafe.parse(content, { async: false }) as string,
-    [content],
-  );
+  const html = useMemo(() => markedSafe.parse(content, { async: false }) as string, [content]);
   return (
     // react-doctor-disable-next-line react-doctor/no-danger -- markedSafe strips raw HTML and unsafe link/image URLs before rendering Markdown.
     <div

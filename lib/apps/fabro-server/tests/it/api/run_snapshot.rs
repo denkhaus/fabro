@@ -8,14 +8,21 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use fabro_config::Storage;
 use fabro_types::RunId;
+use futures_util::StreamExt as _;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tower::ServiceExt;
+use tracing::field::{Field, Visit};
+use tracing::{Event as TracingEvent, Subscriber, subscriber};
+use tracing_subscriber::layer::Context as SubscriberContext;
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::{Layer, Registry};
 
 use crate::helpers::{
     MINIMAL_DOT, TestAppSettings, api, minimal_intent_json_with_dry_run, response_json,
@@ -325,5 +332,291 @@ async fn multiple_snapshot_repositories_are_refused_with_a_named_conflict() {
             .unwrap_or_default()
             .contains("multiple snapshot repositories"),
         "expected the multi-scope conflict, got {body}"
+    );
+}
+
+// ---- work#1946: the quiet-cause trail -------------------------------------
+
+/// A deterministic pseudo-random stream git cannot deflate away: the packed
+/// bundle stays in the hundreds of KB, far past one body-stream chunk, so
+/// the mid-stream abandonment test's first read can never cover the whole
+/// bundle.
+fn incompressible_payload() -> Vec<u8> {
+    let size = 256 * 1024;
+    let mut payload = Vec::with_capacity(size);
+    let mut state = 0x2A5F_1E3B_u64;
+    while payload.len() < size {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        payload.extend_from_slice(&state.to_le_bytes());
+    }
+    payload
+}
+
+/// Plants the double-lap shape of work#1946's run: one snapshot repository
+/// whose branch carries TWO checkpoint generations — lap 1's work, then
+/// lap 2's re-implementation on top of it — with an incompressible payload
+/// keeping the exported bundle large. Returns
+/// `(snapshots dir, lap-1 sha, head sha)`.
+fn plant_double_lap_snapshot_repository(
+    storage_dir: &Path,
+    run_id: &str,
+) -> (PathBuf, String, String) {
+    let source = tempdir().expect("source tempdir creates");
+    let source_path = source.path().to_path_buf();
+    git(&source_path, &["init", "-q", "-b", "fabro/run/test"]);
+    git(&source_path, &["config", "user.email", "test@fabro.sh"]);
+    git(&source_path, &["config", "user.name", "Snapshot Test"]);
+    // Lap 1: the first implementation, checkpoint-published.
+    std::fs::write(source_path.join("work.txt"), "lap 1 implementation\n")
+        .expect("fixture file writes");
+    std::fs::write(source_path.join("payload.bin"), incompressible_payload())
+        .expect("fixture payload writes");
+    git(&source_path, &["add", "."]);
+    git(&source_path, &["commit", "-q", "-m", "lap 1 checkpoint"]);
+    let lap1 = git(&source_path, &["rev-parse", "HEAD"]);
+    // Lap 2: the re-implementation after lap 1's empty-checkpoint incident.
+    std::fs::write(source_path.join("work.txt"), "lap 2 re-implementation\n")
+        .expect("fixture file writes");
+    git(&source_path, &["add", "."]);
+    git(&source_path, &["commit", "-q", "-m", "lap 2 checkpoint"]);
+    let head = git(&source_path, &["rev-parse", "HEAD"]);
+
+    let run_id: RunId = run_id.parse().expect("run id parses");
+    let snapshots = Storage::new(storage_dir)
+        .run_scratch(&run_id)
+        .root()
+        .join("petri")
+        .join("snapshots");
+    std::fs::create_dir_all(&snapshots).expect("snapshots directory creates");
+    let bare = snapshots.join("invocation-0-scope-0.git");
+    let output = Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .arg(&source_path)
+        .arg(&bare)
+        .output()
+        .expect("git clone runs");
+    assert!(
+        output.status.success(),
+        "git clone --bare failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // One pack is the objects' only home, whatever the source's layout.
+    git(&bare, &["repack", "-a", "-d", "-q"]);
+    (snapshots, lap1, head)
+}
+
+#[derive(Clone, Debug)]
+struct CapturedTracingEvent {
+    fields: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct CaptureVisitor {
+    fields: Vec<(String, String)>,
+}
+
+impl Visit for CaptureVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.fields
+            .push((field.name().to_string(), format!("{value:?}")));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.fields
+            .push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.fields
+            .push((field.name().to_string(), value.to_string()));
+    }
+}
+
+/// Captures the snapshot handler's tracing events (any level) while the
+/// guard lives — the assertion seam for the work#1946 ERROR-row pins,
+/// mirroring the unit-test side's `capture_server_logs_matching` but scoped
+/// to this door's module target.
+fn capture_snapshot_handler_logs() -> (
+    tracing::subscriber::DefaultGuard,
+    Arc<Mutex<Vec<CapturedTracingEvent>>>,
+) {
+    struct SnapshotCaptureLayer {
+        events: Arc<Mutex<Vec<CapturedTracingEvent>>>,
+    }
+
+    impl<S: Subscriber> Layer<S> for SnapshotCaptureLayer {
+        fn on_event(&self, event: &TracingEvent<'_>, _ctx: SubscriberContext<'_, S>) {
+            if event.metadata().target() != "fabro_server::server::handler::run_snapshot" {
+                return;
+            }
+            let mut visitor = CaptureVisitor::default();
+            event.record(&mut visitor);
+            self.events
+                .lock()
+                .expect("captured log events lock poisoned")
+                .push(CapturedTracingEvent {
+                    fields: visitor.fields,
+                });
+        }
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = Registry::default().with(SnapshotCaptureLayer {
+        events: Arc::clone(&events),
+    });
+    let guard = subscriber::set_default(subscriber);
+    (guard, events)
+}
+
+fn captured_field<'a>(event: &'a CapturedTracingEvent, name: &str) -> Option<&'a str> {
+    event
+        .fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == name).then_some(value.as_str()))
+}
+
+/// The quiet-cause class of work#1946: the peer resets the stream
+/// mid-transfer (the production client saw "stream error received:
+/// unexpected internal error encountered") and hyper DROPS the body without
+/// polling it again — no read error ever fires, so the only server-side
+/// trail is the drop guard's ERROR row. Abandoning the body partway must
+/// leave exactly that row, naming the run and the body-stream stage.
+#[tokio::test]
+async fn a_mid_stream_abandonment_leaves_an_error_row_naming_the_run() {
+    let workspace = tempdir().unwrap();
+    let (_temp, settings, storage_dir) = temp_storage_settings();
+    let app =
+        fabro_server::test_support::build_test_router(test_app_state_with_options(settings, 5));
+    let run_id = create_run(&app, workspace.path()).await;
+    let (_snapshots, _lap1, _head) = plant_double_lap_snapshot_repository(&storage_dir, &run_id);
+
+    let (guard, events) = capture_snapshot_handler_logs();
+    let response = get_snapshot(&app, &run_id).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "GET /api/v1/runs/{run_id}/snapshot"
+    );
+    let expected = response
+        .headers()
+        .get("x-bundle-bytes")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("the proof header names the whole bundle");
+
+    // Read one chunk, then abandon the body — the transport shape of the
+    // production failure: the peer goes away mid-transfer.
+    let mut data = response.into_body().into_data_stream();
+    let first = data
+        .next()
+        .await
+        .expect("the bundle body starts")
+        .expect("the first chunk reads");
+    assert!(!first.is_empty(), "the first chunk carries bytes");
+    drop(data);
+    drop(guard);
+
+    let events = events.lock().expect("captured log events lock poisoned");
+    assert_eq!(
+        events.len(),
+        1,
+        "exactly one ERROR row for the abandoned body: {events:?}"
+    );
+    let event = &events[0];
+    assert_eq!(
+        captured_field(event, "run_id").unwrap_or_default(),
+        run_id,
+        "the row names the run: {event:?}"
+    );
+    assert_eq!(
+        captured_field(event, "stage").unwrap_or_default(),
+        "body-stream",
+        "the row names the bundling stage: {event:?}"
+    );
+    let sent = captured_field(event, "sent")
+        .unwrap_or_default()
+        .parse::<u64>()
+        .expect("the row names how far the transfer got");
+    assert!(
+        sent > 0 && sent < expected,
+        "the row names the partial size {sent} of {expected}: {event:?}"
+    );
+    assert_eq!(
+        captured_field(event, "expected").unwrap_or_default(),
+        expected.to_string(),
+        "the row names the complete bundle size: {event:?}"
+    );
+}
+
+/// The export succeeds for work#1946's run shape — a double implementer lap
+/// (lap 1's checkpoint, lap 2's re-implementation on top) on a terminal run:
+/// the whole checkpoint chain travels in the bundle, the proof headers
+/// describe the received bytes exactly, and the quiet path leaves NO error
+/// row (a complete export is not log noise).
+#[tokio::test]
+async fn the_double_lap_shape_exports_the_whole_checkpoint_chain() {
+    let workspace = tempdir().unwrap();
+    let (temp, settings, storage_dir) = temp_storage_settings();
+    let app =
+        fabro_server::test_support::build_test_router(test_app_state_with_options(settings, 5));
+    let run_id = create_run(&app, workspace.path()).await;
+    let (_snapshots, lap1, head) = plant_double_lap_snapshot_repository(&storage_dir, &run_id);
+
+    let (guard, events) = capture_snapshot_handler_logs();
+    let response = get_snapshot(&app, &run_id).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "GET /api/v1/runs/{run_id}/snapshot"
+    );
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), 64 * 1024 * 1024)
+        .await
+        .expect("bundle body reads");
+    drop(guard);
+
+    assert_eq!(
+        headers
+            .get("x-bundle-bytes")
+            .and_then(|value| value.to_str().ok()),
+        Some(body.len().to_string().as_str()),
+        "x-bundle-bytes names the whole bundle"
+    );
+    assert_eq!(
+        headers
+            .get("x-bundle-sha256")
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("{:x}", Sha256::digest(&body)).as_str()),
+        "x-bundle-sha256 hashes the whole bundle"
+    );
+
+    // The salvage flow recovers BOTH laps: the run branch tip and lap 1's
+    // checkpoint beneath it.
+    let bundle = temp.path().join("salvage.bundle");
+    std::fs::write(&bundle, &body).expect("bundle writes");
+    let fetch_root = tempdir().expect("fetch tempdir creates");
+    let fetch_repo = fetch_root.path().join("repo");
+    std::fs::create_dir_all(&fetch_repo).expect("fetch repo dir creates");
+    git(&fetch_repo, &["init", "-q"]);
+    git(&fetch_repo, &[
+        "fetch",
+        "-q",
+        bundle.to_string_lossy().as_ref(),
+        "refs/*:refs/remotes/run/*",
+    ]);
+    let recovered = git(&fetch_repo, &[
+        "rev-parse",
+        "refs/remotes/run/heads/fabro/run/test",
+    ]);
+    assert_eq!(recovered, head, "the lap-2 tip round-trips");
+    let branch = "refs/remotes/run/heads/fabro/run/test";
+    git(&fetch_repo, &["merge-base", "--is-ancestor", &lap1, branch]);
+
+    let events = events.lock().expect("captured log events lock poisoned");
+    assert!(
+        events.is_empty(),
+        "a complete export leaves no error row: {events:?}"
     );
 }

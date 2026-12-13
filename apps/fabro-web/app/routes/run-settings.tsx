@@ -32,10 +32,7 @@ export default function RunSettingsPage() {
   const { id } = useParams();
   const stagesQuery = useRunStages(id);
   const settingsQuery = useRunSettings<WorkflowSettings>(id);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
   const [view, setView] = useState<SettingsView>("settings");
   const snapshot = settingsQuery.data;
 
@@ -74,20 +71,12 @@ export default function RunSettingsPage() {
   );
 }
 
-function PageIntro({
-  view,
-  setView,
-}: {
-  view: SettingsView;
-  setView: (v: SettingsView) => void;
-}) {
+function PageIntro({ view, setView }: { view: SettingsView; setView: (v: SettingsView) => void }) {
   return (
     <div className="flex items-start justify-between gap-6">
       <div>
         <h2 className="text-base font-semibold text-fg">Run settings</h2>
-        <p className="mt-1 text-sm/6 text-fg-3">
-          Frozen settings snapshot used by this run.
-        </p>
+        <p className="mt-1 text-sm/6 text-fg-3">Frozen settings snapshot used by this run.</p>
       </div>
       <ViewToggle view={view} setView={setView} />
     </div>
@@ -114,11 +103,7 @@ function WorkflowPanel({ snapshot }: { snapshot: WorkflowSettings }) {
         <GoalValue goal={goal} />
       </Row>
       <Row title="Inputs" help="Run input variables.">
-        <Count
-          n={objectKeyCount(run, "inputs")}
-          singular="value"
-          plural="values"
-        />
+        <Count n={objectKeyCount(run, "inputs")} singular="value" plural="values" />
       </Row>
       <Row title="Metadata" help="Combined run / workflow / project labels.">
         <Count
@@ -177,7 +162,7 @@ function GitPanel({ snapshot }: { snapshot: WorkflowSettings }) {
   const scmProvider = getString(scm, "provider");
   const scmOwner = getString(scm, "owner");
   const scmRepo = getString(scm, "repository");
-  const repoLabel = scmOwner && scmRepo ? `${scmOwner}/${scmRepo}` : scmRepo ?? scmOwner;
+  const repoLabel = scmOwner && scmRepo ? `${scmOwner}/${scmRepo}` : (scmRepo ?? scmOwner);
   const pr = getObject(run, "pull_request");
   return (
     <Panel title="Git">
@@ -253,9 +238,7 @@ function PullRequestValue({ pr }: { pr: UnknownRecord | undefined }) {
       <Toggle on={true} />
       {draft ? <Badge>draft</Badge> : null}
       {autoMerge ? <Badge>auto-merge</Badge> : null}
-      {strategy ? (
-        <span className="font-mono text-xs text-fg-3">{strategy}</span>
-      ) : null}
+      {strategy ? <span className="font-mono text-xs text-fg-3">{strategy}</span> : null}
     </span>
   );
 }

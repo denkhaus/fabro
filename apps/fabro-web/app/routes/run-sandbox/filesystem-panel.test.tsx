@@ -11,13 +11,13 @@ interface FilesQueryState {
   data?: SandboxFileListResponse;
   error?: Error;
   isValidating: boolean;
-  mutate:       ReturnType<typeof mock>;
+  mutate: ReturnType<typeof mock>;
 }
 
 interface FileQueryState {
   data?: ArrayBuffer;
   error?: Error;
-  mutate:       ReturnType<typeof mock>;
+  mutate: ReturnType<typeof mock>;
 }
 
 let lastFilesArgs: { id: string | undefined; path: string | undefined } | null = null;
@@ -32,7 +32,7 @@ const virtualizerCalls: any[] = [];
 function makeEmptyFilesState(): FilesQueryState {
   return {
     isValidating: false,
-    mutate:       mock(() => Promise.resolve()),
+    mutate: mock(() => Promise.resolve()),
   };
 }
 
@@ -58,19 +58,19 @@ mock.module("../../lib/queries", () => ({
 // Stub the heavy tree/diff renderers so we can assert structure without
 // pulling shiki/highlighter modules into the test runtime.
 mock.module("@pierre/trees/react", () => ({
-  FileTree:             (props: { className?: string }) => (
+  FileTree: (props: { className?: string }) => (
     <div data-test-id="file-tree" className={props.className} />
   ),
-  useFileTree:          (options: {
+  useFileTree: (options: {
     paths?: readonly string[];
     onSelectionChange?: (selected: readonly string[]) => void;
   }) => {
     lastTreeOptions = { onSelectionChange: options.onSelectionChange };
     return {
       model: {
-        paths:             options.paths ?? [],
+        paths: options.paths ?? [],
         onSelectionChange: options.onSelectionChange,
-        resetPaths:        () => {},
+        resetPaths: () => {},
       },
     };
   },
@@ -122,7 +122,9 @@ mock.restore();
 
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
-function renderPanel(props: Partial<React.ComponentProps<typeof FilesystemPanel>> = {}): TestRenderer.ReactTestRenderer {
+function renderPanel(
+  props: Partial<React.ComponentProps<typeof FilesystemPanel>> = {},
+): TestRenderer.ReactTestRenderer {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
     renderer = TestRenderer.create(<FilesystemPanel runId="run_1" {...props} />);
@@ -230,7 +232,7 @@ describe("classifySelection", () => {
 
   test("recognizes a native directory path selection as a directory", () => {
     expect(classifySelection("src/", inputs.fileEntries, inputs.directories)).toEqual({
-      kind:         "dir",
+      kind: "dir",
       relativePath: "src",
     });
   });
@@ -238,7 +240,7 @@ describe("classifySelection", () => {
   test("recognizes a known file entry", () => {
     const result = classifySelection("package.json", inputs.fileEntries, inputs.directories);
     expect(result).toEqual({
-      kind:  "file",
+      kind: "file",
       entry: { name: "package.json", is_dir: false, size: 100 },
     });
   });
@@ -250,11 +252,8 @@ describe("classifySelection", () => {
 });
 
 function findByTestId(renderer: TestRenderer.ReactTestRenderer, id: string) {
-  return renderer.root.findAll(
-    (node) =>
-      typeof node.type !== "string"
-        ? false
-        : node.props["data-test-id"] === id,
+  return renderer.root.findAll((node) =>
+    typeof node.type !== "string" ? false : node.props["data-test-id"] === id,
   );
 }
 
@@ -375,9 +374,9 @@ describe("FilesystemPanel render", () => {
     };
     renderPanel();
     expect(lastFilesArgs?.path).toBe("/");
-    const directoryPath = filesystemPanelModule.buildTreeInputs(
-      filesState.data!.data,
-    ).paths.find((path) => path === "src/")!;
+    const directoryPath = filesystemPanelModule
+      .buildTreeInputs(filesState.data!.data)
+      .paths.find((path) => path === "src/")!;
     act(() => {
       lastTreeOptions?.onSelectionChange?.([directoryPath]);
     });
@@ -398,22 +397,19 @@ describe("FilesystemPanel render", () => {
       lastTreeOptions?.onSelectionChange?.(["README.md"]);
     });
     expect(lastFileArgs).toEqual({
-      id:   "run_1",
+      id: "run_1",
       path: "/README.md",
     });
-    const previews = renderer.root.findAll(
-      (node) =>
-        typeof node.type !== "string"
-          ? false
-          : node.props["data-test-id"] === "pierre-file"
-            && node.props["data-file-name"] === "README.md",
+    const previews = renderer.root.findAll((node) =>
+      typeof node.type !== "string"
+        ? false
+        : node.props["data-test-id"] === "pierre-file" &&
+          node.props["data-file-name"] === "README.md",
     );
     expect(previews).toHaveLength(1);
     expect(providerCalls).toHaveLength(1);
     expect(virtualizerCalls).toHaveLength(1);
-    expect(pierreFileCalls[0].file.cacheKey).toContain(
-      "fabro-sandbox-file:run_1:/README.md:",
-    );
+    expect(pierreFileCalls[0].file.cacheKey).toContain("fabro-sandbox-file:run_1:/README.md:");
   });
 
   test("renders an empty text file without mounting Pierre File", () => {
@@ -430,15 +426,13 @@ describe("FilesystemPanel render", () => {
       lastTreeOptions?.onSelectionChange?.([".dockerenv"]);
     });
     expect(lastFileArgs).toEqual({
-      id:   "run_1",
+      id: "run_1",
       path: "/.dockerenv",
     });
     expect(findByTestId(renderer, "pierre-file")).toHaveLength(0);
     const titles = renderer.root.findAll(
       (node) =>
-        node.type === "p" &&
-        Array.isArray(node.children) &&
-        node.children.includes("Empty file"),
+        node.type === "p" && Array.isArray(node.children) && node.children.includes("Empty file"),
     );
     expect(titles).toHaveLength(1);
   });
@@ -458,9 +452,7 @@ describe("FilesystemPanel render", () => {
     });
     const titles = renderer.root.findAll(
       (node) =>
-        node.type === "p" &&
-        Array.isArray(node.children) &&
-        node.children.includes("Binary file"),
+        node.type === "p" && Array.isArray(node.children) && node.children.includes("Binary file"),
     );
     expect(titles).toHaveLength(1);
   });
@@ -471,9 +463,9 @@ describe("FilesystemPanel render", () => {
       data: {
         data: [
           {
-            name:   "huge.log",
+            name: "huge.log",
             is_dir: false,
-            size:   filesystemPanelModule.TEXT_PREVIEW_BYTE_LIMIT + 1,
+            size: filesystemPanelModule.TEXT_PREVIEW_BYTE_LIMIT + 1,
           },
         ],
       },

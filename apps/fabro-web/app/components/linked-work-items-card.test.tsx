@@ -28,7 +28,9 @@ beforeEach(() => {
   currentLoading = false;
 });
 
-type Observation = Parameters<typeof linkedWorkItemsOf>[0] extends (infer T)[] | undefined ? T : never;
+type Observation = Parameters<typeof linkedWorkItemsOf>[0] extends (infer T)[] | undefined
+  ? T
+  : never;
 
 function observation(seq: number, links: Array<Record<string, unknown>>): Observation {
   return { seq, linked_work_items: links } as Observation;

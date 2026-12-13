@@ -38,8 +38,9 @@ const MENU_ITEM_DANGER_CLASS =
 export function RowActionsMenu({ run }: { run: RunWithStatus }) {
   const { mutate } = useSWRConfig();
   const { push } = useToast();
-  const [pendingAction, setPendingAction] =
-    useState<LifecycleAction | "delete" | "retry" | null>(null);
+  const [pendingAction, setPendingAction] = useState<LifecycleAction | "delete" | "retry" | null>(
+    null,
+  );
   const [optimisticallyCancelled, setOptimisticallyCancelled] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
@@ -75,10 +76,7 @@ export function RowActionsMenu({ run }: { run: RunWithStatus }) {
         setOptimisticallyCancelled(true);
       }
       push({
-        message:
-          typeof successMessage === "function"
-            ? successMessage(result)
-            : successMessage,
+        message: typeof successMessage === "function" ? successMessage(result) : successMessage,
       });
     } catch (error) {
       push({
@@ -154,16 +152,12 @@ export function RowActionsMenu({ run }: { run: RunWithStatus }) {
               </button>
             )}
           </MenuItem>
-          {(showApprove || hasLifecycle) && (
-            <hr className="my-1 h-px border-0 bg-line" />
-          )}
+          {(showApprove || hasLifecycle) && <hr className="my-1 h-px border-0 bg-line" />}
           {showApprove && (
             <MenuItem>
               <button
                 type="button"
-                onClick={() =>
-                  void runAction("approve", () => approveRun(run.id), "Approved run.")
-                }
+                onClick={() => void runAction("approve", () => approveRun(run.id), "Approved run.")}
                 disabled={pending}
                 className={MENU_ITEM_CLASS}
               >
@@ -216,16 +210,12 @@ export function RowActionsMenu({ run }: { run: RunWithStatus }) {
               </button>
             </MenuItem>
           )}
-          {hasDestructive && (
-            <hr className="my-1 h-px border-0 bg-line" />
-          )}
+          {hasDestructive && <hr className="my-1 h-px border-0 bg-line" />}
           {showDeny && (
             <MenuItem>
               <button
                 type="button"
-                onClick={() =>
-                  void runAction("deny", () => denyRun(run.id), "Denied run.")
-                }
+                onClick={() => void runAction("deny", () => denyRun(run.id), "Denied run.")}
                 disabled={pending}
                 className={MENU_ITEM_DANGER_CLASS}
               >
@@ -266,9 +256,9 @@ export function RowActionsMenu({ run }: { run: RunWithStatus }) {
         title="Delete run permanently?"
         description={
           <>
-            This permanently removes the run — its record, its sandbox and durable state, its salvage
-            windows, and its observations and journal. The run is unrecoverable: archive keeps the
-            record, delete does not.
+            This permanently removes the run — its record, its sandbox and durable state, its
+            salvage windows, and its observations and journal. The run is unrecoverable: archive
+            keeps the record, delete does not.
           </>
         }
         confirmLabel="Delete run"

@@ -50,7 +50,7 @@ impl RunView {
                 let progress = match Progress::deserialize(payload) {
                     Ok(progress) => progress,
                     Err(error) => {
-                        debug!(error = %error, "a progress payload did not decode; skipped");
+                        debug!(error = ?error, "a progress payload did not decode; skipped");
                         return;
                     }
                 };

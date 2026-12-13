@@ -54,9 +54,7 @@ function toolTurn(opts: {
   };
 }
 
-function expectToolGroup(
-  item: DisplayItem | undefined,
-): Extract<DisplayItem, { kind: "group" }> {
+function expectToolGroup(item: DisplayItem | undefined): Extract<DisplayItem, { kind: "group" }> {
   expect(item?.kind).toBe("group");
   if (item?.kind !== "group") {
     throw new Error("expected a tool group");
@@ -64,9 +62,7 @@ function expectToolGroup(
   return item;
 }
 
-function expectSingleItem(
-  item: DisplayItem | undefined,
-): Extract<DisplayItem, { kind: "single" }> {
+function expectSingleItem(item: DisplayItem | undefined): Extract<DisplayItem, { kind: "single" }> {
   expect(item?.kind).toBe("single");
   if (item?.kind !== "single") {
     throw new Error("expected a single display item");
@@ -101,10 +97,7 @@ describe("formatStageModelUsageLabel", () => {
 describe("groupConsecutiveTools", () => {
   type Filtered = Parameters<typeof groupConsecutiveTools>[0];
 
-  function entry(
-    turn: Filtered[number]["turn"],
-    index: number,
-  ): Filtered[number] {
+  function entry(turn: Filtered[number]["turn"], index: number): Filtered[number] {
     return { turn, index };
   }
 
@@ -211,11 +204,7 @@ describe("groupConsecutiveTools", () => {
       toolName: "shell",
       durationMs: 1000,
     });
-    const result = groupConsecutiveTools([
-      entry(a, 0),
-      entry(b, 1),
-      entry(c, 2),
-    ]);
+    const result = groupConsecutiveTools([entry(a, 0), entry(b, 1), entry(c, 2)]);
     const item = expectToolGroup(result[0]);
     // Three calls issued together: elapsed is the slowest, not the sum.
     expect(item.durationMs).toBe(3000);
@@ -272,13 +261,9 @@ describe("groupConsecutiveTools", () => {
       entry(e, 4),
     ]);
     expect(result.map((r) => r.kind)).toEqual(["group", "single", "group"]);
-    expect(expectToolGroup(result[0]).children.map((c) => c.turnIndex)).toEqual(
-      [0, 1],
-    );
+    expect(expectToolGroup(result[0]).children.map((c) => c.turnIndex)).toEqual([0, 1]);
     expect(expectSingleItem(result[1]).turnIndex).toBe(2);
-    expect(expectToolGroup(result[2]).children.map((c) => c.turnIndex)).toEqual(
-      [3, 4],
-    );
+    expect(expectToolGroup(result[2]).children.map((c) => c.turnIndex)).toEqual([3, 4]);
   });
 
   test("an errored tool call is never grouped and breaks the run", () => {
@@ -298,9 +283,7 @@ describe("groupConsecutiveTools", () => {
     ]);
     expect(result.map((r) => r.kind)).toEqual(["single", "single", "group"]);
     expect(expectSingleItem(result[1]).turn).toBe(errored);
-    expect(expectToolGroup(result[2]).children.map((c) => c.turnIndex)).toEqual(
-      [2, 3],
-    );
+    expect(expectToolGroup(result[2]).children.map((c) => c.turnIndex)).toEqual([2, 3]);
   });
 
   test("non-tool turns flush the buffer correctly", () => {
@@ -316,16 +299,9 @@ describe("groupConsecutiveTools", () => {
       reasoning: null,
     };
     const c = toolTurn({ ts: "2026-04-09T12:00:03Z", toolName: "shell" });
-    const result = groupConsecutiveTools([
-      entry(a, 0),
-      entry(b, 1),
-      entry(msg, 2),
-      entry(c, 3),
-    ]);
+    const result = groupConsecutiveTools([entry(a, 0), entry(b, 1), entry(msg, 2), entry(c, 3)]);
     expect(result.map((r) => r.kind)).toEqual(["group", "single", "single"]);
-    expect(expectToolGroup(result[0]).children.map((c) => c.turnIndex)).toEqual(
-      [0, 1],
-    );
+    expect(expectToolGroup(result[0]).children.map((c) => c.turnIndex)).toEqual([0, 1]);
     expect(expectSingleItem(result[2]).turnIndex).toBe(3);
   });
 });
@@ -565,12 +541,7 @@ describe("buildThreadDnaItems", () => {
     };
   }
 
-  function singleTool(
-    turnIndex: number,
-    ts: string,
-    toolName: string,
-    durationMs: number,
-  ) {
+  function singleTool(turnIndex: number, ts: string, toolName: string, durationMs: number) {
     return {
       kind: "single" as const,
       turnIndex,
@@ -616,10 +587,7 @@ describe("buildThreadDnaItems", () => {
   test("assistant turn duration is gap from previous activity end to its ts", () => {
     // system at 0s, assistant at 8s → bar starts at 0, lasts 8s.
     const items = buildThreadDnaItems(
-      [
-        singleSystem(0, "2026-04-09T12:00:00Z"),
-        singleAssistant(1, "2026-04-09T12:00:08Z"),
-      ],
+      [singleSystem(0, "2026-04-09T12:00:00Z"), singleAssistant(1, "2026-04-09T12:00:08Z")],
       RUN_START,
     );
     expect(items[1]).toEqual({
@@ -655,10 +623,7 @@ describe("buildThreadDnaItems", () => {
   });
 
   test("user steer is an instant marker categorised as user", () => {
-    const items = buildThreadDnaItems(
-      [singleSteer(0, "2026-04-09T12:00:30Z")],
-      RUN_START,
-    );
+    const items = buildThreadDnaItems([singleSteer(0, "2026-04-09T12:00:30Z")], RUN_START);
     expect(items[0]).toEqual({
       category: "user",
       label: "user.steer",
@@ -709,10 +674,7 @@ describe("buildThreadDnaItems", () => {
 
   test("falls back to first item's ts when runStart is missing", () => {
     const items = buildThreadDnaItems(
-      [
-        singleSystem(0, "2026-04-09T12:00:05Z"),
-        singleAssistant(1, "2026-04-09T12:00:10Z"),
-      ],
+      [singleSystem(0, "2026-04-09T12:00:05Z"), singleAssistant(1, "2026-04-09T12:00:10Z")],
       undefined,
     );
     expect(items[0]).toMatchObject({ startMs: 0 });
@@ -780,21 +742,14 @@ describe("tool-call-only agent responses", () => {
     expect(searchableText(withTools)).toContain("Requested 3 tool calls");
     expect(searchableText(whitespaceOnly)).toContain("Requested 3 tool calls");
     // Text-bearing responses keep searching their own content.
-    expect(searchableText({ ...withTools, content: "all done" })).toBe(
-      "all done",
-    );
+    expect(searchableText({ ...withTools, content: "all done" })).toBe("all done");
   });
 });
 
 describe("tool batch boundaries", () => {
   const RUN_START = "2026-04-09T12:00:00Z";
 
-  function modelResponse(
-    seq: number,
-    ts: string,
-    toolCallCount: number,
-    text = "",
-  ): RunStreamItem {
+  function modelResponse(seq: number, ts: string, toolCallCount: number, text = ""): RunStreamItem {
     return pebble(
       seq,
       "AssistantMessage",
@@ -832,66 +787,18 @@ describe("tool batch boundaries", () => {
   const REPRO_EVENTS: RunStreamItem[] = [
     pebble(1, "UserInput", { text: "investigate the failure" }, RUN_START),
     modelResponse(2, "2026-04-09T12:00:30Z", 2),
-    ...shellCall(
-      3,
-      "c1",
-      "2026-04-09T12:00:30.010Z",
-      "2026-04-09T12:00:30.060Z",
-      "alpha",
-    ),
-    ...shellCall(
-      5,
-      "c2",
-      "2026-04-09T12:00:30.070Z",
-      "2026-04-09T12:00:30.140Z",
-      "bravo",
-    ),
+    ...shellCall(3, "c1", "2026-04-09T12:00:30.010Z", "2026-04-09T12:00:30.060Z", "alpha"),
+    ...shellCall(5, "c2", "2026-04-09T12:00:30.070Z", "2026-04-09T12:00:30.140Z", "bravo"),
     modelResponse(7, "2026-04-09T12:01:30Z", 1),
-    ...shellCall(
-      8,
-      "c3",
-      "2026-04-09T12:01:30.010Z",
-      "2026-04-09T12:01:30.050Z",
-      "charlie",
-    ),
+    ...shellCall(8, "c3", "2026-04-09T12:01:30.010Z", "2026-04-09T12:01:30.050Z", "charlie"),
     modelResponse(10, "2026-04-09T12:02:40Z", 1),
-    ...shellCall(
-      11,
-      "c4",
-      "2026-04-09T12:02:40.010Z",
-      "2026-04-09T12:02:40.090Z",
-      "delta",
-    ),
+    ...shellCall(11, "c4", "2026-04-09T12:02:40.010Z", "2026-04-09T12:02:40.090Z", "delta"),
     modelResponse(13, "2026-04-09T12:03:50Z", 2),
-    ...shellCall(
-      14,
-      "c5",
-      "2026-04-09T12:03:50.010Z",
-      "2026-04-09T12:03:50.060Z",
-      "echo",
-    ),
-    ...shellCall(
-      16,
-      "c6",
-      "2026-04-09T12:03:50.070Z",
-      "2026-04-09T12:03:50.130Z",
-      "foxtrot",
-    ),
+    ...shellCall(14, "c5", "2026-04-09T12:03:50.010Z", "2026-04-09T12:03:50.060Z", "echo"),
+    ...shellCall(16, "c6", "2026-04-09T12:03:50.070Z", "2026-04-09T12:03:50.130Z", "foxtrot"),
     modelResponse(18, "2026-04-09T12:05:00Z", 2),
-    ...shellCall(
-      19,
-      "c7",
-      "2026-04-09T12:05:00.010Z",
-      "2026-04-09T12:05:00.060Z",
-      "golf",
-    ),
-    ...shellCall(
-      21,
-      "c8",
-      "2026-04-09T12:05:00.070Z",
-      "2026-04-09T12:05:00.130Z",
-      "hotel",
-    ),
+    ...shellCall(19, "c7", "2026-04-09T12:05:00.010Z", "2026-04-09T12:05:00.060Z", "golf"),
+    ...shellCall(21, "c8", "2026-04-09T12:05:00.070Z", "2026-04-09T12:05:00.130Z", "hotel"),
     modelResponse(23, "2026-04-09T12:06:00Z", 0, "Done."),
   ];
 
@@ -900,11 +807,7 @@ describe("tool batch boundaries", () => {
     return groupConsecutiveTools(turns.map((turn, index) => ({ turn, index })));
   }
 
-  function visibleDna(
-    items: DisplayItem[],
-    kinds: readonly EventKind[],
-    search: string,
-  ) {
+  function visibleDna(items: DisplayItem[], kinds: readonly EventKind[], search: string) {
     const all = buildThreadDnaItems(items, RUN_START);
     const visible = filterDisplayItems(items, kinds, search);
     return filterThreadDnaItems(all, visible);
@@ -913,9 +816,7 @@ describe("tool batch boundaries", () => {
   function groupSizes(items: DisplayItem[]): (number | "single")[] {
     return items
       .filter(
-        (item) =>
-          item.kind === "group" ||
-          (item.kind === "single" && item.turn.kind === "tool"),
+        (item) => item.kind === "group" || (item.kind === "single" && item.turn.kind === "tool"),
       )
       .map((item) => (item.kind === "group" ? item.children.length : "single"));
   }
@@ -924,9 +825,7 @@ describe("tool batch boundaries", () => {
     const items = reproItems();
     expect(groupSizes(items)).toEqual([2, "single", "single", 2, 2]);
     // The bug produced a single `Bash x8` group.
-    expect(
-      items.some((item) => item.kind === "group" && item.children.length > 2),
-    ).toBe(false);
+    expect(items.some((item) => item.kind === "group" && item.children.length > 2)).toBe(false);
   });
 
   test("the default visibility pass reuses the grouped item list", () => {
@@ -940,11 +839,9 @@ describe("tool batch boundaries", () => {
     const visible = filterDisplayItems(items, withoutAgent, "");
 
     expect(groupSizes(visible)).toEqual([2, "single", "single", 2, 2]);
-    expect(
-      visible.some(
-        (item) => item.kind === "single" && item.turn.kind === "assistant",
-      ),
-    ).toBe(false);
+    expect(visible.some((item) => item.kind === "single" && item.turn.kind === "assistant")).toBe(
+      false,
+    );
     // Eight tool turns remain, just spread across the same five items.
     expect(visibleTurnCount(visible)).toBe(9); // 8 tool calls + the stage prompt
   });
@@ -957,10 +854,7 @@ describe("tool batch boundaries", () => {
     const only = expectToolGroup(visible[0]);
     // "bravo" never matched the search but stays in the group for context.
     expect(only.children).toHaveLength(2);
-    expect(only.children.map((c) => JSON.parse(c.turn.input).command)).toEqual([
-      "alpha",
-      "bravo",
-    ]);
+    expect(only.children.map((c) => JSON.parse(c.turn.input).command)).toEqual(["alpha", "bravo"]);
   });
 
   test("DNA charges the long gaps to Agent and keeps every tool batch sub-second", () => {
@@ -983,9 +877,7 @@ describe("tool batch boundaries", () => {
 
   test("hiding tools does not inflate the adjacent Agent durations", () => {
     const items = reproItems();
-    const unfiltered = buildThreadDnaItems(items, RUN_START).filter(
-      (b) => b.category === "agent",
-    );
+    const unfiltered = buildThreadDnaItems(items, RUN_START).filter((b) => b.category === "agent");
     const withoutTools = visibleDna(
       items,
       EVENT_KINDS.filter((k) => k !== "tool"),
@@ -997,9 +889,7 @@ describe("tool batch boundaries", () => {
 
   test("hiding Agent does not inflate or merge the tool bars", () => {
     const items = reproItems();
-    const unfiltered = buildThreadDnaItems(items, RUN_START).filter(
-      (b) => b.category === "tool",
-    );
+    const unfiltered = buildThreadDnaItems(items, RUN_START).filter((b) => b.category === "tool");
     const withoutAgent = visibleDna(
       items,
       EVENT_KINDS.filter((k) => k !== "assistant"),

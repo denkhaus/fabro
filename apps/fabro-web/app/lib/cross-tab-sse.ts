@@ -280,7 +280,12 @@ export class CrossTabSseCoordinator {
       this.checkLeaderFreshness();
     }, this.timing.heartbeatMs);
 
-    return this.post({ type: "hello", version: MESSAGE_VERSION, tabId: this.tabId, sentAt: this.now() });
+    return this.post({
+      type: "hello",
+      version: MESSAGE_VERSION,
+      tabId: this.tabId,
+      sentAt: this.now(),
+    });
   }
 
   private addLocalSubscription<TPayload extends EventPayload>(
@@ -295,22 +300,22 @@ export class CrossTabSseCoordinator {
         pendingKeys: new Map(),
         debounceTimer: null,
         debounceMs: options.debounceMs ?? 300,
-        resolveInvalidation: options.resolveInvalidation as (payload: EventPayload) => EventInvalidation,
+        resolveInvalidation: options.resolveInvalidation as (
+          payload: EventPayload,
+        ) => EventInvalidation,
         resyncKeys: options.resyncKeys,
       };
       this.subscriptions.set(options.subscriptionKey, subscription);
     } else {
-      subscription.resolveInvalidation =
-        options.resolveInvalidation as (payload: EventPayload) => EventInvalidation;
+      subscription.resolveInvalidation = options.resolveInvalidation as (
+        payload: EventPayload,
+      ) => EventInvalidation;
       subscription.resyncKeys = options.resyncKeys;
       subscription.debounceMs = options.debounceMs ?? subscription.debounceMs;
     }
 
     subscription.refcount += 1;
-    subscription.mutators.set(
-      options.mutate,
-      (subscription.mutators.get(options.mutate) ?? 0) + 1,
-    );
+    subscription.mutators.set(options.mutate, (subscription.mutators.get(options.mutate) ?? 0) + 1);
 
     const fallback = subscription.fallbacks.get(options.mutate);
     if (fallback) {
@@ -548,7 +553,10 @@ export class CrossTabSseCoordinator {
     }
   }
 
-  private enterCandidacy(reason: CandidateReason, observedLeader: LeaderState | null = this.leader) {
+  private enterCandidacy(
+    reason: CandidateReason,
+    observedLeader: LeaderState | null = this.leader,
+  ) {
     if (this.subscriptions.size === 0 || this.fallbackMode) return;
 
     if (
@@ -562,10 +570,7 @@ export class CrossTabSseCoordinator {
 
     const observedGeneration = observedLeader?.generation ?? this.generation;
     const candidateGeneration = observedGeneration + 1;
-    if (
-      this.ownCandidate &&
-      this.ownCandidate.candidateGeneration >= candidateGeneration
-    ) {
+    if (this.ownCandidate && this.ownCandidate.candidateGeneration >= candidateGeneration) {
       return;
     }
 
@@ -778,13 +783,7 @@ export class CrossTabSseCoordinator {
     });
   }
 
-  private releaseLeadership({
-    broadcast,
-    resync,
-  }: {
-    broadcast: boolean;
-    resync: boolean;
-  }) {
+  private releaseLeadership({ broadcast, resync }: { broadcast: boolean; resync: boolean }) {
     if (!this.isLeader && !this.source) return;
 
     const generation = this.generation;
@@ -962,9 +961,7 @@ export class CrossTabSseCoordinator {
 
   private isCurrentLeader(leaderId: string, generation: number): boolean {
     return Boolean(
-      this.leader &&
-        this.leader.leaderId === leaderId &&
-        this.leader.generation === generation,
+      this.leader && this.leader.leaderId === leaderId && this.leader.generation === generation,
     );
   }
 
@@ -1086,7 +1083,11 @@ function parseCandidate(data: UnknownRecord, base: ParsedBase): CandidateMessage
   const reason = getString(data, "reason");
   const observedLeaderRaw = data.observedLeaderId;
   const observedLeaderId =
-    typeof observedLeaderRaw === "string" ? observedLeaderRaw : observedLeaderRaw === null ? null : undefined;
+    typeof observedLeaderRaw === "string"
+      ? observedLeaderRaw
+      : observedLeaderRaw === null
+        ? null
+        : undefined;
   if (
     !candidateId ||
     candidateGeneration === undefined ||
@@ -1113,7 +1114,8 @@ function parseResync(data: UnknownRecord, base: ParsedBase): ResyncMessage | und
   const generation = getNumber(data, "generation");
   const reason = getString(data, "reason");
   const leaderRaw = data.leaderId;
-  const leaderId = typeof leaderRaw === "string" ? leaderRaw : leaderRaw === null ? null : undefined;
+  const leaderId =
+    typeof leaderRaw === "string" ? leaderRaw : leaderRaw === null ? null : undefined;
   if (generation === undefined || !isCandidateReason(reason) || leaderId === undefined) {
     return undefined;
   }

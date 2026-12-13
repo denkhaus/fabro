@@ -153,19 +153,13 @@ function classNames(...classes: Array<string | false | null | undefined>) {
 export default function SettingsLayout() {
   const { pathname } = useLocation();
   const matches = useMatches();
-  const currentName =
-    allItems.find((item) => item.match(pathname))?.name ?? "Settings";
+  const currentName = allItems.find((item) => item.match(pathname))?.name ?? "Settings";
   const fullHeight = matches.some(
     (m) => (m.handle as { fullHeight?: boolean } | undefined)?.fullHeight,
   );
 
   return (
-    <div
-      className={classNames(
-        "flex flex-col gap-6 lg:flex-row",
-        fullHeight && "min-h-0 flex-1",
-      )}
-    >
+    <div className={classNames("flex flex-col gap-6 lg:flex-row", fullHeight && "min-h-0 flex-1")}>
       <aside className="lg:w-56 lg:shrink-0">
         <nav className="sticky top-6">
           <ul className="flex gap-1 overflow-x-auto lg:flex-col lg:gap-0.5">
@@ -212,15 +206,8 @@ export default function SettingsLayout() {
         </nav>
       </aside>
 
-      <div
-        className={classNames(
-          "min-w-0 flex-1",
-          fullHeight && "flex min-h-0 flex-col",
-        )}
-      >
-        <h1 className="mb-2 text-xl font-semibold tracking-tight text-fg">
-          {currentName}
-        </h1>
+      <div className={classNames("min-w-0 flex-1", fullHeight && "flex min-h-0 flex-col")}>
+        <h1 className="mb-2 text-xl font-semibold tracking-tight text-fg">{currentName}</h1>
         <Outlet />
       </div>
     </div>

@@ -71,18 +71,15 @@ describe("deriveEmptyKind", () => {
     },
   );
 
-  test.each(["succeeded", "removing", "archived"])(
-    "%s with no changes is R4(b)",
-    (status) => {
-      expect(
-        deriveEmptyKind({
-          runStatus: status,
-          totalChanged: 0,
-          degraded: false,
-        }),
-      ).toBe("no_changes");
-    },
-  );
+  test.each(["succeeded", "removing", "archived"])("%s with no changes is R4(b)", (status) => {
+    expect(
+      deriveEmptyKind({
+        runStatus: status,
+        totalChanged: 0,
+        degraded: false,
+      }),
+    ).toBe("no_changes");
+  });
 
   test("missing runStatus collapses to 'unknown'", () => {
     expect(
@@ -156,9 +153,7 @@ describe("component rendering", () => {
     TestRenderer.act(() => {
       tree = TestRenderer.create(<EmptyState kind="starting" />);
     });
-    const statusEl = tree!.root.findAll(
-      (node) => node.type === "output",
-    );
+    const statusEl = tree!.root.findAll((node) => node.type === "output");
     expect(statusEl.length).toBeGreaterThan(0);
   });
 
@@ -167,9 +162,7 @@ describe("component rendering", () => {
     TestRenderer.act(() => {
       tree = TestRenderer.create(<LoadingSkeleton />);
     });
-    const labeled = tree!.root.findAll(
-      (node) => node.props?.["aria-label"] === "Loading files",
-    );
+    const labeled = tree!.root.findAll((node) => node.props?.["aria-label"] === "Loading files");
     expect(labeled.length).toBeGreaterThan(0);
   });
 

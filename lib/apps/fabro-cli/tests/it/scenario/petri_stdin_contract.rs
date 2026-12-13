@@ -28,6 +28,7 @@ use std::path::Path;
 
 use fabro_static::EnvVars;
 use fabro_test::{TwinScenario, TwinScenarios, test_context, twin_openai};
+use fabro_types::RunStatusKind;
 
 use super::petri::{RunningServer, run_detached_with, wait_for_status, write_petri_workflow};
 
@@ -136,7 +137,11 @@ async fn run_one_arm(
         "--model",
         MODEL,
     ]);
-    wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     (run_id, server, twin, namespace)
 }
 

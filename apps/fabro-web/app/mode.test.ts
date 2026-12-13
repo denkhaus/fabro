@@ -26,9 +26,7 @@ describe("consumeInstallTokenFromUrl", () => {
   });
 
   test("returns the original url when no install token is present", () => {
-    expect(
-      consumeInstallTokenFromUrl("https://fabro.example.com/install?step=welcome"),
-    ).toEqual({
+    expect(consumeInstallTokenFromUrl("https://fabro.example.com/install?step=welcome")).toEqual({
       token: null,
       sanitizedUrl: "https://fabro.example.com/install?step=welcome",
     });
@@ -42,7 +40,8 @@ describe("consumeInstallGithubErrorFromUrl", () => {
         "https://fabro.example.com/install/github?error=github-app-manifest-conversion-failed&step=github",
       ),
     ).toEqual({
-      error: "GitHub App setup failed before Fabro could save the app credentials. Continue again to retry the callback.",
+      error:
+        "GitHub App setup failed before Fabro could save the app credentials. Continue again to retry the callback.",
       sanitizedUrl: "https://fabro.example.com/install/github?step=github",
     });
   });

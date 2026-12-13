@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BatchDeleteRunsResult, BatchRunLifecycleSummary } from "@qltysh/fabro-api-client";
 
-import {
-  summarizeBatchDeleteRuns,
-  summarizeBatchLifecycleAction,
-} from "./batch-lifecycle";
+import { summarizeBatchDeleteRuns, summarizeBatchLifecycleAction } from "./batch-lifecycle";
 
 const summary = (
   requested: number,
@@ -15,24 +12,24 @@ const summary = (
 /** The wire's blocker detail (work#2120): code + meaning — the
  * meaning spelled out per code as the server sends it. */
 const wire = {
-  run_active:              "The run is not terminal.",
-  live_claim:              "The run holds a claim in state granted or active.",
-  open_linked_items:       "A directly linked item is open.",
+  run_active: "The run is not terminal.",
+  live_claim: "The run holds a claim in state granted or active.",
+  open_linked_items: "A directly linked item is open.",
   in_progress_linked_items: "A directly linked item is being worked.",
-  pr_open:                 "The run's pull request is open, or its state is unknown.",
-  untriaged_observations:  "A record's derived triage state is `untriaged`.",
+  pr_open: "The run's pull request is open, or its state is unknown.",
+  untriaged_observations: "A record's derived triage state is `untriaged`.",
 } as Record<string, string>;
 
 const conflict = (id: string, codes: string[]): BatchDeleteRunsResult => ({
-  run_id:  id,
-  ok:      false,
+  run_id: id,
+  ok: false,
   outcome: "conflict",
   error: {
     status: "409",
-    title:  "Conflict",
+    title: "Conflict",
     detail: `run ${id} is not deletable: ${codes.join(", ")}`,
-    code:   "run_not_deletable",
-    meta:   {
+    code: "run_not_deletable",
+    meta: {
       deletable: false,
       deletion_blockers: codes.map((code) => ({
         code,
@@ -43,17 +40,19 @@ const conflict = (id: string, codes: string[]): BatchDeleteRunsResult => ({
 });
 
 const deleted = (id: string): BatchDeleteRunsResult => ({
-  run_id:  id,
-  ok:      true,
+  run_id: id,
+  ok: true,
   outcome: "deleted",
 });
 
 describe("summarizeBatchLifecycleAction", () => {
   test("all succeeded, all failed, and partial keep their plain copy", () => {
-    expect(summarizeBatchLifecycleAction("Delete", summary(3, 3, 0)).message).toBe("Deleted 3 runs.");
+    expect(summarizeBatchLifecycleAction("Delete", summary(3, 3, 0)).message).toBe(
+      "Deleted 3 runs.",
+    );
     expect(summarizeBatchLifecycleAction("Delete", summary(2, 0, 2))).toEqual({
       message: "Couldn't delete 2 runs. Try again.",
-      tone:    "error",
+      tone: "error",
     });
     expect(summarizeBatchLifecycleAction("Archive", summary(5, 4, 1)).message).toBe(
       "Archived 4 of 5 runs. 1 failed.",
@@ -74,10 +73,7 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
   test("refusals render as deduplicated human reasons, never a raw dump", () => {
     const toast = summarizeBatchDeleteRuns({
       summary: summary(2, 0, 2),
-      results: [
-        conflict("a", ["open_linked_items", "pr_open"]),
-        conflict("b", ["pr_open"]),
-      ],
+      results: [conflict("a", ["open_linked_items", "pr_open"]), conflict("b", ["pr_open"])],
     });
     expect(toast.tone).toBe("error");
     expect(toast.message).toBe(
@@ -90,17 +86,15 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
       summary: summary(3, 1, 2),
       results: [deleted("a"), conflict("b", ["run_active"]), conflict("c", ["run_active"])],
     });
-    expect(toast.message).toBe(
-      "Deleted 1 of 3 runs. 2 blocked — the run is not terminal.",
-    );
+    expect(toast.message).toBe("Deleted 1 of 3 runs. 2 blocked — the run is not terminal.");
   });
 
   test("blocked and errored failures are counted separately", () => {
     const errored: BatchDeleteRunsResult = {
-      run_id:  "c",
-      ok:      false,
+      run_id: "c",
+      ok: false,
       outcome: "error",
-      error:   { status: "500", title: "Internal Server Error", detail: "boom" },
+      error: { status: "500", title: "Internal Server Error", detail: "boom" },
     };
     const toast = summarizeBatchDeleteRuns({
       summary: summary(3, 0, 3),
@@ -113,10 +107,10 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
 
   test("failures without readable blocker codes fall back to the plain summary", () => {
     const opaqueConflict: BatchDeleteRunsResult = {
-      run_id:  "a",
-      ok:      false,
+      run_id: "a",
+      ok: false,
       outcome: "conflict",
-      error:   { status: "409", title: "Conflict", detail: "not deletable" },
+      error: { status: "409", title: "Conflict", detail: "not deletable" },
     };
     expect(
       summarizeBatchDeleteRuns({
@@ -125,7 +119,7 @@ describe("summarizeBatchDeleteRuns (the taught Remove-all toast)", () => {
       }),
     ).toEqual({
       message: "Couldn't delete 1 run. Try again.",
-      tone:    "error",
+      tone: "error",
     });
   });
 

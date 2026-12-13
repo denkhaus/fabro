@@ -1,9 +1,6 @@
 import { useMemo } from "react";
 import { Link } from "react-router";
-import {
-  ArrowLongRightIcon,
-  ArrowsRightLeftIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowLongRightIcon, ArrowsRightLeftIcon } from "@heroicons/react/20/solid";
 
 import type { Stage } from "../stage-sidebar";
 import { StageMetaBar } from "./meta-bar";
@@ -57,14 +54,9 @@ export function ConditionalDecision({
             <div className="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
               From
             </div>
-            <div className="mt-0.5 truncate font-mono text-sm text-fg-2">
-              {stage.nodeId}
-            </div>
+            <div className="mt-0.5 truncate font-mono text-sm text-fg-2">{stage.nodeId}</div>
           </div>
-          <ArrowLongRightIcon
-            className="size-6 text-fg-muted"
-            aria-hidden="true"
-          />
+          <ArrowLongRightIcon className="size-6 text-fg-muted" aria-hidden="true" />
           {edge ? (
             targetStage ? (
               <Link
@@ -83,9 +75,7 @@ export function ConditionalDecision({
                 <div className="text-[10px] font-medium uppercase tracking-wider text-teal-500">
                   To
                 </div>
-                <div className="mt-0.5 truncate font-mono text-sm text-fg">
-                  {edge.toNode}
-                </div>
+                <div className="mt-0.5 truncate font-mono text-sm text-fg">{edge.toNode}</div>
               </div>
             )
           ) : (

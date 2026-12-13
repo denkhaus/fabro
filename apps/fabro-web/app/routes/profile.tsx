@@ -51,9 +51,7 @@ export default function ProfileLayout() {
                     aria-current={current ? "page" : undefined}
                     className={classNames(
                       "flex items-center gap-2 rounded-md px-2.5 py-2 text-sm whitespace-nowrap transition-colors",
-                      current
-                        ? "bg-overlay text-fg"
-                        : "text-fg-3 hover:bg-overlay hover:text-fg",
+                      current ? "bg-overlay text-fg" : "text-fg-3 hover:bg-overlay hover:text-fg",
                     )}
                   >
                     <item.icon className="size-4 shrink-0" aria-hidden="true" />
@@ -67,9 +65,7 @@ export default function ProfileLayout() {
       </aside>
 
       <div className="min-w-0 flex-1">
-        <h1 className="mb-2 text-xl font-semibold tracking-tight text-fg">
-          {currentName}
-        </h1>
+        <h1 className="mb-2 text-xl font-semibold tracking-tight text-fg">{currentName}</h1>
         <Outlet />
       </div>
     </div>

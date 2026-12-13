@@ -48,29 +48,29 @@ const DEFAULT_SANDBOX_PORT = 3000;
 
 export function defaultMcpServerFormValues(kind: McpTransportKind): McpServerFormValues {
   return {
-    id:                 "",
-    displayName:        "",
-    description:        "",
+    id: "",
+    displayName: "",
+    description: "",
     startupTimeoutSecs: STARTUP_TIMEOUT_SECS,
-    toolTimeoutSecs:    TOOL_TIMEOUT_SECS,
-    transport:          kind,
-    command:            "",
-    protocol:           DEFAULT_PROTOCOL,
-    url:                "",
-    headers:            [],
-    port:               DEFAULT_SANDBOX_PORT,
-    env:                [],
+    toolTimeoutSecs: TOOL_TIMEOUT_SECS,
+    transport: kind,
+    command: "",
+    protocol: DEFAULT_PROTOCOL,
+    url: "",
+    headers: [],
+    port: DEFAULT_SANDBOX_PORT,
+    env: [],
   };
 }
 
 export function mcpServerToFormValues(server: McpServer): McpServerFormValues {
   const base = {
     ...defaultMcpServerFormValues(server.transport.type),
-    id:                 server.id,
-    displayName:        server.display_name,
-    description:        server.description ?? "",
+    id: server.id,
+    displayName: server.display_name,
+    description: server.description ?? "",
     startupTimeoutSecs: server.startup_timeout_secs,
-    toolTimeoutSecs:    server.tool_timeout_secs,
+    toolTimeoutSecs: server.tool_timeout_secs,
   };
 
   switch (server.transport.type) {
@@ -78,22 +78,22 @@ export function mcpServerToFormValues(server: McpServer): McpServerFormValues {
       return {
         ...base,
         command: commandToInput(server.transport.command),
-        env:     entriesFromKeys(server.transport.env_keys),
+        env: entriesFromKeys(server.transport.env_keys),
       };
     case "http":
       return {
         ...base,
         protocol: server.transport.protocol ?? DEFAULT_PROTOCOL,
-        url:      server.transport.url,
-        headers:  entriesFromKeys(server.transport.header_keys),
+        url: server.transport.url,
+        headers: entriesFromKeys(server.transport.header_keys),
       };
     case "sandbox":
       return {
         ...base,
         protocol: server.transport.protocol ?? DEFAULT_PROTOCOL,
-        command:  commandToInput(server.transport.command),
-        port:     server.transport.port,
-        env:      entriesFromKeys(server.transport.env_keys),
+        command: commandToInput(server.transport.command),
+        port: server.transport.port,
+        env: entriesFromKeys(server.transport.env_keys),
       };
   }
 }
@@ -119,11 +119,11 @@ export function replaceRequestFromForm(values: McpServerFormValues): ReplaceMcpS
 
 function settingsFromForm(values: McpServerFormValues): ReplaceMcpServerRequest {
   return {
-    display_name:         values.displayName.trim(),
-    description:          values.description.trim() || null,
-    transport:            transportFromForm(values),
+    display_name: values.displayName.trim(),
+    description: values.description.trim() || null,
+    transport: transportFromForm(values),
     startup_timeout_secs: values.startupTimeoutSecs,
-    tool_timeout_secs:    values.toolTimeoutSecs,
+    tool_timeout_secs: values.toolTimeoutSecs,
   };
 }
 
@@ -131,24 +131,24 @@ function transportFromForm(values: McpServerFormValues): McpTransport {
   switch (values.transport) {
     case "stdio":
       return {
-        type:    "stdio",
+        type: "stdio",
         command: commandFromInput(values.command),
-        env:     mapFromEntries(values.env),
+        env: mapFromEntries(values.env),
       };
     case "http":
       return {
-        type:    "http",
+        type: "http",
         ...protocolProperty(values.protocol),
-        url:     values.url.trim(),
+        url: values.url.trim(),
         headers: mapFromEntries(values.headers),
       };
     case "sandbox":
       return {
-        type:    "sandbox",
+        type: "sandbox",
         ...protocolProperty(values.protocol),
         command: commandFromInput(values.command),
-        port:    values.port,
-        env:     mapFromEntries(values.env),
+        port: values.port,
+        env: mapFromEntries(values.env),
       };
   }
 }
@@ -197,9 +197,7 @@ export function credentialWarnings(
 }
 
 function writeOnlyRowsHaveValues(values: McpServerFormValues): boolean {
-  return activeValueEntries(values).every(
-    (entry) => entry.key.trim() === "" || entry.value !== "",
-  );
+  return activeValueEntries(values).every((entry) => entry.key.trim() === "" || entry.value !== "");
 }
 
 function activeValueEntries(values: McpServerFormValues): KeyValueEntry[] {
@@ -250,7 +248,10 @@ export function McpServerFormFields({
             />
           )}
         </Row>
-        <Row title={<Label required>Display name</Label>} help="Human-readable name shown in this settings catalog.">
+        <Row
+          title={<Label required>Display name</Label>}
+          help="Human-readable name shown in this settings catalog."
+        >
           <input
             type="text"
             name="display_name"
@@ -263,7 +264,10 @@ export function McpServerFormFields({
             className={INPUT_CLASS}
           />
         </Row>
-        <Row title={<Label optional>Description</Label>} help="Optional note to help operators recognize this server.">
+        <Row
+          title={<Label optional>Description</Label>}
+          help="Optional note to help operators recognize this server."
+        >
           <input
             type="text"
             name="description"
@@ -394,7 +398,10 @@ function SandboxTransportFields({ values, patch, isEdit }: TransportFieldsProps)
         help="Command and arguments used to launch the MCP server inside the run sandbox."
         placeholder="python server.py"
       />
-      <Row title={<Label required>Port</Label>} help="Port where the in-sandbox MCP server listens.">
+      <Row
+        title={<Label required>Port</Label>}
+        help="Port where the in-sandbox MCP server listens."
+      >
         <input
           type="number"
           name="port"
@@ -492,7 +499,11 @@ function KeyValueRows({
   return (
     <Row
       title={isHeaders ? "Headers" : "Environment variables"}
-      help={isHeaders ? "HTTP headers sent with every request." : "Variables injected into the MCP server process."}
+      help={
+        isHeaders
+          ? "HTTP headers sent with every request."
+          : "Variables injected into the MCP server process."
+      }
     >
       <KeyValueEditor
         entries={entries}
@@ -523,7 +534,8 @@ function EntryHint({
   requireWriteOnlyValue: boolean;
   onStoreSecret: (value: string) => void;
 }) {
-  const missingWriteOnlyValue = requireWriteOnlyValue && entry.key.trim() !== "" && entry.value === "";
+  const missingWriteOnlyValue =
+    requireWriteOnlyValue && entry.key.trim() !== "" && entry.value === "";
   const credentialWarning = looksLikeCredential(entry.key, entry.value);
   if (!missingWriteOnlyValue && !credentialWarning) return null;
 

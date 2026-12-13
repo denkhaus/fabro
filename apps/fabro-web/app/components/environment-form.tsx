@@ -72,38 +72,38 @@ export interface EnvironmentFormValues {
 }
 
 export const EMPTY_ENVIRONMENT_FORM: EnvironmentFormValues = {
-  id:             "",
-  provider:       DOCKER_PROVIDER,
-  imageSource:    "image",
-  dockerRef:      "",
-  dockerfile:     "",
-  cpu:            CPU.default,
-  memory:         MEMORY.default,
-  disk:           DISK.default,
-  blockNetwork:   false,
-  preserve:       false,
+  id: "",
+  provider: DOCKER_PROVIDER,
+  imageSource: "image",
+  dockerRef: "",
+  dockerfile: "",
+  cpu: CPU.default,
+  memory: MEMORY.default,
+  disk: DISK.default,
+  blockNetwork: false,
+  preserve: false,
   stopOnTerminal: true,
-  autoStop:       "",
-  labels:         {},
-  envVars:        [],
+  autoStop: "",
+  labels: {},
+  envVars: [],
 };
 
 export function environmentToFormValues(environment: Environment): EnvironmentFormValues {
   return {
-    id:             environment.id,
-    provider:       environment.provider,
-    imageSource:    environment.image.dockerfile ? "dockerfile" : "image",
-    dockerRef:      environment.image.docker ?? "",
-    dockerfile:     environment.image.dockerfile?.value ?? "",
-    cpu:            clampGb(environment.resources.cpu, CPU),
-    memory:         parseGb(environment.resources.memory, MEMORY),
-    disk:           parseGb(environment.resources.disk, DISK),
-    blockNetwork:   environment.network.mode === EnvironmentNetworkMode.BLOCK,
-    preserve:       environment.lifecycle.preserve,
+    id: environment.id,
+    provider: environment.provider,
+    imageSource: environment.image.dockerfile ? "dockerfile" : "image",
+    dockerRef: environment.image.docker ?? "",
+    dockerfile: environment.image.dockerfile?.value ?? "",
+    cpu: clampGb(environment.resources.cpu, CPU),
+    memory: parseGb(environment.resources.memory, MEMORY),
+    disk: parseGb(environment.resources.disk, DISK),
+    blockNetwork: environment.network.mode === EnvironmentNetworkMode.BLOCK,
+    preserve: environment.lifecycle.preserve,
     stopOnTerminal: environment.lifecycle.stop_on_terminal,
-    autoStop:       environment.lifecycle.auto_stop ?? "",
-    labels:         environment.labels,
-    envVars:        entriesFromMap(environment.env),
+    autoStop: environment.lifecycle.auto_stop ?? "",
+    labels: environment.labels,
+    envVars: entriesFromMap(environment.env),
   };
 }
 
@@ -140,13 +140,13 @@ export function replaceRequestFromForm(values: EnvironmentFormValues): ReplaceEn
 
 function settingsFromForm(values: EnvironmentFormValues): ReplaceEnvironmentRequest {
   return {
-    provider:  values.provider,
-    image:     imageFromForm(values),
+    provider: values.provider,
+    image: imageFromForm(values),
     resources: resourcesFromForm(values),
-    network:   networkFromForm(values),
+    network: networkFromForm(values),
     lifecycle: lifecycleFromForm(values),
-    labels:    values.labels,
-    env:       mapFromEntries(values.envVars),
+    labels: values.labels,
+    env: mapFromEntries(values.envVars),
   };
 }
 
@@ -155,22 +155,22 @@ function imageFromForm(values: EnvironmentFormValues): EnvironmentApiImageSettin
     return {
       docker: null,
       dockerfile: {
-        type:  EnvironmentApiDockerfileSourceInlineTypeEnum.INLINE,
+        type: EnvironmentApiDockerfileSourceInlineTypeEnum.INLINE,
         value: values.dockerfile,
       },
     };
   }
   return {
-    docker:     values.dockerRef.trim() || null,
+    docker: values.dockerRef.trim() || null,
     dockerfile: null,
   };
 }
 
 function resourcesFromForm(values: EnvironmentFormValues): EnvironmentResourcesSettings {
   return {
-    cpu:    values.cpu,
+    cpu: values.cpu,
     memory: `${values.memory}GB`,
-    disk:   `${values.disk}GB`,
+    disk: `${values.disk}GB`,
   };
 }
 
@@ -198,9 +198,16 @@ function parseGb(value: string | null, range: ResourceRange): number {
   const amount = Number(match[1]);
   if (!Number.isFinite(amount)) return range.default;
   const perGb: { [unit: string]: number } = {
-    "": 1, g: 1, gb: 1, gib: 1,
-    m: 1 / 1000, mb: 1 / 1000, mib: 1 / 1000,
-    t: 1000, tb: 1000, tib: 1000,
+    "": 1,
+    g: 1,
+    gb: 1,
+    gib: 1,
+    m: 1 / 1000,
+    mb: 1 / 1000,
+    mib: 1 / 1000,
+    t: 1000,
+    tb: 1000,
+    tib: 1000,
   };
   const factor = perGb[match[2].toLowerCase()] ?? 1;
   return clampGb(amount * factor, range);
@@ -208,16 +215,16 @@ function parseGb(value: string | null, range: ResourceRange): number {
 
 function networkFromForm(values: EnvironmentFormValues): EnvironmentNetworkSettings {
   return {
-    mode:  values.blockNetwork ? EnvironmentNetworkMode.BLOCK : EnvironmentNetworkMode.ALLOW_ALL,
+    mode: values.blockNetwork ? EnvironmentNetworkMode.BLOCK : EnvironmentNetworkMode.ALLOW_ALL,
     allow: [],
   };
 }
 
 function lifecycleFromForm(values: EnvironmentFormValues): EnvironmentLifecycleSettings {
   return {
-    preserve:         values.preserve,
+    preserve: values.preserve,
     stop_on_terminal: values.stopOnTerminal,
-    auto_stop:        values.autoStop.trim() || null,
+    auto_stop: values.autoStop.trim() || null,
   };
 }
 
@@ -385,21 +392,30 @@ export function EnvironmentFormFields({
           </Panel>
 
           <Panel title="Lifecycle">
-            <Row title="Preserve" help="Keep the sandbox after the run finishes instead of tearing it down.">
+            <Row
+              title="Preserve"
+              help="Keep the sandbox after the run finishes instead of tearing it down."
+            >
               <ToggleSwitch
                 checked={values.preserve}
                 onChange={(preserve) => patch({ preserve })}
                 label="Preserve sandbox after run"
               />
             </Row>
-            <Row title="Stop on terminal" help="Stop the sandbox when the run reaches a terminal state.">
+            <Row
+              title="Stop on terminal"
+              help="Stop the sandbox when the run reaches a terminal state."
+            >
               <ToggleSwitch
                 checked={values.stopOnTerminal}
                 onChange={(stopOnTerminal) => patch({ stopOnTerminal })}
                 label="Stop sandbox on terminal state"
               />
             </Row>
-            <Row title={<Label optional>Auto-stop</Label>} help="Idle duration before the sandbox is stopped (e.g. 30m). Leave blank to disable.">
+            <Row
+              title={<Label optional>Auto-stop</Label>}
+              help="Idle duration before the sandbox is stopped (e.g. 30m). Leave blank to disable."
+            >
               <input
                 type="text"
                 name="auto_stop"

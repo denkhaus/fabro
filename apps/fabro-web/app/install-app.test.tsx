@@ -98,9 +98,7 @@ function createTestWindow(initialUrl: string): TestWindow {
   };
 }
 
-function renderTreeText(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function renderTreeText(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(renderTreeText).join("");
@@ -115,9 +113,7 @@ function findOptionButton(
     if (node.type !== "button" || node.props["aria-pressed"] === undefined) {
       return false;
     }
-    const titleSpan = node.findAll(
-      (child) => child.type === "span" && child.children[0] === title,
-    );
+    const titleSpan = node.findAll((child) => child.type === "span" && child.children[0] === title);
     return titleSpan.length > 0;
   })[0];
   if (!button) {
@@ -194,10 +190,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -224,7 +217,9 @@ describe("InstallApp", () => {
       await act(async () => {
         renderer = TestRenderer.create(
           <StrictMode>
-            <MemoryRouter initialEntries={["/install/github?error=github-app-manifest-conversion-failed"]}>
+            <MemoryRouter
+              initialEntries={["/install/github?error=github-app-manifest-conversion-failed"]}
+            >
               <Routes>
                 <Route path="/install/*" element={<InstallApp />} />
               </Routes>
@@ -250,10 +245,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -321,10 +313,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -392,9 +381,7 @@ describe("InstallApp", () => {
       });
 
       await waitFor(() => {
-        expect(renderTreeText(renderer!.toJSON())).toContain(
-          "Choose the shared object store",
-        );
+        expect(renderTreeText(renderer!.toJSON())).toContain("Choose the shared object store");
       });
 
       const form = renderer!.root.findByType("form");
@@ -436,10 +423,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -509,10 +493,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -583,10 +564,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -646,10 +624,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -677,10 +652,7 @@ describe("InstallApp", () => {
             ),
           );
         }
-        if (
-          String(input) === "/install/sandbox/test"
-          || String(input) === "/install/sandbox"
-        ) {
+        if (String(input) === "/install/sandbox/test" || String(input) === "/install/sandbox") {
           return Promise.resolve(
             new Response(JSON.stringify({ ok: true }), {
               status: String(input).endsWith("/test") ? 200 : 204,
@@ -769,10 +741,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -838,9 +807,7 @@ describe("InstallApp", () => {
           "Enter the Daytona API key before continuing.",
         );
       });
-      expect(fetchCalls.map((call) => String(call.input))).toEqual([
-        "/install/session",
-      ]);
+      expect(fetchCalls.map((call) => String(call.input))).toEqual(["/install/session"]);
 
       await act(async () => {
         renderer?.unmount();
@@ -854,10 +821,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -925,10 +889,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1024,10 +985,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1096,10 +1054,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1157,10 +1112,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1227,10 +1179,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1308,10 +1257,7 @@ describe("InstallApp", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const originalConsoleError = console.error;
     console.error = ((...args: unknown[]) => {
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith("react-test-renderer is deprecated")
-      ) {
+      if (typeof args[0] === "string" && args[0].startsWith("react-test-renderer is deprecated")) {
         return;
       }
       originalConsoleError(...args);
@@ -1376,9 +1322,9 @@ describe("InstallApp", () => {
       const text = renderTreeText(renderer!.toJSON());
       expect(text).toContain("Add your LLM credentials");
       expect(text).not.toContain("Connect GitHub");
-      expect(
-        fetchCalls.filter((call) => String(call.input) === "/install/session"),
-      ).toHaveLength(1);
+      expect(fetchCalls.filter((call) => String(call.input) === "/install/session")).toHaveLength(
+        1,
+      );
 
       await act(async () => {
         renderer?.unmount();

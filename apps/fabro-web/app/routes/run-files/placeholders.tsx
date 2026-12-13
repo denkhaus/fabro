@@ -29,13 +29,7 @@ export function BinaryPlaceholder({ name }: { name: string }) {
   );
 }
 
-export function TruncatedPlaceholder({
-  name,
-  reason,
-}: {
-  name: string;
-  reason?: string;
-}) {
+export function TruncatedPlaceholder({ name, reason }: { name: string; reason?: string }) {
   const label =
     reason === "budget_exhausted"
       ? "omitted — too many files changed"
@@ -43,9 +37,7 @@ export function TruncatedPlaceholder({
   return (
     <div className={PLACEHOLDER_CLASSES}>
       <span className="font-mono text-fg-2">{name}</span>
-      <span className="rounded bg-panel-alt/80 px-2 py-0.5 text-xs text-fg-3">
-        {label}
-      </span>
+      <span className="rounded bg-panel-alt/80 px-2 py-0.5 text-xs text-fg-3">{label}</span>
     </div>
   );
 }
@@ -60,9 +52,7 @@ export function SymlinkOrSubmodulePlaceholder({
   return (
     <div className={PLACEHOLDER_CLASSES}>
       <span className="font-mono text-fg-2">{name}</span>
-      <span className="rounded bg-panel-alt/80 px-2 py-0.5 text-xs text-fg-3">
-        {kind}
-      </span>
+      <span className="rounded bg-panel-alt/80 px-2 py-0.5 text-xs text-fg-3">{kind}</span>
     </div>
   );
 }
@@ -83,26 +73,15 @@ export function pickPlaceholder(file: ApiFileDiff): ReactElement | null {
     return <SymlinkOrSubmodulePlaceholder name={displayName} kind="symlink" />;
   }
   if (file.change_kind === "submodule") {
-    return (
-      <SymlinkOrSubmodulePlaceholder name={displayName} kind="submodule" />
-    );
+    return <SymlinkOrSubmodulePlaceholder name={displayName} kind="submodule" />;
   }
   if (file.truncated) {
-    return (
-      <TruncatedPlaceholder
-        name={displayName}
-        reason={file.truncation_reason}
-      />
-    );
+    return <TruncatedPlaceholder name={displayName} reason={file.truncation_reason} />;
   }
   return null;
 }
 
-export function DegradedBanner({
-  reason,
-}: {
-  reason?: RunFilesMetaDegradedReasonEnum;
-}) {
+export function DegradedBanner({ reason }: { reason?: RunFilesMetaDegradedReasonEnum }) {
   const copy = bannerCopyForReason(reason);
   if (copy === null) return null;
   return (

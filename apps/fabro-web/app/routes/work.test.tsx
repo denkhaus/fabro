@@ -10,10 +10,13 @@ let currentItem: WorkItem | null = null;
 // The linked-runs door's answer (denkhaus/work#1536): the runs the
 // detail panel renders as badges.
 let currentRuns: Run[] | null = null;
-let listResult: { data: WorkItem[]; total: number | null; viewFetchedAt?: string | null } | undefined;
+let listResult:
+  | { data: WorkItem[]; total: number | null; viewFetchedAt?: string | null }
+  | undefined;
 // The denkhaus/work#1665 wiring probe: the list call's filter params,
 // captured for the fetcher-wiring assertions.
-let listCall: { priority?: string; state?: string; sort?: unknown; direction?: unknown } | null = null;
+let listCall: { priority?: string; state?: string; sort?: unknown; direction?: unknown } | null =
+  null;
 // Every query text the list call received (null = no text search).
 let listQueries: Array<string | null> = [];
 // Every sort value the list call received (null = none).
@@ -23,8 +26,10 @@ let listDirections: Array<unknown> = [];
 
 // The editor doors (denkhaus/work#1414): the lane and priority moves
 // the detail page's dropdowns fire, captured for the wiring assertions.
-const laneMoves: Array<{ projectId: string; request: { itemKey: string; lane?: string | null } }> = [];
-const priorityMoves: Array<{ projectId: string; request: { itemKey: string; priority: number } }> = [];
+const laneMoves: Array<{ projectId: string; request: { itemKey: string; lane?: string | null } }> =
+  [];
+const priorityMoves: Array<{ projectId: string; request: { itemKey: string; priority: number } }> =
+  [];
 
 // Partial-mock (the run-observations test's pattern): spread the REAL
 // module so every export stays available to later files in the same
@@ -38,25 +43,16 @@ mock.module("../lib/api-client", () => ({
       laneMoves.push({ projectId, request });
       return { data: currentItem };
     },
-    priorityWorkItem: async (
-      projectId: string,
-      request: { itemKey: string; priority: number },
-    ) => {
+    priorityWorkItem: async (projectId: string, request: { itemKey: string; priority: number }) => {
       priorityMoves.push({ projectId, request });
       return { data: currentItem };
     },
     getWorkItem: async (itemKey: string, _project: string) => ({
-      data:
-        currentItem && currentItem.itemKey === itemKey
-          ? currentItem
-          : null,
+      data: currentItem && currentItem.itemKey === itemKey ? currentItem : null,
     }),
     getWorkItemRuns: async (itemKey: string, _project: string) => ({
       data: {
-        runs:
-          currentItem && currentItem.itemKey === itemKey
-            ? (currentRuns ?? [])
-            : [],
+        runs: currentItem && currentItem.itemKey === itemKey ? (currentRuns ?? []) : [],
       },
     }),
     listWorkItems: async (
@@ -83,7 +79,10 @@ mock.module("../lib/api-client", () => ({
       };
     },
     retrieveWorkProject: async () => ({
-      data: { trackerRepo: "denkhaus/work", laneLabels: { loop: "lane:loop", develop: "lane:develop" } },
+      data: {
+        trackerRepo: "denkhaus/work",
+        laneLabels: { loop: "lane:loop", develop: "lane:develop" },
+      },
     }),
   },
 }));
@@ -102,9 +101,9 @@ function renderDetail(item: WorkItem | null): TestRenderer.ReactTestRenderer {
   currentItem = item;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-  const router = createMemoryRouter([
-    { path: "/work/item", element: <WorkItemDetail /> },
-  ], { initialEntries: [`/work/item?key=${encodeURIComponent(item?.itemKey ?? "denkhaus/work#12")}`] });
+  const router = createMemoryRouter([{ path: "/work/item", element: <WorkItemDetail /> }], {
+    initialEntries: [`/work/item?key=${encodeURIComponent(item?.itemKey ?? "denkhaus/work#12")}`],
+  });
 
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   TestRenderer.act(() => {
@@ -176,7 +175,9 @@ function linkedRun(id: string, title: string): Run {
 
 /// Collects every anchor in the rendered tree with its className, title
 /// and text — the work-item link pins read their state color off it.
-function workItemAnchors(node: unknown): Array<{ className?: string; title?: string; text: string }> {
+function workItemAnchors(
+  node: unknown,
+): Array<{ className?: string; title?: string; text: string }> {
   const found: Array<{ className?: string; title?: string; text: string }> = [];
   function walk(node: unknown): void {
     if (!node || typeof node !== "object") return;
@@ -232,7 +233,11 @@ function runBadges(node: unknown): Array<{ href: string; title?: string; text: s
   return found;
 }
 
-function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; text: string } {  const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
+function anchorFor(
+  renderer: TestRenderer.ReactTestRenderer,
+  key: string,
+): { className?: string; title?: string; text: string } {
+  const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
   expect(anchor).toBeDefined();
   return anchor!;
 }
@@ -273,16 +278,19 @@ describe("WorkItemDetail", () => {
     laneMoves.length = 0;
     priorityMoves.length = 0;
     const renderer = await flushDetail(
-      renderDetail({ ...ITEM, itemKey: "denkhaus/work#18", labels: ["project:fabro", "lane:loop", "prio:p1"], priority: 1 }),
+      renderDetail({
+        ...ITEM,
+        itemKey: "denkhaus/work#18",
+        labels: ["project:fabro", "lane:loop", "prio:p1"],
+        priority: 1,
+      }),
     );
 
     // The lane select offers "none" plus every declared lane, and
     // shows the item's own lane; the priority select offers p0-p4 and
     // shows the item's own priority.
     const laneSelect = renderer.root.findByProps({ "aria-label": "Item lane" });
-    const laneOptions = laneSelect
-      .findAllByType("option")
-      .map((option) => option.props.value);
+    const laneOptions = laneSelect.findAllByType("option").map((option) => option.props.value);
     expect(laneOptions).toEqual(["", "develop", "loop"]);
     expect(laneSelect.props.value).toBe("loop");
     const prioritySelect = renderer.root.findByProps({ "aria-label": "Item priority" });
@@ -320,9 +328,9 @@ describe("WorkItemDetail", () => {
   test("renders the not-found state when no item answers the key", async () => {
     // A different key: SWR's global cache would replay the first test's
     // entry for the same key otherwise.
-    const router = createMemoryRouter([
-      { path: "/work/item", element: <WorkItemDetail /> },
-    ], { initialEntries: ["/work/item?key=denkhaus%2Fwork%2399"] });
+    const router = createMemoryRouter([{ path: "/work/item", element: <WorkItemDetail /> }], {
+      initialEntries: ["/work/item?key=denkhaus%2Fwork%2399"],
+    });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
@@ -341,17 +349,12 @@ describe("WorkItemDetail", () => {
       linkedRun("01JNQVR7M0EJ5GKAT2SC4ERS20", "The collector run"),
       linkedRun("01JNQVR7M0EJ5GKAT2SC4ERS1Z", "The earlier misroute run"),
     ];
-    const renderer = await flushDetail(
-      renderDetail({ ...ITEM, itemKey: "denkhaus/work#14" }),
-    );
+    const renderer = await flushDetail(renderDetail({ ...ITEM, itemKey: "denkhaus/work#14" }));
     const text = textFromNode(renderer.toJSON());
     expect(text).toContain("Claiming runs");
     // The badges keep the door's order (newest first): the ERS20 badge
     // renders before the ERS1Z badge.
-    const badgeIds = [
-      "01JNQVR7M0EJ5GKAT2SC4ERS20",
-      "01JNQVR7M0EJ5GKAT2SC4ERS1Z",
-    ];
+    const badgeIds = ["01JNQVR7M0EJ5GKAT2SC4ERS20", "01JNQVR7M0EJ5GKAT2SC4ERS1Z"];
     const first = text.indexOf(badgeIds[0]);
     const second = text.indexOf(badgeIds[1]);
     expect(first).toBeGreaterThan(-1);
@@ -360,9 +363,7 @@ describe("WorkItemDetail", () => {
     // Each badge is an anchor into the run's detail view, its tooltip
     // the run's title.
     const badges = runBadges(renderer.toJSON());
-    expect(badges.map((badge) => badge.href)).toEqual(
-      badgeIds.map((id) => `/runs/${id}`),
-    );
+    expect(badges.map((badge) => badge.href)).toEqual(badgeIds.map((id) => `/runs/${id}`));
     expect(badges[0].title).toBe("The collector run");
   });
 
@@ -370,9 +371,7 @@ describe("WorkItemDetail", () => {
   // claimed renders the quiet empty note, not a missing section.
   test("renders the quiet no-claiming-runs note for an unclaimed item", async () => {
     currentRuns = [];
-    const renderer = await flushDetail(
-      renderDetail({ ...ITEM, itemKey: "denkhaus/work#15" }),
-    );
+    const renderer = await flushDetail(renderDetail({ ...ITEM, itemKey: "denkhaus/work#15" }));
     const text = textFromNode(renderer.toJSON());
     expect(text).toContain("Claiming runs");
     expect(text).toContain("no claiming runs");
@@ -400,9 +399,7 @@ describe("WorkItemDetail", () => {
       renderDetail({ ...ITEM, itemKey: "denkhaus/work#17", locked: false }),
     );
     expect(textFromNode(unlocked.toJSON())).not.toContain("locked");
-    const silent = await flushDetail(
-      renderDetail({ ...ITEM, itemKey: "denkhaus/work#18" }),
-    );
+    const silent = await flushDetail(renderDetail({ ...ITEM, itemKey: "denkhaus/work#18" }));
     expect(textFromNode(silent.toJSON())).not.toContain("locked");
   });
 });
@@ -426,10 +423,13 @@ describe("WorkItemsView", () => {
       total: 12,
     };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-    ], { initialEntries: ["/work"] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+      ],
+      { initialEntries: ["/work"] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -453,12 +453,15 @@ describe("WorkItemsView", () => {
       total: 2,
     };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-      // A page the SWR-key space of the other describes does not ride
-      // (their dedupe windows would replay this test's rows otherwise).
-    ], { initialEntries: ["/work?page=21"] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+        // A page the SWR-key space of the other describes does not ride
+        // (their dedupe windows would replay this test's rows otherwise).
+      ],
+      { initialEntries: ["/work?page=21"] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -490,13 +493,19 @@ describe("WorkItemsView filter wiring", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function renderListWithFilters(query: string, page: number): Promise<TestRenderer.ReactTestRenderer> {
+  async function renderListWithFilters(
+    query: string,
+    page: number,
+  ): Promise<TestRenderer.ReactTestRenderer> {
     listResult = { data: [{ ...ITEM, itemKey: "denkhaus/work#41" }], total: 1 };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-    ], { initialEntries: [`/work?${query}&page=${page}`] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+      ],
+      { initialEntries: [`/work?${query}&page=${page}`] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -534,10 +543,13 @@ describe("WorkItemsView key search", () => {
 
   async function renderListWithSearch(query: string): Promise<TestRenderer.ReactTestRenderer> {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-    ], { initialEntries: [`/work?query=${encodeURIComponent(query)}`] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+      ],
+      { initialEntries: [`/work?query=${encodeURIComponent(query)}`] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -558,7 +570,12 @@ describe("WorkItemsView key search", () => {
   });
 
   test("a bare number reads the item by key, closed items included", async () => {
-    currentItem = { ...ITEM, itemKey: "denkhaus/work#1514", state: "closed", title: "Retention pass becomes archive-gated" };
+    currentItem = {
+      ...ITEM,
+      itemKey: "denkhaus/work#1514",
+      state: "closed",
+      title: "Retention pass becomes archive-gated",
+    };
     const renderer = await renderListWithSearch("1514");
     const text = textFromNode(renderer.toJSON());
     expect(text).toContain("denkhaus/work#1514");
@@ -586,13 +603,19 @@ describe("WorkItemsView key link state colors", () => {
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function renderListWithState(state: WorkItem["state"], page: number): Promise<TestRenderer.ReactTestRenderer> {
+  async function renderListWithState(
+    state: WorkItem["state"],
+    page: number,
+  ): Promise<TestRenderer.ReactTestRenderer> {
     listResult = { data: [{ ...ITEM, itemKey: "denkhaus/work#41", state }], total: 1 };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-    ], { initialEntries: [`/work?page=${page}`] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+      ],
+      { initialEntries: [`/work?page=${page}`] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -675,10 +698,13 @@ describe("WorkItemsView Filed column", () => {
   ): Promise<TestRenderer.ReactTestRenderer> {
     listResult = { data, total: data.length };
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const router = createMemoryRouter([
-      { path: "/work", element: <WorkItemsView /> },
-      { path: "/work/item", element: <div>detail</div> },
-    ], { initialEntries: [`/work?page=${page}&limit=${limit}`] });
+    const router = createMemoryRouter(
+      [
+        { path: "/work", element: <WorkItemsView /> },
+        { path: "/work/item", element: <div>detail</div> },
+      ],
+      { initialEntries: [`/work?page=${page}&limit=${limit}`] },
+    );
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     TestRenderer.act(() => {
       renderer = TestRenderer.create(<RouterProvider router={router} />);
@@ -723,15 +749,16 @@ describe("WorkItemsView Filed column", () => {
 
   test("Filed is the first column header", async () => {
     const renderer = await renderFiledList(unordered(), 11);
-    const headers = renderer.root
-      .findAll((node) => node.type === "th")
-      .map(textOfInstance);
+    const headers = renderer.root.findAll((node) => node.type === "th").map(textOfInstance);
     expect(headers[0]).toBe("Filed");
     expect(headers[1]).toBe("Key");
   });
 
   test("the Filed cell shows a relative time with the absolute date as tooltip", async () => {
-    const renderer = await renderFiledList([filedAt("denkhaus/work#7", "2026-11-10T10:00:00Z")], 12);
+    const renderer = await renderFiledList(
+      [filedAt("denkhaus/work#7", "2026-11-10T10:00:00Z")],
+      12,
+    );
     const cell = renderer.root.findAll((node) => node.type === "td")[0];
     const text = textOfInstance(cell);
     expect(text).toMatch(/\d+d ago/);
@@ -775,7 +802,11 @@ describe("WorkItemsView Filed column", () => {
       "2026-11-29T10:00:00Z",
       "Imported from the retired tracker.\n\nOriginal-Created: 2026-01-05T12:34:56Z",
     );
-    const renderer = await renderFiledList([migrated, filedAt("denkhaus/work#1", "2026-11-28T10:00:00Z")], 15, 50);
+    const renderer = await renderFiledList(
+      [migrated, filedAt("denkhaus/work#1", "2026-11-28T10:00:00Z")],
+      15,
+      50,
+    );
     // The Filed cell of the migrated item's row.
     const titleCell = renderer.root.findAll(
       (node) => node.type === "td" && textOfInstance(node) === "denkhaus/work#4",

@@ -46,12 +46,14 @@ describe("generated Axios adapter", () => {
 
   test("normalizes generated client failures into ApiError", async () => {
     const body = {
-      errors: [{
-        status: "500",
-        title: "Internal",
-        detail: "Database is unavailable.",
-        request_id: "body-req",
-      }],
+      errors: [
+        {
+          status: "500",
+          title: "Internal",
+          detail: "Database is unavailable.",
+          request_id: "body-req",
+        },
+      ],
     };
 
     try {
@@ -83,9 +85,9 @@ describe("generated Axios adapter", () => {
       location,
     };
 
-    await expect(() =>
-      apiData(() => Promise.reject(axiosFailure({ status: 401 }))),
-    ).toThrow(ApiError);
+    await expect(() => apiData(() => Promise.reject(axiosFailure({ status: 401 })))).toThrow(
+      ApiError,
+    );
 
     expect(location.href).toBe("/login");
   });
@@ -97,10 +99,9 @@ describe("generated Axios adapter", () => {
     };
 
     await expect(() =>
-      apiData(
-        () => Promise.reject(axiosFailure({ status: 401 })),
-        { redirectOnUnauthorized: false },
-      ),
+      apiData(() => Promise.reject(axiosFailure({ status: 401 })), {
+        redirectOnUnauthorized: false,
+      }),
     ).toThrow(ApiError);
 
     expect(location.href).toBe("");
@@ -115,17 +116,17 @@ describe("fetchAllPages", () => {
     let calls = 0;
 
     try {
-      const result = await fetchAllPages<{ id: string }, { columns: { id: string; name: string }[] }>(
-        "board runs",
-        async () => {
-          calls += 1;
-          return {
-            columns: [{ id: "running", name: "Running" }],
-            data: [{ id: `run-${calls}` }],
-            meta: { has_more: true },
-          };
-        },
-      );
+      const result = await fetchAllPages<
+        { id: string },
+        { columns: { id: string; name: string }[] }
+      >("board runs", async () => {
+        calls += 1;
+        return {
+          columns: [{ id: "running", name: "Running" }],
+          data: [{ id: `run-${calls}` }],
+          meta: { has_more: true },
+        };
+      });
 
       expect(result.columns).toEqual([{ id: "running", name: "Running" }]);
       expect(result.data).toHaveLength(50);
@@ -139,9 +140,7 @@ describe("fetchAllPages", () => {
 
 describe("stageArtifactDownloadUrl", () => {
   test("builds the escaped download href", () => {
-    expect(
-      stageArtifactDownloadUrl("run 1", "stage@1", "logs/output.txt", 2),
-    ).toBe(
+    expect(stageArtifactDownloadUrl("run 1", "stage@1", "logs/output.txt", 2)).toBe(
       "/api/v1/runs/run%201/stages/stage%401/artifacts/download?filename=logs%2Foutput.txt&retry=2",
     );
   });
@@ -149,9 +148,7 @@ describe("stageArtifactDownloadUrl", () => {
 
 describe("runArtifactsDownloadUrl", () => {
   test("builds the escaped ZIP download href", () => {
-    expect(runArtifactsDownloadUrl("run 1")).toBe(
-      "/api/v1/runs/run%201/artifacts/download",
-    );
+    expect(runArtifactsDownloadUrl("run 1")).toBe("/api/v1/runs/run%201/artifacts/download");
   });
 });
 

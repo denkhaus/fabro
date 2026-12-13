@@ -182,13 +182,7 @@ function UnsupportedRows({ reason }: { reason: string | null }) {
   );
 }
 
-function UsageMeter({
-  percent,
-  label,
-}: {
-  percent: number | null | undefined;
-  label?: string;
-}) {
+function UsageMeter({ percent, label }: { percent: number | null | undefined; label?: string }) {
   const safePercent = percent == null ? null : Math.min(100, Math.max(0, percent));
   const value = safePercent == null ? "Not available" : formatPercent(safePercent);
   return (

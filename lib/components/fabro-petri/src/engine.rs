@@ -290,7 +290,7 @@ pub async fn run(mut request: RunRequest) -> Result<RunOutcome, RunError> {
     write_receipt(&request.run_dir, &receipt).await;
     match &result {
         Ok(report) => debug!(status = %report.status, "Petri run ended"),
-        Err(error) => warn!(error = %error, "Petri run ended with a host error"),
+        Err(error) => warn!(error = ?error, "Petri run ended with a host error"),
     }
     let inspection = inspect(request.store.as_ref(), &key).await?;
     let mut outcome = outcome(inspection, result.err())?;
@@ -486,16 +486,16 @@ async fn write_receipt(run_dir: &std::path::Path, receipt: &petri_execution::Int
     let bytes = match serde_json::to_vec_pretty(receipt) {
         Ok(bytes) => bytes,
         Err(error) => {
-            warn!(error = %error, "could not encode the interview receipt");
+            warn!(error = ?error, "could not encode the interview receipt");
             return;
         }
     };
     if let Err(error) = fs::create_dir_all(run_dir).await {
-        warn!(path = %run_dir.display(), error = %error, "could not create the run directory");
+        warn!(path = %run_dir.display(), error = ?error, "could not create the run directory");
         return;
     }
     if let Err(error) = fs::write(&path, bytes).await {
-        warn!(path = %path.display(), error = %error, "could not write the interview receipt");
+        warn!(path = %path.display(), error = ?error, "could not write the interview receipt");
     }
 }
 

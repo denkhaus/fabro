@@ -24,8 +24,7 @@ const WHEEL_SENSITIVITY = 0.002;
  * Zoom factor for a wheel event's `deltaY`, for feeding into `zoomAtPoint`.
  * exp() keeps equal scrolls up and down exact inverses and the factor above 0.
  */
-export const wheelZoomFactor = (deltaY: number): number =>
-  Math.exp(-deltaY * WHEEL_SENSITIVITY);
+export const wheelZoomFactor = (deltaY: number): number => Math.exp(-deltaY * WHEEL_SENSITIVITY);
 
 /**
  * Scale `view.zoom` by `factor`, keeping the content point under `cursor` fixed on

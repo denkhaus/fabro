@@ -110,9 +110,7 @@ export function mapRunStagesToSidebarStages(
       parallelGroupId: stage.parallel_group_id ?? null,
       parallelBranchIndex: stage.parallel_branch_index ?? null,
       status: stage.status,
-      duration: stage.wall_time_ms != null
-        ? formatDurationMs(stage.wall_time_ms)
-        : "--",
+      duration: stage.wall_time_ms != null ? formatDurationMs(stage.wall_time_ms) : "--",
       startedAt: stage.started_at ?? null,
       providerUsed: stage.provider_used ?? null,
       usage: stage.usage,
@@ -129,10 +127,9 @@ export function mapRunStagesToSidebarStages(
  * the latest visit's terminal state. The click target is always the latest
  * visit's stageId.
  */
-export function aggregateGraphNodeStatus(stages: readonly Stage[]): Map<
-  string,
-  { displayStatus: StageState; latestStageId: string }
-> {
+export function aggregateGraphNodeStatus(
+  stages: readonly Stage[],
+): Map<string, { displayStatus: StageState; latestStageId: string }> {
   // Single pass per nodeId: track the visit with the highest `visit` overall
   // (drives click target + terminal status) and the highest-visit *active*
   // stage (drives display when any visit is in flight).

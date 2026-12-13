@@ -10,21 +10,11 @@ import {
   type RefObject,
 } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
-import {
-  MultiFileDiff,
-  PatchDiff,
-  type FileContents,
-} from "@pierre/diffs/react";
+import { MultiFileDiff, PatchDiff, type FileContents } from "@pierre/diffs/react";
 import { useToast } from "../components/toast";
 import { importChunk } from "../lib/import-chunk";
-import type {
-  FileDiff as ApiFileDiff,
-  PaginatedRunFileList,
-} from "@qltysh/fabro-api-client";
-import {
-  DegradedBanner,
-  pickPlaceholder,
-} from "./run-files/placeholders";
+import type { FileDiff as ApiFileDiff, PaginatedRunFileList } from "@qltysh/fabro-api-client";
+import { DegradedBanner, pickPlaceholder } from "./run-files/placeholders";
 import {
   deriveEmptyKind,
   EmptyState,
@@ -35,11 +25,7 @@ import {
   RunFilesErrorBoundary,
 } from "./run-files/states";
 import { useFileKeyboardNav } from "./run-files/keyboard";
-import {
-  Toolbar,
-  type DiffPickerValue,
-  type DiffStyle,
-} from "./run-files/toolbar";
+import { Toolbar, type DiffPickerValue, type DiffStyle } from "./run-files/toolbar";
 import { fileCacheKey, stringHash } from "./run-files/cache-keys";
 import { buildRunCommitOptions } from "./run-files/commit-options";
 import { VirtualizedDiffList } from "./run-files/virtualized-diff-list";
@@ -49,11 +35,7 @@ import { useMinimumRefreshSpinner } from "../hooks/use-minimum-refresh-spinner";
 import { useRunFileDeepLinkFocus } from "../hooks/use-run-file-deep-link";
 import { ApiError, extractRequestId } from "../lib/api-client";
 import { useRun, useRunCommits, useRunFiles } from "../lib/queries";
-import {
-  runFileScopeSelection,
-  type RunFileScope,
-  type RunFileSelection,
-} from "../lib/query-keys";
+import { runFileScopeSelection, type RunFileScope, type RunFileSelection } from "../lib/query-keys";
 import { useTickingNow } from "../lib/time";
 
 export { extractRequestId };
@@ -95,8 +77,7 @@ function useFreshness(
   // Only tick when there is actually a freshness label to keep fresh — no
   // point re-rendering every 10s when `meta == null` and the toolbar
   // would show nothing.
-  const hasLabel =
-    !!meta && (!!meta.to_sha_committed_at || lastFetchedAt !== null);
+  const hasLabel = !!meta && (!!meta.to_sha_committed_at || lastFetchedAt !== null);
   const now = useTickingNow(hasLabel, 10_000);
 
   if (!meta) return null;
@@ -110,9 +91,8 @@ function useFreshness(
   // chars, but degraded responses with no captured commit may have null
   // here — fall through to just the timestamp(s) in that case.
   const shortSha = meta.to_sha ? meta.to_sha.slice(0, 7) : null;
-  const timeLabel = meta.degraded && captured && fetched
-    ? `${captured} · ${fetched}`
-    : captured ?? fetched;
+  const timeLabel =
+    meta.degraded && captured && fetched ? `${captured} · ${fetched}` : (captured ?? fetched);
   if (timeLabel && shortSha) return `${timeLabel} · ${shortSha}`;
   return timeLabel ?? shortSha;
 }
@@ -256,7 +236,7 @@ const RunFileRow = memo(function RunFileRow({
     if (oldContents == null) return null;
     return {
       ...file.old_file,
-      name:     oldPath,
+      name: oldPath,
       contents: oldContents,
       cacheKey: fileCacheKey({
         runId,
@@ -272,7 +252,7 @@ const RunFileRow = memo(function RunFileRow({
     if (newContents == null) return null;
     return {
       ...file.new_file,
-      name:     newPath,
+      name: newPath,
       contents: newContents,
       cacheKey: fileCacheKey({
         runId,
@@ -298,21 +278,9 @@ const RunFileRow = memo(function RunFileRow({
   if (placeholder) {
     body = placeholder;
   } else if (oldFile && newFile) {
-    body = (
-      <MultiFileDiff
-        oldFile={oldFile}
-        newFile={newFile}
-        options={multiFileOptions}
-      />
-    );
+    body = <MultiFileDiff oldFile={oldFile} newFile={newFile} options={multiFileOptions} />;
   } else if (patch) {
-    body = (
-      <PatchDiff
-        key={stringHash(patch)}
-        patch={patch}
-        options={patchOptions}
-      />
-    );
+    body = <PatchDiff key={stringHash(patch)} patch={patch} options={patchOptions} />;
   }
 
   return (
@@ -361,9 +329,7 @@ function RunFilesLoaded({
     return (
       <div ref={containerRef} className="flex min-h-0 flex-1 flex-col gap-4">
         {toolbar}
-        {meta.degraded ? (
-          <DegradedBanner reason={meta.degraded_reason} />
-        ) : null}
+        {meta.degraded ? <DegradedBanner reason={meta.degraded_reason} /> : null}
         <EmptyState
           kind={deriveEmptyKind({
             runStatus,
@@ -382,18 +348,12 @@ function RunFilesLoaded({
         {revalidationError ? (
           <InlineErrorBanner message={revalidationError} onRetry={onRetry} />
         ) : null}
-        {meta.degraded ? (
-          <DegradedBanner reason={meta.degraded_reason} />
-        ) : null}
+        {meta.degraded ? <DegradedBanner reason={meta.degraded_reason} /> : null}
       </div>
       <div className="flex min-h-0 flex-1 gap-4">
         {!narrow ? (
           <Suspense fallback={<FileTreeSidebarSkeleton />}>
-            <FileTreeSidebar
-              files={files}
-              selectedPath={hashFile}
-              onSelect={onFileSelect}
-            />
+            <FileTreeSidebar files={files} selectedPath={hashFile} onSelect={onFileSelect} />
           </Suspense>
         ) : null}
         <div className="flex min-w-0 min-h-0 flex-1 flex-col">
@@ -401,8 +361,7 @@ function RunFilesLoaded({
             {files.map((file, idx) => {
               const display = file.new_file.name || file.old_file.name;
               const isDeepLinkTarget =
-                !!hashFile &&
-                (file.new_file.name === hashFile || file.old_file.name === hashFile);
+                !!hashFile && (file.new_file.name === hashFile || file.old_file.name === hashFile);
               return (
                 <RunFileRow
                   key={fileDiffRenderKey({
@@ -449,18 +408,14 @@ export default function RunFiles() {
   const fileSelection: RunFileSelection =
     selectedCommit && selectedCommit.fromSha
       ? {
-          kind:    "commit",
+          kind: "commit",
           fromSha: selectedCommit.fromSha,
-          toSha:   selectedCommit.toSha,
+          toSha: selectedCommit.toSha,
         }
       : runFileScopeSelection(selectedScope);
-  const effectiveScope = fileSelection.kind === "commit"
-    ? `commit:${fileSelection.toSha}`
-    : fileSelection.scope;
-  const filesQuery = useRunFiles(
-    waitingForCommitSelection ? undefined : params.id,
-    fileSelection,
-  );
+  const effectiveScope =
+    fileSelection.kind === "commit" ? `commit:${fileSelection.toSha}` : fileSelection.scope;
+  const filesQuery = useRunFiles(waitingForCommitSelection ? undefined : params.id, fileSelection);
   const runQuery = useRun(params.id);
   const { push } = useToast();
   const narrow = useNarrowViewport();
@@ -468,7 +423,7 @@ export default function RunFiles() {
   // `useRunFiles` owns server-state retention with SWR `keepPreviousData`; when
   // a revalidation fails, SWR keeps the last successful payload in `data`.
   const data: PaginatedRunFileList | null = filesQuery.data ?? null;
-  const dataFetchedAt = useMemo(() => data ? Date.now() : null, [data]);
+  const dataFetchedAt = useMemo(() => (data ? Date.now() : null), [data]);
   const [refreshConfirmation, setRefreshConfirmation] = useState<{
     scope: string;
     toSha: string;
@@ -483,18 +438,13 @@ export default function RunFiles() {
   // full-panel error state instead (the Toolbar would have nothing to act
   // on with no data).
   const apiError = filesQuery.error instanceof ApiError ? filesQuery.error : null;
-  const revalidationError =
-    apiError && data
-      ? `Couldn't refresh (${apiError.status}).`
-      : null;
+  const revalidationError = apiError && data ? `Couldn't refresh (${apiError.status}).` : null;
   const initialError = apiError && !data ? apiError : null;
 
   const freshness = useFreshness(data?.meta ?? null, dataFetchedAt);
 
   // Persisted desktop preference + md-breakpoint forced unified.
-  const [persistedStyle, setPersistedStyle] = useState<DiffStyle>(
-    loadStoredDiffStyle,
-  );
+  const [persistedStyle, setPersistedStyle] = useState<DiffStyle>(loadStoredDiffStyle);
   const diffStyle: DiffStyle = narrow ? "unified" : persistedStyle;
   const diffStyleForced = narrow;
   const handleDiffStyleChange = useCallback(
@@ -508,21 +458,17 @@ export default function RunFiles() {
 
   const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const {
-    active: minRefreshActive,
-    start: startMinRefresh,
-  } = useMinimumRefreshSpinner(MIN_REFRESH_SPIN_MS);
+  const { active: minRefreshActive, start: startMinRefresh } =
+    useMinimumRefreshSpinner(MIN_REFRESH_SPIN_MS);
   const handleRefresh = useCallback(() => {
     const previousFileCount = data?.data.length ?? null;
     const previousToSha = data?.meta.to_sha ?? null;
     startMinRefresh();
-    void filesQuery.mutate()
+    void filesQuery
+      .mutate()
       .then((nextData) => {
         if (nextData) {
-          const message = emptyTransitionToastMessage(
-            previousFileCount,
-            nextData.data.length,
-          );
+          const message = emptyTransitionToastMessage(previousFileCount, nextData.data.length);
           if (message) push({ message });
         }
 
@@ -547,8 +493,8 @@ export default function RunFiles() {
       }
       navigate({
         pathname: routeLocation.pathname,
-        search:   `?${search.toString()}`,
-        hash:     routeLocation.hash,
+        search: `?${search.toString()}`,
+        hash: routeLocation.hash,
       });
     },
     [routeLocation.hash, routeLocation.pathname, routeLocation.search, navigate],
@@ -569,10 +515,7 @@ export default function RunFiles() {
   // exposes no imperative expand API, so click-based "expand" is not
   // available.
   const locationHash = useLocationHash();
-  const hashFile = useMemo(
-    () => decodeDeepLinkFile(locationHash),
-    [locationHash],
-  );
+  const hashFile = useMemo(() => decodeDeepLinkFile(locationHash), [locationHash]);
 
   useRunFileDeepLinkFocus({
     data,
@@ -598,9 +541,9 @@ export default function RunFiles() {
   // React errors (the loader doesn't throw).
   if (initialError) {
     return renderStatusError({
-      status:    initialError.status,
+      status: initialError.status,
       requestId: initialError.requestId,
-      onRetry:   () => void filesQuery.mutate(),
+      onRetry: () => void filesQuery.mutate(),
     });
   }
 

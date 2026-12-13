@@ -11,9 +11,7 @@ export default function SettingsIndex() {
     <div className="space-y-8">
       {navSections.map((section, sectionIdx) => (
         <Fragment key={section.key}>
-          {!section.label && sectionIdx > 0 ? (
-            <hr className="border-line" />
-          ) : null}
+          {!section.label && sectionIdx > 0 ? <hr className="border-line" /> : null}
           <section className="space-y-3">
             {section.label ? (
               <h2 className="text-xs font-medium uppercase tracking-wider text-fg-muted">

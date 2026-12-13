@@ -59,9 +59,9 @@ export function linkedWorkItemsOf(
   for (const observation of observations ?? []) {
     for (const link of observation.linked_work_items ?? []) {
       const item: LinkedWorkItem = {
-        itemKey:  link.item_key,
-        state:    link.item_state ?? null,
-        stale:    link.item_state_stale ?? false,
+        itemKey: link.item_key,
+        state: link.item_state ?? null,
+        stale: link.item_state_stale ?? false,
         linkedAt: link.linked_at ?? null,
       };
       const existing = byKey.get(item.itemKey);
@@ -96,11 +96,13 @@ function LinkedWorkItemRow({ item }: { item: LinkedWorkItem }) {
       />
       <span
         className="text-xs text-fg-muted"
-        title={item.stale ? "The item's state could not be read — this is a degradation, not a verdict." : undefined}
+        title={
+          item.stale
+            ? "The item's state could not be read — this is a degradation, not a verdict."
+            : undefined
+        }
       >
-        {item.state != null
-          ? `(${ITEM_STATE_LABEL[item.state] ?? item.state})`
-          : "(state unknown)"}
+        {item.state != null ? `(${ITEM_STATE_LABEL[item.state] ?? item.state})` : "(state unknown)"}
       </span>
     </span>
   );

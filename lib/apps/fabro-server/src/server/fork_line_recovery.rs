@@ -432,6 +432,11 @@ pub(crate) async fn provider_gate_tick(
                             Arc::clone(&state),
                             automation.clone(),
                             trigger.id.clone(),
+                            // Fire-path observability (denkhaus/work#1948):
+                            // this reopen fire names itself, so it is
+                            // never mistaken for a slot fire or an API
+                            // caller in the one-query answer.
+                            super::automation_fire::AutomationFireSource::LineRecovery,
                             now,
                         ));
                     }

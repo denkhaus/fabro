@@ -1,7 +1,4 @@
-import {
-  useCallback,
-  useMemo,
-} from "react";
+import { useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router";
 import type { BoardColumn, ListRunsSortEnum } from "@qltysh/fabro-api-client";
 
@@ -32,8 +29,7 @@ export function useRunsWorkspacePreferences() {
     () => resolveRunsWorkspaceSearchParams(urlSearchParams),
     [urlSearchParams],
   );
-  const hydratedSearch =
-    searchParams === urlSearchParams ? null : `?${searchParams.toString()}`;
+  const hydratedSearch = searchParams === urlSearchParams ? null : `?${searchParams.toString()}`;
   const preferences = useMemo(
     () => runsWorkspacePreferencesFromSearchParams(searchParams),
     [searchParams],
@@ -54,10 +50,7 @@ export function useRunsWorkspacePreferences() {
   const deletableSort = parseDeletableSort(searchParams.get("deletable"));
   const page = parsePage(searchParams.get("page"));
   const pageSize = parsePageSize(searchParams.get("size"));
-  const hiddenColumns = useMemo(
-    () => hiddenColumnsFromSearchParams(searchParams),
-    [searchParams],
-  );
+  const hiddenColumns = useMemo(() => hiddenColumnsFromSearchParams(searchParams), [searchParams]);
 
   const updatePreferences = useCallback(
     (updater: (prev: RunsWorkspacePreferences) => RunsWorkspacePreferences) => {
@@ -73,10 +66,8 @@ export function useRunsWorkspacePreferences() {
     [setSearchParams],
   );
 
-  const setQuery = (value: string) =>
-    updatePreferences((prev) => ({ ...prev, search: value }));
-  const setRepoFilter = (value: string) =>
-    updatePreferences((prev) => ({ ...prev, repo: value }));
+  const setQuery = (value: string) => updatePreferences((prev) => ({ ...prev, search: value }));
+  const setRepoFilter = (value: string) => updatePreferences((prev) => ({ ...prev, repo: value }));
   const setWorkflowFilter = (value: string) =>
     updatePreferences((prev) => ({ ...prev, workflow: value }));
   const setCreatedFilter = (value: CreatedFilter) =>
@@ -87,8 +78,7 @@ export function useRunsWorkspacePreferences() {
     updatePreferences((prev) => ({ ...prev, archived: value }));
   const setDeletablesOnly = (value: boolean) =>
     updatePreferences((prev) => ({ ...prev, deletables: value }));
-  const setView = (value: ViewMode) =>
-    updatePreferences((prev) => ({ ...prev, view: value }));
+  const setView = (value: ViewMode) => updatePreferences((prev) => ({ ...prev, view: value }));
   const setPage = useCallback(
     (next: number) => updatePreferences((prev) => ({ ...prev, page: next })),
     [updatePreferences],
@@ -106,7 +96,12 @@ export function useRunsWorkspacePreferences() {
     (key: ListRunsSortEnum) =>
       updatePreferences((prev) =>
         prev.sort === key
-          ? { ...prev, direction: prev.direction === "asc" ? "desc" : "asc", deletableSort: null, page: 1 }
+          ? {
+              ...prev,
+              direction: prev.direction === "asc" ? "desc" : "asc",
+              deletableSort: null,
+              page: 1,
+            }
           : { ...prev, sort: key, direction: "desc", deletableSort: null, page: 1 },
       ),
     [updatePreferences],

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Run, RunCurrentWorkItemState, RunStatus as ApiRunStatus } from "@qltysh/fabro-api-client";
+import type {
+  Run,
+  RunCurrentWorkItemState,
+  RunStatus as ApiRunStatus,
+} from "@qltysh/fabro-api-client";
 import {
   columnForStatus,
   columnStatusDisplay,
@@ -12,47 +16,53 @@ import { TEST_PRINCIPAL, makeUsage } from "../lib/test-fixtures";
 
 function makeRun(overrides: Partial<Run> = {}): Run {
   return {
-    id:               "01ABC",
-    goal:             "Fix the build",
-    title:            "Fix the build",
-    workflow:         { slug: "fix_build", name: "Fix Build", graph_name: "FixBuild", node_count: 0, edge_count: 0 },
-    automation:       null,
-    repository:       { name: "myrepo", origin_url: null, provider: "unknown" },
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
-      status:          { kind: "running" },
-      approval:        null,
+    id: "01ABC",
+    goal: "Fix the build",
+    title: "Fix the build",
+    workflow: {
+      slug: "fix_build",
+      name: "Fix Build",
+      graph_name: "FixBuild",
+      node_count: 0,
+      edge_count: 0,
+    },
+    automation: null,
+    repository: { name: "myrepo", origin_url: null, provider: "unknown" },
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: { kind: "running" },
+      approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
-      archived:        false,
-      archived_at:     null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
     },
-    sandbox:          null,
-    models:           [],
+    sandbox: null,
+    models: [],
     source_directory: "/home/user/myrepo",
-    timestamps:       {
-      created_at:     "2026-04-08T12:00:00Z",
-      started_at:     "2026-04-08T12:00:00Z",
-      last_event_at:  null,
-      completed_at:   null,
+    timestamps: {
+      created_at: "2026-04-08T12:00:00Z",
+      started_at: "2026-04-08T12:00:00Z",
+      last_event_at: null,
+      completed_at: null,
     },
-    timing:           {
-      wall_time_ms:      65000,
+    timing: {
+      wall_time_ms: 65000,
       inference_time_ms: 0,
-      tool_time_ms:      0,
-      active_time_ms:    0,
+      tool_time_ms: 0,
+      active_time_ms: 0,
     },
-    usage:            makeUsage({}, 500000),
-    size:             "XS",
-    diff:             null,
-    pull_request:     null,
+    usage: makeUsage({}, 500000),
+    size: "XS",
+    diff: null,
+    pull_request: null,
     current_question: null,
-    superseded_by:    null,
-    retried_from:     null,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
     ...overrides,
   };
 }
@@ -63,10 +73,10 @@ function withStatus(status: ApiRunStatus): Pick<Run, "lifecycle"> {
       status,
       approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
-      archived:        false,
-      archived_at:     null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
     },
   };
 }
@@ -74,7 +84,7 @@ function withStatus(status: ApiRunStatus): Pick<Run, "lifecycle"> {
 describe("mapRunListItem", () => {
   test("trusts shared server fields for board items", () => {
     const summary = makeRun({
-      title:         "Server supplied title",
+      title: "Server supplied title",
       ...withStatus({ kind: "paused", prior_block: null }),
       pull_request: {
         owner: "fabro-sh",
@@ -218,21 +228,21 @@ describe("mapRunToRunItem", () => {
 
   test("handles missing optional fields", () => {
     const summary = makeRun({
-      id:               "01DEF",
-      goal:             "",
-      title:            "",
-      workflow:         { slug: null, name: null, graph_name: null, node_count: 0, edge_count: 0 },
+      id: "01DEF",
+      goal: "",
+      title: "",
+      workflow: { slug: null, name: null, graph_name: null, node_count: 0, edge_count: 0 },
       source_directory: null,
-      repository:       { name: "unknown", origin_url: null, provider: "unknown" },
+      repository: { name: "unknown", origin_url: null, provider: "unknown" },
       ...withStatus({ kind: "submitted" }),
-      timestamps:       {
-        created_at:     "2026-04-08T12:00:00Z",
-        started_at:     null,
-        last_event_at:  null,
-        completed_at:   null,
+      timestamps: {
+        created_at: "2026-04-08T12:00:00Z",
+        started_at: null,
+        last_event_at: null,
+        completed_at: null,
       },
-      timing:           null,
-      usage:          makeUsage(),
+      timing: null,
+      usage: makeUsage(),
     });
     const item = mapRunToRunItem(summary);
     expect(item.id).toBe("01DEF");
@@ -244,10 +254,20 @@ describe("mapRunToRunItem", () => {
 
   test("falls back to graph name and slug for workflow labels", () => {
     const graphFallback = mapRunToRunItem(
-       makeRun({ workflow: { slug: "fix_build", name: null, graph_name: "FixBuild", node_count: 0, edge_count: 0 } }),
+      makeRun({
+        workflow: {
+          slug: "fix_build",
+          name: null,
+          graph_name: "FixBuild",
+          node_count: 0,
+          edge_count: 0,
+        },
+      }),
     );
     const slugFallback = mapRunToRunItem(
-       makeRun({ workflow: { slug: "fix_build", name: null, graph_name: null, node_count: 0, edge_count: 0 } }),
+      makeRun({
+        workflow: { slug: "fix_build", name: null, graph_name: null, node_count: 0, edge_count: 0 },
+      }),
     );
 
     expect(graphFallback.workflow).toBe("FixBuild");

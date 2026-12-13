@@ -26,7 +26,10 @@ import { StagePopover } from "./stage-popover";
 
 export type { Stage };
 
-const statusConfig: Record<StageState, { icon: ComponentType<{ className?: string }>; color: string }> = {
+const statusConfig: Record<
+  StageState,
+  { icon: ComponentType<{ className?: string }>; color: string }
+> = {
   pending: { icon: PauseCircleIcon, color: "text-fg-muted" },
   running: { icon: ArrowPathIcon, color: "text-teal-500" },
   retrying: { icon: ArrowPathIcon, color: "text-amber" },
@@ -76,7 +79,17 @@ interface SidebarRowProps {
 
 /** A single sidebar link. The icon stays visible when collapsed; the label
  * becomes screen-reader-only and a `title` tooltip stands in for sighted users. */
-function SidebarRow({ to, icon: Icon, iconClass, label, trailing, active, collapsed, spin, popover }: SidebarRowProps) {
+function SidebarRow({
+  to,
+  icon: Icon,
+  iconClass,
+  label,
+  trailing,
+  active,
+  collapsed,
+  spin,
+  popover,
+}: SidebarRowProps) {
   const link = (
     <Link
       to={to}
@@ -215,7 +228,9 @@ export function StageSidebar({ stages, runId, selectedStageId, activeLink }: Sta
                     active={selectedStageId === stage.id}
                     collapsed={collapsed}
                     spin={ACTIVE_STAGE_STATES.has(stage.status)}
-                    popover={<StagePopover runId={runId} stage={stage} duration={stageDuration(stage)} />}
+                    popover={
+                      <StagePopover runId={runId} stage={stage} duration={stageDuration(stage)} />
+                    }
                   />
                 );
               })}

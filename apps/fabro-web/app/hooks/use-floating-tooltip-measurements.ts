@@ -40,9 +40,7 @@ export function useFloatingTooltipMeasurements() {
     updateSize();
     updateViewport();
     const resizeObserver =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(updateSize);
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateSize);
     resizeObserver?.observe(node);
     window.addEventListener("resize", updateViewport);
     return () => {

@@ -115,10 +115,7 @@ export const routes: RouteObject[] = [
         children: [
           route("start", Start),
           route("chats", ChatsLayout, {
-            children: [
-              route("new", ChatsNew),
-              route(":chatId", ChatsDetail),
-            ],
+            children: [route("new", ChatsNew), route(":chatId", ChatsDetail)],
           }),
           route("ask-fabro", AskFabro),
           route("ask", Ask),
@@ -151,10 +148,7 @@ export const routes: RouteObject[] = [
             children: [route("item", { default: WorkDetail })],
           }),
           route("insights", Insights, {
-            children: [
-              indexRoute(InsightsEditor),
-              route("new", InsightsNew),
-            ],
+            children: [indexRoute(InsightsEditor), route("new", InsightsNew)],
           }),
           route("settings", Settings, {
             children: [
@@ -181,10 +175,7 @@ export const routes: RouteObject[] = [
             ],
           }),
           route("profile", Profile, {
-            children: [
-              indexRoute(ProfileOverview),
-              route("sessions", ProfileSessions),
-            ],
+            children: [indexRoute(ProfileOverview), route("sessions", ProfileSessions)],
           }),
         ],
       },

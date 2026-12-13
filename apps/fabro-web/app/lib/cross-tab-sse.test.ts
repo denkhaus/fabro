@@ -157,7 +157,9 @@ describe("subscribeToCrossTabSse", () => {
     await waitFor(() => harness.openSources().length === 1);
 
     expect(harness.openSources().map((source) => source.url)).toEqual(["/api/v1/attach"]);
-    expect([...FakeBroadcastChannel.channels].every((channel) => channel.name === CROSS_TAB_SSE_CHANNEL)).toBe(true);
+    expect(
+      [...FakeBroadcastChannel.channels].every((channel) => channel.name === CROSS_TAB_SSE_CHANNEL),
+    ).toBe(true);
 
     cleanups.forEach((cleanup) => cleanup());
   });
@@ -253,7 +255,9 @@ describe("subscribeToCrossTabSse", () => {
 
     subscribeForRunEvent(harness.createTab("a", "visible"), visibleKeys);
 
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
 
     expect(hiddenSource.closed).toBe(true);
     expect(visibleKeys).toContain("resync");
@@ -263,12 +267,16 @@ describe("subscribeToCrossTabSse", () => {
     const harness = newHarness();
 
     subscribeForRunEvent(harness.createTab("z", "hidden"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
 
     subscribeForRunEvent(harness.createTab("b", "visible"), []);
     subscribeForRunEvent(harness.createTab("a", "visible"), []);
 
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner !== "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner !== "z",
+    );
     expect(harness.openSources().map((source) => source.owner)).toEqual(["a"]);
   });
 
@@ -276,7 +284,9 @@ describe("subscribeToCrossTabSse", () => {
     const harness = newHarness();
 
     subscribeForRunEvent(harness.createTab("z", "visible"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
 
     subscribeForRunEvent(harness.createTab("a", "visible"), []);
     await sleep(TEST_TIMING.electionJitterMs * 4);
@@ -296,7 +306,10 @@ describe("subscribeToCrossTabSse", () => {
     harness.coordinators.get(staleLeader.owner)?.close();
     harness.now += TEST_TIMING.leaderStaleMs + TEST_TIMING.heartbeatMs + 1;
 
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner !== staleLeader.owner);
+    await waitFor(
+      () =>
+        harness.openSources().length === 1 && harness.openSources()[0].owner !== staleLeader.owner,
+    );
 
     expect(followerKeys).toContain("resync");
   });
@@ -305,7 +318,9 @@ describe("subscribeToCrossTabSse", () => {
     const harness = newHarness();
 
     subscribeForRunEvent(harness.createTab("z"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
     subscribeForRunEvent(harness.createTab("b"), []);
     subscribeForRunEvent(harness.createTab("a"), []);
     await sleep(TEST_TIMING.heartbeatMs * 2);
@@ -313,14 +328,18 @@ describe("subscribeToCrossTabSse", () => {
     harness.coordinators.get("z")?.close();
     harness.now += TEST_TIMING.leaderStaleMs + TEST_TIMING.heartbeatMs + 1;
 
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
   });
 
   test("hidden leader ignores candidates for old observed leadership", async () => {
     const harness = newHarness();
 
     subscribeForRunEvent(harness.createTab("z", "hidden"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
     const hiddenSource = harness.openSources()[0];
 
     FakeBroadcastChannel.broadcastExternal({
@@ -344,11 +363,15 @@ describe("subscribeToCrossTabSse", () => {
   test("prunes candidate records from older generations", async () => {
     const harness = newHarness();
     subscribeForRunEvent(harness.createTab("z", "hidden"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
 
     const coordinator = harness.createTab("a", "visible");
     subscribeForRunEvent(coordinator, []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
 
     FakeBroadcastChannel.broadcastExternal({
       type: "candidate",
@@ -376,7 +399,9 @@ describe("subscribeToCrossTabSse", () => {
     await waitFor(() => harness.openSources().length === 2);
 
     FakeBroadcastChannel.muted = false;
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
   });
 
   test("old leader events are ignored after takeover", async () => {
@@ -388,7 +413,9 @@ describe("subscribeToCrossTabSse", () => {
     const oldSource = harness.openSources()[0];
 
     subscribeForRunEvent(harness.createTab("a", "visible"), keys);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
     keys.length = 0;
 
     oldSource.emit(runEvent({ id: "evt-old", runId: "run-1", seq: 1 }));
@@ -399,10 +426,14 @@ describe("subscribeToCrossTabSse", () => {
     const harness = newHarness();
 
     subscribeForRunEvent(harness.createTab("z", "hidden"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "z");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "z",
+    );
 
     subscribeForRunEvent(harness.createTab("a", "visible"), []);
-    await waitFor(() => harness.openSources().length === 1 && harness.openSources()[0].owner === "a");
+    await waitFor(
+      () => harness.openSources().length === 1 && harness.openSources()[0].owner === "a",
+    );
 
     FakeBroadcastChannel.broadcastExternal({
       type: "heartbeat",
@@ -538,7 +569,9 @@ describe("subscribeToCrossTabSse", () => {
 
     expect(firstFallbackStarted).toBe(1);
     expect(secondFallbackStarted).toBe(0);
-    expect(sources.filter((source) => !source.closed).map((source) => source.url)).toEqual(["/api/v1/attach"]);
+    expect(sources.filter((source) => !source.closed).map((source) => source.url)).toEqual([
+      "/api/v1/attach",
+    ]);
 
     secondCleanup();
     coordinator.close();
@@ -583,7 +616,9 @@ describe("subscribeToCrossTabSse", () => {
     await waitFor(() => sources.some((source) => !source.closed));
 
     expect(fallbackStarted).toBe(1);
-    expect(sources.filter((source) => !source.closed).map((source) => source.url)).toEqual(["/api/v1/attach"]);
+    expect(sources.filter((source) => !source.closed).map((source) => source.url)).toEqual([
+      "/api/v1/attach",
+    ]);
 
     secondCleanup();
     coordinator.close();
@@ -701,15 +736,7 @@ function candidateGenerations(coordinator: CrossTabSseCoordinator): number[] {
 }
 
 /** A run's `run.lifecycle` stream item: `seq` is its delivery sequence. */
-function runEvent({
-  id,
-  runId,
-  seq,
-}: {
-  id: string;
-  runId: string;
-  seq: number;
-}) {
+function runEvent({ id, runId, seq }: { id: string; runId: string; seq: number }) {
   return makePlatformItem(
     seq,
     { kind: "run.lifecycle", transition: "running" },

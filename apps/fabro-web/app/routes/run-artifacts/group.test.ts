@@ -87,17 +87,11 @@ describe("groupArtifactsByFile", () => {
       stage("simplify", "2026-07-27T18:43:11Z"),
     ];
     const files = groupArtifactsByFile(
-      [
-        artifact("implement_plan", REPORT, 8422),
-        artifact("simplify", REPORT, 13162),
-      ],
+      [artifact("implement_plan", REPORT, 8422), artifact("simplify", REPORT, 13162)],
       stages,
     );
 
-    expect(files[0].versions.map((v) => v.stageLabel)).toEqual([
-      "simplify",
-      "implement_plan",
-    ]);
+    expect(files[0].versions.map((v) => v.stageLabel)).toEqual(["simplify", "implement_plan"]);
     expect(files[0].versions[0].size).toBe(13162);
   });
 
@@ -105,22 +99,13 @@ describe("groupArtifactsByFile", () => {
     ["equal", "2026-07-27T18:43:11Z", "2026-07-27T18:43:11Z"],
     ["missing", null, null],
   ])("preserves API order when stage timestamps are %s", (_case, firstAt, secondAt) => {
-    const stages = [
-      stage("implement_plan", firstAt),
-      stage("simplify", secondAt),
-    ];
+    const stages = [stage("implement_plan", firstAt), stage("simplify", secondAt)];
     const files = groupArtifactsByFile(
-      [
-        artifact("simplify", REPORT, 13162),
-        artifact("implement_plan", REPORT, 8422),
-      ],
+      [artifact("simplify", REPORT, 13162), artifact("implement_plan", REPORT, 8422)],
       stages,
     );
 
-    expect(files[0].versions.map((v) => v.stageLabel)).toEqual([
-      "simplify",
-      "implement_plan",
-    ]);
+    expect(files[0].versions.map((v) => v.stageLabel)).toEqual(["simplify", "implement_plan"]);
   });
 
   test("reports the byte change each capture introduced, oldest capture first", () => {
@@ -169,10 +154,7 @@ describe("groupArtifactsByFile", () => {
 
   test("keeps retries of one stage as separate ordered versions", () => {
     const files = groupArtifactsByFile(
-      [
-        artifact("simplify", REPORT, 13162, 2),
-        artifact("simplify", REPORT, 9000, 1),
-      ],
+      [artifact("simplify", REPORT, 13162, 2), artifact("simplify", REPORT, 9000, 1)],
       STAGES,
     );
 

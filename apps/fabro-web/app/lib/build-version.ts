@@ -48,10 +48,7 @@ export async function fetchBuildId(url: string): Promise<string | null> {
  * never produce a reload prompt — a false "new version" claim is worse than a
  * missed one, because it teaches people to ignore the real ones.
  */
-export function isStaleBuild(
-  loaded: string | null,
-  latest: string | null,
-): boolean {
+export function isStaleBuild(loaded: string | null, latest: string | null): boolean {
   if (!loaded || !latest) return false;
   return loaded !== latest;
 }

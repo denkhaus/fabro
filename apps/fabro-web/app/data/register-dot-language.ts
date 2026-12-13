@@ -1,8 +1,5 @@
 import type { BundledLanguage } from "@pierre/diffs";
-import {
-  attachResolvedLanguages,
-  getSharedHighlighter,
-} from "@pierre/diffs";
+import { attachResolvedLanguages, getSharedHighlighter } from "@pierre/diffs";
 import { dotLanguage } from "./dot-grammar";
 
 export async function registerDotLanguage(): Promise<void> {
@@ -10,8 +7,5 @@ export async function registerDotLanguage(): Promise<void> {
     themes: ["pierre-dark"],
     langs: [],
   });
-  attachResolvedLanguages(
-    { name: "dot" as BundledLanguage, data: [dotLanguage] },
-    highlighter,
-  );
+  attachResolvedLanguages({ name: "dot" as BundledLanguage, data: [dotLanguage] }, highlighter);
 }

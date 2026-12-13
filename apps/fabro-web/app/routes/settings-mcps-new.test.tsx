@@ -49,8 +49,7 @@ describe("SettingsMcpsNew route", () => {
     const text = textContent(renderer.toJSON());
 
     expect(text).toContain("New MCP server");
-    expect(renderer.root.findByProps({ "aria-label": "Transport" }).props.value)
-      .toBe("http");
+    expect(renderer.root.findByProps({ "aria-label": "Transport" }).props.value).toBe("http");
     expect(renderer.root.findByProps({ "aria-label": "URL" })).toBeDefined();
   });
 });

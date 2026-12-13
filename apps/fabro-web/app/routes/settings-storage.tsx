@@ -1,7 +1,4 @@
-import type {
-  ServerSettings,
-  SystemDiskResources,
-} from "@qltysh/fabro-api-client";
+import type { ServerSettings, SystemDiskResources } from "@qltysh/fabro-api-client";
 import { formatBytesAsMemory } from "../lib/format";
 import { useServerSettings, useSystemResources } from "../lib/queries";
 import {
@@ -19,10 +16,9 @@ export function meta() {
 
 const DESCRIPTION = (
   <>
-    Filesystem and object store locations for run state, the embedded database,
-    and artifacts. Edit via{" "}
-    <code className="font-mono text-fg-2">settings.toml</code>; changes take
-    effect on the next server restart.
+    Filesystem and object store locations for run state, the embedded database, and artifacts. Edit
+    via <code className="font-mono text-fg-2">settings.toml</code>; changes take effect on the next
+    server restart.
   </>
 );
 

@@ -3,26 +3,12 @@ import { Fragment, useMemo } from "react";
 import { EmptyState, ErrorState } from "../components/state";
 import { TableSkeletonRows } from "../components/data-table";
 import { Tooltip } from "../components/ui";
-import {
-  formatDurationMs,
-  formatTokenCount,
-  formatUsdMicros,
-} from "../lib/format";
+import { formatDurationMs, formatTokenCount, formatUsdMicros } from "../lib/format";
 import { useRunUsage } from "../lib/queries";
 import { IN_FLIGHT_STAGE_STATES } from "../lib/stage-sidebar";
 import { useTickingNow } from "../lib/time";
-import {
-  billableOutputTokens,
-  costSourceTag,
-  hasUsage,
-  usageTokenBuckets,
-} from "../lib/usage";
-import type {
-  RunUsage,
-  RunUsageStage,
-  Usage,
-  UsageModelRef,
-} from "@qltysh/fabro-api-client";
+import { billableOutputTokens, costSourceTag, hasUsage, usageTokenBuckets } from "../lib/usage";
+import type { RunUsage, RunUsageStage, Usage, UsageModelRef } from "@qltysh/fabro-api-client";
 
 const EMPTY_VALUE = "—";
 
@@ -47,11 +33,11 @@ function isVisibleRow(row: MappedStageRow): boolean {
 }
 
 interface MappedStageRow {
-  stage:      string;
-  model:      string | null;
-  usage:      Usage | null;
+  stage: string;
+  model: string | null;
+  usage: Usage | null;
   wallTimeMs: number;
-  inFlight:   boolean;
+  inFlight: boolean;
 }
 
 function liveWallTimeMs(stage: RunUsageStage, now: number): number {
@@ -82,9 +68,7 @@ function TokenBreakdown({ usage }: { usage: Usage }) {
   const buckets = usageTokenBuckets(usage);
   return (
     <div className="min-w-44 py-0.5">
-      <div className="border-line text-fg-2 mb-1.5 border-b pb-1 font-medium">
-        Tokens in / out
-      </div>
+      <div className="border-line text-fg-2 mb-1.5 border-b pb-1 font-medium">Tokens in / out</div>
       <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1">
         {buckets.map((bucket) => (
           <Fragment key={bucket.label}>
@@ -165,14 +149,11 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
     if (!runUsage) return [];
     return runUsage.by_model
       .map((entry) => ({
-        model:  formatModelRef(entry.model) ?? EMPTY_VALUE,
+        model: formatModelRef(entry.model) ?? EMPTY_VALUE,
         stages: entry.stages,
-        usage:  entry.usage,
+        usage: entry.usage,
       }))
-      .sort(
-        (a, b) =>
-          (b.usage.cost?.usd_micros ?? -1) - (a.usage.cost?.usd_micros ?? -1),
-      );
+      .sort((a, b) => (b.usage.cost?.usd_micros ?? -1) - (a.usage.cost?.usd_micros ?? -1));
   }, [runUsage]);
 
   // Re-derive only the in-flight rows on each tick; everything else stays put.
@@ -180,9 +161,7 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
     if (!runUsage) return [];
     if (!hasInFlight) return completedRows;
     return runUsage.stages.map((stage, idx) =>
-      isInFlight(stage)
-        ? mapStageRow(stage, liveWallTimeMs(stage, now))
-        : completedRows[idx],
+      isInFlight(stage) ? mapStageRow(stage, liveWallTimeMs(stage, now)) : completedRows[idx],
     );
   }, [runUsage, completedRows, hasInFlight, now]);
 
@@ -203,10 +182,7 @@ export default function RunUsageRoute({ params }: { params: { id: string } }) {
   if (usageQuery.error) {
     return (
       <div className="py-12">
-        <ErrorState
-          title="Usage failed to load"
-          description={String(usageQuery.error)}
-        />
+        <ErrorState title="Usage failed to load" description={String(usageQuery.error)} />
       </div>
     );
   }

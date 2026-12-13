@@ -1,13 +1,6 @@
 import type { AuthSessionUser } from "@qltysh/fabro-api-client";
 import { useAuthMe } from "../lib/queries";
-import {
-  Mono,
-  Muted,
-  Panel,
-  PanelSkeleton,
-  Row,
-  UrlValue,
-} from "../components/settings-panel";
+import { Mono, Muted, Panel, PanelSkeleton, Row, UrlValue } from "../components/settings-panel";
 
 export default function ProfileOverview() {
   const { data: auth } = useAuthMe();

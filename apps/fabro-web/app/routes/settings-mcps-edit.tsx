@@ -12,11 +12,7 @@ import {
   type McpServerFormValues,
 } from "../components/mcp-server-form";
 import { Panel, PanelSkeleton } from "../components/settings-panel";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 import { ApiError, apiData, mcpServersApi } from "../lib/api-client";
 import { upsertMcpServerInList } from "../lib/mcp-server-cache";
@@ -65,9 +61,7 @@ function EditMcpServerForm({ server }: { server: McpServer }) {
   const navigate = useNavigate();
   const { mutate } = useSWRConfig();
   const toast = useToast();
-  const [values, setValues] = useState<McpServerFormValues>(() =>
-    mcpServerToFormValues(server),
-  );
+  const [values, setValues] = useState<McpServerFormValues>(() => mcpServerToFormValues(server));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,18 +74,12 @@ function EditMcpServerForm({ server }: { server: McpServer }) {
     setError(null);
     try {
       const updated = await apiData(() =>
-        mcpServersApi.replaceMcpServer(
-          server.id,
-          server.revision,
-          replaceRequestFromForm(values),
-        ),
+        mcpServersApi.replaceMcpServer(server.id, server.revision, replaceRequestFromForm(values)),
       );
       await Promise.all([
-        mutate(
-          queryKeys.mcpServers.list(),
-          (current) => upsertMcpServerInList(current, updated),
-          { revalidate: false },
-        ),
+        mutate(queryKeys.mcpServers.list(), (current) => upsertMcpServerInList(current, updated), {
+          revalidate: false,
+        }),
         mutate(queryKeys.mcpServers.detail(server.id), updated, { revalidate: false }),
       ]);
       toast.push({ message: `MCP server “${server.id}” updated.` });
@@ -108,13 +96,7 @@ function EditMcpServerForm({ server }: { server: McpServer }) {
     <form onSubmit={onSubmit} className="space-y-6">
       {hasWriteOnlyValues(server) ? <WriteOnlyValuesBanner /> : null}
 
-      <McpServerFormFields
-        values={values}
-        onChange={setValues}
-        lockId
-        lockTransport
-        isEdit
-      />
+      <McpServerFormFields values={values} onChange={setValues} lockId lockTransport isEdit />
 
       {error ? <ErrorMessage message={error} /> : null}
 

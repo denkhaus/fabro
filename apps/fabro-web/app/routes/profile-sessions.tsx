@@ -5,12 +5,7 @@ import type { AuthSession } from "@qltysh/fabro-api-client";
 import { ApiError, apiData, authApi } from "../lib/api-client";
 import { useAuthSessions } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
-import {
-  Muted,
-  Panel,
-  PanelSkeleton,
-  Row,
-} from "../components/settings-panel";
+import { Muted, Panel, PanelSkeleton, Row } from "../components/settings-panel";
 import { COMPACT_SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { formatAbsoluteTs, formatRelativeTime } from "../lib/format";
 
@@ -76,17 +71,13 @@ export default function ProfileSessions() {
             <Row title="Expires">{formatAbsoluteTs(browser.expiresAt)}</Row>
           </>
         ) : (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No browser session.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No browser session.</div>
         )}
       </Panel>
 
       <Panel title="CLI">
         {cli.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No CLI sessions.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No CLI sessions.</div>
         ) : (
           cli.map((session) => (
             <CliRow
@@ -101,11 +92,7 @@ export default function ProfileSessions() {
       </Panel>
 
       {revokeError ? (
-        <div
-          role="alert"
-          className="text-sm text-rose-400"
-          data-testid="revoke-error"
-        >
+        <div role="alert" className="text-sm text-rose-400" data-testid="revoke-error">
           {revokeError}
         </div>
       ) : null}

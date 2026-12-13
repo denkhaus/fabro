@@ -58,9 +58,7 @@ export function buildRunDetailTabs({
 
 export function childRouteLayoutFlags(matches: UIMatch[]) {
   return {
-    fullHeight: matches.some(
-      (m) => (m.handle as { fullHeight?: boolean } | undefined)?.fullHeight,
-    ),
+    fullHeight: matches.some((m) => (m.handle as { fullHeight?: boolean } | undefined)?.fullHeight),
     hideSteerBar: matches.some(
       (m) => (m.handle as { hideSteerBar?: boolean } | undefined)?.hideSteerBar,
     ),
@@ -93,9 +91,10 @@ export function RunDetailTabsAndOutlet({
         <nav className="-mb-px flex gap-6">
           {tabs.map((tab) => {
             const tabPath = `${basePath}${tab.path}`;
-            const isActive = tab.name === "Stages"
-              ? pathname.startsWith(`${basePath}/stages`)
-              : pathname === tabPath;
+            const isActive =
+              tab.name === "Stages"
+                ? pathname.startsWith(`${basePath}/stages`)
+                : pathname === tabPath;
             return (
               <Link
                 key={tab.name}
@@ -108,9 +107,11 @@ export function RunDetailTabsAndOutlet({
               >
                 {tab.name}
                 {tab.count != null && tab.count > 0 && (
-                  <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-xs font-normal tabular-nums ${
-                    isActive ? "bg-overlay-strong text-fg-3" : "bg-overlay text-fg-muted"
-                  }`}>
+                  <span
+                    className={`ml-1.5 rounded-full px-1.5 py-0.5 text-xs font-normal tabular-nums ${
+                      isActive ? "bg-overlay-strong text-fg-3" : "bg-overlay text-fg-muted"
+                    }`}
+                  >
                     {tab.count}
                   </span>
                 )}

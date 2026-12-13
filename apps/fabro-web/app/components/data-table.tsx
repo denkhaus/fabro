@@ -279,58 +279,61 @@ export function DataTable<Row extends { id: string }>({
                 <TableSkeletonRows columnCount={columns.length} />
               ) : (
                 rows.map((row) => {
-                    const expanded = renderDetail != null && expandedId === row.id;
-                    // The decision bar (work#2057): the marker's rows
-                    // carry the orange left edge, the rest the same
-                    // width transparent — equal geometry, binary color.
-                    // Exactly one border-left-color class lands per row.
-                    const decisionBarClass = rowDecisionBar
-                      ? `border-l-[3px] ${rowDecisionBar(row) ? "border-l-orange-500" : "border-l-transparent"}`
-                      : "";
-                    return (
-                      <Fragment key={row.id}>
+                  const expanded = renderDetail != null && expandedId === row.id;
+                  // The decision bar (work#2057): the marker's rows
+                  // carry the orange left edge, the rest the same
+                  // width transparent — equal geometry, binary color.
+                  // Exactly one border-left-color class lands per row.
+                  const decisionBarClass = rowDecisionBar
+                    ? `border-l-[3px] ${rowDecisionBar(row) ? "border-l-orange-500" : "border-l-transparent"}`
+                    : "";
+                  return (
+                    <Fragment key={row.id}>
+                      <tr
+                        className={`border-b border-line align-top hover:bg-overlay/40 last:border-b-0 ${decisionBarClass}`}
+                        onClick={
+                          renderDetail
+                            ? (event) => {
+                                if (clickedInteractiveControl(event)) return;
+                                setExpandedId((current) => (current === row.id ? null : row.id));
+                              }
+                            : undefined
+                        }
+                        onKeyDown={
+                          renderDetail
+                            ? (event) => {
+                                if (event.key !== "Enter") return;
+                                setExpandedId((current) => (current === row.id ? null : row.id));
+                              }
+                            : undefined
+                        }
+                        tabIndex={renderDetail ? 0 : undefined}
+                        aria-expanded={renderDetail ? expanded : undefined}
+                        aria-controls={renderDetail ? `${row.id}-detail` : undefined}
+                        style={renderDetail ? { cursor: "pointer" } : undefined}
+                      >
+                        {columns.map((column) => (
+                          <td
+                            key={column.id}
+                            className={`px-4 py-3 ${column.align === "right" ? "text-right" : ""} ${column.className ?? ""}`}
+                          >
+                            {column.cell(row)}
+                          </td>
+                        ))}
+                      </tr>
+                      {expanded && renderDetail && (
                         <tr
-                          className={`border-b border-line align-top hover:bg-overlay/40 last:border-b-0 ${decisionBarClass}`}
-                          onClick={
-                            renderDetail
-                              ? (event) => {
-                                  if (clickedInteractiveControl(event)) return;
-                                  setExpandedId((current) => (current === row.id ? null : row.id));
-                                }
-                              : undefined
-                          }
-                          onKeyDown={
-                            renderDetail
-                              ? (event) => {
-                                  if (event.key !== "Enter") return;
-                                  setExpandedId((current) => (current === row.id ? null : row.id));
-                                }
-                              : undefined
-                          }
-                          tabIndex={renderDetail ? 0 : undefined}
-                          aria-expanded={renderDetail ? expanded : undefined}
-                          aria-controls={renderDetail ? `${row.id}-detail` : undefined}
-                          style={renderDetail ? { cursor: "pointer" } : undefined}
+                          id={`${row.id}-detail`}
+                          className="border-b border-line bg-panel-alt last:border-b-0"
                         >
-                          {columns.map((column) => (
-                            <td
-                              key={column.id}
-                              className={`px-4 py-3 ${column.align === "right" ? "text-right" : ""} ${column.className ?? ""}`}
-                            >
-                              {column.cell(row)}
-                            </td>
-                          ))}
+                          <td colSpan={columns.length} className="px-4 py-3">
+                            {renderDetail(row)}
+                          </td>
                         </tr>
-                        {expanded && renderDetail && (
-                          <tr id={`${row.id}-detail`} className="border-b border-line bg-panel-alt last:border-b-0">
-                            <td colSpan={columns.length} className="px-4 py-3">
-                              {renderDetail(row)}
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })
+                      )}
+                    </Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -376,15 +379,17 @@ export function DataTable<Row extends { id: string }>({
             prev
           </Link>
         )}
-        {Array.from({ length: windowEnd - windowStart + 1 }, (_, index) => windowStart + index).map((number) => (
-          <Link
-            key={number}
-            to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: String(number) }).toString()}`}
-            className={`rounded px-2 py-1 ${number === currentPage ? "bg-panel text-fg" : "hover:text-fg"}`}
-          >
-            {number}
-          </Link>
-        ))}
+        {Array.from({ length: windowEnd - windowStart + 1 }, (_, index) => windowStart + index).map(
+          (number) => (
+            <Link
+              key={number}
+              to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: String(number) }).toString()}`}
+              className={`rounded px-2 py-1 ${number === currentPage ? "bg-panel text-fg" : "hover:text-fg"}`}
+            >
+              {number}
+            </Link>
+          ),
+        )}
         {currentPage < pageCount && (
           <Link
             to={`?${new URLSearchParams({ ...Object.fromEntries(searchParams), page: String(currentPage + 1) }).toString()}`}

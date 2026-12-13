@@ -2,11 +2,7 @@ import type { ReactNode } from "react";
 import type { Principal, Run, SandboxResources, SandboxState } from "@qltysh/fabro-api-client";
 import { Link } from "react-router";
 
-import {
-  formatBytesAsMemory,
-  formatCpuCores,
-  formatUsdMicros,
-} from "../lib/format";
+import { formatBytesAsMemory, formatCpuCores, formatUsdMicros } from "../lib/format";
 import { principalDisplay } from "../lib/principal-display";
 import { useRun, useRunArtifacts, useRunSandboxDetails } from "../lib/queries";
 import {
@@ -19,8 +15,7 @@ import { DeletionIndicatorValue } from "./deletion-indicator";
 import { Tooltip } from "./ui";
 import { WorkItemLink, isWorkItemKey } from "./work-item-link";
 
-const LABEL_CLASS =
-  "text-[10px] font-medium uppercase tracking-[0.08em] text-fg-muted";
+const LABEL_CLASS = "text-[10px] font-medium uppercase tracking-[0.08em] text-fg-muted";
 const VALUE_WRAPPER_CLASS = "mt-1.5";
 const VALUE_CLASS = "text-sm text-fg";
 const VALUE_MONO_CLASS = "text-sm text-fg font-mono tabular-nums";
@@ -32,10 +27,7 @@ function EmptyValue() {
 
 function Skeleton({ widthClass }: { widthClass: string }) {
   return (
-    <div
-      aria-hidden="true"
-      className={`h-4 ${widthClass} animate-pulse rounded bg-overlay`}
-    />
+    <div aria-hidden="true" className={`h-4 ${widthClass} animate-pulse rounded bg-overlay`} />
   );
 }
 
@@ -59,13 +51,13 @@ function CreatedByValue({ actor }: { actor: Principal }) {
 }
 
 export interface RunSummaryPanelViewProps {
-  run:                Run | null;
-  runLoading:         boolean;
-  sandboxState:       SandboxState | null;
-  sandboxResources:   SandboxResources | null;
-  sandboxLoading:     boolean;
-  artifactsCount:     number | null;
-  artifactsLoading:   boolean;
+  run: Run | null;
+  runLoading: boolean;
+  sandboxState: SandboxState | null;
+  sandboxResources: SandboxResources | null;
+  sandboxLoading: boolean;
+  artifactsCount: number | null;
+  artifactsLoading: boolean;
 }
 
 function SandboxValue({
@@ -86,29 +78,19 @@ function SandboxValue({
   return (
     <div className="flex items-center gap-2">
       <Tooltip label={display.description}>
-        <span
-          aria-hidden="true"
-          className={`size-2 rounded-full ${display.dot}`}
-        />
+        <span aria-hidden="true" className={`size-2 rounded-full ${display.dot}`} />
       </Tooltip>
       <span className={VALUE_CLASS}>{valueText}</span>
     </div>
   );
 }
 
-function SandboxLifecycleValue({
-  kind,
-}: {
-  kind: keyof typeof SANDBOX_LIFECYCLE_DISPLAY;
-}) {
+function SandboxLifecycleValue({ kind }: { kind: keyof typeof SANDBOX_LIFECYCLE_DISPLAY }) {
   const display = SANDBOX_LIFECYCLE_DISPLAY[kind];
   return (
     <div className="flex items-center gap-2">
       <Tooltip label={display.description}>
-        <span
-          aria-hidden="true"
-          className={`size-2 rounded-full ${display.dot}`}
-        />
+        <span aria-hidden="true" className={`size-2 rounded-full ${display.dot}`} />
       </Tooltip>
       <span className={`${VALUE_CLASS} ${display.text}`}>{display.label}</span>
     </div>
@@ -137,7 +119,7 @@ export function RunSummaryPanelView({
           ) : run ? (
             <CreatedByValue actor={run.created_by} />
           ) : (
-          <EmptyValue />
+            <EmptyValue />
           )}
         </Cell>
 
@@ -185,11 +167,12 @@ export function RunSummaryPanelView({
                 <span className="text-coral">−{diff.deletions.toLocaleString()}</span>
               </span>
               <span className="text-fg-3">
-                in {diff.files_changed.toLocaleString()} {diff.files_changed === 1 ? "file" : "files"}
+                in {diff.files_changed.toLocaleString()}{" "}
+                {diff.files_changed === 1 ? "file" : "files"}
               </span>
             </div>
           ) : (
-          <EmptyValue />
+            <EmptyValue />
           )}
         </Cell>
 
@@ -201,7 +184,7 @@ export function RunSummaryPanelView({
           ) : sandboxKind ? (
             <SandboxLifecycleValue kind={sandboxKind} />
           ) : (
-          <EmptyValue />
+            <EmptyValue />
           )}
         </Cell>
 
@@ -211,7 +194,7 @@ export function RunSummaryPanelView({
           ) : cost != null ? (
             <span className={VALUE_MONO_CLASS}>{cost}</span>
           ) : (
-          <EmptyValue />
+            <EmptyValue />
           )}
         </Cell>
 
@@ -221,7 +204,7 @@ export function RunSummaryPanelView({
           ) : artifactsCount != null && artifactsCount > 0 ? (
             <span className={VALUE_MONO_CLASS}>{artifactsCount}</span>
           ) : (
-          <EmptyValue />
+            <EmptyValue />
           )}
         </Cell>
 
@@ -242,10 +225,7 @@ export function RunSummaryPanelView({
             value. */}
         {run?.deletable != null && (
           <Cell label="Deletion">
-            <DeletionIndicatorValue
-              deletable={run.deletable}
-              blockers={run.deletion_blockers}
-            />
+            <DeletionIndicatorValue deletable={run.deletable} blockers={run.deletion_blockers} />
           </Cell>
         )}
       </div>

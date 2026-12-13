@@ -21,10 +21,10 @@ export function useInstallSessionQuery(
     installSessionKey(token),
     ([, , currentToken]) => getInstallSession(currentToken),
     {
-      dedupingInterval:       0,
-      revalidateOnFocus:      false,
-      revalidateOnReconnect:  false,
-      shouldRetryOnError:     false,
+      dedupingInterval: 0,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      shouldRetryOnError: false,
       ...options,
     },
   );

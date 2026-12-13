@@ -1,9 +1,6 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
-import {
-  type InstallFinishResponse,
-  persistInstallToken,
-} from "../install-api";
+import { type InstallFinishResponse, persistInstallToken } from "../install-api";
 import { shouldRedirectAfterHealthPoll } from "../install-flow";
 import {
   consumeInstallGithubErrorFromUrl,
@@ -11,11 +8,9 @@ import {
   shouldConsumeInstallGithubErrorForPath,
 } from "../mode";
 
-type InstallGithubCallbackAction =
-  | { type: "saveErrorChanged"; message: string | null };
+type InstallGithubCallbackAction = { type: "saveErrorChanged"; message: string | null };
 
-type InstallRestartPollingAction =
-  | { type: "timedOutChanged"; timedOut: boolean };
+type InstallRestartPollingAction = { type: "timedOutChanged"; timedOut: boolean };
 
 /**
  * Synchronizes install mode with the browser URL and sessionStorage. A token in
@@ -96,9 +91,7 @@ export function useInstallRestartHealthPolling({
       inFlight = true;
       try {
         const response = await fetch("/health", { signal: controller.signal });
-        const body = response.ok
-          ? ((await response.json()) as { mode?: string })
-          : undefined;
+        const body = response.ok ? ((await response.json()) as { mode?: string }) : undefined;
         if (
           shouldRedirectAfterHealthPoll({
             kind: "response",

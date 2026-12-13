@@ -73,12 +73,8 @@ export default function InsightsNew() {
             >
               <tpl.icon className="mt-0.5 size-5 shrink-0 text-fg-muted" />
               <div>
-                <span className="text-sm font-medium text-fg-2">
-                  {tpl.title}
-                </span>
-                <p className="mt-0.5 text-xs text-fg-muted">
-                  {tpl.description}
-                </p>
+                <span className="text-sm font-medium text-fg-2">{tpl.title}</span>
+                <p className="mt-0.5 text-xs text-fg-muted">{tpl.description}</p>
               </div>
             </button>
           ))}

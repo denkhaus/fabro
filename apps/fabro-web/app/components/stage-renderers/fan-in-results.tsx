@@ -1,7 +1,4 @@
-import {
-  CheckCircleIcon,
-  CpuChipIcon,
-} from "@heroicons/react/20/solid";
+import { CheckCircleIcon, CpuChipIcon } from "@heroicons/react/20/solid";
 
 import type { Stage } from "../stage-sidebar";
 import { formatTokenCount } from "../../lib/format";
@@ -37,9 +34,7 @@ export function FanInResults({
             <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-mint">
               Joined
             </div>
-            <p className="mt-1 text-sm text-fg-3">
-              Parallel branches rejoined the workflow.
-            </p>
+            <p className="mt-1 text-sm text-fg-3">Parallel branches rejoined the workflow.</p>
           </div>
         </div>
       </section>
@@ -52,9 +47,7 @@ export function FanInResults({
 
           <article className="rounded-lg bg-panel p-4 outline-1 -outline-offset-1 outline-line">
             <header className="mb-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider">
-              <span className="rounded-full bg-amber/15 px-2 py-0.5 text-amber">
-                Prompt
-              </span>
+              <span className="rounded-full bg-amber/15 px-2 py-0.5 text-amber">Prompt</span>
             </header>
             {reducer.prompt ? (
               <Markdown content={reducer.prompt} />
@@ -70,7 +63,8 @@ export function FanInResults({
               </span>
               {(reducer.inputTokens > 0 || reducer.outputTokens > 0) && (
                 <span className="ml-auto font-mono normal-case tracking-normal text-fg-muted">
-                  {formatTokenCount(reducer.inputTokens)} / {formatTokenCount(reducer.outputTokens)} tokens
+                  {formatTokenCount(reducer.inputTokens)} / {formatTokenCount(reducer.outputTokens)}{" "}
+                  tokens
                 </span>
               )}
             </header>

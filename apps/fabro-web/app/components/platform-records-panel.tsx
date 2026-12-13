@@ -2,14 +2,11 @@ import { useMemo } from "react";
 import type { RunProjection } from "@qltysh/fabro-api-client";
 
 import { formatAbsoluteTs } from "../lib/format";
-import {
-  platformRecordsOf,
-  type PlatformRecordEntry,
-} from "../lib/petri-stream";
+import { platformRecordsOf, type PlatformRecordEntry } from "../lib/petri-stream";
 import { useRunState, useRunStream } from "../lib/queries";
 
 const KIND_LABEL: Record<string, string> = {
-  "checkpoint": "Checkpoint",
+  checkpoint: "Checkpoint",
   "pull_request.created": "Pull request",
   "pull_request.merged": "Pull request merged",
   "pull_request.closed": "Pull request closed",
@@ -75,11 +72,7 @@ export function PlatformRecordsPanelView({
           </li>
         )}
         {records.map((record) => (
-          <li
-            key={record.streamSeq}
-            data-kind={record.kind}
-            className="flex items-baseline gap-3"
-          >
+          <li key={record.streamSeq} data-kind={record.kind} className="flex items-baseline gap-3">
             <span className={`w-28 shrink-0 ${kindLabelClass(record.kind)}`}>
               {kindLabel(record.kind)}
             </span>
