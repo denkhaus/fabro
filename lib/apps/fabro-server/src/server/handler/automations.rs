@@ -15,6 +15,7 @@ use fabro_types::{AutomationRef, RunId, RunStatus};
 use fabro_util::error as error_util;
 use serde::Serialize;
 
+use super::super::automation_fire::{AutomationFireRecord, AutomationFireSource};
 use super::super::{
     ApiError, AppState, IntoResponse, Json, PaginationParams, Path, RequiredUser, Response, Router,
     State, StatusCode, clamp_page_limit, clamp_page_offset, get,
@@ -297,6 +298,20 @@ async fn create_automation_run(
     // the run sits in `Submitted` forever because the scheduler only claims
     // `Runnable`. Mirror what the UI does for a manual create-then-start flow.
     if response.status().is_success() {
+        // Fire-path observability (denkhaus/work#1948): the fire path
+        // logs the CALLER — subject, source, automation id — as one
+        // structured record, so an off-slot fire names its actor in one
+        // log query instead of hiding behind a run that only carries an
+        // automation ref.
+        AutomationFireRecord {
+            automation_id: &automation.id,
+            trigger_id:    &api_trigger.id,
+            run_id:        &run_id,
+            source:        AutomationFireSource::Api,
+            due_at:        None,
+            caller:        &actor,
+        }
+        .emit();
         if let Err(err) = lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await {
             tracing::warn!(
                 %run_id,

@@ -175,6 +175,7 @@ pub(crate) mod adjudication_queue;
 mod app_state_tests;
 mod ask_fabro_runtime;
 pub(crate) mod automation_breaker;
+pub(crate) mod automation_fire;
 pub(crate) mod automation_health;
 #[cfg(test)]
 mod automation_materializer_tests;
