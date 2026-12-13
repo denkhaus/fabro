@@ -1021,8 +1021,11 @@ async fn merge_run(
     let Some(record) = projection.pull_request.clone() else {
         return Err(ApiError::with_code(
             StatusCode::CONFLICT,
-            "The run carries no pull request — there is nothing to merge. The adjudicator's \
-             pass one refuses PR-less runs; the merger never sees one.",
+            "The run carries no pull request — there is nothing to merge. The door is \
+             the sole authority for PR-less packets (work#2167): the merger's worklist \
+             lists merge-enabled runs regardless of stored PR copies, and this \
+             refusal is what the merger parks the packet on — deterministically, \
+             never a queue-side filter that can starve.",
             "merge_no_pull_request",
         ));
     };

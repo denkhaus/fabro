@@ -1194,9 +1194,10 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
     )
     .await;
     response_json(response, StatusCode::OK, "seed closable verdict").await;
-    // The PR-presence invariant (denkhaus/work#1485): a merge-enabled
-    // run reaches the merger's worklist only with a pull request, so
-    // the enabled run carries one (attached after the verdict writes —
+    // The reversal's shape note (denkhaus/work#2167): a merge-enabled
+    // run lists on the merger's worklist regardless of stored PR copies
+    // — this fixture attaches one so the assertion can pin EXACTLY this
+    // run, not a PR-carrying shape (attached after the verdict writes —
     // the record append re-derives the summary off the projection).
     attach_pull_request(&store, &enabled, 4242).await;
 
@@ -1277,9 +1278,10 @@ async fn the_queue_requirement_lists_exactly_the_merger_worklist() {
     }
 }
 
-/// Attach a pull request link to a seeded run's stored summary
-/// (denkhaus/work#1485 ITs): the queue's PR-presence invariant reads
-/// the link off the run row, exactly as the merge door does.
+/// Attach a pull request link to a seeded run's stored summary: the
+/// fixture's run carries its own PR evidence (the merge door reads the
+/// settled fold, and the queue lists runs regardless of stored copies —
+/// work#2167 reversed the queue-side PR filter these ITs once pinned).
 async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId, number: u64) {
     let link = fabro_types::PullRequestLink {
         owner: "denkhaus".to_string(),
@@ -1326,15 +1328,18 @@ async fn attach_pull_request(store: &Arc<fabro_store::Database>, run_id: &RunId,
     );
 }
 
-/// The PR-presence invariant at the queue door (denkhaus/work#1485): a
-/// merge-enabled run WITHOUT a pull request (the run
-/// 01M7T9Q75D621NKEZE8W4865TZ defect — a cancelled run the merger's
-/// resolve pass was handed and the merge door bounced with
-/// merge_no_pull_request) never lists on the merger's worklist nor the
-/// plain closable queue; the PR-carrying merge-enabled run lists on
-/// both.
+/// The work#1485 invariant REVERSED (work#2167, the work#1414 starvation
+/// of 2026-12-12): a merge-enabled run WITHOUT a pull request (the run
+/// 01M7T9Q75D621NKEZE8W4865TZ defect — a cancelled run whose merge
+/// verdict was written without a PR) LISTS on the merger's worklist and
+/// the plain closable queue, beside the PR-carrying merge-enabled run.
+/// The merge door is the sole authority for PR-less packets: it answers
+/// `merge_no_pull_request` off the settled fold (its own IT pins that
+/// arm), and the merger parks such a packet mechanically instead of the
+/// queue hiding it — the predicate starved work#2054 and work#1414, the
+/// second time despite the fold-first repair.
 #[tokio::test]
-async fn the_queue_excludes_prless_merge_enabled_runs() {
+async fn the_queue_keeps_prless_merge_enabled_runs_for_the_merge_door() {
     let (app, state, store) = orchestration_app();
     let adjudicator = RunId::new();
     let prless = RunId::new();
@@ -1403,19 +1408,22 @@ async fn the_queue_excludes_prless_merge_enabled_runs() {
 
     let merger_worklist =
         read_queue("/runs/queue?field=closable&requires=merge=enabled&workflow=develop").await;
+    let mut merger_ids = queue_ids(&merger_worklist);
+    merger_ids.sort();
+    let mut merger_want = vec![with_pr.to_string(), prless.to_string()];
+    merger_want.sort();
     assert_eq!(
-        queue_ids(&merger_worklist),
-        vec![with_pr.to_string()],
-        "the merger's worklist serves the PR-carrying merge-enabled run only — the \
-         PR-less one never reaches the resolve pass: {merger_worklist}"
+        merger_ids, merger_want,
+        "the merger's worklist lists merge-enabled runs regardless of stored PR \
+         copies — the door refuses the PR-less packet, never the queue: {merger_worklist}"
     );
 
     let closable_queue = read_queue("/runs/queue?field=closable&workflow=develop").await;
     let closable_ids = queue_ids(&closable_queue);
     assert!(
-        closable_ids.contains(&with_pr.to_string()) && !closable_ids.contains(&prless.to_string()),
-        "the plain closable queue excludes the PR-less merge-enabled run too — the \
-         invariant is the queue's, not the requirement's: {closable_queue}"
+        closable_ids.contains(&with_pr.to_string()) && closable_ids.contains(&prless.to_string()),
+        "the plain closable queue keeps the PR-less merge-enabled run too — the \
+         invariant is the merge door's, not the queue's: {closable_queue}"
     );
 }
 
@@ -3388,9 +3396,11 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
     )
     .await;
     response_json(response, StatusCode::OK, "seed enabled verdict").await;
-    // The PR-presence invariant (denkhaus/work#1485): the merge-enabled
-    // run carries the pull request its claim awaits (number 7) — a
-    // PR-less merge-enabled run would leave the closable queue.
+    // The fixture attaches the pull request its claim awaits (number
+    // 7) — the merge-enabled run's own PR. The queue lists merge-enabled
+    // runs regardless of stored PR copies now (work#2167 reversed the
+    // work#1485 queue-side filter); this attachment is the claim's
+    // evidence, not a worklist precondition.
     attach_pull_request(&store, &enabled, 7).await;
 
     let request = Request::builder()
