@@ -92,7 +92,7 @@ export interface Run {
      */
     'claimed_seed_id'?: string | null;
     /**
-     * The work item this run owns, as its claim\'s `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
+     * The work item this run owns, as its claim\'s `work.claimed` record declared it (provider-stable key). Cleared by `work.released`.
      */
     'current_work_item'?: string | null;
     'current_work_item_state'?: RunCurrentWorkItemState | null;
@@ -108,7 +108,7 @@ export interface Run {
     'lifecycle': RunLifecycle;
     'sandbox': RunSandbox | null;
     /**
-     * The immutable workflow version the run was created from, when the creating intent pinned one. Absent for pre-version runs. The revisor\'s freshness rule (ADR-0015) consumes it; agent run-search tools surface it per run.
+     * The immutable workflow version the run was created from, when the creating intent pinned one. Absent for pre-version runs. The revisor\'s freshness rule consumes it; agent run-search tools surface it per run.
      */
     'workflow_version_id'?: string | null;
     'models': Array<RunModel>;
@@ -124,15 +124,15 @@ export interface Run {
     'diff': DiffSummary | null;
     'pull_request': PullRequestLink | null;
     /**
-     * Whether the run may be deleted (ADR-0057, denkhaus/work#1842): no deletion blocker stands on it. A read-time decoration of the list and detail reads, derived through the delete door\'s own evaluator; absent when the indicator was not evaluated or its reads failed. The delete door is the authority — it re-checks every blocker at delete time and refuses a blocked run with these codes.
+     * Whether the run may be deleted (denkhaus/work#1842): no deletion blocker stands on it. A read-time decoration of the list and detail reads, derived through the delete door\'s own evaluator; absent when the indicator was not evaluated or its reads failed. The delete door is the authority — it re-checks every blocker at delete time and refuses a blocked run with these codes.
      */
     'deletable'?: boolean | null;
     /**
-     * The deletion blockers standing on the run (ADR-0057, denkhaus/work#2120), in the evaluator\'s fixed order: each as its wire detail — the code, its server-rendered meaning, and for `open_linked_items` the concrete blocking items. Empty when `deletable` is true; absent beside it when the indicator was not evaluated.
+     * The deletion blockers standing on the run (denkhaus/work#2120), in the evaluator\'s fixed order: each as its wire detail — the code, its server-rendered meaning, and for `open_linked_items` the concrete blocking items. Empty when `deletable` is true; absent beside it when the indicator was not evaluated.
      */
     'deletion_blockers'?: Array<DeletionBlocker> | null;
     /**
-     * Whether the deletion verdict rests on potentially stale state (ADR-0057 trust layer): a directly linked item\'s materialized view row was last fetched before the evaluator\'s mirror-freshness threshold, so a foreign move the mirror has not seen could change the verdict. `false` is a fresh verdict; absent beside an unevaluated indicator. The same verdict either way — this marks confidence, never the blockers themselves.
+     * Whether the deletion verdict rests on potentially stale state (the trust layer): a directly linked item\'s materialized view row was last fetched before the evaluator\'s mirror-freshness threshold, so a foreign move the mirror has not seen could change the verdict. `false` is a fresh verdict; absent beside an unevaluated indicator. The same verdict either way — this marks confidence, never the blockers themselves.
      */
     'deletion_state_stale'?: boolean | null;
     /**

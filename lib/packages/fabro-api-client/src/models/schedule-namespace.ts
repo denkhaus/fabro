@@ -18,7 +18,7 @@
 import type { WhenEmptyCondition } from './when-empty-condition';
 
 /**
- * The workflow definition\'s `[schedule]` declaration: when a scheduled fire is skipped. The engine knows no workflow by name (ADR-0052); this declaration is the only thing that decides a lap is idle. A workflow without it fires at every slot.
+ * The workflow definition\'s `[schedule]` declaration: when a scheduled fire is skipped. The engine knows no workflow by name; this declaration is the only thing that decides a lap is idle. A workflow without it fires at every slot.
  */
 export interface ScheduleNamespace {
     /**

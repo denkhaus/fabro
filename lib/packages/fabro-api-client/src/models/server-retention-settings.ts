@@ -15,7 +15,7 @@
 
 
 /**
- * `[server.retention]` — the periodic sandbox reap (fork). Zero disables a protection; the resolver fills the values from `defaults.toml` (48, 85) and user settings override them. Run retention as a scheduled deletion of old runs retired with ADR-0057: deleting a run is an operator action on a deletable run.
+ * `[server.retention]` — the periodic sandbox reap (fork). Zero disables a protection; the resolver fills the values from `defaults.toml` (48, 85) and user settings override them. Run retention as a scheduled deletion of old runs was retired: deleting a run is an operator action on a deletable run.
  */
 export interface ServerRetentionSettings {
     'terminal_sandbox_age_hours': number;

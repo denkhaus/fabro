@@ -15,13 +15,13 @@
 
 
 /**
- * One triage decision on one observation record (ADR-0044): the action names what the triager judged, the reason is the durable rationale — a decision without a reason teaches nothing.
+ * One triage decision on one observation record: the action names what the triager judged, the reason is the durable rationale — a decision without a reason teaches nothing.
  */
 export interface ObservationManageRequest {
     'runId': string;
     'seq': number;
     /**
-     * The triage action. `no_filing`: no work item is warranted; the record derives `reviewed`. `link_existing`: an already filed work item carries this finding — the link is written (dedupe at the link, ADR-0038 decision 5), never a second item; requires `projectId` and `itemKey`. `filing_blocked`: the filing write failed (rate limited, 4xx) — the record parks as `filing_blocked` for a bounded TTL (6 hours, work#1585) and then re-derives `untriaged`, so the next pass picks it up instead of re-chewing it blindly; writes the decision only, never a link.
+     * The triage action. `no_filing`: no work item is warranted; the record derives `reviewed`. `link_existing`: an already filed work item carries this finding — the link is written (dedupe at the link), never a second item; requires `projectId` and `itemKey`. `filing_blocked`: the filing write failed (rate limited, 4xx) — the record parks as `filing_blocked` for a bounded TTL (6 hours, work#1585) and then re-derives `untriaged`, so the next pass picks it up instead of re-chewing it blindly; writes the decision only, never a link.
      */
     'action': ObservationManageRequestActionEnum;
     /**
