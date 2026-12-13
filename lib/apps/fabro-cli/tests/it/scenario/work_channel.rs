@@ -387,6 +387,27 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
             .contains("authentication required"),
         "the channel answers the worker principal, never a login demand: {events_text}"
     );
+    // the bare-number selector (denkhaus/work#1910): composing the full
+    // key needs the project row, and that read is worker-readable for
+    // the run's OWN project — the merger resolve pass's grammar
+    // (`fabro work show 12`) works over the channel token with no
+    // OAuth, instead of dying at the user-only project door.
+    let show_bare = cli_over_channel(
+        &socket,
+        &token,
+        &["work", "show", "1", "--project", "fabro"],
+        None,
+    );
+    assert!(
+        show_bare.status.success(),
+        "work show with a bare number through the channel: {}",
+        stderr_of(&show_bare)
+    );
+    assert!(
+        stdout_of(&show_bare).contains("shown through the channel"),
+        "the bare-number read reaches the same item: {}",
+        stdout_of(&show_bare)
+    );
 
     // create: the draft travels over the socket and the new key returns.
     // The mandatory filing flags (work#2026) ride every CLI filing.

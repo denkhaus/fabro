@@ -548,6 +548,36 @@ describe("RunObservations server-derived state and triage drawer (work#2031)", (
     ]);
     expect(badgeTexts(renderer)).toContain("filing blocked");
   });
+
+  // denkhaus/work#1927: the archive dimension on the run tab — an
+  // archived run's records read the server's terminal `archived` state
+  // (the same read-time archive overlay the global feed applies,
+  // work#1372), so the two surfaces agree: the badge wears the muted
+  // family the feed's archived record wears, and the status filter
+  // offers the state.
+  test("an archived run's record renders the terminal archived badge, consistent with the global feed", () => {
+    const renderer = renderObservations([
+      {
+        seq: 5,
+        category: "painpoint",
+        text: "the operator took this run out of circulation",
+        execution: 1,
+        firing: 1,
+        recorded_at: "2026-12-11T11:38:44Z",
+        stage: null,
+        linked_work_items: [],
+        state: "archived",
+        triage: { decision: null, reason: null, decided_at: null, by_run: null },
+      },
+    ]);
+    const badges = badgeTexts(renderer);
+    expect(badges).toContain("archived");
+    // The same muted family the global feed's archived record wears
+    // (observations.tsx TRIAGE_STYLE, work#1372).
+    const tree = JSON.stringify(renderer.toJSON());
+    expect(tree).toContain("border-line text-fg-muted");
+    expect(textFromNode(renderer.toJSON())).toContain("status: archived");
+  });
 });
 
 // denkhaus/work#2057: the decision bar on the run tab — a record whose
