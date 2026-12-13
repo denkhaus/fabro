@@ -94,11 +94,11 @@ async fn run_owner_park_watchdog(state: Arc<AppState>) {
 
 /// One watchdog pass over the crossing window: every owner-parked run
 /// whose park just crossed the [`OWNER_PARK_WARN_AFTER`] threshold WARNs
-/// once. `Ok(count)` = runs warned this pass.
+/// once.
 pub(super) async fn owner_park_watchdog_pass(
     state: &AppState,
     now: DateTime<Utc>,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<()> {
     let threshold = chrono::Duration::from_std(OWNER_PARK_WARN_AFTER)?;
     let window = threshold + chrono::Duration::from_std(STALL_WATCHDOG_INTERVAL)?;
     let aged = state
@@ -114,16 +114,15 @@ pub(super) async fn owner_park_watchdog_pass(
              is pinned (work#1345 watchdog)"
         );
     }
-    Ok(aged.len())
+    Ok(())
 }
 
 /// One watchdog pass over the crossing window: every `running` run whose
 /// last event just crossed the [`STALL_AFTER`] threshold WARNs once.
-/// `Ok(count)` = runs warned this pass.
 pub(super) async fn stall_watchdog_pass(
     state: &AppState,
     now: DateTime<Utc>,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<()> {
     let window = chrono::Duration::from_std(STALL_AFTER)?
         + chrono::Duration::from_std(STALL_WATCHDOG_INTERVAL)?;
     let older_than_ms = (now - window).timestamp_millis();
@@ -140,7 +139,7 @@ pub(super) async fn stall_watchdog_pass(
             "run stalled: running with no stream events past the threshold (fabro-d4f2 watchdog)"
         );
     }
-    Ok(stalled.len())
+    Ok(())
 }
 
 /// The divergence arm (denkhaus/work#1194): a lifecycle record the fold
@@ -174,11 +173,11 @@ async fn run_status_divergence_watchdog(state: Arc<AppState>) {
 
 /// One watchdog pass over the crossing window: every run whose folded
 /// refusal just crossed the [`STATUS_DIVERGENCE_WARN_AFTER`] threshold
-/// WARNs once. `Ok(count)` = divergences warned this pass.
+/// WARNs once.
 pub(super) async fn status_divergence_watchdog_pass(
     state: &AppState,
     now: DateTime<Utc>,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<()> {
     let threshold = chrono::Duration::from_std(STATUS_DIVERGENCE_WARN_AFTER)?;
     let window = threshold + chrono::Duration::from_std(STALL_WATCHDOG_INTERVAL)?;
     let divergences = state
@@ -195,5 +194,5 @@ pub(super) async fn status_divergence_watchdog_pass(
              run_publish and the claims read the summary (work#1194 watchdog)"
         );
     }
-    Ok(divergences.len())
+    Ok(())
 }

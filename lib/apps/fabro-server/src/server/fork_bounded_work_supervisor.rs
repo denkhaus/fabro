@@ -281,11 +281,10 @@ pub(crate) async fn run_bounded_work_supervisor(
     }
 }
 
-/// One notice-only sidecar pass. `Ok(count)` is the pass's own report.
+/// One notice-only sidecar pass — the log line is the whole report, so
+/// `Ok(())` promises no count the caller would have to ignore.
 pub(crate) type SidecarPass = Arc<
-    dyn Fn(DateTime<Utc>) -> Pin<Box<dyn Future<Output = anyhow::Result<usize>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(DateTime<Utc>) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> + Send + Sync,
 >;
 
 /// The shared periodic sidecar: wait out the startup delay (boot-time

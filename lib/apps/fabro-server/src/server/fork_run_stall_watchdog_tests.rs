@@ -4,12 +4,92 @@
 //! runs do not warn again.
 
 use std::collections::HashMap;
+use std::sync::{Arc as StdArc, Mutex as StdMutex};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use fabro_types::RunId;
+use tracing::field::{Field, Visit};
+use tracing::{Event as TracingEvent, Subscriber};
+use tracing_subscriber::layer::Context as SubscriberContext;
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::{Layer, Registry};
 
 use super::{fork_run_stall_watchdog, *};
 use crate::test_support::test_app_state_with_isolated_storage;
+
+/// Test-side capture of the watchdog module's WARN output: a
+/// notice-only pass returns no report (denkhaus/work#2059), so the
+/// tests observe the one output the pass owns — its WARN log lines.
+struct WatchdogWarnCapture {
+    run_ids: StdArc<StdMutex<Vec<String>>>,
+    _guard:  tracing::subscriber::DefaultGuard,
+}
+
+impl WatchdogWarnCapture {
+    /// The run IDs the captured WARNs named, in emission order.
+    fn warned_run_ids(&self) -> Vec<String> {
+        self.run_ids
+            .lock()
+            .expect("watchdog warn capture lock poisoned")
+            .clone()
+    }
+}
+
+struct WatchdogWarnLayer {
+    run_ids: StdArc<StdMutex<Vec<String>>>,
+}
+
+impl<S: Subscriber> Layer<S> for WatchdogWarnLayer {
+    fn on_event(&self, event: &TracingEvent<'_>, _ctx: SubscriberContext<'_, S>) {
+        if !event
+            .metadata()
+            .target()
+            .starts_with("fabro_server::server::fork_run_stall_watchdog")
+        {
+            return;
+        }
+        let mut visitor = RunIdVisitor::default();
+        event.record(&mut visitor);
+        if let Some(run_id) = visitor.run_id {
+            self.run_ids
+                .lock()
+                .expect("watchdog warn capture lock poisoned")
+                .push(run_id);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RunIdVisitor {
+    run_id: Option<String>,
+}
+
+impl Visit for RunIdVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "run_id" {
+            self.run_id = Some(format!("{value:?}"));
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "run_id" {
+            self.run_id = Some(value.to_string());
+        }
+    }
+}
+
+/// Install a thread-local subscriber capturing the watchdog's WARNs.
+fn capture_watchdog_warns() -> WatchdogWarnCapture {
+    let run_ids = StdArc::new(StdMutex::new(Vec::new()));
+    let layer = WatchdogWarnLayer {
+        run_ids: StdArc::clone(&run_ids),
+    };
+    let guard = tracing::subscriber::set_default(Registry::default().with(layer));
+    WatchdogWarnCapture {
+        run_ids,
+        _guard: guard,
+    }
+}
 
 /// Seed one run row in the given status with `last_event_at_ms` offset
 /// from now, through the store's own write path.
@@ -62,6 +142,7 @@ async fn seed_run_row(
 #[tokio::test]
 async fn stall_watchdog_warns_runs_crossing_the_threshold() {
     let state = test_app_state_with_isolated_storage();
+    let capture = capture_watchdog_warns();
     let run_id = RunId::new();
     seed_run_row(
         &state,
@@ -71,17 +152,22 @@ async fn stall_watchdog_warns_runs_crossing_the_threshold() {
     )
     .await;
 
-    let warned = fork_run_stall_watchdog::stall_watchdog_pass(&state, Utc::now())
+    fork_run_stall_watchdog::stall_watchdog_pass(&state, Utc::now())
         .await
         .expect("watchdog pass must not fail");
 
-    assert_eq!(warned, 1, "the silent running run is selected");
+    assert_eq!(
+        capture.warned_run_ids(),
+        vec![run_id.to_string()],
+        "the silent running run is selected"
+    );
 }
 
 /// Recent silence and terminal status never warn.
 #[tokio::test]
 async fn stall_watchdog_ignores_recent_and_terminal_runs() {
     let state = test_app_state_with_isolated_storage();
+    let capture = capture_watchdog_warns();
     let recent = RunId::new();
     seed_run_row(
         &state,
@@ -101,12 +187,12 @@ async fn stall_watchdog_ignores_recent_and_terminal_runs() {
     )
     .await;
 
-    let warned = fork_run_stall_watchdog::stall_watchdog_pass(&state, Utc::now())
+    fork_run_stall_watchdog::stall_watchdog_pass(&state, Utc::now())
         .await
         .expect("watchdog pass must not fail");
 
-    assert_eq!(
-        warned, 0,
+    assert!(
+        capture.warned_run_ids().is_empty(),
         "healthy running runs and silent terminal runs are not selected"
     );
 }
@@ -117,6 +203,7 @@ async fn stall_watchdog_ignores_recent_and_terminal_runs() {
 #[tokio::test]
 async fn stall_watchdog_warns_once_per_episode() {
     let state = test_app_state_with_isolated_storage();
+    let capture = capture_watchdog_warns();
     let run_id = RunId::new();
     // Silence at -95min: inside the first pass's window [t0-105, t0-90),
     // older than the second pass's far edge at (t0+15)-105 = t0-90.
@@ -131,16 +218,19 @@ async fn stall_watchdog_warns_once_per_episode() {
     // Anchor both passes on explicit clock values: pass 1 at t0, pass 2
     // one interval later.
     let t0 = Utc::now();
-    let first = fork_run_stall_watchdog::stall_watchdog_pass(&state, t0)
+    fork_run_stall_watchdog::stall_watchdog_pass(&state, t0)
         .await
         .expect("first pass");
     let t1 = t0 + ChronoDuration::minutes(15);
-    let second = fork_run_stall_watchdog::stall_watchdog_pass(&state, t1)
+    fork_run_stall_watchdog::stall_watchdog_pass(&state, t1)
         .await
         .expect("second pass");
 
-    assert_eq!(first, 1, "the crossing pass warns");
-    assert_eq!(second, 0, "the follow-up pass stays silent");
+    assert_eq!(
+        capture.warned_run_ids(),
+        vec![run_id.to_string()],
+        "the crossing pass warns once; the follow-up pass stays silent"
+    );
 }
 
 /// Owner-park arm (work#1345): seed a run row plus a stored projection
@@ -208,6 +298,7 @@ fn owner_parked() -> fabro_types::RunStatus {
 #[tokio::test]
 async fn owner_park_watchdog_warns_aged_parks_once() {
     let state = test_app_state_with_isolated_storage();
+    let capture = capture_watchdog_warns();
     let aged = RunId::new();
     seed_parked_run(
         &state,
@@ -230,17 +321,21 @@ async fn owner_park_watchdog_warns_aged_parks_once() {
     .await;
 
     let t0 = Utc::now();
-    let warned = fork_run_stall_watchdog::owner_park_watchdog_pass(&state, t0)
+    fork_run_stall_watchdog::owner_park_watchdog_pass(&state, t0)
         .await
         .expect("owner park pass must not fail");
-    assert_eq!(warned, 1, "only the aged owner park is selected");
 
     // Once per episode: the next interval's pass re-warns nothing.
     let t1 = t0 + ChronoDuration::minutes(15);
-    let second = fork_run_stall_watchdog::owner_park_watchdog_pass(&state, t1)
+    fork_run_stall_watchdog::owner_park_watchdog_pass(&state, t1)
         .await
         .expect("second owner park pass");
-    assert_eq!(second, 0, "the aged park left the crossing window");
+
+    assert_eq!(
+        capture.warned_run_ids(),
+        vec![aged.to_string()],
+        "only the aged owner park is selected, once per episode"
+    );
 }
 
 /// Seed a petri_projection row whose fold carries the work#1194 refusal
@@ -273,21 +368,26 @@ async fn seed_diverged_run(state: &AppState, run_id: &RunId, refused_at_offset: 
 #[tokio::test]
 async fn status_divergence_watchdog_warns_refusals_crossing_the_threshold() {
     let state = test_app_state_with_isolated_storage();
+    let capture = capture_watchdog_warns();
     let diverged = RunId::new();
     seed_diverged_run(&state, &diverged, ChronoDuration::minutes(-35)).await;
     let fresh = RunId::new();
     seed_diverged_run(&state, &fresh, ChronoDuration::minutes(-5)).await;
 
     let t0 = Utc::now();
-    let warned = fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t0)
+    fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t0)
         .await
         .expect("divergence pass must not fail");
-    assert_eq!(warned, 1, "only the crossing refusal is selected");
 
     // Once per episode: the next interval's pass re-warns nothing.
     let t1 = t0 + ChronoDuration::minutes(15);
-    let second = fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t1)
+    fork_run_stall_watchdog::status_divergence_watchdog_pass(&state, t1)
         .await
         .expect("second divergence pass");
-    assert_eq!(second, 0, "the refusal left the crossing window");
+
+    assert_eq!(
+        capture.warned_run_ids(),
+        vec![diverged.to_string()],
+        "only the crossing refusal is selected, once per episode"
+    );
 }
