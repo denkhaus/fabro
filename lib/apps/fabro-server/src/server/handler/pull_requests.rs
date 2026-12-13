@@ -116,7 +116,7 @@ pub(in crate::server) async fn load_server_github_credentials(
             ))
         }
         Err(err) => {
-            warn!(error = %err, "GitHub integration unavailable on server");
+            warn!(error = ?err, "GitHub integration unavailable on server");
             Err(ApiError::with_code(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "GitHub integration unavailable on server.",
@@ -472,7 +472,7 @@ async fn list_repository_pull_requests(
         })
         .into_response(),
         Err(ForgePullRequestError::Conflict(detail) | ForgePullRequestError::Failed(detail)) => {
-            warn!(error = %detail, "The label door listing failed");
+            warn!(error = ?detail, "The label door listing failed");
             ApiError::new(StatusCode::BAD_GATEWAY, detail).into_response()
         }
         Err(fabro_work::ForgePullRequestError::NotFound) => ApiError::with_code(
@@ -543,7 +543,7 @@ async fn merge_repository_pull_request(
         )
         .into_response(),
         Err(fabro_work::ForgePullRequestError::Failed(detail)) => {
-            warn!(error = %detail, "The label door merge failed");
+            warn!(error = ?detail, "The label door merge failed");
             ApiError::new(StatusCode::BAD_GATEWAY, detail).into_response()
         }
     }
@@ -784,7 +784,7 @@ async fn get_run_pull_request(
             .into_response()
         }
         Err(err) => {
-            warn!(error = %err, "Returning stored pull request without live GitHub details");
+            warn!(error = ?err, "Returning stored pull request without live GitHub details");
             Json(unavailable_pull_request_response(
                 record,
                 fabro_types::PullRequestDetailsUnavailableReason::FetchFailed,

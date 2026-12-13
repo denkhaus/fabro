@@ -213,7 +213,7 @@ pub(super) async fn closure_radius(
             Err(error) => {
                 tracing::warn!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "observation record read failed; the radius degrades to the links it can see"
                 );
             }

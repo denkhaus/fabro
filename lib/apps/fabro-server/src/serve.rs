@@ -102,7 +102,7 @@ fn spawn_shutdown_orchestrator(
     };
     let cleanup = async move {
         if let Err(err) = shutdown_active_workers(&state).await {
-            error!(error = %err, "Failed to stop active workers during shutdown");
+            error!(error = ?err, "Failed to stop active workers during shutdown");
         }
     };
     spawn_shutdown_orchestrator_inner(shutdown, signal, cleanup)
@@ -339,7 +339,7 @@ async fn start_webhook_strategy(
                 Ok(manager) => Ok(Some(manager)),
                 Err(err) => {
                     error!(
-                        error = %err,
+                        error = ?err,
                         "Failed to start Tailscale funnel for GitHub webhooks"
                     );
                     Ok(None)
@@ -362,7 +362,7 @@ async fn start_webhook_strategy(
             {
                 Ok(()) => info!(url = %webhook_url, "GitHub App webhook URL updated"),
                 Err(err) => warn!(
-                    error = %err,
+                    error = ?err,
                     url = %webhook_url,
                     "Failed to update GitHub App webhook URL"
                 ),
@@ -657,7 +657,7 @@ where
     // serve, it only delays the first non-GitHub branch cascade.
     if let Err(error) = server::git_work_dir::ensure_git_work_dir(&data_dir).await {
         warn!(
-            error = %error,
+            error = ?error,
             "initializing the server git work directory failed; \
              the branch-deletion cascade will retry per use"
         );
@@ -885,11 +885,11 @@ where
                                     info!("Server config reloaded");
                                 }
                                 Err(err) => {
-                                    warn!(error = %err, "Rejected reloaded server config, keeping previous");
+                                    warn!(error = ?err, "Rejected reloaded server config, keeping previous");
                                 }
                             },
                             Err(err) => {
-                                warn!(error = %err, "Rejected reloaded server config, keeping previous");
+                                warn!(error = ?err, "Rejected reloaded server config, keeping previous");
                             }
                         }
                     }
@@ -976,7 +976,7 @@ where
 
     if shutdown.is_cancelled() {
         if let Err(join_err) = cleanup_handle.await {
-            warn!(error = %join_err, "Shutdown orchestrator task panicked");
+            warn!(error = ?join_err, "Shutdown orchestrator task panicked");
         }
     } else {
         cleanup_handle.abort();
@@ -986,7 +986,7 @@ where
     }
     if let Err(join_err) = pull_request_creation_supervisor.await {
         if !join_err.is_cancelled() {
-            warn!(error = %join_err, "Pull request creation supervisor task panicked");
+            warn!(error = ?join_err, "Pull request creation supervisor task panicked");
         }
     }
 
@@ -1122,7 +1122,7 @@ fn spawn_auth_code_reaper(
                 () = shutdown.cancelled() => break,
                 _ = interval.tick() => {
                     if let Err(err) = auth_codes.gc_expired(chrono::Utc::now()).await {
-                        warn!(error = %err, "Failed to garbage collect expired auth codes");
+                        warn!(error = ?err, "Failed to garbage collect expired auth codes");
                     }
                 }
             }
@@ -1144,7 +1144,7 @@ fn spawn_refresh_token_reaper(
                 _ = interval.tick() => {
                     let cutoff = chrono::Utc::now() - chrono::Duration::days(7);
                     if let Err(err) = auth_sessions.gc_expired(cutoff).await {
-                        warn!(error = %err, "Failed to garbage collect expired refresh tokens");
+                        warn!(error = ?err, "Failed to garbage collect expired refresh tokens");
                     }
                 }
             }

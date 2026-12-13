@@ -396,7 +396,7 @@ impl InstallationTokenSource {
                         if let Some(cached) = cache.as_ref() {
                             if cached.token.valid_token().is_ok() {
                                 tracing::warn!(
-                                    error = %format!("{err:#}"),
+                                    error = ?err,
                                     repo = %self.repo,
                                     generation = cached.generation,
                                     expires_at = %cached.token.expires_at,

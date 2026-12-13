@@ -442,7 +442,7 @@ async fn login_github(
     let web_url = match state.canonical_origin() {
         Ok(web_url) => web_url,
         Err(err) => {
-            warn!(error = %err, "OAuth login failed: server.web.url is invalid");
+            warn!(error = ?err, "OAuth login failed: server.web.url is invalid");
             return json_response(StatusCode::CONFLICT, json!({"error": err}));
         }
     };
@@ -597,7 +597,7 @@ async fn callback_github(
     let web_url = match state.canonical_origin() {
         Ok(web_url) => web_url,
         Err(err) => {
-            error!(error = %err, "OAuth callback failed: server.web.url is invalid");
+            error!(error = ?err, "OAuth callback failed: server.web.url is invalid");
             return json_response(StatusCode::CONFLICT, json!({"error": err}));
         }
     };
@@ -605,7 +605,7 @@ async fn callback_github(
     let http = match fabro_http::http_client() {
         Ok(http) => http,
         Err(err) => {
-            error!(error = %err, "OAuth callback failed: could not build GitHub HTTP client");
+            error!(error = ?err, "OAuth callback failed: could not build GitHub HTTP client");
             return json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 json!({"error": format!("Failed to build GitHub HTTP client: {err}")}),
@@ -637,7 +637,7 @@ async fn callback_github(
             match response.json::<GitHubTokenResponse>().await {
                 Ok(token) => token.access_token,
                 Err(err) => {
-                    error!(error = %err, "OAuth callback failed: could not parse GitHub token response");
+                    error!(error = ?err, "OAuth callback failed: could not parse GitHub token response");
                     return callback_error_redirect(
                         stored_state.return_to.as_deref(),
                         "/login?error=server_error",
@@ -660,7 +660,7 @@ async fn callback_github(
             );
         }
         Err(err) => {
-            error!(error = %err, "OAuth callback failed: GitHub token exchange request failed");
+            error!(error = ?err, "OAuth callback failed: GitHub token exchange request failed");
             return callback_error_redirect(
                 stored_state.return_to.as_deref(),
                 "/login?error=server_error",
@@ -688,7 +688,7 @@ async fn callback_github(
         {
             Ok(profile) => profile,
             Err(err) => {
-                error!(error = %err, "OAuth callback failed: could not parse GitHub user response");
+                error!(error = ?err, "OAuth callback failed: could not parse GitHub user response");
                 return callback_error_redirect(
                     stored_state.return_to.as_deref(),
                     "/login?error=server_error",
@@ -710,7 +710,7 @@ async fn callback_github(
             );
         }
         Err(err) => {
-            error!(error = %err, "OAuth callback failed: GitHub user lookup request failed");
+            error!(error = ?err, "OAuth callback failed: GitHub user lookup request failed");
             return callback_error_redirect(
                 stored_state.return_to.as_deref(),
                 "/login?error=server_error",
@@ -905,7 +905,7 @@ async fn list_auth_sessions(
     {
         Ok(sessions) => sessions,
         Err(err) => {
-            error!(error = %err, "Failed to load auth sessions");
+            error!(error = ?err, "Failed to load auth sessions");
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to list auth sessions.",
@@ -971,7 +971,7 @@ async fn delete_auth_session(
     {
         Ok(deleted) => deleted,
         Err(err) => {
-            error!(error = %err, "Failed to revoke auth session");
+            error!(error = ?err, "Failed to revoke auth session");
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to revoke auth session.",

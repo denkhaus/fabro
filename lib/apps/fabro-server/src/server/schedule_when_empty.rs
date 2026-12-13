@@ -175,7 +175,7 @@ pub(crate) async fn fire_condition(
         tracing::warn!(
             automation_id = %automation.id,
             trigger_id = %trigger_id,
-            error = %error,
+            error = ?error,
             "Schedule trigger skip record write failed"
         );
     }

@@ -672,7 +672,7 @@ where
         attempts.push(create_attempt_line(attempt, owner, repo, &error));
         tracing::warn!(
             attempt,
-            error = %error,
+            error = ?error,
             retry_after = ?error.retry_after(),
             "Transient pull request creation failure; retrying after a backoff"
         );
@@ -766,7 +766,7 @@ async fn verify_remote_head(
                 expected = req.expected_head_sha,
                 "Remote branch head does not match the final commit yet"
             ),
-            Err(err) => debug!(attempt, error = %err, "Failed to read remote branch head"),
+            Err(err) => debug!(attempt, error = ?err, "Failed to read remote branch head"),
         }
         if attempt < BRANCH_HEAD_ATTEMPTS {
             sleep(BRANCH_HEAD_RETRY_DELAY).await;

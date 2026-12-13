@@ -399,7 +399,7 @@ where
             if let Err(remove_err) = fs::remove_dir_all(bare_dir).await {
                 tracing::warn!(
                     path = %bare_dir.display(),
-                    error = %remove_err,
+                    error = ?remove_err,
                     "failed to remove corrupt cached git repository"
                 );
                 return Err(first_err);

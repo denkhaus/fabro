@@ -398,7 +398,7 @@ async fn token(
     {
         Ok(entry) => entry,
         Err(err) => {
-            warn!(error = %err, "Failed to consume auth code");
+            warn!(error = ?err, "Failed to consume auth code");
             return oauth_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -483,7 +483,7 @@ async fn token(
         .create_session(&session, &refresh_row)
         .await
     {
-        warn!(error = %err, "Failed to persist refresh token");
+        warn!(error = ?err, "Failed to persist refresh token");
         return oauth_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",
@@ -580,7 +580,7 @@ async fn refresh(
     {
         Ok(outcome) => outcome,
         Err(err) => {
-            warn!(error = %err, "Failed to rotate refresh token");
+            warn!(error = ?err, "Failed to rotate refresh token");
             return oauth_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -613,7 +613,7 @@ async fn refresh(
     if !login_allowed(state.as_ref(), &session.login) {
         auth_slot.replace(RequestAuthContext::invalid());
         if let Err(err) = auth_sessions.delete_session(session.id).await {
-            warn!(error = %err, session_id = %session.id, "Failed to revoke deauthorized refresh token chain");
+            warn!(error = ?err, session_id = %session.id, "Failed to revoke deauthorized refresh token chain");
         }
         return oauth_error(StatusCode::FORBIDDEN, "unauthorized", "Login not permitted");
     }
@@ -675,7 +675,7 @@ async fn logout(
     {
         Ok(existing) => existing,
         Err(err) => {
-            warn!(error = %err, "Failed to look up refresh token during logout");
+            warn!(error = ?err, "Failed to look up refresh token during logout");
             return oauth_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -687,7 +687,7 @@ async fn logout(
     if let Some(session) = existing {
         auth_slot.replace(refresh_user_context(&session));
         if let Err(err) = auth_sessions.delete_session(session.id).await {
-            warn!(error = %err, session_id = %session.id, "Failed to revoke refresh token chain during logout");
+            warn!(error = ?err, session_id = %session.id, "Failed to revoke refresh token chain during logout");
             return oauth_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -1123,7 +1123,7 @@ async fn issue_auth_code_response(
     };
 
     if let Err(err) = state.stores.auth_codes.issue(&code, &entry).await {
-        warn!(error = %err, "Failed to persist auth code");
+        warn!(error = ?err, "Failed to persist auth code");
         return redirect_with_error(
             &redirect_uri,
             state_token,

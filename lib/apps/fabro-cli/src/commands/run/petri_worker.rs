@@ -251,7 +251,7 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
             lost = control_manager.fatal_control_loss(), if control_lost.is_none() => {
                 // The server can no longer reach this worker: end the run
                 // politely, let Petri record why, then report the loss.
-                warn!(run_id = %run_id, error = %lost, "worker control lost; cancelling the Petri run");
+                warn!(run_id = %run_id, error = ?lost, "worker control lost; cancelling the Petri run");
                 control_lost = Some(lost);
                 cancel_token.cancel();
             }
@@ -281,7 +281,7 @@ pub(super) async fn execute(worker: PetriWorker<'_>) -> Result<()> {
             )
         }
         Conclusion::Failed { reason, message } => {
-            info!(run_id = %run_id, error = %message, "Petri run did not succeed");
+            info!(run_id = %run_id, error = ?message, "Petri run did not succeed");
             let detail = match reason {
                 FailureReason::Cancelled => WorkflowError::Cancelled.to_string(),
                 _ => message.clone(),
@@ -416,7 +416,7 @@ impl PetriControls {
                 WorkerControlOutcome::Delivered { stage: Some(stage) }
             }
             Err(error) => {
-                warn!(run_id = %self.run_id, stage, error = %error, "steer refused");
+                warn!(run_id = %self.run_id, stage, error = ?error, "steer refused");
                 self.refuse(
                     error.code().unwrap_or("steer_refused"),
                     refusal_message("Steer", stage, &error),
@@ -450,7 +450,7 @@ impl PetriControls {
                 WorkerControlOutcome::Delivered { stage: Some(stage) }
             }
             Err(error) => {
-                warn!(run_id = %self.run_id, stage, error = %error, "interrupt refused");
+                warn!(run_id = %self.run_id, stage, error = ?error, "interrupt refused");
                 self.refuse(
                     error.code().unwrap_or("interrupt_refused"),
                     refusal_message("Interrupt", stage, &error),
@@ -479,7 +479,7 @@ impl PetriControls {
             message,
         });
         if let Err(error) = self.records.append(&self.run_id, &record, None).await {
-            warn!(run_id = %self.run_id, error = %error, "the control notice was not recorded");
+            warn!(run_id = %self.run_id, error = ?error, "the control notice was not recorded");
         }
     }
 }
@@ -552,7 +552,7 @@ fn mirror_paused_state(
             };
             let record = PlatformRecord::RunLifecycle(RunLifecycleRecord::new(transition));
             if let Err(error) = records.append(&run_id, &record, None).await {
-                warn!(run_id = %run_id, error = %error, "the paused state was not reported");
+                warn!(run_id = %run_id, error = ?error, "the paused state was not reported");
             }
             runner::set_worker_title(&run_id, phase);
         }
@@ -626,12 +626,12 @@ async fn runtime_spec(
         Arc::new(VaultCredentialSource::new(Arc::clone(vault)));
     let ready = readiness(catalog.enabled_providers(), credentials.as_ref()).await;
     for (provider, issue) in &ready.issues {
-        warn!(provider = %provider, error = %issue, "model provider credentials unusable");
+        warn!(provider = %provider, error = ?issue, "model provider credentials unusable");
     }
     let model_client = match runtime::model_client(catalog, credentials, None, &ready.ready) {
         Ok(client) => client,
         Err(err) => {
-            warn!(error = %err, "Petri model client unavailable; LLM nodes run without one");
+            warn!(error = ?err, "Petri model client unavailable; LLM nodes run without one");
             None
         }
     };

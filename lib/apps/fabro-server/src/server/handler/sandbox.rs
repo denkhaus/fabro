@@ -327,7 +327,7 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
                     Ok(WsMessage::Close(_)) => break,
                     Ok(WsMessage::Ping(_) | WsMessage::Pong(_)) => {}
                     Err(err) => {
-                        tracing::debug!(error = %err, run_id = %id, "run terminal websocket closed with error");
+                        tracing::debug!(error = ?err, run_id = %id, "run terminal websocket closed with error");
                         break;
                     }
                 }
@@ -354,7 +354,7 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
         }
     }
     if let Err(err) = session.close().await {
-        tracing::warn!(error = %display_for_log(&err, &SecretRedactor), run_id = %id, "failed to close run terminal session");
+        tracing::warn!(error = ?display_for_log(&err, &SecretRedactor), run_id = %id, "failed to close run terminal session");
     }
 }
 
@@ -1210,7 +1210,7 @@ async fn remove_sandbox_archive(sandbox: &dyn Sandbox, archive_remote: &str) {
         ),
         Err(err) => tracing::warn!(
             path = %archive_remote,
-            error = %display_for_log(&err, &SecretRedactor),
+            error = ?display_for_log(&err, &SecretRedactor),
             "Removing the sandbox archive failed"
         ),
     }

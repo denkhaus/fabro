@@ -227,7 +227,7 @@ impl FabroToolBackend for ClientBackend {
                     tracing::debug!(
                         attempt,
                         run_id = %run_id,
-                        error = %error,
+                        error = ?error,
                         "run title update failed transiently; retrying"
                     );
                     sleep(TITLE_UPDATE_RETRY_BACKOFF.mul_f64(f64::from(attempt))).await;

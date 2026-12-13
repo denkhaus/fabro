@@ -416,7 +416,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                             }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = %error,
+                                                error = ?error,
                                                 "work reconciler: claim projection retry failed"
                                             ),
                                         }
@@ -582,7 +582,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                             }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = %error,
+                                                error = ?error,
                                                 "work reconciler: claim clear retry failed"
                                             ),
                                         }
@@ -598,7 +598,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
             Err(error) => {
                 tracing::warn!(
                     project = %project.project_id,
-                    error = %error,
+                    error = ?error,
                     "work reconciler: claim read failed"
                 );
             }
@@ -665,7 +665,7 @@ async fn pass_tracker(
         Err(error) => {
             tracing::warn!(
                 project = %project.project_id,
-                error = %error,
+                error = ?error,
                 "work reconciler: tracker unavailable; store-side claim arms still run"
             );
             *cache = PassTracker::Dark;
@@ -822,7 +822,7 @@ async fn collect_labels(
                 .record_failure(&project.project_id, started);
             tracing::warn!(
                 project = %project.project_id,
-                error = %error,
+                error = ?error,
                 "work reconciler: label gc failed"
             );
         }
@@ -930,7 +930,7 @@ async fn drain_outbox(
                     .join(": ");
                 if let Err(fail_error) = state.work_store().fail(&entry.id, &chain, retry_at).await
                 {
-                    tracing::warn!(error = %fail_error, "work reconciler: outbox fail bookkeeping");
+                    tracing::warn!(error = ?fail_error, "work reconciler: outbox fail bookkeeping");
                 }
             }
         }
@@ -1495,7 +1495,7 @@ async fn release_if_closed_at_tracker(
             tracing::warn!(
                 claim_id = %claim.claim_id,
                 item_key = %claim.item_key,
-                error = %error,
+                error = ?error,
                 "work reconciler: live item read failed; the closed-item check retries next interval"
             );
             false

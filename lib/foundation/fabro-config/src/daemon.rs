@@ -91,7 +91,7 @@ impl ServerDaemon {
 
             tracing::warn!(
                 path = %record_path.display(),
-                error = %err,
+                error = ?err,
                 "Failed to remove server record"
             );
         }

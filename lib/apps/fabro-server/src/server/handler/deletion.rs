@@ -317,10 +317,14 @@ pub(in crate::server) async fn deletion_blockers_of(
 
 /// The gatherer's error mapping: a curated public message (the store
 /// error never reaches the wire) and the full cause in the log.
-fn read_failed(run_id: &RunId, what: &str, err: &dyn std::fmt::Display) -> ApiError {
+fn read_failed(
+    run_id: &RunId,
+    what: &str,
+    err: &(impl std::fmt::Display + std::fmt::Debug),
+) -> ApiError {
     tracing::error!(
         run_id = %run_id,
-        error = %err,
+        error = ?err,
         "delete check: reading the run's facts failed"
     );
     ApiError::new(
@@ -698,7 +702,7 @@ async fn delete_github_origin_branch(
             run_publish::TokenMint::Failed(error) => {
                 tracing::error!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "minting the branch-deletion push token failed"
                 );
                 ApiError::new(
@@ -716,7 +720,7 @@ async fn delete_github_origin_branch(
     let client = state.http_client().map_err(|err| {
         tracing::error!(
             run_id = %run_id,
-            error = %err,
+            error = ?err,
             "building the branch-deletion HTTP client failed"
         );
         ApiError::new(
@@ -767,7 +771,7 @@ async fn delete_github_origin_branch(
             tracing::error!(
                 run_id = %run_id,
                 branch = %branch,
-                error = %rendered,
+                error = ?rendered,
                 "deleting the run's origin branch failed"
             );
             Err(ApiError::new(
@@ -797,7 +801,7 @@ async fn delete_local_origin_branch(
         .map_err(|error| {
             tracing::error!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "preparing the server git work directory failed"
             );
             ApiError::new(
@@ -824,7 +828,7 @@ async fn delete_local_origin_branch(
     let attempt = timeout(BRANCH_DELETE_TIMEOUT, command.output()).await;
     let output = match attempt {
         Ok(output) => output.map_err(|err| {
-            tracing::error!(run_id = %run_id, error = %err, "spawning git push failed");
+            tracing::error!(run_id = %run_id, error = ?err, "spawning git push failed");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "deleting the run's origin branch failed to run git",
