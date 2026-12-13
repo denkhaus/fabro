@@ -210,8 +210,8 @@ key must be the one quoted string, never a nested `output` object:
 - The key is `"output.recommendation"` — ONE FLAT STRING, a direct
   member of `context_updates`, exactly as spelled in the example.
   Writing `"output": {"recommendation": {...}}` (a nested object) is
-  the wiring bug that parked run 01M9NY44G8R0QVV357Y5GYXEFM: the
-  dispose stage resolves the flat key, finds nothing, and the
+  the wiring bug that parks the proposal: the dispose stage resolves
+  the flat key, finds nothing, and the
   proposal never arrives — the stage fails and the packet waits a
   full lap for nothing.
 - `criteria` is REQUIRED for every proposal — at least one {claim,
