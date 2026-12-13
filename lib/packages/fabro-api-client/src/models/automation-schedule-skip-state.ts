@@ -26,4 +26,8 @@ export interface AutomationScheduleSkipState {
      */
     'at': string;
     'reason': AutomationScheduleSkipReason;
+    /**
+     * The run id of the non-terminal lap holding the line (denkhaus/work#2064): present only on the `overlap_held` reason — the durable marker names the holding lap so the read model says WHICH run owes the catch-up. Absent for every other reason.
+     */
+    'held_by_run'?: string | null;
 }

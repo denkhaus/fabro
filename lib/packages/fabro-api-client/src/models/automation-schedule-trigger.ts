@@ -60,7 +60,7 @@ export interface AutomationScheduleTrigger {
      */
     'skip'?: AutomationScheduleSkipState;
     /**
-     * The one quiet-cause verdict for this schedule\'s line (denkhaus/work#1459): why the schedule is quiet, classified once server-side where the provider window, breaker, skip record and run history meet. Known causes (`held`, `breaker`, `last_error`, `idle`, `disabled`) suppress the drift arms, so a held or breaker-paused line is never read as a stall; `drift_lag` is the silent stall and `drift` a line whose fires are attempted but not succeeding. Null when the line is not quiet (a success within the watchdog tick window). Read-only; input values are stripped; never persisted.
+     * The one quiet-cause verdict for this schedule\'s line (denkhaus/work#1459): why the schedule is quiet, classified once server-side where the provider window, breaker, skip record and run history meet. Known causes (`held`, `held_by_lap`, `breaker`, `last_error`, `idle`, `disabled`) suppress the drift arms, so a held or breaker-paused line is never read as a stall; `held_by_lap` names a line whose slots fold into the overlap holdover (work#2064: the skip record\'s `held_by_run` names the holding lap); `drift_lag` is the silent stall and `drift` a line whose fires are attempted but not succeeding. Null when the line is not quiet (a success within the watchdog tick window). Read-only; input values are stripped; never persisted.
      */
     'quiet_cause'?: AutomationQuietCause;
     /**
