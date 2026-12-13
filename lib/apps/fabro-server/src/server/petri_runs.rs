@@ -314,11 +314,11 @@ fn mcp_catalog_entry(server: &McpServerSettings) -> toml::Table {
 /// without the repository the run was asked to start from.
 ///
 /// The worktree sits under the run scratch (beside `petri/`) and lives
-/// until the run's scratch is pruned with the run. The cache clones
-/// `--depth 1`, so the delivered checkout carries shallow history even
-/// when `[run.clone] depth` asks for more; deep-history workflows
-/// (merge-upstream's depth 0) still need a direct deep clone — a filed
-/// residual, not this seam's contract.
+/// until the run's scratch is pruned with the run. The prepare asks for
+/// [`WorktreeDepth::Full`]: the cache deepens once and a shallow fetch
+/// never re-shallows it (denkhaus/work#2217), so the delivered checkout
+/// carries full history even while gear fires fetch the same cache at
+/// depth 1.
 async fn prepare_git_checkout(
     state: &AppState,
     run_id: RunId,

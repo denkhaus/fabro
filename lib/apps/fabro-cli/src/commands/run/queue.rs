@@ -69,7 +69,15 @@ pub(super) async fn queue_command(args: &RunQueueArgs, base_ctx: &CommandContext
         "WORKFLOW".cell().bold(use_color),
         "STATUS".cell().bold(use_color),
         "WORK ITEM".cell().bold(use_color),
-        "VERDICT".cell().bold(use_color),
+        // The field-named verdict columns (denkhaus/work#1616): the old
+        // single VERDICT column echoed whichever field `--field`
+        // selected, and a reader could not tell the merge verdict from
+        // the closable verdict — the 2026-11-22 #1615 incident read a
+        // `--field closable` pending row as "the merge verdict is unset"
+        // when the merge verdict was enabled and the merger owned the
+        // run. Two columns, each naming its field.
+        "MERGE VERDICT".cell().bold(use_color),
+        "CLOSABLE VERDICT".cell().bold(use_color),
         "ACCEPTANCE".cell().bold(use_color),
         "TITLE".cell().bold(use_color),
     ];
@@ -86,7 +94,8 @@ pub(super) async fn queue_command(args: &RunQueueArgs, base_ctx: &CommandContext
                     .clone()
                     .unwrap_or_else(|| "—".to_string())
                     .cell(),
-                entry.verdict.to_string().cell(),
+                entry.merge_verdict.to_string().cell(),
+                entry.closable_verdict.to_string().cell(),
                 entry
                     .acceptance
                     .as_ref()

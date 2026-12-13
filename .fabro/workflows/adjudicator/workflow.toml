@@ -95,6 +95,13 @@ name = "glm-5.3"
 [run.clone]
 depth = 1
 
+# 5m git-step budget (work#2210): a depth-1 lap's first checkpoint
+# bundles the shallow root plus the full tree, and the host-side
+# `git fetch` exceeded the 30s engine default under parallel-lap load
+# (3 gear laps failed 2026-12-13).
+[run.checkpoint]
+commit_timeout = "5m"
+
 # No [run.integrations.github.permissions] (ADR-0019): agent shells get
 # NO forge token; every tracker interaction is engine-mediated through
 # the work tools.

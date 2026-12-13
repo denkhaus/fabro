@@ -7884,6 +7884,14 @@ paths:
       operationId: retrieveWorkProject
       tags: [Work Items]
       summary: Retrieve a work project
+      description: |
+        Read-only door with the work routes' own posture: a user reads
+        any project; the run's worker reads only its OWN project (the
+        run-target binding the work doors enforce), every other id
+        refusing `403`. The listing and every write on this surface stay
+        user-only. The worker arm is what a run-channel CLI read needs:
+        a bare-number item selector (`fabro work show 12`) composes its
+        full provider-stable key from this row.
       responses:
         "200":
           description: Work project configuration
@@ -11832,6 +11840,8 @@ components:
       required:
         - run
         - verdict
+        - merge_verdict
+        - closable_verdict
       properties:
         run:
           $ref: "#/components/schemas/Run"
@@ -11857,6 +11867,35 @@ components:
             a settled-verdict filter (stage E) — the entry names the
             verdict the filter selected. `verified` is the adjudicator's park
             verdict (second arm) — the run left the queue and waits only for its close.
+            This column is the QUERIED field's echo (denkhaus/work#1616),
+            naming whichever field the field query parameter selected, so a
+            reader cannot tell the merge verdict from the closable verdict
+            from this column alone — read merge_verdict and
+            closable_verdict, which name their field.
+        merge_verdict:
+          type: string
+          enum: [pending, parked, enabled, refused, verified]
+          description: |
+            The run's latest verdict on the MERGE field
+            (denkhaus/work#1616): the distinct, field-named column a
+            reader reads instead of guessing which field the ambiguous
+            verdict echo belongs to. pending means the run was never
+            adjudicated on the field (absence); the other values mirror
+            the verdict column's semantics on the merge field.
+        closable_verdict:
+          type: string
+          enum: [pending, parked, enabled, refused, verified]
+          description: |
+            The run's latest verdict on the CLOSABLE field
+            (denkhaus/work#1616): the distinct, field-named column a
+            reader reads instead of guessing which field the ambiguous
+            verdict echo belongs to. pending means the run was never
+            adjudicated on the field (absence); the other values mirror
+            the verdict column's semantics on the closable field. The
+            2026-11-22 incident class (#1615): a field=closable row
+            reading verdict=pending with merge_verdict=enabled means the
+            merger owns the run — the merge verdict is settled, the
+            closable verdict is not.
         acceptance:
           type: ["string", "null"]
           enum:

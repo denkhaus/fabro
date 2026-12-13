@@ -1148,7 +1148,7 @@ export const WorkItemsApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
@@ -1792,7 +1792,7 @@ export const WorkItemsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
@@ -2154,7 +2154,7 @@ export const WorkItemsApiFactory = function (configuration?: Configuration, base
             return localVarFp.retrieveWorkItem(itemKey, projectId, options).then((request) => request(axios, basePath));
         },
         /**
-         *
+         * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
          * @summary Retrieve a work project
          * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
          * @param {*} [options] Override http request option.
@@ -2516,7 +2516,7 @@ export class WorkItemsApi extends BaseAPI {
     }
 
     /**
-     *
+     * Read-only door with the work routes\' own posture: a user reads any project; the run\'s worker reads only its OWN project (the run-target binding the work doors enforce), every other id refusing `403`. The listing and every write on this surface stay user-only. The worker arm is what a run-channel CLI read needs: a bare-number item selector (`fabro work show 12`) composes its full provider-stable key from this row.
      * @summary Retrieve a work project
      * @param {string} projectId Stable work-item project identifier, or the literal &#x60;self&#x60; for a run-scoped caller: the server resolves &#x60;self&#x60; to the project bound to the authenticated run\&#39;s target repository (project-agnostic workflows never name their project). Do not name a literal project &#x60;self&#x60;.
      * @param {*} [options] Override http request option.

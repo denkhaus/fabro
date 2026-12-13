@@ -37,6 +37,7 @@ write-shim-state $state {
     items: [
         {itemKey: "denkhaus/work#1", title: "The clean landing", body: "the item body", state: "open", labels: []}
         {itemKey: "denkhaus/work#2", title: "The conflicted landing", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#5", title: "The archived-superseded item", body: "the item body", state: "closed", labels: []}
         {itemKey: "denkhaus/work#9", title: "The session-landed stale-open item", body: "the item body", state: "open", labels: []}
     ],
     claims: [
@@ -50,7 +51,7 @@ write-shim-state $state {
         {runId: "01CLEANRUN0000000000000000A", workflowSlug: "develop", status: "succeeded", title: "clean merge run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 601}, claimedItem: "denkhaus/work#1", project: "fabro"}
         {runId: "01CONFLICTRUN00000000000000B", workflowSlug: "develop", status: "succeeded", title: "the conflicted run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 602}, claimedItem: "denkhaus/work#2", project: "fabro", conflicted: true}
         {runId: "01PRLESSRUN0000000000000000C", workflowSlug: "develop", status: "failed", title: "malformed enabled run", claimedItem: null, project: null}
-        {runId: "01PARKEDMERGE00000000000000D", workflowSlug: "develop", status: "succeeded", title: "the parked escalation", pullRequest: {owner: "denkhaus", repo: "fabro", number: 603}, claimedItem: null, project: null}
+        {runId: "01PARKEDMERGE00000000000000D", workflowSlug: "develop", status: "succeeded", title: "the parked escalation", pullRequest: {owner: "denkhaus", repo: "fabro", number: 603}, claimedItem: "denkhaus/work#5", project: "fabro"}
         {runId: "01SMOKERUN0000000000000000E", workflowSlug: "smoke", status: "succeeded", title: "another workflow's run", claimedItem: null, project: null}
         {runId: "01PENDINGRUN000000000000000F", workflowSlug: "develop", status: "succeeded", title: "the never-adjudicated run", pullRequest: {owner: "denkhaus", repo: "fabro", number: 604}, claimedItem: null, project: null}
         {runId: "01REFUSEDRUN0000000000000010", workflowSlug: "develop", status: "failed", title: "the content-refused run", claimedItem: null, project: null}
@@ -130,6 +131,35 @@ if ("01CONFLICTRUN00000000000000B" not-in $packet_ids) {
 }
 if ("01PARKEDMERGE00000000000000D" not-in $packet_ids) {
     fail $"the parked run must re-enter as a packet: ($packets | to json -r)"
+}
+
+# work#1910: the parked packet carries the claimed item INLINE — the
+# full provider-stable key, its project, and the acceptance fold (the
+# operator-archived item reads closed_unlanded: closed while the claim
+# still holds). That inline state is what lets the resolve pass settle
+# archived-superseded refused without any door read.
+let parked_packet = ($packets | where {|p| ($p | get -o run_id | default '') == "01PARKEDMERGE00000000000000D"} | get -o 0 | default null)
+if $parked_packet == null {
+    fail "the parked run must be a packet"
+}
+if (($parked_packet | get -o work_item | default null) != "denkhaus/work#5") {
+    fail $"the parked packet must carry the claimed item's full key: ($parked_packet | to json -r)"
+}
+if (($parked_packet | get -o project | default null) != "fabro") {
+    fail $"the parked packet must carry the claim's project: ($parked_packet | to json -r)"
+}
+if (($parked_packet | get -o acceptance | default null) != "closed_unlanded") {
+    fail $"the parked packet must carry the closed item's acceptance fold: ($parked_packet | to json -r)"
+}
+
+# The conflicted run's packet carries its claimed item inline too (the
+# same work#1910 decoration, the waiting fold of an open item).
+let conflict_packet = ($packets | where {|p| ($p | get -o run_id | default '') == "01CONFLICTRUN00000000000000B"} | get -o 0 | default null)
+if $conflict_packet == null {
+    fail "the conflicted run must be a packet"
+}
+if (($conflict_packet | get -o work_item | default null) != "denkhaus/work#2") {
+    fail $"the conflict packet must carry the claimed item's full key: ($conflict_packet | to json -r)"
 }
 
 # The malformed PR-less run parks (the operator escalation), never

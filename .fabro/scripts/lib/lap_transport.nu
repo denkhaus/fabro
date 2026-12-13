@@ -82,6 +82,14 @@ const HEADS = {
     # onward edges, and the reason note drops the packet for THIS lap
     # (the settle filter's qualifying set below).
     dispose_refused: 'dispose-refused:'
+    # The adjudicate pass's in-lap landed-evidence note (work#2213):
+    # `landed-evidence: <item key> <commit/PR, per-criterion outcomes>`
+    # — the tree check's own record when the packet carries NO planner
+    # note. NOT a settling head: the dispose stage's verified rule
+    # reads it as the SECOND evidence source beside `already landed:`,
+    # the work#2165 protection intact (evidence sits in recorded
+    # observations, never in assertion).
+    landed_evidence: 'landed-evidence:'
 }
 
 # The note heads that drop a packet in the settle filter (work#1906,
@@ -261,6 +269,21 @@ export def already-landed-note-of [observations: list<any>]: nothing -> any {
 # already-landed-note-of's verbatim capture.
 export def has-already-landed-note [observations: list<any>]: nothing -> bool {
     (already-landed-note-of $observations) != null
+}
+
+# Pure (work#2213): whether the LAP's own observations carry the
+# landed-evidence note for the ITEM — the `landed-evidence:` head the
+# adjudicate prompt mandates for a verified proposal whose packet has
+# no planner note, the item key the join. Evidence for another item
+# never verifies this packet, and prose that merely mentions the item
+# under another head never matches.
+export def has-in-lap-landed-evidence [observations: list<any>, item_key: string]: nothing -> bool {
+    if ($item_key | is-empty) { return false }
+    not (($observations
+        | where {|o| ($o.category? == 'note')}
+        | where {|o| ($o.text | str trim | str lowercase | str starts-with ($HEADS.landed_evidence | str lowercase))}
+        | where {|o| ($o.text | str contains $item_key)}
+        | is-empty))
 }
 
 # The note texts whose machine head names a routed fact (work#1146) —

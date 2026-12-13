@@ -55,7 +55,8 @@ pub(in crate::server) const RUN_NOT_DELETABLE_CODE: &str = "run_not_deletable";
 pub(in crate::server) const LINKED_ITEM_STATE_STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 // The deletion blockers of ADR-0057 (the current-item code from
-// denkhaus/work#2055) live in the shared product
+// denkhaus/work#2055, its ledger-backed association from
+// denkhaus/work#2218) live in the shared product
 // vocabulary (`fabro_types::DeletionBlocker`, imported above) so the run
 // summary's `deletion_blockers` field, the generated API type and this
 // door name the same codes in the same order — declaration order is the
@@ -88,8 +89,14 @@ pub(in crate::server) struct DeletionFacts {
     /// The run holds a claim in state granted or active.
     pub(in crate::server) live_claim:                   bool,
     /// Every observation record's materialized triage state.
-    /// Every observation record's materialized triage state
-    /// ([`ObservationState`], work#1385).
+    /// Every observation record's triage state AS THE DELETION SURFACES
+    /// READ IT ([`ObservationState`], work#1385): the materialized state
+    /// (or the write doors' derivation when the read model has no row),
+    /// EXCEPT that an archived run's records read the terminal `archived`
+    /// state (work#1926 — the read-time archive rule of work#1372,
+    /// extended to the delete verdict): the operator's archive decision
+    /// IS a review decision, so it settles every record whatever state
+    /// materialized before the archive.
     pub(in crate::server) observations:                 Vec<ObservationState>,
     /// The DISTINCT directly linked items that are open and not worked
     /// (work#2120): the concrete evidence behind the
@@ -100,10 +107,10 @@ pub(in crate::server) struct DeletionFacts {
     /// The number of DISTINCT directly linked items that are worked by
     /// a live claim (any run's).
     pub(in crate::server) in_progress_linked_items:     usize,
-    /// The run's `current_work_item` resolves to an OPEN item
-    /// (denkhaus/work#2055): the association the claim named outlives
-    /// the terminal run, and a run whose work is un-landed is not
-    /// deletable however empty its link chain reads.
+    /// The run's latest claim (live or terminal, denkhaus/work#2218)
+    /// names an OPEN item: the association outlives the terminal run
+    /// and the fold's row copy, and a run whose work is un-landed is
+    /// not deletable however empty its link chain reads.
     pub(in crate::server) open_current_work_item:       bool,
     /// The run's pull request: absent, present with an unobserved
     /// state, or present with the observed state.
@@ -210,6 +217,10 @@ pub(in crate::server) fn record_triage_state(
 /// blockers (the `filed` and `in_progress` states are named by the
 /// item-state blockers instead, so a record linked to a closed item
 /// passes even if its own materialized state still reads `filed`).
+/// The terminal `archived` state (work#1926) settles the same way: the
+/// gatherers hand an archived run's records that state through the
+/// read-time archive rule (work#1372), so neither record blocker ever
+/// names an archived run.
 /// Only DIRECTLY linked items count: the run protects its records while
 /// a linked item is open; a later run working that item protects its
 /// own reasons in turn (ADR-0057 decision 3).
@@ -390,25 +401,40 @@ pub(in crate::server) async fn deletion_facts_of(
         .linked_items_for_run(run_id)
         .await
         .map_err(|err| read_failed(run_id, "observation links", &err))?;
-    let observations = records
-        .iter()
-        .map(|record| {
-            let category = match &record.record {
-                PlatformRecord::ObservationRecorded(observation) => observation.category,
-                // read_kind names ObservationRecorded only; the
-                // conservative owes-a-decision default otherwise.
-                _ => fabro_types::ObservationCategory::Painpoint,
-            };
-            record_triage_state(
-                category,
-                record.seq,
-                &mut triage,
-                &links,
-                &decisions,
-                chrono::Utc::now().timestamp_millis(),
-            )
-        })
-        .collect();
+    // The read-time archive rule as the delete door reads it (work#1926,
+    // on work#1372's Option B): an archived run's observation records
+    // are SETTLED — every record reads the terminal `archived` state,
+    // its materialized pre-archive state notwithstanding, so
+    // `untriaged_observations` and `filing_blocked` never block an
+    // ARCHIVED run's delete. The feed already renders those records as
+    // terminally `archived` through the same rule; the delete verdict now
+    // agrees with it. A NON-archived run's records keep the
+    // materialized/derived reading unchanged, and every other blocker
+    // (the link-derived ones included) keeps its own reading for
+    // archived runs too.
+    let observations = if summary.lifecycle.archived_at.is_some() {
+        records.iter().map(|_| ObservationState::Archived).collect()
+    } else {
+        records
+            .iter()
+            .map(|record| {
+                let category = match &record.record {
+                    PlatformRecord::ObservationRecorded(observation) => observation.category,
+                    // read_kind names ObservationRecorded only; the
+                    // conservative owes-a-decision default otherwise.
+                    _ => fabro_types::ObservationCategory::Painpoint,
+                };
+                record_triage_state(
+                    category,
+                    record.seq,
+                    &mut triage,
+                    &links,
+                    &decisions,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .collect()
+    };
 
     // Only DIRECTLY linked items count (ADR-0057 decision 3).
     let mut distinct: Vec<(String, String)> = links
@@ -455,42 +481,32 @@ pub(in crate::server) async fn deletion_facts_of(
         }
     }
 
-    // The run's own association (denkhaus/work#2055): the summary row's
-    // `current_work_item` names the item the run's claim declared, and
-    // the ledger's latest claim of the run names the project it belongs
-    // to (a RELEASED claim still names it — the association outlives
-    // the claim). The state reads the materialized view, the linked
-    // items' own rule: an item is known closed only when the view says
-    // so, so an unresolvable project or a view row never seen counts
-    // open — the conservative side for a delete.
-    let current_item = summary.current_work_item.as_deref();
-    let mut current_item_project: Option<Option<String>> = None;
-    if let Some(item_key) = current_item {
-        let claims = state
-            .work_store()
-            .latest_claims_of_runs(std::slice::from_ref(run_id))
-            .await
-            .map_err(|err| read_failed(run_id, "run claims", &err))?;
-        current_item_project = Some(
-            claims
-                .into_iter()
-                .find(|claim| claim.item_key == item_key)
-                .map(|claim| claim.project_id),
-        );
-    }
+    // The run's own association (denkhaus/work#2218): the ledger's
+    // LATEST claim of the run, live or terminal, names the item the run
+    // worked — a RELEASED or LANDED claim still names it, so the
+    // association outlives the claim. The summary row's
+    // `current_work_item` copy is no input at all: the projection fold
+    // clears it at `WorkLanded`/`WorkReleased` (work#1128), so a landed
+    // run's row never carries it and the row copy left this blocker
+    // dead for every landed run. The state reads the materialized view,
+    // the linked items' own rule: an item is known closed only when the
+    // view says so, so a view row never seen counts open — the
+    // conservative side for a delete.
+    let latest_claim = state
+        .work_store()
+        .latest_claims_of_runs(std::slice::from_ref(run_id))
+        .await
+        .map_err(|err| read_failed(run_id, "run claims", &err))?
+        .into_iter()
+        .next();
     let mut open_current_work_item = false;
-    if let Some(item_key) = current_item {
-        let view = match current_item_project.flatten() {
-            Some(project) => state
-                .stores
-                .work_item_views
-                .get(&project, item_key)
-                .await
-                .map_err(|err| read_failed(run_id, "materialized item view", &err))?,
-            // No ledger row names the item's project: no view row can
-            // say closed, and unknown counts open.
-            None => None,
-        };
+    if let Some(claim) = latest_claim.as_ref() {
+        let view = state
+            .stores
+            .work_item_views
+            .get(&claim.project_id, &claim.item_key)
+            .await
+            .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
         if linked_state_stale(
             view.as_ref().map(|view| view.fetched_at.timestamp_millis()),
             chrono::Utc::now().timestamp_millis(),
@@ -1009,26 +1025,17 @@ pub(in crate::server) async fn page_deletion(
     // Every DISTINCT directly linked item of the page resolves once:
     // one claim-ledger read and one view read for the whole set
     // (ADR-0057 decision 3: only DIRECTLY linked items count). The
-    // page's current work items (denkhaus/work#2055) join the same
-    // set — the run's own association resolves through the same
-    // batched reads, and the ledger's latest claim of each run names
-    // the project its `current_work_item` belongs to.
+    // page's current work items (denkhaus/work#2218) join the same
+    // set — each run's own association is its ledger's LATEST claim,
+    // live or terminal: the claim names the project and item, and the
+    // fold's row copy (`current_work_item`, cleared at WorkLanded,
+    // work#1128) is no input at all.
     let current_threads: HashMap<RunId, (String, String)> = state
         .work_store()
         .latest_claims_of_runs(&run_ids)
         .await?
         .into_iter()
-        .filter_map(|claim| {
-            let item_key = runs
-                .iter()
-                .find(|run| run.id == claim.run_id)
-                .and_then(|run| run.current_work_item.clone())?;
-            // The ledger row must name the SAME item the row carries:
-            // a run whose claim history moved past its
-            // `current_work_item` has no thread to resolve, and the
-            // unknown project counts open below.
-            (claim.item_key == item_key).then_some((claim.run_id, (claim.project_id, item_key)))
-        })
+        .map(|claim| (claim.run_id, (claim.project_id, claim.item_key)))
         .collect();
     let mut distinct: Vec<(String, String)> = links
         .iter()
@@ -1088,7 +1095,21 @@ pub(in crate::server) async fn page_deletion(
             );
             observations.insert(record.seq, state);
         }
-        let record_states: Vec<ObservationState> = observations.values().copied().collect();
+        // The door's own read-time archive rule (work#1926): the facts
+        // the evaluator reads carry the terminal `archived` state for
+        // EVERY record of an archived run, materialized pre-archive
+        // states notwithstanding — the page indicator and the delete
+        // door agree. The `triage_states` map above (the untriaged
+        // counts' input) keeps the materialized reading: this rule
+        // moves the deletion verdict only.
+        let record_states: Vec<ObservationState> = if run.lifecycle.archived_at.is_some() {
+            page_records
+                .iter()
+                .map(|_| ObservationState::Archived)
+                .collect()
+        } else {
+            observations.values().copied().collect()
+        };
         triage_states.insert(run_id, observations);
 
         // The linked items' states, one level deep: a live claim makes
@@ -1119,16 +1140,14 @@ pub(in crate::server) async fn page_deletion(
             }
         }
 
-        // The run's own association (denkhaus/work#2055): the row's
-        // `current_work_item` blocks while the item is not known
-        // closed — an item the view never saw counts open, the
+        // The run's own association (denkhaus/work#2218): the ledger's
+        // latest claim names the item, and it blocks while the item is
+        // not known closed — an item the view never saw counts open, the
         // conservative side, and a stale row marks the verdict's
         // confidence without moving the blockers.
         let mut open_current_work_item = false;
-        if run.current_work_item.is_some() {
-            let view = current_threads
-                .get(&run_id)
-                .and_then(|item| views.get(item));
+        if let Some(item) = current_threads.get(&run_id) {
+            let view = views.get(item);
             if linked_state_stale(view.map(|view| view.fetched_at.timestamp_millis()), now_ms) {
                 run_state_stale = true;
             }

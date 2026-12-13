@@ -351,6 +351,32 @@ async fn the_channel_serves_the_worker_scope_and_refuses_user_surfaces() {
         "empty create fails validation, not authorization — proving the route was reached on the worker principal"
     );
 
+    // The project row read (denkhaus/work#1910): the worker reads its
+    // OWN project — the read a bare-number CLI selector (`fabro work
+    // show 12 --project fabro`) composes the full item key from. Before
+    // this door opened, that composition answered 401 and the whole work
+    // facade read as OAuth-gated from inside a run sandbox (the merger
+    // resolve pass's parked-packet painpoint).
+    let (own_project_status, own_project_body) =
+        uds_request(&socket, &token, "GET /api/v1/projects/fabro", &[], None).await;
+    assert_eq!(
+        own_project_status, 200,
+        "the own project row serves the worker principal (work#1910): {own_project_body}"
+    );
+    assert!(
+        own_project_body.contains("denkhaus/work"),
+        "the row carries the tracker repo the bare-number composition needs: {own_project_body}"
+    );
+
+    // A foreign project id is beyond the worker's scope — the same
+    // boundary the work doors hold; the row is never served.
+    let (foreign_status, foreign_body) =
+        uds_request(&socket, &token, "GET /api/v1/projects/other", &[], None).await;
+    assert_eq!(
+        foreign_status, 403,
+        "a foreign project row is refused for the channel's principal: {foreign_body}"
+    );
+
     // user-only surfaces REFUSE the worker principal with EXACTLY 401:
     // the worker token is not a user credential, so the auth layer
     // answers auth_rejection (unauthenticated) before any permission

@@ -3135,6 +3135,61 @@ async fn the_feed_filters_the_deferred_category_and_refuses_unknown_ones() {
     );
 }
 
+/// The triage filter's wire vocabulary is the enum's own (work#1622):
+/// an unknown state 400s naming every `ObservationState` variant — the
+/// list derived from strum `VariantNames`, never a hand-typed prose
+/// string — and a known state parses through the derived `EnumString`.
+#[tokio::test]
+async fn the_feed_refuses_unknown_triage_states() {
+    let (app, state, store, _get_calls) = orchestration_app_counting();
+    let run = RunId::new();
+    seed_run(
+        &store,
+        run,
+        "develop",
+        fabro_types::settings::run::RunGrantsSettings::default(),
+        true,
+    )
+    .await;
+    let token = state.test_issue_worker_token_with_run_tools(&run);
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?triage=parked"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("unknown-state request builds");
+    let response = app.clone().oneshot(request).await.expect("request runs");
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "an unknown triage state never silently matches"
+    );
+    let body = response_json(response, StatusCode::BAD_REQUEST, "unknown state").await;
+    let message = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "none | untriaged | filed | in_progress | closed | reviewed | filing_blocked | \
+             archived"
+        ),
+        "the 400 names every ObservationState variant (work#1622): {message}"
+    );
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api("/observations?triage=filing_blocked"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("known-state request builds");
+    let response = app.oneshot(request).await.expect("request runs");
+    let body = response_json(response, StatusCode::OK, "known state parses").await;
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(0),
+        "the known state parses through the derived EnumString: {body}"
+    );
+}
+
 /// Seed the work project through the user surface (the run_channel
 /// precedent): the claims the decoration test grants need it.
 async fn seed_work_project(state: &Arc<fabro_server::server::AppState>) {
@@ -3292,6 +3347,16 @@ async fn the_queue_decorates_work_items_keeps_parked_and_filters_by_workflow() {
         Some("parked"),
         "the parked run stays queued with its escalation visible: {parked_entry}"
     );
+    assert_eq!(
+        parked_entry["merge_verdict"].as_str(),
+        Some("parked"),
+        "the merge verdict column carries the park (work#1616): {parked_entry}"
+    );
+    assert_eq!(
+        parked_entry["closable_verdict"].as_str(),
+        Some("pending"),
+        "the closable verdict column reads absence as pending (work#1616): {parked_entry}"
+    );
     let smoke_entry = entry_of(&queue, &smoke);
     assert_eq!(
         smoke_entry["work_item"].as_str(),
@@ -3425,6 +3490,26 @@ async fn the_queue_carries_the_acceptance_fold_of_the_claimed_item() {
         enabled_entry["acceptance"].as_str(),
         Some("waiting_for_closable"),
         "the merge-enabled awaiting_merge claim waits for the merger: {enabled_entry}"
+    );
+    // The field-named verdict columns (denkhaus/work#1616): the
+    // 2026-11-22 #1615 incident read this exact row's ambiguous
+    // verdict=pending as "the merge verdict is unset" — the distinct
+    // columns must name both fields so the merger's ownership is
+    // readable without knowing which field the query selected.
+    assert_eq!(
+        enabled_entry["verdict"].as_str(),
+        Some("pending"),
+        "the queried-field echo still reads the closable verdict: {enabled_entry}"
+    );
+    assert_eq!(
+        enabled_entry["merge_verdict"].as_str(),
+        Some("enabled"),
+        "the merge verdict column names the settled merge verdict: {enabled_entry}"
+    );
+    assert_eq!(
+        enabled_entry["closable_verdict"].as_str(),
+        Some("pending"),
+        "the closable verdict column names the unsettled closable verdict: {enabled_entry}"
     );
     let pending_entry = entry_of(&pending);
     assert_eq!(
