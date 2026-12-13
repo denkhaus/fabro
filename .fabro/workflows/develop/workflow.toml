@@ -136,6 +136,10 @@ push = true
 # trivial keep-both resolutions, proven by the #544 rebase).
 [run.checkpoint]
 exclude_globs = [".mulch/mulch.config.yaml"]
+# 5m git-step budget (work#2210): the first checkpoint of a lap bundles the
+# whole branch and the host-side `git fetch` exceeded the 30s engine default
+# under parallel-lap load (3 gear laps failed 2026-12-13).
+commit_timeout = "5m"
 
 [run.meta_branch]
 push = true

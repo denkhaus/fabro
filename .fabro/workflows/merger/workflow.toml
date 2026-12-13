@@ -77,6 +77,14 @@ name = "glm-5.3"
 [run.clone]
 depth = 0
 
+# 5m git-step budget (work#2210): a depth-0 lap's first checkpoint
+# bundles the entire history plus working tree, and the resolve node
+# packs the merged-in PR branches on top; the host-side `git fetch`
+# exceeded the 30s engine default under parallel-lap load (3 gear laps
+# failed 2026-12-13).
+[run.checkpoint]
+commit_timeout = "5m"
+
 # No [run.integrations.github.permissions] (ADR-0019): agent shells get
 # NO forge token. The merge door is engine-mediated, and a conflict
 # resolution pushes through the resolve push door (ADR-0047): the
