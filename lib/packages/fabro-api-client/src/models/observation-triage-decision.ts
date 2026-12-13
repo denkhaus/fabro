@@ -15,7 +15,7 @@
 
 
 /**
- * One record\'s triage decision row (ADR-0044) as its read surface: the decision, the mandatory reason, the clock and the writer. Every field is null when no decision exists — the record\'s BIRTH stays fieldless, records without a decision carry all nulls. A work-item link outranks the decision in the derived `state` (a later filing overrides); this block surfaces the decision ROW as stored regardless.
+ * One record\'s triage decision row as its read surface: the decision, the mandatory reason, the clock and the writer. Every field is null when no decision exists — the record\'s BIRTH stays fieldless, records without a decision carry all nulls. A work-item link outranks the decision in the derived `state` (a later filing overrides); this block surfaces the decision ROW as stored regardless.
  */
 export interface ObservationTriageDecision {
     /**
@@ -23,7 +23,7 @@ export interface ObservationTriageDecision {
      */
     'decision': string | null;
     /**
-     * The durable rationale recorded WITH the decision — the read side of ADR-0044\'s mandatory reason (work#2031). Every decision carries one at every write door; this is where the operator and the next pass finally read it.
+     * The durable rationale recorded WITH the decision — the read side of the mandatory reason (work#2031). Every decision carries one at every write door; this is where the operator and the next pass finally read it.
      */
     'reason': string | null;
     /**

@@ -15,7 +15,7 @@
 
 
 /**
- * The resolve push door\'s result (ADR-0047): the branch head on the forge is the resolution commit — pushed by this call or by an earlier one (the door is idempotent).
+ * The resolve push door\'s result: the branch head on the forge is the resolution commit — pushed by this call or by an earlier one (the door is idempotent).
  */
 export interface RunPushResolutionResponse {
     /**

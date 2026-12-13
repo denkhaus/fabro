@@ -48,9 +48,9 @@ tags:
   - name: System
     description: Server runtime, maintenance, and event streaming
   - name: Seeds
-    description: Read-only access to the line's seed tracker (ADR-0023 step 5)
+    description: Read-only access to the line's seed tracker
   - name: Work Items
-    description: Project-scoped work items and the server-owned claim ledger (ADR-0032)
+    description: Project-scoped work items and the server-owned claim ledger
 
 security:
   - BearerAuth: []
@@ -877,7 +877,7 @@ paths:
       tags: [Sessions]
       summary: List all sessions
       description: >-
-        The global Ask Fabro session index (ADR-0046): every session across
+        The global Ask Fabro session index: every session across
         all runs, with its run anchor, last activity and capability state.
         The global chat page's resume picker reads this door.
       parameters:
@@ -912,7 +912,7 @@ paths:
       tags: [Sessions]
       summary: Create runless session
       description: >-
-        Creates a RUNLESS Ask Fabro session (ADR-0046 phase 2, work#1677):
+        Creates a RUNLESS Ask Fabro session (work#1677):
         the global supervisor's conversation. No run anchor — the
         conversation determines the context. The session starts in full
         access; only an authenticated user principal may create one.
@@ -945,7 +945,7 @@ paths:
       tags: [Sessions]
       summary: Search Ask Fabro sessions
       description: >-
-        The session archaeology search door (ADR-0046 phase 2, work#1679):
+        The session archaeology search door (work#1679):
         finds sessions whose run anchor, title, or event text matches a
         plain keyword, so a supervisor can locate "the conversation someone
         had about run X". Matching is a case-insensitive substring over the
@@ -1055,7 +1055,7 @@ paths:
       tags: [Sessions]
       summary: Set the session's tool capability
       description: >-
-        The server-enforced Ask Fabro capability flip (ADR-0046): moves a
+        The server-enforced Ask Fabro capability flip: moves a
         session between `read_only` (the default posture) and `full_access`
         (the supervisor). Requires an authenticated user principal — a
         worker token is refused. The flip persists per session, audits
@@ -1152,7 +1152,7 @@ paths:
       tags: [Sessions]
       summary: Read a compacted session transcript
       description: >-
-        The session archaeology read door (ADR-0046 phase 2, work#1679):
+        The session archaeology read door (work#1679):
         one session's transcript folded server-side into user and
         assistant messages — the same fold the frontend replay uses, with
         tool-call noise summarized as counts. `max_tokens` caps the
@@ -1488,7 +1488,7 @@ paths:
         to include them. Runs in the `removing` bucket are hidden unless
         explicitly requested via `status=removing`.
 
-        Needs-human parks are the exception (ADR-0045: the waiting state is
+        Needs-human parks are the exception (the waiting state is
         first-class until the operator dispositions it): a `human_needed` run
         is returned regardless of its archive state — in the default listing,
         in a `status=human_needed` selection, and under
@@ -1622,7 +1622,7 @@ paths:
         Each run is processed independently. A valid batch returns `200` even
         when some items fail; inspect `results` and `summary` for per-run
         outcomes. Invalid request bodies are rejected before mutating any run.
-        Every run goes through the delete door (ADR-0057): a blocked run reports
+        Every run goes through the delete door: a blocked run reports
         `outcome: conflict` with error code `run_not_deletable` and the codes in
         `meta.deletion_blockers`. `force` is accepted and ignored.
       requestBody:
@@ -1890,7 +1890,7 @@ paths:
       tags: [Runs]
       summary: List the Orchestration Queue
       description: |
-        The adjudication queue (ADR-0039): terminal runs whose latest
+        The adjudication queue: terminal runs whose latest
         verdict on the named orchestration field is not settled — an
         anti-join of the run summary store's terminal runs against the
         runs the field has settled (`enabled` or `refused`). On the merge
@@ -1931,7 +1931,7 @@ paths:
           name: verdict
           description: List exactly the runs settled on this verdict
             instead of the unsettled anti-join. `enabled` on `closable`
-            is the closing-pass worklist (ADR-0039 stage E); `refused`
+            is the closing-pass worklist; `refused`
             names the runs the field rejected; `verified` on `merge` is the
             verified-close worklist (denkhaus/work#1968 — runs the adjudicator
             verified as
@@ -1955,7 +1955,7 @@ paths:
           name: workflow
           description: Narrow the queue to one workflow's runs (the
             workflow slug, for example `develop`) — the adjudicator's
-            worklist filter (ADR-0039 decision 12). Absent means every
+            worklist filter. Absent means every
             workflow's terminal runs queue.
       responses:
         "200":
@@ -1980,7 +1980,7 @@ paths:
       tags: [Runs]
       summary: Merge a Run's Pull Request
       description: |
-        The merger's write door (ADR-0039 stage E): merge the target
+        The merger's write door: merge the target
         run's pull request server-side — the technical integration act.
         Authorization mirrors the verdict door: the caller's worker
         token names the WRITER run, the writer's workflow must be the
@@ -2034,12 +2034,12 @@ paths:
       tags: [Runs]
       summary: Push a Resolution Commit to the Run's Branch
       description: |
-        The merger's resolve push door (ADR-0047, denkhaus/work#1471):
+        The merger's resolve push door (denkhaus/work#1471):
         land a conflict-resolution commit on the target run's OWN branch
         (`fabro/run/<id>`) server-side. Authorization mirrors the merge
         door: the caller's worker token names the WRITER run, the
         writer's workflow must declare the `resolve_push` grant
-        (`[run.grants]`, ADR-0052), and the TARGET must carry
+        (`[run.grants]`), and the TARGET must carry
         a pull request whose latest `merge` verdict is `enabled`. The
         branch scope is fixed server-side — the door pushes only
         `fabro/run/<id>` for the run named in the path; main, any other
@@ -2171,7 +2171,7 @@ paths:
       summary: Delete Run
       description: >
         Deletes durable store state, local run scratch data, and the run-owned sandbox unless sandbox preservation is enabled.
-        The door is the authority (ADR-0057): a run under any deletion blocker is refused with `409`, code `run_not_deletable`,
+        The door is the authority: a run under any deletion blocker is refused with `409`, code `run_not_deletable`,
         and the codes in `meta.deletion_blockers`. There is no operator bypass; `force` is accepted and ignored.
         Archive and deletion are separate: an archived deletable run is deleted without unarchiving.
         The observation links, triage decisions and materialized triage state of the run's records go with it;
@@ -3628,7 +3628,7 @@ paths:
       summary: List repository pull requests
       description: >-
         The repo-level pull request listing through the server's GitHub
-        App installation (ADR-0040's label door): pull requests of one
+        App installation (the label door): pull requests of one
         repository, optionally filtered by label. The merger's label arm
         reads its session-PR worklist here — run-linked pull requests
         carry no label and stay owned by the run verdict flow (the label
@@ -3654,7 +3654,7 @@ paths:
           required: false
           description: >-
             Only pull requests carrying this label (for example
-            `merge:enabled`, the ADR-0040 session admission).
+            `merge:enabled`, the session admission).
           schema:
             type: string
         - name: limit
@@ -3714,7 +3714,7 @@ paths:
       tags: [Runs]
       summary: Merge repository pull request
       description: >-
-        The label door's write side (ADR-0040, work#1205): merges one
+        The label door's write side (work#1205): merges one
         pull request of the named repository by its opaque
         provider-stable id, through the server's forge integration. The
         merger's label arm uses this for session pull requests — the
@@ -3819,16 +3819,16 @@ paths:
       summary: Push a Resolution Commit to a Session Pull Request's Branch
       description: |
         The session pull request half of the resolve push door
-        (denkhaus/work#1869; the run half is ADR-0047's
+        (denkhaus/work#1869; the run half is
         `POST /runs/{id}/resolution`): land a conflict-resolution commit
         on the head branch of a SESSION pull request server-side. The
-        operator decision of 2026-12-01 cleared the ADR-0019 gate: the
+        operator decision of 2026-12-01 cleared the gate: the
         resolve agent may resolve conflicts on session pull request
         branches and merge them. Authorization mirrors the run door: the
         caller's worker token names the WRITER run and the writer's
         workflow must declare the `resolve_push` grant
-        (`[run.grants]`, ADR-0052). The pull request must be OPEN,
-        carry the `merge:enabled` label (the ADR-0040 session admission —
+        (`[run.grants]`). The pull request must be OPEN,
+        carry the `merge:enabled` label (the session admission —
         exactly what the label arm integrates), and its head branch
         must be neither the base (line) branch nor a `fabro/run/` branch
         (those belong to the run door). The commit's objects travel from
@@ -4636,7 +4636,7 @@ paths:
       tags: [Runs]
       summary: Mark a Run's Orchestration Field
       description: |
-        The verdict write door (ADR-0039, denkhaus/work#1107 stage D):
+        The verdict write door (denkhaus/work#1107 stage D):
         appends one `run.orchestration` record to the TARGET run named
         by the path. The WRITER is the caller's own run — a workflow
         run whose workflow is on the orchestration allowlist, bound to
@@ -4743,8 +4743,7 @@ paths:
         with nothing pending), delegated to the workflow whose sweep can
         prove the park settled. Authorization mirrors the verdict door:
         the caller's worker token names the WRITER run, the writer's
-        workflow must declare the `run_resolve` grant (`[run.grants]`,
-        ADR-0052), and a run cannot resolve itself (403, code
+        workflow must declare the `run_resolve` grant (`[run.grants]`), and a run cannot resolve itself (403, code
         `resolve_self`). The door's own guards: the target's status must
         be a resumable park (409, `resolve_not_a_park` — live, terminal,
         and decision-request runs are never this door's to write; a
@@ -4757,7 +4756,7 @@ paths:
         carries the source `run_resolve` and a reason naming the writer
         run, the door's audit trail. The sweep-side guard
         (only parks whose work item closed resolve; open-item parks stay
-        untouched, ADR-0057 semantics) lives with the declaring
+        untouched) lives with the declaring
         workflow's scripts — the engine knows no workflow by name.
       parameters:
         - $ref: "#/components/parameters/RunId"
@@ -4811,13 +4810,13 @@ paths:
       tags: [Runs]
       summary: List a Run's Observations
       description: |
-        The run's `observation.recorded` records (ADR-0038) in `seq`
+        The run's `observation.recorded` records in `seq`
         order: the facts the run's stages recorded — the reporter's
         patch-visibility and Dockerfile-touch facts, agent-stage
         observations — with the category that decides whether the
         adjudicator's agent pass must look (a `painpoint`) or the fast
         path may proceed (only `note`s). The read door the fast-path
-        script and the agent pass share (ADR-0039 stage D).
+        script and the agent pass share.
       parameters:
         - $ref: "#/components/parameters/RunId"
       responses:
@@ -7254,9 +7253,9 @@ paths:
       tags: [System]
       summary: Retrieve Line Health
       description: >-
-        The line-health surface (ADR-0061 decision 7, denkhaus/work#2170):
+        The line-health surface (denkhaus/work#2170):
         the deterministic flow plane's liveness verdict for the work
-        reconciler in the ADR-0060 alarm shape, plus the landing-gate
+        reconciler in the alarm shape, plus the landing-gate
         metrics over the trailing 24-hour window. The awaiting-merge
         escalation (`awaiting_merge_stalled`) rides inside the reconciler
         pass, so the pass-age verdict covers it — there is deliberately
@@ -7290,7 +7289,7 @@ paths:
       summary: Prune Runs
       description: >
         Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled.
-        Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan,
+        Every candidate goes through the delete door: a run under any deletion blocker is left out of the plan,
         so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
       requestBody:
         required: true
@@ -7848,7 +7847,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  # ── Work Items (ADR-0032) ─────────────────────────────────────────────
+  # ── Work Items ─────────────────────────────────────────────
   #
   # Tracker failures behind these doors answer machine-readable codes
   # (work#1556): the quota class answers `tracker_rate_limited` (429)
@@ -8345,7 +8344,7 @@ paths:
       tags: [Observations]
       summary: Record a triage decision on an observation record
       description: >-
-        The triager's decision door (ADR-0044): records a triage
+        The triager's decision door: records a triage
         decision keyed to the observation's append-only (runId, seq)
         identity — `no_filing` means the triager judged the friction
         needs no work item, and the feed derives `reviewed` for the
@@ -8354,8 +8353,7 @@ paths:
         Door symmetry: the agent tool `fabro_observation_manage` and
         the CLI facade `fabro observation manage` ride this endpoint.
         Writers: user principals always; a workflow run only when its
-        workflow declares the `observation_triage` grant (`[run.grants]`,
-        ADR-0052).
+        workflow declares the `observation_triage` grant (`[run.grants]`).
       requestBody:
         required: true
         content:
@@ -8446,8 +8444,7 @@ paths:
       tags: [Work Items]
       summary: Edit a work item's title and/or body in the project's tracker
       description: >-
-        Spec corrections must reach every later reader (fabro-4c81 under
-        ADR-0032): a planner correcting a rotted citation or superseded
+        Spec corrections must reach every later reader (fabro-4c81): a planner correcting a rotted citation or superseded
         detail edits the item body itself, not just the run's brief.
       requestBody:
         required: true
@@ -8495,8 +8492,7 @@ paths:
       tags: [Work Items]
       summary: Grant the next eligible work item to a run
       description: |
-        The server mutex plus candidate selection (the `fabro_work_next` tool,
-        ADR-0032). Lists the project's open items from its tracker, skips items
+        The server mutex plus candidate selection (the `fabro_work_next` tool). Lists the project's open items from its tracker, skips items
         with live claims, and atomically grants the highest-priority free item.
         A run that already holds an item gets outcome=already_held; an empty
         queue returns outcome=empty.
@@ -8832,7 +8828,7 @@ paths:
         The item's linked runs (denkhaus/work#1536): the runs that
         claimed the item, over the WHOLE claim history — released and
         superseded claims included, the claim ledger is the item → runs
-        edge (the same walk the closure radius starts with, ADR-0038).
+        edge (the same walk the closure radius starts with).
         Answers the run summaries the runs list serves (the canonical
         `Run` shape), ordered NEWEST FIRST by each run's creation time.
         A run whose durable summary row is gone (deleted before the
@@ -8918,7 +8914,7 @@ paths:
           description: >-
             The claimed item's closure radius is open — open work items
             are linked through non-painpoint observations of the item's
-            runs (ADR-0038; work#1434: painpoint-born links are soft
+            runs (work#1434: painpoint-born links are soft
             residuals and never block). Retry with `force` to override;
             the error message lists the open items.
           content:
@@ -8952,7 +8948,7 @@ paths:
       tags: [Work Items]
       summary: Link a work item to an observation record
       description: >-
-        The closure-radius chain's link edge (ADR-0038): a work item
+        The closure-radius chain's link edge: a work item
         links to an observation record by its append-only (runId, seq)
         identity, and the link lives only in fabro's database. Idempotent
         — filing dedupes at the link, an already-linked pair reports
@@ -9047,7 +9043,7 @@ paths:
       tags: [Work]
       summary: Get a Work Item's Closure Radius
       description: |
-        The item's closure radius (ADR-0038): the OPEN work items linked
+        The item's closure radius: the OPEN work items linked
         to the observation records discovered in the item's runs — item
         to runs (the whole claim history), runs to their
         `observation.recorded` records, records to their linked items,
@@ -9059,7 +9055,7 @@ paths:
         close refuses with `409` while the blocking radius is open) —
         one implementation, two readers: the close gate and the
         adjudicator's fast path (the trivial case demands an empty
-        radius; ADR-0039 stage D). Workers of the project may read the
+        radius). Workers of the project may read the
         radius; writing links stays user-only.
       responses:
         "200":
@@ -9096,8 +9092,7 @@ paths:
       tags: [Work]
       summary: List a Work Item's Comments
       description: |
-        The comment READ verb (ADR-0039 stage D part 2,
-        denkhaus/work#1107): the work item's comments in chronological
+        The comment READ verb (denkhaus/work#1107): the work item's comments in chronological
         order (oldest first) — the ANSWER CHANNEL for parked runs. The
         adjudicator parks a policy fork with a `parked-fork:` question
         note on the run and the work item carries the demand; the
@@ -9145,7 +9140,7 @@ paths:
       tags: [Work]
       summary: Comment on a Work Item
       description: |
-        The comment WRITE verb (denkhaus/work#1753, ADR-0056): posts one
+        The comment WRITE verb (denkhaus/work#1753): posts one
         comment on the work item through the server-side
         tracker-provider write. Authorized for users and worker tokens
         carrying the supervisor capability (the full-access Ask Fabro
@@ -9525,7 +9520,7 @@ paths:
         Idempotent for an existing edge. User-only: a run worker
         principal is refused (the lane-move posture). Both item keys
         must name this project's tracker repo (400; cross-repo edges
-        land with the stage-2 foreign-key resolver, ADR-0058). Refused
+        land with the stage-2 foreign-key resolver). Refused
         with 409 when the edge would close a dependency cycle (the
         refusal names the chain) or when the item would block itself;
         both item keys must name real items (404).
@@ -9671,7 +9666,7 @@ paths:
       tags: [Work Items]
       summary: Refresh the materialized work-item view from the forge
       description: >-
-        The refresh door of the read-view materialization (ADR-0050):
+        The refresh door of the read-view materialization:
         force-load from the forge and re-materialize — one item when the
         body names `itemKey`, the project's whole universe otherwise.
         The explicit door for foreign edits made directly at the forge;
@@ -9836,7 +9831,7 @@ components:
         Stable work-item project identifier, or the literal `self` for a
         run-scoped caller: the server resolves `self` to the project bound
         to the authenticated run's target repository (project-agnostic
-        workflows never name their project; ADR-0032 phase 3). Do not name
+        workflows never name their project). Do not name
         a literal project `self`.
       schema:
         type: string
@@ -10126,7 +10121,7 @@ components:
         `removing` bucket are hidden; pass `status=removing` to include them.
         Archived runs are hidden unless `include_archived=true` or
         `status=archived` is passed. Needs-human parks answer
-        `status=human_needed` regardless of archive state (ADR-0045: the
+        `status=human_needed` regardless of archive state (the
         waiting state is first-class until dispositioned).
       schema:
         type: array
@@ -10198,7 +10193,7 @@ components:
       in: query
       required: false
       description: >
-        Accepted for older clients and ignored (ADR-0057): the operator surface has no bypass.
+        Accepted for older clients and ignored: the operator surface has no bypass.
         The door checks every deletion blocker whatever this says. Defaults to `false`.
       schema:
         type: boolean
@@ -11067,7 +11062,7 @@ components:
             cause) — and two alarm arms, `stalled` (the silent stall)
             and `hung` (a run past the lap-latency window). A trip emits
             one event plus one aggregated notification; the facility
-            never auto-repairs (ADR-0019). Read-only; input values are
+            never auto-repairs. Read-only; input values are
             stripped; never persisted.
 
     AutomationScheduleHealthPolicy:
@@ -11825,7 +11820,7 @@ components:
       description: |
         One adjudication-queue entry: a terminal run without a settled
         verdict on the queried field, decorated with the work item and
-        project of its latest claim (ADR-0039 stage D part 2).
+        project of its latest claim.
         `work_item` and `project` are null when the run never claimed
         one — the claim ledger is the run → work-item edge, and a
         released claim still names the item.
@@ -11857,7 +11852,7 @@ components:
             (stage D part 2). `enabled` and `refused` appear only under
             a settled-verdict filter (stage E) — the entry names the
             verdict the filter selected. `verified` is the adjudicator's park
-            verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close.
+            verdict (second arm) — the run left the queue and waits only for its close.
         acceptance:
           type: ["string", "null"]
           enum:
@@ -11897,7 +11892,7 @@ components:
 
     RunMergeResponse:
       description: |
-        The merger's merge result (ADR-0039 stage E): the door merged
+        The merger's merge result: the door merged
         the run's pull request (or found it already merged — the sweep
         is idempotent, a re-drive of a merged run answers 200).
       type: object
@@ -11961,13 +11956,13 @@ components:
             The server resolves and verifies it; the branch itself is
             never caller-supplied.
       description: |-
-        One resolve push through the door (ADR-0047): the commit to land
+        One resolve push through the door: the commit to land
         on the run's own branch. The branch is derived from the run in
         the path — there is no branch parameter to pass.
 
     RunPushResolutionResponse:
       description: |
-        The resolve push door's result (ADR-0047): the branch head on
+        The resolve push door's result: the branch head on
         the forge is the resolution commit — pushed by this call or by
         an earlier one (the door is idempotent).
       type: object
@@ -12099,7 +12094,7 @@ components:
         force:
           type: boolean
           description: >
-            Accepted for older clients and ignored (ADR-0057): the operator
+            Accepted for older clients and ignored: the operator
             surface has no bypass. Defaults to `false`.
           default: false
 
@@ -12582,7 +12577,7 @@ components:
 
     AskFabroCapability:
       description: >-
-        An Ask Fabro session's tool capability (ADR-0046). `read_only` is
+        An Ask Fabro session's tool capability. `read_only` is
         the default posture every session starts in; `full_access` is the
         supervisor mode an authenticated principal flips the session into.
       type: string
@@ -12592,7 +12587,7 @@ components:
       default: read_only
 
     SetSessionCapabilityRequest:
-      description: The Ask Fabro capability flip's body (ADR-0046).
+      description: The Ask Fabro capability flip's body.
       type: object
       required:
         - capability
@@ -12690,7 +12685,7 @@ components:
 
     SessionTranscript:
       description: >-
-        One session's compacted transcript (ADR-0046 phase 2, work#1679):
+        One session's compacted transcript (work#1679):
         the recorded events folded server-side into user and assistant
         messages, with the session's tool calls summarized as counts and
         the token budget applied. A runless session's `run_id` is null.
@@ -16101,7 +16096,7 @@ components:
     StageObservation:
       description: >-
         One observation a stage recorded, folded onto it by position
-        (ADR-0038: the genus is the observation, a painpoint is one
+        (the genus is the observation, a painpoint is one
         category).
       type: object
       required: [seq, category, text]
@@ -16249,7 +16244,7 @@ components:
           type: array
           description: >
             The observations this stage recorded through the
-            fabro_observation_record tool (ADR-0038: the genus is the
+            fabro_observation_record tool (the genus is the
             observation, a painpoint is one category), folded from the
             run's observation.recorded platform records by stage
             position. Absent when the stage recorded nothing durable.
@@ -17690,7 +17685,7 @@ components:
           type: ["string", "null"]
           description: |
             The work item this run owns, as its claim's `work.claimed` record declared
-            it (ADR-0032; provider-stable key, e.g. `owner/repo#123`). Cleared by
+            it (provider-stable key, e.g. `owner/repo#123`). Cleared by
             `work.released`.
         artifacts:
           type: array
@@ -17723,15 +17718,13 @@ components:
             - $ref: "#/components/schemas/OrchestrationVerdict"
             - type: "null"
           description: >
-            The adjudicator's merge verdict (ADR-0039 orchestration
-            field). Absent means pending — no verdict exists yet.
+            The adjudicator's merge verdict (the orchestration field). Absent means pending — no verdict exists yet.
         closable:
           oneOf:
             - $ref: "#/components/schemas/OrchestrationVerdict"
             - type: "null"
           description: >
-            The merger's closable verdict (ADR-0039 orchestration
-            field). Absent means pending — no verdict exists yet.
+            The merger's closable verdict (the orchestration field). Absent means pending — no verdict exists yet.
         stages:
           type: object
           description: Map from StageId (`node_id@visit`) to stage projection data.
@@ -17742,9 +17735,8 @@ components:
       type: string
       enum: [parked, enabled, refused, verified]
       description: |-
-        A gear's verdict on one orchestration field of a run
-        (ADR-0039). A run writes a field only when its workflow declares
-        it under `verdict_fields` (`[run.grants]`, ADR-0052); a project
+        A gear's verdict on one orchestration field of a run. A run writes a field only when its workflow declares
+        it under `verdict_fields` (`[run.grants]`); a project
         keeps exactly one declaring workflow per field. `parked` marks an open
         operator escalation (an adjudication policy fork or an
         unresolvable merge conflict). `pending` is deliberately not a
@@ -17759,7 +17751,7 @@ components:
       type: string
       enum: [merge, closable]
       description: |-
-        Which orchestration field of a run a verdict names (ADR-0039):
+        Which orchestration field of a run a verdict names:
         `merge` or `closable`. Which workflow may write it is the
         project's declaration, never the engine's.
 
@@ -17801,7 +17793,7 @@ components:
           $ref: "#/components/schemas/RunObservationCategory"
         text:
           type: string
-          description: The observation entry. Reporter facts carry a deterministic machine head on line one (ADR-0039 stage D).
+          description: The observation entry. Reporter facts carry a deterministic machine head on line one.
         execution:
           type: ["integer", "null"]
           description: The stage execution the record belongs to, when it belongs to a stage.
@@ -17822,7 +17814,7 @@ components:
             $ref: "#/components/schemas/ObservationWorkItemLink"
           description: |-
             The work items linked to this record through the
-            work_observation_links join (ADR-0038) — empty when no item
+            work_observation_links join — empty when no item
             was filed from or backfilled onto the observation.
         recorded_at:
           type: ["string", "null"]
@@ -17851,7 +17843,7 @@ components:
           type: ["string", "null"]
           description: |-
             The durable rationale recorded WITH the decision — the read
-            side of ADR-0044's mandatory reason (work#2031). Every
+            side of the mandatory reason (work#2031). Every
             decision carries one at every write door; this is where the
             operator and the next pass finally read it.
         decided_at:
@@ -17862,7 +17854,7 @@ components:
           type: ["string", "null"]
           description: The run that wrote the decision (the triager gear), when a run did.
       description: |-
-        One record's triage decision row (ADR-0044) as its read surface:
+        One record's triage decision row as its read surface:
         the decision, the mandatory reason, the clock and the writer.
         Every field is null when no decision exists — the record's BIRTH
         stays fieldless, records without a decision carry all nulls. A
@@ -18024,12 +18016,12 @@ components:
         closure radius like a painpoint, never a fast-path trigger; the
         triager owns its disposition, denkhaus/work#1775). The canonical
         Rust type is `fabro_types::ObservationCategory`
-        (ADR-0038's genus vocabulary), reused through `with_replacement`
+        (the genus vocabulary), reused through `with_replacement`
         — no parallel DTO.
 
     WorkItemComment:
       description: |
-        One comment on a work item (ADR-0039 stage D part 2): the answer
+        One comment on a work item: the answer
         channel a parked run's fork travels back on.
       type: object
       required: [author, body]
@@ -18075,8 +18067,7 @@ components:
             $ref: "#/components/schemas/WorkItemComment"
       description: |
         A work item's comments in chronological order (oldest first) —
-        the comment READ verb of the answer channel (ADR-0039 stage D
-        part 2).
+        the comment READ verb of the answer channel.
 
     WorkItemCommentCreateRequest:
       description: |
@@ -18249,7 +18240,7 @@ components:
           description: The seed this run works on, lifted from the claiming planner's `current_seed_id` context update. Absent until a stage declares it.
         current_work_item:
           type: ["string", "null"]
-          description: The work item this run owns, as its claim's `work.claimed` record declared it (ADR-0032; provider-stable key). Cleared by `work.released`.
+          description: The work item this run owns, as its claim's `work.claimed` record declared it (provider-stable key). Cleared by `work.released`.
         current_work_item_state:
           oneOf:
             - $ref: "#/components/schemas/RunCurrentWorkItemState"
@@ -18301,7 +18292,7 @@ components:
           description: |
             The immutable workflow version the run was created from, when the
             creating intent pinned one. Absent for pre-version runs. The
-            revisor's freshness rule (ADR-0015) consumes it; agent run-search
+            revisor's freshness rule consumes it; agent run-search
             tools surface it per run.
         models:
           type: array
@@ -18338,7 +18329,7 @@ components:
         deletable:
           type: ["boolean", "null"]
           description: |
-            Whether the run may be deleted (ADR-0057, denkhaus/work#1842): no
+            Whether the run may be deleted (denkhaus/work#1842): no
             deletion blocker stands on it. A read-time decoration of the list
             and detail reads, derived through the delete door's own evaluator;
             absent when the indicator was not evaluated or its reads failed.
@@ -18347,8 +18338,7 @@ components:
         deletion_blockers:
           type: ["array", "null"]
           description: |
-            The deletion blockers standing on the run (ADR-0057,
-            denkhaus/work#2120), in the evaluator's fixed order: each as its
+            The deletion blockers standing on the run (denkhaus/work#2120), in the evaluator's fixed order: each as its
             wire detail — the code, its server-rendered meaning, and for
             `open_linked_items` the concrete blocking items. Empty when
             `deletable` is true; absent beside it when the indicator was not
@@ -18359,7 +18349,7 @@ components:
           type: ["boolean", "null"]
           description: |
             Whether the deletion verdict rests on potentially stale state
-            (ADR-0057 trust layer): a directly linked item's materialized view
+            (the trust layer): a directly linked item's materialized view
             row was last fetched before the evaluator's mirror-freshness
             threshold, so a foreign move the mirror has not seen could change
             the verdict. `false` is a fresh verdict; absent beside an
@@ -18531,8 +18521,7 @@ components:
 
     DeletionBlocker:
       description: |
-        One deletion blocker as the wire carries it (ADR-0057,
-        denkhaus/work#1842, denkhaus/work#2120): the code, its
+        One deletion blocker as the wire carries it (denkhaus/work#1842, denkhaus/work#2120): the code, its
         server-rendered human meaning, and — for `open_linked_items`
         only — the concrete items behind the code. A run is **deletable**
         when no blocker stands on it. The blockers ride the run summary's
@@ -18557,7 +18546,7 @@ components:
             - open_current_work_item
             - pr_open
             - publish_without_pr
-          description: The blocker's fixed code (ADR-0057).
+          description: The blocker's fixed code.
         meaning:
           type: string
           description: >-
@@ -18633,7 +18622,7 @@ components:
           type: integer
           format: uint64
           minimum: 0
-          description: The records whose derived triage state is `untriaged` (ADR-0057) — the backlog a triage pass still works through. A reviewed or filed record no longer counts, so the list and the deletion indicator agree.
+          description: The records whose derived triage state is `untriaged` — the backlog a triage pass still works through. A reviewed or filed record no longer counts, so the list and the deletion indicator agree.
         painpoints:
           $ref: "#/components/schemas/RunObservationCategoryCounts"
         notes:
@@ -18654,7 +18643,7 @@ components:
           type: integer
           format: uint64
           minimum: 0
-          description: The category's records whose derived triage state is `untriaged` (ADR-0057).
+          description: The category's records whose derived triage state is `untriaged`.
 
     RunLinks:
       type: object
@@ -19199,7 +19188,7 @@ components:
     MergeRepositoryPullRequestRequest:
       description: >-
         Request body for merging a repository pull request through the
-        label door (ADR-0040). Provider-agnostic: `repo` is the forge's
+        label door. Provider-agnostic: `repo` is the forge's
         `owner/name` spelling, `id` is the opaque provider-stable
         identity.
       type: object
@@ -20970,20 +20959,19 @@ components:
           description: Periodic run-history retention (fabro-b1a4, fork).
         run_channel:
           $ref: "#/components/schemas/ServerRunChannelSettings"
-          description: The per-run capability channel (ADR-0035, fork).
+          description: The per-run capability channel (fork).
         logging:
           $ref: "#/components/schemas/ServerLoggingSettings"
         integrations:
           $ref: "#/components/schemas/ServerIntegrationsSettings"
         flow_plane:
           $ref: "#/components/schemas/ServerFlowPlaneSettings"
-          description: The deterministic flow plane's liveness declaration (ADR-0061 decision 7).
+          description: The deterministic flow plane's liveness declaration.
 
     ServerFlowPlaneSettings:
       description: |
-        The `[server.flow_plane]` settings namespace (ADR-0061 decision
-        7, work#2170): the work reconciler's pass-age liveness declared
-        in the ADR-0060 alarm shape. Every field is optional; null uses
+        The `[server.flow_plane]` settings namespace (work#2170): the work reconciler's pass-age liveness declared
+        in the alarm shape. Every field is optional; null uses
         the engine default derived from the reconciler's own constants
         (the pass interval and the boot delay), never a second prose
         copy of them.
@@ -21011,8 +20999,7 @@ components:
         `[server.retention]` — the periodic sandbox reap (fork). Zero
         disables a protection; the resolver fills the values from
         `defaults.toml` (48, 85) and user settings override them. Run
-        retention as a scheduled deletion of old runs retired with
-        ADR-0057: deleting a run is an operator action on a deletable run.
+        retention as a scheduled deletion of old runs was retired: deleting a run is an operator action on a deletable run.
       type: object
       required: [terminal_sandbox_age_hours, disk_brake_percent]
       properties:
@@ -21026,8 +21013,7 @@ components:
 
     ServerRunChannelSettings:
       description: |
-        `[server.run_channel]` — the per-run capability channel (ADR-0035,
-        fork): whether the server spawns one channel per run at run launch,
+        `[server.run_channel]` — the per-run capability channel (fork): whether the server spawns one channel per run at run launch,
         and the root directory whose per-run subdirs the sandbox daemon
         binds into run sandboxes. `dir: null` resolves to
         `<storage>/run-channels`.
@@ -21312,7 +21298,7 @@ components:
     ScheduleNamespace:
       description: |-
         The workflow definition's `[schedule]` declaration: when a scheduled
-        fire is skipped. The engine knows no workflow by name (ADR-0052); this
+        fire is skipped. The engine knows no workflow by name; this
         declaration is the only thing that decides a lap is idle. A workflow
         without it fires at every slot.
       type: object
@@ -22670,7 +22656,7 @@ components:
 
     LineHealthResponse:
       description: >-
-        The line-health surface (ADR-0061 decision 7): the flow plane's
+        The line-health surface: the flow plane's
         liveness verdict and the landing-gate metrics. The metrics read
         NEW flow only — a swept backlog never moves them.
       type: object
@@ -22683,7 +22669,7 @@ components:
 
     FlowPlaneHealth:
       description: >-
-        The work reconciler's liveness verdict in the ADR-0060 alarm
+        The work reconciler's liveness verdict in the alarm
         vocabulary. There is no exempt arm: the reconciler always runs —
         a wedged pass loop is a `stalled` alarm (one WARN event plus one
         aggregated notification per episode, latched, re-armed on
@@ -22731,7 +22717,7 @@ components:
 
     LineMetrics:
       description: >-
-        The ADR-0061 landing-gate numbers over the trailing 24-hour
+        The landing-gate numbers over the trailing 24-hour
         window, computed server-side from the existing tables (run
         summaries, platform records, the claim ledger) — no new state.
         Gates pass at `zero_work_parks_24h = 0` and `starved_claims = 0`.
@@ -22835,8 +22821,7 @@ components:
         archived_only:
           type: boolean
           description: >-
-            Include only archived runs. Archive and deletion are separate
-            (ADR-0057): the flag narrows the plan, it never gates the delete.
+            Include only archived runs. Archive and deletion are separate: the flag narrows the plan, it never gates the delete.
             Defaults to false.
           default: false
 
@@ -23678,8 +23663,7 @@ components:
           format: date-time
           nullable: true
           description: >-
-            The stale-served notice (denkhaus/work#1589, ADR-0050
-            decision 4): when the materialized view row this answer
+            The stale-served notice (denkhaus/work#1589): when the materialized view row this answer
             served was last fetched from the tracker, as an ISO 8601
             timestamp. A caller comparing it to now learns the honest
             age of the content. Null when the door makes no freshness
@@ -23788,7 +23772,7 @@ components:
           items:
             $ref: "#/components/schemas/ObservationRef"
           description: >-
-            Observation records this item files from (ADR-0044: filing
+            Observation records this item files from (filing
             IS linking). The server writes the work-item links in the
             same request — idempotent, dedupe at the link. Optional:
             an item may be filed without observations.
@@ -23796,7 +23780,7 @@ components:
     ObservationRef:
       description: >-
         One observation record by its append-only identity: the run and
-        the per-run seq (ADR-0038).
+        the per-run seq.
       type: object
       required:
         - runId
@@ -23809,7 +23793,7 @@ components:
 
     ObservationManageRequest:
       description: >-
-        One triage decision on one observation record (ADR-0044): the
+        One triage decision on one observation record: the
         action names what the triager judged, the reason is the durable
         rationale — a decision without a reason teaches nothing.
       type: object
@@ -23830,7 +23814,7 @@ components:
             The triage action. `no_filing`: no work item is warranted;
             the record derives `reviewed`. `link_existing`: an already
             filed work item carries this finding — the link is written
-            (dedupe at the link, ADR-0038 decision 5), never a second
+            (dedupe at the link), never a second
             item; requires `projectId` and `itemKey`. `filing_blocked`:
             the filing write failed (rate limited, 4xx) — the record
             parks as `filing_blocked` for a bounded TTL (6 hours,
@@ -23921,7 +23905,7 @@ components:
       description: >-
         Close a work item with a reason comment. A claimed item with an
         open closure radius (open work items linked to the observations
-        discovered in its runs, ADR-0038) is refused with 409 unless
+        discovered in its runs) is refused with 409 unless
         `force` is true. A forced close keeps the mandatory reason, and
         the response lists the overridden open items. Whether work was
         done is never inferred from the item body's prose format
@@ -24108,7 +24092,7 @@ components:
     WorkObservationLinkRequest:
       description: >-
         Link or unlink one work item to one observation record, named by
-        its append-only (runId, seq) identity (ADR-0038).
+        its append-only (runId, seq) identity.
       type: object
       required:
         - itemKey
@@ -24126,7 +24110,7 @@ components:
 
     WorkItemRefreshRequest:
       description: >-
-        Refresh the materialized read view (ADR-0050). One item when
+        Refresh the materialized read view. One item when
         `itemKey` names it, the project's whole universe otherwise. The
         explicit door for foreign edits made directly at the forge: a
         refresh force-loads from the forge and re-materializes, while

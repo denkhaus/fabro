@@ -43,7 +43,7 @@ export interface PruneRunsRequest {
      */
     'older_than'?: string;
     /**
-     * Include only archived runs. Archive and deletion are separate (ADR-0057): the flag narrows the plan, it never gates the delete. Defaults to false.
+     * Include only archived runs. Archive and deletion are separate: the flag narrows the plan, it never gates the delete. Defaults to false.
      */
     'archived_only'?: boolean;
 }

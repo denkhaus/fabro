@@ -99,7 +99,7 @@ export interface RunProjection {
      */
     'claimed_seed_id'?: string | null;
     /**
-     * The work item this run owns, as its claim\'s `work.claimed` record declared it (ADR-0032; provider-stable key, e.g. `owner/repo#123`). Cleared by `work.released`.
+     * The work item this run owns, as its claim\'s `work.claimed` record declared it (provider-stable key, e.g. `owner/repo#123`). Cleared by `work.released`.
      */
     'current_work_item'?: string | null;
     /**

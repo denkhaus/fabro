@@ -67,13 +67,13 @@ export interface ServerNamespace {
      */
     'retention': ServerRetentionSettings;
     /**
-     * The per-run capability channel (ADR-0035, fork).
+     * The per-run capability channel (fork).
      */
     'run_channel': ServerRunChannelSettings;
     'logging': ServerLoggingSettings;
     'integrations': ServerIntegrationsSettings;
     /**
-     * The deterministic flow plane\'s liveness declaration (ADR-0061 decision 7).
+     * The deterministic flow plane\'s liveness declaration.
      */
     'flow_plane': ServerFlowPlaneSettings;
 }

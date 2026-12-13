@@ -201,7 +201,7 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * The line-health surface (denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
          * @summary Retrieve Line Health
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -345,7 +345,7 @@ export const SystemApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door: a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -445,7 +445,7 @@ export const SystemApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * The line-health surface (denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
          * @summary Retrieve Line Health
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -493,7 +493,7 @@ export const SystemApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door: a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -553,7 +553,7 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.getSystemIntegrations(options).then((request) => request(axios, basePath));
         },
         /**
-         * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+         * The line-health surface (denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
          * @summary Retrieve Line Health
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -589,7 +589,7 @@ export const SystemApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.getSystemStats(options).then((request) => request(axios, basePath));
         },
         /**
-         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
+         * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door: a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
          * @summary Prune Runs
          * @param {PruneRunsRequest} pruneRunsRequest
          * @param {*} [options] Override http request option.
@@ -648,7 +648,7 @@ export class SystemApi extends BaseAPI {
     }
 
     /**
-     * The line-health surface (ADR-0061 decision 7, denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the ADR-0060 alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
+     * The line-health surface (denkhaus/work#2170): the deterministic flow plane\'s liveness verdict for the work reconciler in the alarm shape, plus the landing-gate metrics over the trailing 24-hour window. The awaiting-merge escalation (`awaiting_merge_stalled`) rides inside the reconciler pass, so the pass-age verdict covers it — there is deliberately no second escalation liveness.
      * @summary Retrieve Line Health
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -688,7 +688,7 @@ export class SystemApi extends BaseAPI {
     }
 
     /**
-     * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door (ADR-0057): a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
+     * Deletes completed runs matching the provided filters, or previews the deletion set when dry-run is enabled. Every candidate goes through the delete door: a run under any deletion blocker is left out of the plan, so a preview never promises a delete the execution refuses. Age is a filter an operator may apply, never a reason to delete.
      * @summary Prune Runs
      * @param {PruneRunsRequest} pruneRunsRequest
      * @param {*} [options] Override http request option.

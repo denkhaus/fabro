@@ -15,7 +15,7 @@
 
 
 /**
- * Whether the observation demands a decision (a painpoint forces the adjudicator\'s agent pass), never triggers (a note), or names follow-on work deliberately postponed (a deferred — soft in the closure radius like a painpoint, never a fast-path trigger; the triager owns its disposition, denkhaus/work#1775). The canonical Rust type is `fabro_types::ObservationCategory` (ADR-0038\'s genus vocabulary), reused through `with_replacement` — no parallel DTO.
+ * Whether the observation demands a decision (a painpoint forces the adjudicator\'s agent pass), never triggers (a note), or names follow-on work deliberately postponed (a deferred — soft in the closure radius like a painpoint, never a fast-path trigger; the triager owns its disposition, denkhaus/work#1775). The canonical Rust type is `fabro_types::ObservationCategory` (the genus vocabulary), reused through `with_replacement` — no parallel DTO.
  */
 
 export const RunObservationCategory = {
