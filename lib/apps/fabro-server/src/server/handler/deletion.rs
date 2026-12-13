@@ -455,42 +455,31 @@ pub(in crate::server) async fn deletion_facts_of(
         }
     }
 
-    // The run's own association (denkhaus/work#2055): the summary row's
-    // `current_work_item` names the item the run's claim declared, and
-    // the ledger's latest claim of the run names the project it belongs
-    // to (a RELEASED claim still names it — the association outlives
-    // the claim). The state reads the materialized view, the linked
+    // The run's own association (denkhaus/work#2218): the LEDGER's
+    // latest claim of the run names the work item it worked — live or
+    // terminal (a released claim still names it). The summary row's
+    // `current_work_item` is no source: the fold clears it at
+    // WorkReleased/WorkLanded (work#1128), so a landed run's row reads
+    // empty while its item may still be open. The project comes with
+    // the claim; the state reads the materialized view, the linked
     // items' own rule: an item is known closed only when the view says
-    // so, so an unresolvable project or a view row never seen counts
-    // open — the conservative side for a delete.
-    let current_item = summary.current_work_item.as_deref();
-    let mut current_item_project: Option<Option<String>> = None;
-    if let Some(item_key) = current_item {
-        let claims = state
-            .work_store()
-            .latest_claims_of_runs(std::slice::from_ref(run_id))
-            .await
-            .map_err(|err| read_failed(run_id, "run claims", &err))?;
-        current_item_project = Some(
-            claims
-                .into_iter()
-                .find(|claim| claim.item_key == item_key)
-                .map(|claim| claim.project_id),
-        );
-    }
+    // so, so a view row never seen counts open — the conservative side
+    // for a delete. A run that never claimed is unblocked here.
     let mut open_current_work_item = false;
-    if let Some(item_key) = current_item {
-        let view = match current_item_project.flatten() {
-            Some(project) => state
-                .stores
-                .work_item_views
-                .get(&project, item_key)
-                .await
-                .map_err(|err| read_failed(run_id, "materialized item view", &err))?,
-            // No ledger row names the item's project: no view row can
-            // say closed, and unknown counts open.
-            None => None,
-        };
+    let latest_claim = state
+        .work_store()
+        .latest_claims_of_runs(std::slice::from_ref(run_id))
+        .await
+        .map_err(|err| read_failed(run_id, "run claims", &err))?
+        .into_iter()
+        .next();
+    if let Some(claim) = latest_claim {
+        let view = state
+            .stores
+            .work_item_views
+            .get(&claim.project_id, &claim.item_key)
+            .await
+            .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
         if linked_state_stale(
             view.as_ref().map(|view| view.fetched_at.timestamp_millis()),
             chrono::Utc::now().timestamp_millis(),
@@ -1009,26 +998,16 @@ pub(in crate::server) async fn page_deletion(
     // Every DISTINCT directly linked item of the page resolves once:
     // one claim-ledger read and one view read for the whole set
     // (ADR-0057 decision 3: only DIRECTLY linked items count). The
-    // page's current work items (denkhaus/work#2055) join the same
-    // set — the run's own association resolves through the same
-    // batched reads, and the ledger's latest claim of each run names
-    // the project its `current_work_item` belongs to.
+    // page's current work items (denkhaus/work#2218) join the same
+    // set — the ledger's latest claim of each run names the item and
+    // its project, live or terminal (the fold clears the row's
+    // `current_work_item` copy at land, so the row is no source).
     let current_threads: HashMap<RunId, (String, String)> = state
         .work_store()
         .latest_claims_of_runs(&run_ids)
         .await?
         .into_iter()
-        .filter_map(|claim| {
-            let item_key = runs
-                .iter()
-                .find(|run| run.id == claim.run_id)
-                .and_then(|run| run.current_work_item.clone())?;
-            // The ledger row must name the SAME item the row carries:
-            // a run whose claim history moved past its
-            // `current_work_item` has no thread to resolve, and the
-            // unknown project counts open below.
-            (claim.item_key == item_key).then_some((claim.run_id, (claim.project_id, item_key)))
-        })
+        .map(|claim| (claim.run_id, (claim.project_id, claim.item_key)))
         .collect();
     let mut distinct: Vec<(String, String)> = links
         .iter()
@@ -1119,16 +1098,14 @@ pub(in crate::server) async fn page_deletion(
             }
         }
 
-        // The run's own association (denkhaus/work#2055): the row's
-        // `current_work_item` blocks while the item is not known
-        // closed — an item the view never saw counts open, the
-        // conservative side, and a stale row marks the verdict's
-        // confidence without moving the blockers.
+        // The run's own association (denkhaus/work#2218): the ledger's
+        // latest claim names the item the run worked, and it blocks
+        // while the item is not known closed — an item the view never
+        // saw counts open, the conservative side, and a stale row
+        // marks the verdict's confidence without moving the blockers.
         let mut open_current_work_item = false;
-        if run.current_work_item.is_some() {
-            let view = current_threads
-                .get(&run_id)
-                .and_then(|item| views.get(item));
+        if let Some(item) = current_threads.get(&run_id) {
+            let view = views.get(item);
             if linked_state_stale(view.map(|view| view.fetched_at.timestamp_millis()), now_ms) {
                 run_state_stale = true;
             }

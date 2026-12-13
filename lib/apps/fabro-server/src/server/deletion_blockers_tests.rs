@@ -8,9 +8,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use chrono::Utc;
-use fabro_store::platform_records::ObservationState;
+use fabro_store::platform_records::{
+    ObservationState, PlatformRecord, RunCreatedRecord, RunLifecycleKind, WorkClaimedRecord,
+    WorkLandedRecord,
+};
 use fabro_types::{
-    DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem, PullRequestState, RunId, RunStatus,
+    DeletionBlocker, DeletionBlockerDetail, DeletionBlockerItem, PullRequestState, RunId,
+    RunStatus, SuccessReason,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -207,6 +211,87 @@ async fn seed_released_claim(state: &AppState, run_id: &RunId, item: &str) -> St
         .await
         .expect("release the claim");
     claim_id
+}
+
+/// A claimed-and-landed run, fold-driven: the summary row is the
+/// projector's output over appended records (RunCreated, the legal
+/// lifecycle chain to `succeeded`, WorkClaimed, WorkLanded) — the shape
+/// a landed run actually carries. The fold clears the row's
+/// `current_work_item` at the land (work#1128); the ledger's latest
+/// (landed) claim is the association that still names the item
+/// (work#2218).
+async fn seed_claimed_landed_run(state: &AppState, item: &str) -> RunId {
+    let run_id = RunId::new();
+    super::run_records::append(
+        state,
+        run_id,
+        PlatformRecord::RunCreated(RunCreatedRecord {
+            spec:         fabro_types::test_support::test_run_spec(),
+            title:        None,
+            parent_id:    None,
+            retried_from: None,
+            web_url:      None,
+        }),
+    )
+    .await
+    .expect("the created record appends");
+    let step = |kind, status| {
+        super::run_records::append(
+            state,
+            run_id,
+            PlatformRecord::RunLifecycle(super::run_records::transition(kind, status)),
+        )
+    };
+    step(RunLifecycleKind::Runnable, RunStatus::Runnable)
+        .await
+        .expect("runnable");
+    step(RunLifecycleKind::Starting, RunStatus::Starting)
+        .await
+        .expect("starting");
+    step(RunLifecycleKind::Running, RunStatus::Running)
+        .await
+        .expect("running");
+    step(RunLifecycleKind::Succeeded, RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    })
+    .await
+    .expect("succeeded");
+    let claim_id = seed_claim(state, &run_id, item).await;
+    super::run_records::append(
+        state,
+        run_id,
+        PlatformRecord::WorkClaimed(WorkClaimedRecord {
+            claim_id:   claim_id.clone(),
+            project_id: PROJECT.to_string(),
+            item_key:   item.to_string(),
+            lane:       "build".to_string(),
+        }),
+    )
+    .await
+    .expect("the claimed record appends");
+    state
+        .work_store()
+        .land(&claim_id, None)
+        .await
+        .expect("land the claim");
+    super::run_records::append(
+        state,
+        run_id,
+        PlatformRecord::WorkLanded(WorkLandedRecord {
+            claim_id:   claim_id.clone(),
+            project_id: PROJECT.to_string(),
+            item_key:   item.to_string(),
+        }),
+    )
+    .await
+    .expect("the landed record appends");
+    // The scratch dir the row fixture also creates for its run.
+    let root = fabro_config::Storage::new(state.server_storage_dir())
+        .run_scratch(&run_id)
+        .root()
+        .to_path_buf();
+    tokio::fs::create_dir_all(&root).await.expect("scratch dir");
+    run_id
 }
 
 async fn run_exists(state: &AppState, run_id: &RunId) -> bool {
@@ -644,6 +729,10 @@ async fn the_gatherer_reads_the_triage_state_from_the_materialized_state() {
 async fn the_gatherer_counts_a_live_claim() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    // The claimed item's view says closed (work#2218): the claim's own
+    // item association reads settled, so the verdict names exactly the
+    // live claim.
+    seed_closed_item(&state, ITEM).await;
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
 
@@ -674,6 +763,10 @@ async fn a_recorded_park_survives_the_server_restart_re_derivation() {
         };
     })
     .await;
+    // The claimed item's view says closed (work#2218): the claim's own
+    // item association reads settled, so the blockers stay exactly the
+    // park's two.
+    seed_closed_item(&state, ITEM).await;
     let claim_id = seed_claim(&state, &run_id, ITEM).await;
 
     // Before the restart: the park pins the item — not deletable.
@@ -934,30 +1027,31 @@ async fn a_human_needed_run_is_refused_on_every_door() {
 async fn a_live_claim_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
+    // The claimed item's view says closed (work#2218): the claim's own
+    // item association reads settled, so the row names exactly the
+    // live-claim blocker this pin is about.
+    seed_closed_item(&state, ITEM).await;
     let run_id = seed_run(&state, |_| {}).await;
     seed_claim(&state, &run_id, ITEM).await;
     assert_every_door_refuses(&state, &run_id, DeletionBlocker::LiveClaim, Vec::new()).await;
 }
 
-/// work#2055: the sweep's exact shape — a SUCCEEDED run whose summary
-/// carries a `current_work_item` that resolves to an OPEN item, with an
-/// empty link chain and a RELEASED claim, reads NOT deletable under the
-/// new named blocker (before it: deletable with empty blockers, one
-/// bulk-delete away from destroying the run's checkpoint chain).
+/// work#2218, on the landed run's real shape: the fold cleared the
+/// summary row's `current_work_item` at the land (work#1128), and the
+/// ledger's latest (landed) claim is the association that still names
+/// the item. While that item reads not closed — here the view says
+/// OPEN — the run is NOT deletable. The hand-seeded row of work#2055
+/// (a row copy surviving the land) was an unreachable production
+/// state; the records, not a seeded field, drive this fixture.
 #[tokio::test]
 async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
     seed_open_item(&state, ITEM).await;
-    let run_id = seed_run(&state, |projection| {
-        projection.current_work_item = Some(ITEM.to_string());
-    })
-    .await;
-    // The claim released at the run's terminal exit — the association
-    // the summary carries is all that names the unfinished work.
-    seed_released_claim(&state, &run_id, ITEM).await;
-    // Fixture self-check: the row carries the association the sweep
-    // found on prod (the evaluator's input, not the ledger's).
+    let run_id = seed_claimed_landed_run(&state, ITEM).await;
+    // Fixture self-check: the fold, not a hand-seed, drove the row —
+    // the landed run's row copy is cleared, and the ledger is what
+    // names the unfinished work.
     let row = state
         .stores
         .run_summaries
@@ -966,9 +1060,8 @@ async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
         .expect("run row read")
         .expect("run row exists");
     assert_eq!(
-        row.current_work_item.as_deref(),
-        Some(ITEM),
-        "the seeded row carries the current_work_item association"
+        row.current_work_item, None,
+        "the fold cleared the landed run's current_work_item"
     );
     assert_every_door_refuses(
         &state,
@@ -979,19 +1072,15 @@ async fn an_open_current_work_item_refuses_the_delete_on_every_door() {
     .await;
 }
 
-/// The control arm of work#2055: a current work item the materialized
-/// view knows CLOSED does not block — the run's work landed as far as
-/// the tracker says.
+/// The drain path of work#2218: the same fold-driven landed shape with
+/// the item the ledger names CLOSED — the run's work landed as far as
+/// the tracker says, and the run stays deletable.
 #[tokio::test]
 async fn a_closed_current_work_item_stays_deletable() {
     let state = test_app_state_with_isolated_storage();
     seed_project(&state).await;
     seed_closed_item(&state, ITEM).await;
-    let run_id = seed_run(&state, |projection| {
-        projection.current_work_item = Some(ITEM.to_string());
-    })
-    .await;
-    seed_released_claim(&state, &run_id, ITEM).await;
+    let run_id = seed_claimed_landed_run(&state, ITEM).await;
 
     assert_eq!(
         deletion_blockers_of(&state, &run_id)
@@ -1262,8 +1351,10 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
         projection.status = RunStatus::HumanNeeded;
     })
     .await;
-    // 3. live_claim: the run holds a claim in state granted.
+    // 3. live_claim: the run holds a claim in state granted (its item's view says
+    //    closed, so the claim's own association adds no blocker — work#2218).
     let claim_run = seed_run(&state, |_| {}).await;
+    seed_closed_item(&state, "denkhaus/work#31").await;
     seed_claim(&state, &claim_run, "denkhaus/work#31").await;
     // 4. untriaged_observations: a record with no link and no decision.
     let untriaged = seed_run(&state, |_| {}).await;
@@ -1316,14 +1407,11 @@ async fn the_page_indicator_names_each_blocker_with_its_trigger() {
             .await
             .expect("another run works the item");
     }
-    // 8. open_current_work_item (work#2055): the run's own association resolves to
-    //    an open item — the claim released, the summary still carries the item.
-    let current = seed_run(&state, |projection| {
-        projection.current_work_item = Some("denkhaus/work#75".to_string());
-    })
-    .await;
+    // 8. open_current_work_item (work#2218): the run's landed shape — the fold
+    //    cleared the row's copy, and the ledger's latest (landed) claim names an
+    //    item the view says is open.
     seed_open_item(&state, "denkhaus/work#75").await;
-    seed_released_claim(&state, &current, "denkhaus/work#75").await;
+    let current = seed_claimed_landed_run(&state, "denkhaus/work#75").await;
     // 9. pr_open: the run has a pull request that is not merged or closed.
     let pr = seed_run(&state, |projection| {
         projection.pull_request = Some(fabro_types::PullRequestLink {
