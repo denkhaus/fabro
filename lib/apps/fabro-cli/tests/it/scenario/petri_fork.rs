@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use fabro_test::test_context;
+use fabro_types::RunStatusKind;
 
 use super::petri::{
     RunningServer, run_detached, run_json, wait_for_status, wait_for_success, write_petri_workflow,
@@ -261,8 +262,16 @@ async fn a_retry_reruns_the_failed_stage_and_succeeds_when_the_failure_was_trans
     let marker = context.temp_dir.join("flaky.marker");
     let bundle = write_petri_workflow(&context, &flaky_dot(&marker));
     let source = run_detached(&context, &server, &bundle);
-    let status = wait_for_status(&server, &source, &["succeeded", "failed"]).await;
-    assert_eq!(status, "failed", "the first run fails on `flaky`");
+    let status = wait_for_status(&server, &source, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
+    assert_eq!(
+        status,
+        RunStatusKind::Failed,
+        "the first run fails on `flaky`"
+    );
     assert!(marker.exists(), "the first run left its marker");
     assert_eq!(nodes(&timeline(&server, &source).await), [
         "start", "one", "flaky"
