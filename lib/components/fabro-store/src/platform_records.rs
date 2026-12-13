@@ -36,7 +36,7 @@ use fabro_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Row as _, Sqlite, SqlitePool};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray, VariantNames};
 
 use crate::{Error, Result};
 
@@ -585,7 +585,9 @@ pub const MAX_OBSERVATION_TEXT_CHARS: usize = 2000;
 /// (work#1372) — the feed's filter derives it from the `runs` archive
 /// overlay, so the materialized column of an archived run's records
 /// keeps its pre-archive state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString, VariantNames,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ObservationState {

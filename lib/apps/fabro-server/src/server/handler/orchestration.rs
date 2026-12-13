@@ -80,6 +80,23 @@ struct ObservationFeedQuery {
     page:     Option<u32>,
 }
 
+/// Parse a feed filter's wire string through the enum's derived
+/// `EnumString`, with the 400 naming every variant from strum
+/// `VariantNames`: the wire vocabulary AND its prose list are the
+/// enum's own, never a hand-written cascade that drifts on every
+/// rename (denkhaus/work#1622, the AGENTS.md strum policy).
+fn wire_enum<T>(raw: &str, label: &str) -> Result<T, ApiError>
+where
+    T: std::str::FromStr + strum::VariantNames,
+{
+    raw.parse::<T>().map_err(|_| {
+        ApiError::bad_request(format!(
+            "unknown {label} '{raw}' ({})",
+            <T as strum::VariantNames>::VARIANTS.join(" | ")
+        ))
+    })
+}
+
 /// The global observations feed: every run's observation records in one
 /// server-paged listing, newest first by default. Matching rides the
 /// MATERIALIZED triage state (work#1385): the write doors keep the
@@ -117,34 +134,16 @@ async fn list_global_observations(
         ),
         None => None,
     };
-    let category = match params.category.as_deref() {
-        None => None,
-        Some("painpoint") => Some(fabro_types::ObservationCategory::Painpoint),
-        Some("note") => Some(fabro_types::ObservationCategory::Note),
-        Some("deferred") => Some(fabro_types::ObservationCategory::Deferred),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown category '{other}' (painpoint | note | deferred)"
-            )));
-        }
-    };
-    let triage_filter = match params.triage.as_deref() {
-        None => None,
-        Some("none") => Some(ObservationState::None),
-        Some("untriaged") => Some(ObservationState::Untriaged),
-        Some("filed") => Some(ObservationState::Filed),
-        Some("in_progress") => Some(ObservationState::InProgress),
-        Some("closed") => Some(ObservationState::Closed),
-        Some("reviewed") => Some(ObservationState::Reviewed),
-        Some("filing_blocked") => Some(ObservationState::FilingBlocked),
-        Some("archived") => Some(ObservationState::Archived),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "unknown state '{other}' (none | untriaged | filed | in_progress | closed \
-                 | reviewed | filing_blocked | archived)"
-            )));
-        }
-    };
+    let category = params
+        .category
+        .as_deref()
+        .map(|raw| wire_enum::<fabro_types::ObservationCategory>(raw, "category"))
+        .transpose()?;
+    let triage_filter = params
+        .triage
+        .as_deref()
+        .map(|raw| wire_enum::<ObservationState>(raw, "state"))
+        .transpose()?;
 
     let store = state.stores.run_summaries.platform_records();
     let offset = (page - 1) * page_size;
