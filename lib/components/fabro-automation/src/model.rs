@@ -245,7 +245,7 @@ pub fn validate_workflow_source(
         .map_err(|source| AutomationValidationError::InvalidWorkflowSource { source })
 }
 
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "the schedule trigger carries the read model's runtime facts (skip, breaker, \
               provider window, quiet cause, health — each optional, each named), so the size \
