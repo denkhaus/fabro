@@ -1040,6 +1040,131 @@ async fn a_filing_blocked_observation_refuses_the_delete_on_every_door() {
     assert_every_door_refuses(&state, &run_id, DeletionBlocker::FilingBlocked, Vec::new()).await;
 }
 
+//
+// The read-time archive rule at the delete door (work#1926, on
+// work#1372's Option B): an archived run's observation records read
+// the terminal `archived` state, materialized pre-archive states
+// notwithstanding, so neither record blocker ever names an ARCHIVED
+// run — the delete verdict agrees with the feed's archived rendering.
+// The NON-archived reading stays pinned by the refusal tests above.
+//
+
+#[tokio::test]
+async fn an_archived_run_with_materialized_untriaged_records_is_deletable() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    let seq = seed_observation(&state, &run_id).await;
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .materialize_observation_triage(
+            &run_id,
+            seq,
+            fabro_store::platform_records::ObservationState::Untriaged,
+        )
+        .await
+        .expect("materialize untriaged");
+    // The archived state itself satisfies the observations blocker.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        Vec::new(),
+        "an archived run's untriaged record no longer blocks the delete"
+    );
+    delete(&app(&state), &run_id, false, StatusCode::NO_CONTENT).await;
+    assert!(!run_exists(&state, &run_id).await);
+}
+
+#[tokio::test]
+async fn an_archived_run_with_materialized_filing_blocked_records_is_deletable() {
+    let state = test_app_state_with_isolated_storage();
+    let run_id = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    let seq = seed_observation(&state, &run_id).await;
+    state
+        .work_store()
+        .decide_observation(&run_id, seq, "filing_blocked", "filing failed", None)
+        .await
+        .expect("seed decision");
+    state
+        .stores
+        .run_summaries
+        .platform_records()
+        .materialize_observation_triage(
+            &run_id,
+            seq,
+            fabro_store::platform_records::ObservationState::FilingBlocked,
+        )
+        .await
+        .expect("materialize filing_blocked");
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        Vec::new(),
+        "an archived run's filing-blocked record no longer blocks the delete"
+    );
+    // The batch door deletes it too (conflict-free).
+    let body = batch_delete(&app(&state), &run_id, false).await;
+    assert_eq!(
+        body["results"][0]["ok"], true,
+        "the batch door deletes: {body}"
+    );
+    assert!(!run_exists(&state, &run_id).await);
+}
+
+/// The page indicator reads the same rule as the door: one page, an
+/// archived run with an untriaged record beside a NON-archived run with
+/// the same record — only the archived row settles.
+#[tokio::test]
+async fn the_page_indicator_treats_an_archived_runs_records_as_settled() {
+    let state = test_app_state_with_isolated_storage();
+    let archived = seed_run(&state, |projection| {
+        projection.archived_at = Some(Utc::now());
+    })
+    .await;
+    seed_observation(&state, &archived).await;
+    let live = seed_run(&state, |_| {}).await;
+    seed_observation(&state, &live).await;
+    let page: Vec<fabro_types::Run> = {
+        let mut rows = Vec::new();
+        for run_id in [&archived, &live] {
+            rows.push(
+                state
+                    .stores
+                    .run_summaries
+                    .get(run_id, Utc::now())
+                    .await
+                    .expect("run row read")
+                    .expect("run row exists"),
+            );
+        }
+        rows
+    };
+    let page = handler::deletion::page_deletion(&state, &page)
+        .await
+        .expect("the page derivation reads");
+    assert_eq!(
+        page.blockers.get(&archived),
+        Some(&Vec::new()),
+        "the archived row's untriaged record no longer blocks"
+    );
+    assert_eq!(
+        page.blockers.get(&live),
+        Some(&vec![DeletionBlockerDetail::of(
+            DeletionBlocker::UntriagedObservations
+        )]),
+        "the non-archived row keeps the untriaged blocker"
+    );
+}
+
 #[tokio::test]
 async fn an_open_linked_item_refuses_the_delete_on_every_door() {
     let state = test_app_state_with_isolated_storage();

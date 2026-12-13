@@ -88,8 +88,14 @@ pub(in crate::server) struct DeletionFacts {
     /// The run holds a claim in state granted or active.
     pub(in crate::server) live_claim:                   bool,
     /// Every observation record's materialized triage state.
-    /// Every observation record's materialized triage state
-    /// ([`ObservationState`], work#1385).
+    /// Every observation record's triage state AS THE DELETION SURFACES
+    /// READ IT ([`ObservationState`], work#1385): the materialized state
+    /// (or the write doors' derivation when the read model has no row),
+    /// EXCEPT that an archived run's records read the terminal `archived`
+    /// state (work#1926 — the read-time archive rule of work#1372,
+    /// extended to the delete verdict): the operator's archive decision
+    /// IS a review decision, so it settles every record whatever state
+    /// materialized before the archive.
     pub(in crate::server) observations:                 Vec<ObservationState>,
     /// The DISTINCT directly linked items that are open and not worked
     /// (work#2120): the concrete evidence behind the
@@ -210,6 +216,10 @@ pub(in crate::server) fn record_triage_state(
 /// blockers (the `filed` and `in_progress` states are named by the
 /// item-state blockers instead, so a record linked to a closed item
 /// passes even if its own materialized state still reads `filed`).
+/// The terminal `archived` state (work#1926) settles the same way: the
+/// gatherers hand an archived run's records that state through the
+/// read-time archive rule (work#1372), so neither record blocker ever
+/// names an archived run.
 /// Only DIRECTLY linked items count: the run protects its records while
 /// a linked item is open; a later run working that item protects its
 /// own reasons in turn (ADR-0057 decision 3).
@@ -390,25 +400,40 @@ pub(in crate::server) async fn deletion_facts_of(
         .linked_items_for_run(run_id)
         .await
         .map_err(|err| read_failed(run_id, "observation links", &err))?;
-    let observations = records
-        .iter()
-        .map(|record| {
-            let category = match &record.record {
-                PlatformRecord::ObservationRecorded(observation) => observation.category,
-                // read_kind names ObservationRecorded only; the
-                // conservative owes-a-decision default otherwise.
-                _ => fabro_types::ObservationCategory::Painpoint,
-            };
-            record_triage_state(
-                category,
-                record.seq,
-                &mut triage,
-                &links,
-                &decisions,
-                chrono::Utc::now().timestamp_millis(),
-            )
-        })
-        .collect();
+    // The read-time archive rule as the delete door reads it (work#1926,
+    // on work#1372's Option B): an archived run's observation records
+    // are SETTLED — every record reads the terminal `archived` state,
+    // its materialized pre-archive state notwithstanding, so
+    // `untriaged_observations` and `filing_blocked` never block an
+    // ARCHIVED run's delete. The feed already renders those records as
+    // terminally `archived` through the same rule; the delete verdict now
+    // agrees with it. A NON-archived run's records keep the
+    // materialized/derived reading unchanged, and every other blocker
+    // (the link-derived ones included) keeps its own reading for
+    // archived runs too.
+    let observations = if summary.lifecycle.archived_at.is_some() {
+        records.iter().map(|_| ObservationState::Archived).collect()
+    } else {
+        records
+            .iter()
+            .map(|record| {
+                let category = match &record.record {
+                    PlatformRecord::ObservationRecorded(observation) => observation.category,
+                    // read_kind names ObservationRecorded only; the
+                    // conservative owes-a-decision default otherwise.
+                    _ => fabro_types::ObservationCategory::Painpoint,
+                };
+                record_triage_state(
+                    category,
+                    record.seq,
+                    &mut triage,
+                    &links,
+                    &decisions,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .collect()
+    };
 
     // Only DIRECTLY linked items count (ADR-0057 decision 3).
     let mut distinct: Vec<(String, String)> = links
@@ -1088,7 +1113,21 @@ pub(in crate::server) async fn page_deletion(
             );
             observations.insert(record.seq, state);
         }
-        let record_states: Vec<ObservationState> = observations.values().copied().collect();
+        // The door's own read-time archive rule (work#1926): the facts
+        // the evaluator reads carry the terminal `archived` state for
+        // EVERY record of an archived run, materialized pre-archive
+        // states notwithstanding — the page indicator and the delete
+        // door agree. The `triage_states` map above (the untriaged
+        // counts' input) keeps the materialized reading: this rule
+        // moves the deletion verdict only.
+        let record_states: Vec<ObservationState> = if run.lifecycle.archived_at.is_some() {
+            page_records
+                .iter()
+                .map(|_| ObservationState::Archived)
+                .collect()
+        } else {
+            observations.values().copied().collect()
+        };
         triage_states.insert(run_id, observations);
 
         // The linked items' states, one level deep: a live claim makes
