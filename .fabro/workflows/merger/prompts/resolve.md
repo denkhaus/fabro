@@ -165,6 +165,27 @@ run procedure that follows it.
   settlement. These are READ-ONLY twins — never edit, file, or close
   through them; the adjudicator owns the content world.
 
+- **Read-side CLI diagnostics ride the run channel** (denkhaus/work#1911):
+  the sandbox holds NO user credential, so the installed CLI against
+  the public server URL answers "Authentication required" — never that
+  URL. Every shell this run spawns carries the per-run capability
+  channel (ADR-0035): `FABRO_SERVER=/run/fabro/channel.sock` plus the
+  run's handshake token. The channel stamps the run's worker principal
+  (`agent:run_tools`), which serves run reads and work reads — no
+  interactive login exists or is needed:
+  - `fabro events <run> --pretty --server "$FABRO_SERVER"` — a packet
+    run's event stream, the diagnosis entry point when you need WHY a
+    merge door declined or a run parked (add `--tail N` or `--since
+    42m` as needed; `--json` when a probe parses the output).
+  - `fabro work --server "$FABRO_SERVER" show --project fabro <key>`
+    — an item's state and body without the tool round-trip (the same
+    read the tool door above grants; read-only, never a write verb).
+
+  Pass `--server "$FABRO_SERVER"` on EVERY CLI call: the public
+  default is wrong inside a sandbox, and a bare call that auth-fails
+  against the production URL is a routing mistake, not a missing
+  credential.
+
 ## Hard rules
 
 - The line branch is never yours to write. The merge door is the only

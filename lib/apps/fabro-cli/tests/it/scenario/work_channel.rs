@@ -355,6 +355,39 @@ async fn the_cli_reaches_the_engine_only_through_the_run_channel() {
         stdout_of(&show)
     );
 
+    // events (denkhaus/work#1911): the merger resolve pass's read-side
+    // diagnosis entry point — the worker principal serves the run-read
+    // doors (resolve, state, the stream), so `fabro events` runs over
+    // the channel with no interactive login. The created run's stream
+    // may be empty; the pin is the AUTH outcome (exit 0, never the
+    // "Authentication required" the public URL answers), because the
+    // handshake-only child holds no credential that could pass any
+    // other way.
+    let events = cli_over_channel(
+        &socket,
+        &token,
+        &[
+            "events",
+            &run_id.to_string(),
+            "--pretty",
+            "--server",
+            socket.to_str().expect("the socket path is UTF-8"),
+        ],
+        None,
+    );
+    let events_text = format!("{}{}", stdout_of(&events), stderr_of(&events));
+    assert!(
+        events.status.success(),
+        "fabro events through the channel: {}",
+        stderr_of(&events)
+    );
+    assert!(
+        !events_text
+            .to_lowercase()
+            .contains("authentication required"),
+        "the channel answers the worker principal, never a login demand: {events_text}"
+    );
+
     // create: the draft travels over the socket and the new key returns.
     // The mandatory filing flags (work#2026) ride every CLI filing.
     let create = cli_over_channel(
