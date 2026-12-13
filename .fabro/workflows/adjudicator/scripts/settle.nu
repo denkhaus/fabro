@@ -94,15 +94,40 @@
 # lap on a closed item is a typed skip, never a write). The
 # work#1953 sweep's queue parks drive the same door after their
 # merge=refused mark — idempotent on terminal targets.
+# The orphaned-park drain arm (work#2212, operator-settled 2026-12-13):
+# the parks a SETTLED merge verdict left behind. A finished park whose
+# merge verdict is enabled, refused or verified hangs in
+# blocked(parked) forever when its claim is gone and its item closed:
+# the stale-park sweep needs the plain queue listing, the
+# claims-ledger resolve arm needs a live claim, the closing pass
+# closes only closable work, and the reconciler releases claims but
+# never touches runs (the ~71-run frozen population the item names).
+# The arm reads the THREE verdict-filtered merge reads (the settled
+# runs left the plain anti-join) and drives the run-resolve door for
+# every candidate, ONE call per run. The GUARDS: the finished-park
+# shape only (a terminal run answers idempotently — never called), an
+# OPEN item never resolves (ADR-0057 — a human still decides; the
+# seven hard parks stay), an item-less entry has no signal, and a live
+# claim means the machinery still owns the run. The lap's notes dedupe
+# (a settled verdict note or a park-resolved note names the run
+# before the door is called again) and each resolution records its
+# park-resolved note LAST — the lap dedupe and the operator's record.
+# Routing is untouched: a drained orphan was never a packet.
 # Fact-failure discipline: a failed door read or a missing stdin record
 # fails the stage (exit 1, the engine retries); a note without a
 # parseable run id settles nothing (fail-open per note).
 
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv,
-    run-resolve-argv, work-claims-argv, work-show-argv, read-queue-hard,
-    mark-run-hard, emit-envelope
+    run-resolve-argv, work-claims-argv, project-claims-argv, work-show-argv,
+    read-queue-hard, mark-run-hard, emit-envelope
 ]
+
+# The finished-park predicate (denkhaus/work#2155's vocabulary): the
+# orphan drain arm (work#2212) keeps its door calls tight with the one
+# shared predicate — the same shape the closing pass's park-resolve arm
+# tests and the queue doors admit.
+use ../../../scripts/lib/terminal_status.nu [is-finished-park]
 
 const CALLER = 'adjudicator-settle'
 const FIELD = 'merge'
@@ -167,10 +192,18 @@ def read-item-state [project: any, work_item: any]: nothing -> any {
 # they pin is not). HARD on transport failure: a failed read fails the
 # stage (the engine retries).
 def read-claims []: nothing -> list<any> {
+    read-project-claims 'self'
+}
+
+# One EXPLICIT project's live claims through the ledger door
+# (work#2212): the orphan drain walks queue entries whose project need
+# not be the caller's own — the closing pass's admission pre-check
+# walks the same shapes. The parse is this file's one claims home.
+def read-project-claims [project: string]: nothing -> list<any> {
     let srv = (server $CALLER)
-    let res = (cli $CALLER (work-claims-argv $srv))
+    let res = (cli $CALLER (project-claims-argv $srv $project))
     if $res.exit_code != 0 {
-        print -e $"($CALLER): work claims read failed: ($res.stderr | str trim | str substring 0..240)"
+        print -e $"($CALLER): work claims read failed for ($project): ($res.stderr | str trim | str substring 0..240)"
         exit 1
     }
     let parsed = (try { $res.stdout | from json } catch { null })
@@ -254,6 +287,71 @@ def resolve-settled-parks [resolved: list<string>]: nothing -> list<string> {
         $resolved_now = ($resolved_now | append $run_id)
     }
     $resolved_now
+}
+
+# The orphaned-park drain arm (work#2212): every finished park the
+# THREE verdict-filtered merge reads name — a settled verdict's park —
+# with the context-dependent decision per run (see the header). The
+# door invocation mirrors the resolve arm's (work#2081) and the
+# closing pass's park-resolve arm (work#2155): one run-resolve call,
+# the typed refusals the door JUDGING the target — a skip, never a
+# stage failure. Returns the drained run ids. The lap's notes
+# (`settled`, `resolved`) and this visit's own resolutions
+# (`resolved_now`) dedupe before the door: one call per run.
+def drain-orphaned-parks [
+    settled: list<string>,
+    resolved: list<string>,
+    resolved_now: list<string>
+]: nothing -> list<string> {
+    mut drained = []
+    mut claims_cache = {}
+    for verdict in ['enabled' 'refused' 'verified'] {
+        for entry in (read-queue-hard $CALLER 'merge' 'develop' $verdict) {
+            let run_id = ($entry | get -o run | default {} | get -o id | default '')
+            if ($run_id | is-empty) { continue }
+            if ($run_id in $settled) or ($run_id in $resolved) or ($run_id in $resolved_now) or ($run_id in $drained) { continue }
+            # The finished-park shape only (work#2155's vocabulary, the
+            # predicate the queue doors admit by): a terminal run
+            # answers idempotently — never called; the non-park shapes
+            # never list here anyway, the check keeps the door call
+            # tight.
+            let lifecycle = ($entry | get -o run | default {} | get -o lifecycle | default {} | get -o status | default {})
+            if not (is-finished-park ($lifecycle | get -o kind | default '') ($lifecycle | get -o blocked_reason | default null)) { continue }
+            let work_item = ($entry | get -o work_item | default null)
+            let project = ($entry | get -o project | default null)
+            if ($work_item | is-empty) or ($project | is-empty) { continue }
+            # THE GUARD: an OPEN item never resolves (ADR-0057 — a
+            # human still decides; the hard parks stay). The close
+            # disposition IS the answer: the door's closed state covers
+            # both close senses (landed and refused), no signal stays
+            # untouched.
+            let state = (read-item-state $project $work_item)
+            if $state != 'closed' { continue }
+            # No live claim: the run the machinery no longer holds is
+            # the orphan — a live claim means the closing pass or the
+            # reconciler still owns it.
+            if (($claims_cache | get -o $project) == null) {
+                $claims_cache = ($claims_cache | insert $project (read-project-claims $project))
+            }
+            let live = ($claims_cache | get $project)
+            if ($live | any {|c| ($c | get -o runId | default '') == $run_id}) { continue }
+            let done = (resolve-park $run_id)
+            if $done == null { continue }
+            # The park-resolved note — the lap dedupe (the `resolutions`
+            # reader) AND the operator's record — recorded LAST
+            # (retry-safe, the same order the other arms use).
+            let note = ((resolved-note $run_id ('the orphaned park drains — the merge verdict is settled, the item ' + $work_item + ' is closed, no claim holds (work#2212)')).text)
+            let srv = (server $CALLER)
+            let res = (cli $CALLER (observation-record-argv $srv 'note' $note))
+            if $res.exit_code != 0 {
+                print -e $"($CALLER): resolution note failed for ($run_id): ($res.stderr | str trim | str substring 0..240)"
+                exit 1
+            }
+            print ($CALLER + ': drained orphaned park ' + $run_id + ' — item ' + $work_item + ' closed, no claim (work#2212)')
+            $drained = ($drained | append $run_id)
+        }
+    }
+    $drained
 }
 
 # The stale-park sweep (work#1953): every parked entry the record's
@@ -341,9 +439,18 @@ def main [--smoke]: nothing -> nothing {
     # the queue-invisible parks — a settled park (item closed) resolves
     # to its recorded terminal verdict without restart or operator
     # action. Routing is untouched: a resolved park was never a packet.
-    let resolved_now = (resolve-settled-parks (resolutions $observations))
+    let resolved_notes = (resolutions $observations)
+    let resolved_now = (resolve-settled-parks $resolved_notes)
     if ($resolved_now | is-not-empty) {
         print $"($CALLER): resolved \(($resolved_now | length)\) settled park\(s\) \(work#2081\)"
+    }
+    # The orphaned-park drain (work#2212): the settled-verdict parks the
+    # other arms cannot see — the verdict-filtered reads walk them, one
+    # resolve call per run, the lap's notes dedupe. Routing is
+    # untouched: a drained orphan was never a packet.
+    let drained = (drain-orphaned-parks $settled $resolved_notes $resolved_now)
+    if ($drained | is-not-empty) {
+        print $"($CALLER): drained \(($drained | length)\) orphaned park\(s\) \(work#2212\)"
     }
     let packets = ($record | get -o packets | default [])
     let had_packets = (not ($packets | is-empty))

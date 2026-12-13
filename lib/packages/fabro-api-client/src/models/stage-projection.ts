@@ -129,7 +129,7 @@ export interface StageProjection {
      */
     'agent_tools'?: Array<ToolSummary>;
     /**
-     * The observations this stage recorded through the fabro_observation_record tool (ADR-0038: the genus is the observation, a painpoint is one category), folded from the run\'s observation.recorded platform records by stage position. Absent when the stage recorded nothing durable.
+     * The observations this stage recorded through the fabro_observation_record tool (the genus is the observation, a painpoint is one category), folded from the run\'s observation.recorded platform records by stage position. Absent when the stage recorded nothing durable.
      */
     'observations'?: Array<StageObservation>;
     'inference'?: StageInferenceProjection | null;

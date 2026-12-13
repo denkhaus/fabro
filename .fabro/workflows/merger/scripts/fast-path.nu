@@ -313,8 +313,14 @@ def main [--smoke]: nothing -> nothing {
 
         if $entry.verdict == "parked" {
             # An open escalation re-enters: the agent pass re-engages
-            # with the conflict's context.
-            $packets = ($packets | append {run_id: $run_id, verdict: "parked", kind: "parked", pull_request: ($entry.run | get -o pull_request | default null)})
+            # with the conflict's context. The packet carries the
+            # claimed item inline (work#1910): its full provider-stable
+            # key (work_item/project) and the acceptance fold — so the
+            # resolve pass reads the item's done-state WITHOUT any door
+            # (the archived-superseded settlement keys on it) and can
+            # verify through fabro_work_show with the full key, never a
+            # bare number it would have to compose first.
+            $packets = ($packets | append {run_id: $run_id, verdict: "parked", kind: "parked", pull_request: ($entry.run | get -o pull_request | default null), work_item: ($entry | get -o work_item | default null), project: ($entry | get -o project | default null), acceptance: ($entry | get -o acceptance | default null)})
             continue
         }
 
@@ -331,7 +337,7 @@ def main [--smoke]: nothing -> nothing {
         let merge_res = (cli $CALLER (run-merge-argv $srv $run_id))
         if $merge_res.exit_code != 0 {
             if ($merge_res.stderr | str contains '[merge_conflict]') {
-                $packets = ($packets | append {run_id: $run_id, verdict: "pending", kind: "conflict", pull_request: ($entry.run | get -o pull_request | default null)})
+                $packets = ($packets | append {run_id: $run_id, verdict: "pending", kind: "conflict", pull_request: ($entry.run | get -o pull_request | default null), work_item: ($entry | get -o work_item | default null), project: ($entry | get -o project | default null), acceptance: ($entry | get -o acceptance | default null)})
                 continue
             }
             print -e $"($CALLER): run merge failed for ($run_id): ($merge_res.stderr | str trim | str substring 0..300)"

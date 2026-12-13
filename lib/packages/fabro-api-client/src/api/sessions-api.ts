@@ -139,7 +139,7 @@ export const SessionsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * Creates a RUNLESS Ask Fabro session (ADR-0046 phase 2, work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
+         * Creates a RUNLESS Ask Fabro session (work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
          * @summary Create runless session
          * @param {CreateSessionRequest} createSessionRequest
          * @param {*} [options] Override http request option.
@@ -409,7 +409,7 @@ export const SessionsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * The global Ask Fabro session index (ADR-0046): every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
+         * The global Ask Fabro session index: every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
          * @summary List all sessions
          * @param {number} [pageLimit]
          * @param {number} [pageOffset]
@@ -460,7 +460,7 @@ export const SessionsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * The session archaeology read door (ADR-0046 phase 2, work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology read door (work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Read a compacted session transcript
          * @param {string} id
          * @param {number} [maxTokens]
@@ -505,7 +505,7 @@ export const SessionsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * The session archaeology search door (ADR-0046 phase 2, work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology search door (work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Search Ask Fabro sessions
          * @param {string} q The search keyword; matched as a case-insensitive substring.
          * @param {number} [pageLimit]
@@ -558,7 +558,7 @@ export const SessionsApiAxiosParamCreator = function (configuration?: Configurat
             };
         },
         /**
-         * The server-enforced Ask Fabro capability flip (ADR-0046): moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
+         * The server-enforced Ask Fabro capability flip: moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
          * @summary Set the session\'s tool capability
          * @param {string} id
          * @param {SetSessionCapabilityRequest} setSessionCapabilityRequest
@@ -685,7 +685,7 @@ export const SessionsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Creates a RUNLESS Ask Fabro session (ADR-0046 phase 2, work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
+         * Creates a RUNLESS Ask Fabro session (work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
          * @summary Create runless session
          * @param {CreateSessionRequest} createSessionRequest
          * @param {*} [options] Override http request option.
@@ -769,7 +769,7 @@ export const SessionsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The global Ask Fabro session index (ADR-0046): every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
+         * The global Ask Fabro session index: every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
          * @summary List all sessions
          * @param {number} [pageLimit]
          * @param {number} [pageOffset]
@@ -784,7 +784,7 @@ export const SessionsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The session archaeology read door (ADR-0046 phase 2, work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology read door (work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Read a compacted session transcript
          * @param {string} id
          * @param {number} [maxTokens]
@@ -798,7 +798,7 @@ export const SessionsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The session archaeology search door (ADR-0046 phase 2, work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology search door (work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Search Ask Fabro sessions
          * @param {string} q The search keyword; matched as a case-insensitive substring.
          * @param {number} [pageLimit]
@@ -813,7 +813,7 @@ export const SessionsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The server-enforced Ask Fabro capability flip (ADR-0046): moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
+         * The server-enforced Ask Fabro capability flip: moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
          * @summary Set the session\'s tool capability
          * @param {string} id
          * @param {SetSessionCapabilityRequest} setSessionCapabilityRequest
@@ -872,7 +872,7 @@ export const SessionsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.createRunSession(id, createRunSessionRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Creates a RUNLESS Ask Fabro session (ADR-0046 phase 2, work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
+         * Creates a RUNLESS Ask Fabro session (work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
          * @summary Create runless session
          * @param {CreateSessionRequest} createSessionRequest
          * @param {*} [options] Override http request option.
@@ -938,7 +938,7 @@ export const SessionsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.listSessionEvents(id, sinceSeq, limit, options).then((request) => request(axios, basePath));
         },
         /**
-         * The global Ask Fabro session index (ADR-0046): every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
+         * The global Ask Fabro session index: every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
          * @summary List all sessions
          * @param {number} [pageLimit]
          * @param {number} [pageOffset]
@@ -950,7 +950,7 @@ export const SessionsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.listSessions(pageLimit, pageOffset, order, options).then((request) => request(axios, basePath));
         },
         /**
-         * The session archaeology read door (ADR-0046 phase 2, work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology read door (work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Read a compacted session transcript
          * @param {string} id
          * @param {number} [maxTokens]
@@ -961,7 +961,7 @@ export const SessionsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.readSessionTranscript(id, maxTokens, options).then((request) => request(axios, basePath));
         },
         /**
-         * The session archaeology search door (ADR-0046 phase 2, work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
+         * The session archaeology search door (work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
          * @summary Search Ask Fabro sessions
          * @param {string} q The search keyword; matched as a case-insensitive substring.
          * @param {number} [pageLimit]
@@ -973,7 +973,7 @@ export const SessionsApiFactory = function (configuration?: Configuration, baseP
             return localVarFp.searchSessions(q, pageLimit, pageOffset, options).then((request) => request(axios, basePath));
         },
         /**
-         * The server-enforced Ask Fabro capability flip (ADR-0046): moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
+         * The server-enforced Ask Fabro capability flip: moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
          * @summary Set the session\'s tool capability
          * @param {string} id
          * @param {SetSessionCapabilityRequest} setSessionCapabilityRequest
@@ -1026,7 +1026,7 @@ export class SessionsApi extends BaseAPI {
     }
 
     /**
-     * Creates a RUNLESS Ask Fabro session (ADR-0046 phase 2, work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
+     * Creates a RUNLESS Ask Fabro session (work#1677): the global supervisor\'s conversation. No run anchor — the conversation determines the context. The session starts in full access; only an authenticated user principal may create one.
      * @summary Create runless session
      * @param {CreateSessionRequest} createSessionRequest
      * @param {*} [options] Override http request option.
@@ -1098,7 +1098,7 @@ export class SessionsApi extends BaseAPI {
     }
 
     /**
-     * The global Ask Fabro session index (ADR-0046): every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
+     * The global Ask Fabro session index: every session across all runs, with its run anchor, last activity and capability state. The global chat page\'s resume picker reads this door.
      * @summary List all sessions
      * @param {number} [pageLimit]
      * @param {number} [pageOffset]
@@ -1111,7 +1111,7 @@ export class SessionsApi extends BaseAPI {
     }
 
     /**
-     * The session archaeology read door (ADR-0046 phase 2, work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
+     * The session archaeology read door (work#1679): one session\'s transcript folded server-side into user and assistant messages — the same fold the frontend replay uses, with tool-call noise summarized as counts. `max_tokens` caps the transcript: messages are included whole, in order, until the budget (estimated at four characters per token) is exhausted; the remainder is dropped and counted. An authenticated user principal or a worker token with the supervisor capability may call it.
      * @summary Read a compacted session transcript
      * @param {string} id
      * @param {number} [maxTokens]
@@ -1123,7 +1123,7 @@ export class SessionsApi extends BaseAPI {
     }
 
     /**
-     * The session archaeology search door (ADR-0046 phase 2, work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
+     * The session archaeology search door (work#1679): finds sessions whose run anchor, title, or event text matches a plain keyword, so a supervisor can locate \"the conversation someone had about run X\". Matching is a case-insensitive substring over the run id, the session title, and the recorded user and assistant message text. An authenticated user principal or a worker token with the supervisor capability may call it.
      * @summary Search Ask Fabro sessions
      * @param {string} q The search keyword; matched as a case-insensitive substring.
      * @param {number} [pageLimit]
@@ -1136,7 +1136,7 @@ export class SessionsApi extends BaseAPI {
     }
 
     /**
-     * The server-enforced Ask Fabro capability flip (ADR-0046): moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
+     * The server-enforced Ask Fabro capability flip: moves a session between `read_only` (the default posture) and `full_access` (the supervisor). Requires an authenticated user principal — a worker token is refused. The flip persists per session, audits into the run stream as a `session.capability` platform record, and applies from the session\'s next turn.
      * @summary Set the session\'s tool capability
      * @param {string} id
      * @param {SetSessionCapabilityRequest} setSessionCapabilityRequest

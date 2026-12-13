@@ -15,7 +15,7 @@
 
 
 /**
- * `[server.run_channel]` — the per-run capability channel (ADR-0035, fork): whether the server spawns one channel per run at run launch, and the root directory whose per-run subdirs the sandbox daemon binds into run sandboxes. `dir: null` resolves to `<storage>/run-channels`.
+ * `[server.run_channel]` — the per-run capability channel (fork): whether the server spawns one channel per run at run launch, and the root directory whose per-run subdirs the sandbox daemon binds into run sandboxes. `dir: null` resolves to `<storage>/run-channels`.
  */
 export interface ServerRunChannelSettings {
     'enabled': boolean;

@@ -21,7 +21,7 @@ import type { FlowPlaneHealth } from './flow-plane-health';
 import type { LineMetrics } from './line-metrics';
 
 /**
- * The line-health surface (ADR-0061 decision 7): the flow plane\'s liveness verdict and the landing-gate metrics. The metrics read NEW flow only — a swept backlog never moves them.
+ * The line-health surface: the flow plane\'s liveness verdict and the landing-gate metrics. The metrics read NEW flow only — a swept backlog never moves them.
  */
 export interface LineHealthResponse {
     'flow_plane': FlowPlaneHealth;

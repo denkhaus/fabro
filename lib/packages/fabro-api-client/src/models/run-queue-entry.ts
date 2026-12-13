@@ -18,7 +18,7 @@
 import type { Run } from './run';
 
 /**
- * One adjudication-queue entry: a terminal run without a settled verdict on the queried field, decorated with the work item and project of its latest claim (ADR-0039 stage D part 2). `work_item` and `project` are null when the run never claimed one — the claim ledger is the run → work-item edge, and a released claim still names the item.
+ * One adjudication-queue entry: a terminal run without a settled verdict on the queried field, decorated with the work item and project of its latest claim. `work_item` and `project` are null when the run never claimed one — the claim ledger is the run → work-item edge, and a released claim still names the item.
  */
 export interface RunQueueEntry {
     'run': Run;
@@ -31,7 +31,7 @@ export interface RunQueueEntry {
      */
     'project'?: string;
     /**
-     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (ADR-0039 decision 6, second arm) — the run left the queue and waits only for its close. This column is the QUERIED field\'s echo (denkhaus/work#1616), naming whichever field the field query parameter selected, so a reader cannot tell the merge verdict from the closable verdict from this column alone — read merge_verdict and closable_verdict, which name their field.
+     * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (second arm) — the run left the queue and waits only for its close. This column is the QUERIED field\'s echo (denkhaus/work#1616), naming whichever field the field query parameter selected, so a reader cannot tell the merge verdict from the closable verdict from this column alone — read merge_verdict and closable_verdict, which name their field.
      */
     'verdict': RunQueueEntryVerdictEnum;
     /**

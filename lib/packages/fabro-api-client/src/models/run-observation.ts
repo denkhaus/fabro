@@ -33,7 +33,7 @@ export interface RunObservation {
     'seq': number;
     'category': RunObservationCategory;
     /**
-     * The observation entry. Reporter facts carry a deterministic machine head on line one (ADR-0039 stage D).
+     * The observation entry. Reporter facts carry a deterministic machine head on line one.
      */
     'text': string;
     /**
@@ -49,7 +49,7 @@ export interface RunObservation {
      */
     'stage': string | null;
     /**
-     * The work items linked to this record through the work_observation_links join (ADR-0038) — empty when no item was filed from or backfilled onto the observation.
+     * The work items linked to this record through the work_observation_links join — empty when no item was filed from or backfilled onto the observation.
      */
     'linked_work_items': Array<ObservationWorkItemLink>;
     /**

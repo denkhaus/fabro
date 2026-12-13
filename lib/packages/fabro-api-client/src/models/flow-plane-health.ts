@@ -15,7 +15,7 @@
 
 
 /**
- * The work reconciler\'s liveness verdict in the ADR-0060 alarm vocabulary. There is no exempt arm: the reconciler always runs — a wedged pass loop is a `stalled` alarm (one WARN event plus one aggregated notification per episode, latched, re-armed on recovery). The `awaiting_merge_stalled` escalation rides inside the reconciler pass, so this pass-age verdict covers it; there is no second escalation liveness.
+ * The work reconciler\'s liveness verdict in the alarm vocabulary. There is no exempt arm: the reconciler always runs — a wedged pass loop is a `stalled` alarm (one WARN event plus one aggregated notification per episode, latched, re-armed on recovery). The `awaiting_merge_stalled` escalation rides inside the reconciler pass, so this pass-age verdict covers it; there is no second escalation liveness.
  */
 export interface FlowPlaneHealth {
     /**

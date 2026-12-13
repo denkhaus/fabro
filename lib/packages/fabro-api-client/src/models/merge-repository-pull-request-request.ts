@@ -18,7 +18,7 @@
 import type { MergeMethod } from './merge-method';
 
 /**
- * Request body for merging a repository pull request through the label door (ADR-0040). Provider-agnostic: `repo` is the forge\'s `owner/name` spelling, `id` is the opaque provider-stable identity.
+ * Request body for merging a repository pull request through the label door. Provider-agnostic: `repo` is the forge\'s `owner/name` spelling, `id` is the opaque provider-stable identity.
  */
 export interface MergeRepositoryPullRequestRequest {
     /**

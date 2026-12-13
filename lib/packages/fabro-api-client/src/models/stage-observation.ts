@@ -18,7 +18,7 @@
 import type { RunObservationCategory } from './run-observation-category';
 
 /**
- * One observation a stage recorded, folded onto it by position (ADR-0038: the genus is the observation, a painpoint is one category).
+ * One observation a stage recorded, folded onto it by position (the genus is the observation, a painpoint is one category).
  */
 export interface StageObservation {
     /**

@@ -15,7 +15,7 @@
 
 
 /**
- * Refresh the materialized read view (ADR-0050). One item when `itemKey` names it, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge: a refresh force-loads from the forge and re-materializes, while ordinary reads stay write-invalidated only.
+ * Refresh the materialized read view. One item when `itemKey` names it, the project\'s whole universe otherwise. The explicit door for foreign edits made directly at the forge: a refresh force-loads from the forge and re-materializes, while ordinary reads stay write-invalidated only.
  */
 export interface WorkItemRefreshRequest {
     /**
