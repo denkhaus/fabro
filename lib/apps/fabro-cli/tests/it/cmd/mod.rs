@@ -6,6 +6,7 @@ mod artifact_list;
 mod attach;
 mod auth;
 mod automations_breaker;
+mod automations_delete;
 mod automations_fire;
 mod automations_list;
 mod automations_pause;

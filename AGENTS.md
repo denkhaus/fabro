@@ -145,8 +145,9 @@ goals from a file). The automation fire stays item-blind.
   --server X close --project fabro 1704 --reason "...") — a verb-level
   `--server` or a facade-level `--project` refuses.
 - **Gears** (the schedule automations): `fabro automations
-  list|show|unpause|pause|set-schedule|fire|status|breaker`. The schedule
-  enabled flag is the authoritative pause state; `status` shows fire drift.
+  list|show|unpause|pause|set-schedule|fire|status|breaker|delete`. The
+  schedule enabled flag is the authoritative pause state; `status` shows
+  fire drift.
 - **Adjudication state**: `fabro run queue [--field merge|closable]
   [--workflow develop] [--requires merge=enabled]` — the adjudicator's and
   merger's worklists.

@@ -2033,6 +2033,7 @@ impl Commands {
                 },
                 AutomationsCommand::Fire(_) => "automations fire",
                 AutomationsCommand::Status(_) => "automations status",
+                AutomationsCommand::Delete(_) => "automations delete",
             },
             Self::Variable(ns) => match &ns.command {
                 VariableCommand::List(_) => "variable list",
@@ -2503,6 +2504,8 @@ pub(crate) enum AutomationsCommand {
     Fire(AutomationsFireArgs),
     /// Monitor automations for fire drift
     Status(AutomationsStatusArgs),
+    /// Delete an automation definition
+    Delete(AutomationsDeleteArgs),
 }
 
 #[derive(Args)]
@@ -3128,6 +3131,12 @@ pub(crate) struct AutomationsStatusArgs {
     /// Re-check every 30 seconds until interrupted
     #[arg(long = "watch")]
     pub(crate) watch: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct AutomationsDeleteArgs {
+    /// Automation id or exact name
+    pub(crate) id_or_name: String,
 }
 
 #[derive(Args)]
