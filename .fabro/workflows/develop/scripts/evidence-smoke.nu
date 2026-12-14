@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
 # Smoke test for evidence.nu's PURE helpers (fabro-bfe1), reshaped for
 # the METADATA stage (work#1624, ADR-0051): sanitize, diff-sort-key,
-# is-loop-path, total, the section printers (stat map, classification,
-# anomaly list, worktree, integrity) — exercised over canned fixtures
+# is-loop-path, total, the section printers (stat map, mode changes,
+# classification, anomaly list, worktree, integrity) — exercised over canned fixtures
 # without git (helpers that shell out — numstat-rows, run-base,
 # worktree-state, claimed-item — are out of scope here; their logic is
 # covered by the channel-resolve arms at the bottom and manual
@@ -231,6 +231,35 @@ if (pull-tag {add: "1" del: "0" path: "x.rs" dirty: true} true) != "[dirty loop-
 }
 if (pull-tag {add: "1" del: "0" path: "x.rs" dirty: true} false) != "[dirty — no checkpoint blob]" {
     fail "work#2004: pull-tag dirty seed arm"
+}
+
+# work#2128: the mode-change record — `git diff --summary` mode-change
+# lines for executable loop-asset scripts whose mode flipped since the
+# run base, right under the stat map. A mode reset (100755 -> 100644,
+# the harness edit tool's known reset) is invisible in numstat AND in
+# every blob patch, so this record is the only mechanical surface the
+# regression can surface on. Pure-section pins like the other tiers;
+# mode-change-rows itself shells out to git and stays covered by the
+# e2e arm at the bottom.
+let mode_rows = [{old: "100755" new: "100644" path: ".fabro/scripts/fabro-work-shim.nu"}]
+let mode_sec = (mode-change-section $mode_rows)
+if not ($mode_sec | str starts-with "\n== mode changes") {
+    fail $"work#2128: mode-change-section must open with its own section head: ($mode_sec)"
+}
+if not ($mode_sec | str contains "mode changes: git diff --summary") {
+    fail $"work#2128: the section head must name the summary contract: ($mode_sec)"
+}
+if not ($mode_sec | str contains ".fabro/scripts/fabro-work-shim.nu mode 100755 => 100644") {
+    fail $"work#2128: a mode flip must render its summary line: ($mode_sec)"
+}
+if not ($mode_sec | str contains "work#2128") {
+    fail "work#2128: the section head must teach the blob-patch gap"
+}
+if ($mode_sec | str contains "diff --git") {
+    fail "work#2128: mode-change-section must render NO diff text (ADR-0051 — metadata only)"
+}
+if not ((mode-change-section []) | str contains "(no mode changes since run base)") {
+    fail "work#2128: mode-change-section empty input must render the none note"
 }
 
 # integrity-section: the header names both bases mechanically and the
@@ -654,7 +683,14 @@ try {
     git config user.email smoke@localhost
     git config user.name closeout-smoke
     echo base | save -f base.txt
-    git add base.txt
+    # work#2128: an executable loop-asset script present at the INITIAL
+    # commit (the run base is the checkpoint commit's parent, which
+    # includes this) — the mode-flip arm at the bottom flips a real
+    # tracked 100755 bit against the base.
+    mkdir ($erepo | path join '.fabro' 'scripts')
+    '#!/bin/sh' | save -f ($erepo | path join '.fabro' 'scripts' 'exec-shim.sh')
+    ^chmod +x ($erepo | path join '.fabro' 'scripts' 'exec-shim.sh')
+    git add base.txt .fabro/scripts/exec-shim.sh
     git commit -qm "initial"
 
     # (a) Positive: the run holds a live claim on the item -> the
@@ -787,6 +823,30 @@ try {
     }
     if not ($ev_dirty.stdout | str contains "work#2004") {
         fail "work#2004: the stat-map header must teach the dirty-tag contract"
+    }
+
+    # (a4) work#2128, the incident reproduced end to end: an executable
+    # loop-asset script whose mode the harness reset 100755 -> 100644
+    # (work#1932's class) shows in the evidence capture through the
+    # mode-change record — `git diff --summary` sees the worktree mode
+    # flip against the run base even though the numstat shows no delta
+    # for the path and no blob patch carries a mode line. The script
+    # exists at the run base (initial commit) with the exec bit on.
+    ^chmod -x ($erepo | path join '.fabro' 'scripts' 'exec-shim.sh')
+    let ev_mode = (drive ($SCRIPTS_DIR | path join "evidence.nu") $dirty_state [--work-item] '' '{"itemKey":"denkhaus/work#1"}')
+    if $ev_mode.exit_code != 0 {
+        fail $"work#2128: the mode-flip run must stay green: ($ev_mode.stderr | str substring 0..240)"
+    }
+    if not ($ev_mode.stdout | str contains "== mode changes: git diff --summary") {
+        fail $"work#2128: the mode-change record must ride the capture: ($ev_mode.stdout | lines | where {|l| $l | str contains 'mode'} | str join ';')"
+    }
+    if not ($ev_mode.stdout | str contains ".fabro/scripts/exec-shim.sh mode 100755 => 100644") {
+        fail $"work#2128: the executable bit reset must render its summary mode line: ($ev_mode.stdout | lines | where {|l| $l | str contains 'mode change'} | str join ';')"
+    }
+    # The pre-flip run carried the none note — the record is present
+    # and quiet when no mode changed (asserted on the earlier capture).
+    if not ($ev_dirty.stdout | str contains "(no mode changes since run base)") {
+        fail $"work#2128: a run without mode flips must render the none note: ($ev_dirty.stdout | lines | where {|l| $l | str contains 'mode change'} | str join ';')"
     }
 } finally {
     # fail-exits bypass this (nu cannot catch exit); mktemp -t keeps any
@@ -1060,7 +1120,7 @@ pin-argvs 'http://127.0.0.1:1' [
 ]
 rm -rf $guard_tmp
 
-print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2 + the legitimate-empty-diff arm and its stream label source, work#1994)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978)/dirty-tag-classification (per-file pull-door tags + integrity dirty count + the e2e incident arm, work#2004) verified"
+print "evidence-smoke: ok — absence-pins (budgets/diff-walks/blob-inlining/inline-sections deleted, ADR-0051)/sanitize/diff-sort-key/is-loop-path/total/stat-map/mode-changes (pure section + e2e mode-flip arm, work#2128)/integrity/seed-work-files/loop-churn/anomaly-list/worktree/spec-named-paths/classify-rows/planner-brief-tier (brief-named-paths/brief-before-churn/degradation/brief-from-stream, work#1759)/wrapper-pins/channel-resolve-and-claim-integrity/no-op-guard-table (retro sprint 108 K2 + the legitimate-empty-diff arm and its stream label source, work#1994)/no-op-guard-observation-facade (feature-detect + facade transport + envelope, work#1978)/dirty-tag-classification (per-file pull-door tags + integrity dirty count + the e2e incident arm, work#2004) verified"
 
 # Sourcing evidence.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
