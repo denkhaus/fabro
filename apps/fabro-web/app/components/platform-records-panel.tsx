@@ -13,6 +13,7 @@ const KIND_LABEL: Record<string, string> = {
   "run.notice": "Notice",
   "run.title": "Title",
   "run.branch": "Run branch",
+  "automation.fired": "Automation fire",
   "work.claimed": "Work item",
   "work.released": "Work item released",
   "observation.recorded": "Observation",

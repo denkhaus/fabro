@@ -15,7 +15,7 @@ use fabro_util::error as error_util;
 use tokio::time::{sleep, timeout};
 use tracing::{Instrument, error, info, info_span, warn};
 
-use super::automation_fire::{AutomationFireRecord, AutomationFireSource};
+use super::automation_fire::{AutomationFireRecord, AutomationFireSource, emit_and_record};
 use super::automation_health::check_automation_health;
 use super::{AppState, handler};
 use crate::automation_materializer::AutomationRunMaterializeInput;
@@ -1240,16 +1240,18 @@ pub(crate) async fn fire_scheduled_automation_run(
     // Fire-path observability (denkhaus/work#1948): the run exists —
     // emit the one structured record naming caller, source, automation
     // and run BEFORE the start queueing, so a fire whose start later
-    // fails still names its actor in one log query.
-    AutomationFireRecord {
+    // fails still names its actor in one log query. The same facts land
+    // on the run's stream as an `automation.fired` platform record
+    // (denkhaus/work#2224), so the attribution survives log rotation.
+    emit_and_record(state.as_ref(), &AutomationFireRecord {
         automation_id: &automation_id,
         trigger_id: &trigger_id,
         run_id: &run_id,
         source,
         due_at: Some(due_at),
         caller: &actor,
-    }
-    .emit();
+    })
+    .await;
 
     if let Err(err) =
         handler::lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await

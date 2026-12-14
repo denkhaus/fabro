@@ -65,7 +65,11 @@ impl RunView {
             | PlatformRecord::RunPaired(_)
             | PlatformRecord::RunBranchPublished(_)
             | PlatformRecord::RunBranchPushed(_)
-            | PlatformRecord::SessionCapability(_) => {}
+            | PlatformRecord::SessionCapability(_)
+            // Fire attribution (denkhaus/work#2224): the record rides
+            // the run's stream as history; the projection itself has no
+            // fire state to keep — the stream is the read surface.
+            | PlatformRecord::AutomationFired(_) => {}
             PlatformRecord::InterviewAnswered(record) => {
                 // A Petri question closes on Petri's own answer record;
                 // an operator question has none — this record is its
