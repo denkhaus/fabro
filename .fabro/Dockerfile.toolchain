@@ -296,8 +296,8 @@ RUN set -eux; \
 # release pipeline builds the musl binaries with zero runtime deps, so
 # the download is version-pinned and checksum-verified instead.
 ARG SEEDS_VERSION=0.15.0
-ARG SEEDS_SHA256_X86_64=bf6dcb9787f3cc06e666e0c798840dc092f85bcd7b56cc0a2f49d02451711df6
-ARG SEEDS_SHA256_AARCH64=5526a6e7cf6768ab6829a888c089726234dc68f91c45c8569e6fcb11c768e9e7
+ARG SEEDS_SHA256_X86_64=dbd91c3f9275005089154aeb61d1f77adfd34079548c41c5ec91825828c3aeef
+ARG SEEDS_SHA256_AARCH64=02213cc6dc0550836623fbd277a0ade97b72269d8d4410b40741efc2de8f46dc
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
         amd64) triple=x86_64-unknown-linux-musl; sha="${SEEDS_SHA256_X86_64}";; \
