@@ -288,7 +288,7 @@ fn wire_global_observation(
         text: record.text.clone(),
         recorded_at: chrono::DateTime::from_timestamp_millis(stored.recorded_at.cast_signed()),
         stage,
-        state: observation_triage::wire_state(triage),
+        state: triage,
         linked_work_items: links,
         triage: observation_triage::wire_triage_decision(decision),
     }
@@ -1671,7 +1671,7 @@ fn wire_observation(
         stage,
         linked_work_items,
         recorded_at: chrono::DateTime::from_timestamp_millis(recorded_at_ms.cast_signed()),
-        state: observation_triage::wire_state(triage),
+        state: triage,
         triage: observation_triage::wire_triage_decision(decision),
     }
 }
