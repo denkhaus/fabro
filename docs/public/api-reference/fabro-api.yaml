@@ -11869,8 +11869,8 @@ components:
             item. Queue consumers read scoped doors (the closure
             radius) with THIS id — never a hardcoded one (work#1113).
         verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: The run's latest verdict on the QUERIED field.
             `pending` means the run was never adjudicated on the field
             (absence); `parked` means an open operator escalation keeps
@@ -11885,8 +11885,8 @@ components:
             from this column alone — read merge_verdict and
             closable_verdict, which name their field.
         merge_verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: |
             The run's latest verdict on the MERGE field
             (denkhaus/work#1616): the distinct, field-named column a
@@ -11895,8 +11895,8 @@ components:
             adjudicated on the field (absence); the other values mirror
             the verdict column's semantics on the merge field.
         closable_verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: |
             The run's latest verdict on the CLOSABLE field
             (denkhaus/work#1616): the distinct, field-named column a
@@ -11915,6 +11915,19 @@ components:
           description: >-
             The acceptance fold of the entry's claimed work item —
             null when the run never claimed one.
+
+    RunOrchestrationVerdict:
+      description: >-
+        The wire fold of an orchestration verdict onto one queue column
+        (denkhaus/work#2235): one schema and one fold for every verdict
+        column — the queried-field echo (`verdict`) and both field-named
+        columns (`merge_verdict`, `closable_verdict`) name THIS schema,
+        so the column carries the distinction, never the type. Unlike
+        the stored `OrchestrationVerdict`, `pending` IS a value here:
+        the queue's columns are required wire fields, and pending
+        spells the absence of a verdict record for the field.
+      type: string
+      enum: [pending, parked, enabled, refused, verified]
 
     RunQueueEntryAcceptance:
       description: >-

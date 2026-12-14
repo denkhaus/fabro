@@ -155,9 +155,10 @@ pub use run_intent::{
 };
 pub use run_projection::{
     CURRENT_SEED_ID_CONTEXT_KEY, CheckpointRecord, ForkOrigin, ObservationCategory, ObservationRef,
-    OrchestrationField, OrchestrationVerdict, PendingInterviewRecord, RunArtifact, RunProjection,
-    StageContextWindow, StageContextWindowUnavailableReason, StageInferenceProjection,
-    StageModelUsage, StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
+    OrchestrationField, OrchestrationVerdict, PendingInterviewRecord, RunArtifact,
+    RunOrchestrationVerdict, RunProjection, StageContextWindow,
+    StageContextWindowUnavailableReason, StageInferenceProjection, StageModelUsage,
+    StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
 };
 pub use run_sandbox::{
     RUN_FILE_READ_MAX_BYTES, RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind,

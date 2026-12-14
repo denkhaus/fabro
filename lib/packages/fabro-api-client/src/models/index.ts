@@ -444,6 +444,7 @@ export * from './run-observation-counts';
 export * from './run-observation-list';
 export * from './run-orchestration-mark-request';
 export * from './run-orchestration-mark-response';
+export * from './run-orchestration-verdict';
 export * from './run-origin';
 export * from './run-pair-status-response';
 export * from './run-prepare-settings';

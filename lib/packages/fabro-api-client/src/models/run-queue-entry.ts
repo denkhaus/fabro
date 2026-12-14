@@ -18,6 +18,9 @@
 import type { Run } from './run';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { RunOrchestrationVerdict } from './run-orchestration-verdict';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { RunQueueEntryAcceptance } from './run-queue-entry-acceptance';
 
 /**
@@ -36,42 +39,14 @@ export interface RunQueueEntry {
     /**
      * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (second arm) — the run left the queue and waits only for its close. This column is the QUERIED field\'s echo (denkhaus/work#1616), naming whichever field the field query parameter selected, so a reader cannot tell the merge verdict from the closable verdict from this column alone — read merge_verdict and closable_verdict, which name their field.
      */
-    'verdict': RunQueueEntryVerdictEnum;
+    'verdict': RunOrchestrationVerdict;
     /**
      * The run\'s latest verdict on the MERGE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the merge field.
      */
-    'merge_verdict': RunQueueEntryMergeVerdictEnum;
+    'merge_verdict': RunOrchestrationVerdict;
     /**
      * The run\'s latest verdict on the CLOSABLE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the closable field. The 2026-11-22 incident class (#1615): a field=closable row reading verdict=pending with merge_verdict=enabled means the merger owns the run — the merge verdict is settled, the closable verdict is not.
      */
-    'closable_verdict': RunQueueEntryClosableVerdictEnum;
+    'closable_verdict': RunOrchestrationVerdict;
     'acceptance'?: RunQueueEntryAcceptance | null;
 }
-
-export const RunQueueEntryVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryVerdictEnum = typeof RunQueueEntryVerdictEnum[keyof typeof RunQueueEntryVerdictEnum];
-export const RunQueueEntryMergeVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryMergeVerdictEnum = typeof RunQueueEntryMergeVerdictEnum[keyof typeof RunQueueEntryMergeVerdictEnum];
-export const RunQueueEntryClosableVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryClosableVerdictEnum = typeof RunQueueEntryClosableVerdictEnum[keyof typeof RunQueueEntryClosableVerdictEnum];

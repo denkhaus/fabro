@@ -190,6 +190,72 @@ impl OrchestrationVerdict {
     }
 }
 
+/// The wire fold of a verdict onto one queue column (denkhaus/work#2235):
+/// `OrchestrationVerdict` plus the absent case — `pending` IS a variant
+/// here because the queue's columns are required fields on the wire
+/// (ADR-0039 keeps `pending` out of the STORED verdict, whose absence is
+/// the pending state; this projection of it has to spell the word). The
+/// ONE fold below serves every queue verdict column — the queried-field
+/// echo and both field-named columns share the type and the fold, so a
+/// new `OrchestrationVerdict` variant is a compile error in exactly one
+/// match, never three synchronized ones.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    strum::Display,
+    strum::EnumString,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum RunOrchestrationVerdict {
+    /// No orchestration record exists for the field yet — the absence
+    /// case of the stored verdict spelled out for a required wire
+    /// column.
+    Pending,
+    /// An open operator escalation keeps the run queued.
+    Parked,
+    /// The run's work is approved for integration.
+    Enabled,
+    /// The run's work is rejected.
+    Refused,
+    /// The adjudicator's park-verification verdict: the run left the
+    /// queue and waits only for its close.
+    Verified,
+}
+
+impl From<OrchestrationVerdict> for RunOrchestrationVerdict {
+    fn from(verdict: OrchestrationVerdict) -> Self {
+        // Exhaustive on purpose (denkhaus/work#2235): a new
+        // OrchestrationVerdict variant is a compile error in this ONE
+        // fold, so it can never silently read as `pending` in some
+        // column while another column maps it differently (the #1615
+        // drift class).
+        match verdict {
+            OrchestrationVerdict::Parked => Self::Parked,
+            OrchestrationVerdict::Enabled => Self::Enabled,
+            OrchestrationVerdict::Refused => Self::Refused,
+            OrchestrationVerdict::Verified => Self::Verified,
+        }
+    }
+}
+
+impl From<Option<&OrchestrationVerdict>> for RunOrchestrationVerdict {
+    fn from(verdict: Option<&OrchestrationVerdict>) -> Self {
+        // Absent means pending (ADR-0039): no orchestration record for
+        // the field yet.
+        match verdict {
+            None => Self::Pending,
+            Some(verdict) => (*verdict).into(),
+        }
+    }
+}
+
 /// What a recorded observation entry is: a friction worth acting on (a
 /// painpoint), a note worth keeping, or follow-on work deliberately
 /// postponed (a deferred). All are records (ADR-0038: the genus is the
