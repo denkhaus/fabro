@@ -187,7 +187,9 @@ pub use session::{
     AskFabroCapability, RunSessionMetadata, SessionDetail, SessionId, SessionStatus,
     SessionSummary, SessionTurn, SetSessionCapabilityRequest, TurnId,
 };
-pub use session_event::{SessionEvent, SessionEventBody};
+pub use session_event::{
+    SessionEvent, SessionEventBody, SessionToolDoor, SessionToolDoorCallProps,
+};
 pub use session_transcript::{
     SessionTranscript, SessionTranscriptBudget, SessionTranscriptMessage, SessionTranscriptRole,
     SessionTranscriptToolCalls,

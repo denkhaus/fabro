@@ -57,6 +57,11 @@ pub enum SessionEventBody {
     ToolCallStarted(SessionToolCallStartedProps),
     #[serde(rename = "run.session.tool_call.completed")]
     ToolCallCompleted(SessionToolCallCompletedProps),
+    /// A worker principal called a tool-file door directly over HTTP
+    /// (work#1699): the door-side audit a supervisor token's session
+    /// carries even when the call never went through the run tools.
+    #[serde(rename = "run.session.tool_door.call")]
+    ToolDoorCall(SessionToolDoorCallProps),
     #[serde(rename = "run.session.turn.succeeded")]
     TurnSucceeded(SessionTurnSucceededProps),
     #[serde(rename = "run.session.turn.failed")]
@@ -77,18 +82,19 @@ impl SessionEventBody {
             Self::AssistantMessage(_) => "run.session.assistant_message",
             Self::ToolCallStarted(_) => "run.session.tool_call.started",
             Self::ToolCallCompleted(_) => "run.session.tool_call.completed",
+            Self::ToolDoorCall(_) => "run.session.tool_door.call",
             Self::TurnSucceeded(_) => "run.session.turn.succeeded",
             Self::TurnFailed(_) => "run.session.turn.failed",
             Self::TurnInterrupted(_) => "run.session.turn.interrupted",
         }
     }
 
-    /// The turn the event belongs to; `None` for the session's creation and
-    /// its capability changes.
+    /// The turn the event belongs to; `None` for the session's creation,
+    /// its capability changes, and its door-call audits.
     #[must_use]
     pub fn turn_id(&self) -> Option<TurnId> {
         match self {
-            Self::Created(_) | Self::CapabilityChanged(_) => None,
+            Self::Created(_) | Self::CapabilityChanged(_) | Self::ToolDoorCall(_) => None,
             Self::TurnStarted(props) => Some(props.turn_id),
             Self::UserMessage(props) => Some(props.turn_id),
             Self::AssistantDelta(props) => Some(props.turn_id),
@@ -191,6 +197,37 @@ pub struct SessionToolCallCompletedProps {
     pub output_bytes_omitted:  Option<u64>,
 }
 
+/// A worker principal called a tool-file door directly (work#1699): the
+/// door the door handler names, the run whose files were asked for, and
+/// the path the call requested. The event belongs to the session the
+/// calling worker token was minted for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionToolDoorCallProps {
+    /// The run whose tool-file door was called — the accessed resource,
+    /// distinct from the session's own anchor (a runless supervisor
+    /// session reaches any run's doors).
+    pub run_id: RunId,
+    /// Which tool-file door the call hit.
+    pub door:   SessionToolDoor,
+    /// The path the call asked for; absent when the listing door used
+    /// its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path:   Option<String>,
+}
+
+/// The tool-file doors a worker principal can call directly (work#1699).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display, strum::EnumString,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SessionToolDoor {
+    /// The listing door, `GET /runs/{id}/sandbox/tool-files`.
+    ToolFiles,
+    /// The single-file read door, `GET /runs/{id}/sandbox/tool-file`.
+    ToolFile,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionTurnSucceededProps {
     pub turn_id: TurnId,
@@ -250,7 +287,7 @@ mod tests {
 
     use super::{
         SessionCreatedProps, SessionEvent, SessionEventBody, SessionToolCallCompletedProps,
-        SessionTurnStartedProps,
+        SessionToolDoor, SessionToolDoorCallProps, SessionTurnStartedProps,
     };
     use crate::{AskFabroCapability, SessionId, TurnId, fixtures};
 
@@ -297,6 +334,46 @@ mod tests {
         });
         assert_eq!(body.event_name(), "run.session.created");
         assert_eq!(body.turn_id(), None);
+    }
+
+    /// work#1699: the door-call audit flattens on the wire like every
+    /// other session event, belongs to no turn, and does not end one.
+    #[test]
+    fn a_tool_door_call_flattens_and_has_no_turn() {
+        let body = SessionEventBody::ToolDoorCall(SessionToolDoorCallProps {
+            run_id: fixtures::RUN_1,
+            door:   SessionToolDoor::ToolFiles,
+            path:   Some("/workspace".to_string()),
+        });
+        assert_eq!(body.event_name(), "run.session.tool_door.call");
+        assert_eq!(body.turn_id(), None);
+        assert!(!body.ends_turn());
+
+        let event = SessionEvent {
+            seq:        4,
+            session_id: SessionId::new(),
+            run_id:     None,
+            ts:         Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap(),
+            body:       body.clone(),
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "seq": 4,
+                "session_id": event.session_id.to_string(),
+                "run_id": null,
+                "ts": "2026-12-14T12:00:00Z",
+                "event": "run.session.tool_door.call",
+                "properties": {
+                    "run_id": fixtures::RUN_1.to_string(),
+                    "door": "tool_files",
+                    "path": "/workspace"
+                }
+            })
+        );
+        let round_trip: SessionEvent = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, event);
     }
 
     #[test]

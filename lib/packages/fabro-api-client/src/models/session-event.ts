@@ -18,7 +18,7 @@
 import type { SessionEventName } from './session-event-name';
 
 /**
- * One recorded event of an Ask Fabro session: its position in the session (`seq`, from 1), the session and run it belongs to, when it was recorded, the event\'s name and its properties. Every event but `run.session.created` carries the `turn_id` it belongs to in its properties. `run_id` is null for a runless session (work#1677).
+ * One recorded event of an Ask Fabro session: its position in the session (`seq`, from 1), the session and run it belongs to, when it was recorded, the event\'s name and its properties. Events that belong to a turn (`run.session.turn.started` through `run.session.turn.interrupted`) carry the `turn_id` in their properties; the session\'s creation, capability changes, and door-call audits (work#1699) do not. `run_id` is null for a runless session (work#1677) and, for door-call audits, names the session\'s own anchor — the accessed run rides in the event\'s properties.
  */
 export interface SessionEvent {
     'seq': number;

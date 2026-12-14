@@ -214,14 +214,16 @@ fn fold_messages_and_tool_calls(events: &[SessionEvent]) -> FoldedTranscript {
             // fragments: the assistant_message event carries the turn's
             // full text, so replaying deltas would duplicate it — the
             // frontend fold's rule for skipping them. Creation, capability
-            // changes, and turn starts contribute nothing: the session
-            // summary holds them.
+            // changes, turn starts, and door-call audits (work#1699)
+            // contribute nothing: the session summary or the event log
+            // holds them.
             SessionEventBody::TurnSucceeded(_) => {
                 trailing_tool_calls += segment.flush(&mut messages);
             }
             SessionEventBody::AssistantDelta(_)
             | SessionEventBody::Created(_)
             | SessionEventBody::CapabilityChanged(_)
+            | SessionEventBody::ToolDoorCall(_)
             | SessionEventBody::TurnStarted(_) => {}
         }
     }

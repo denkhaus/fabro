@@ -84,7 +84,8 @@ impl RunSessionProjection {
                 | SessionEventBody::AssistantMessage(_)
                 | SessionEventBody::AssistantDelta(_)
                 | SessionEventBody::ToolCallStarted(_)
-                | SessionEventBody::ToolCallCompleted(_) => {
+                | SessionEventBody::ToolCallCompleted(_)
+                | SessionEventBody::ToolDoorCall(_) => {
                     if let Some(session) = self.sessions.get_mut(&session_id) {
                         session.last_seq = event.seq;
                         session.record.updated_at = event.ts;

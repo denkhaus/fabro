@@ -27,6 +27,7 @@ export const SessionEventName = {
     RUN_SESSION_ASSISTANT_MESSAGE: 'run.session.assistant_message',
     RUN_SESSION_TOOL_CALL_STARTED: 'run.session.tool_call.started',
     RUN_SESSION_TOOL_CALL_COMPLETED: 'run.session.tool_call.completed',
+    RUN_SESSION_TOOL_DOOR_CALL: 'run.session.tool_door.call',
     RUN_SESSION_TURN_SUCCEEDED: 'run.session.turn.succeeded',
     RUN_SESSION_TURN_FAILED: 'run.session.turn.failed',
     RUN_SESSION_TURN_INTERRUPTED: 'run.session.turn.interrupted'
