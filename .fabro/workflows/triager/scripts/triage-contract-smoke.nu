@@ -30,6 +30,11 @@ const DOOR = ($SCRIPTS_DIR | path join '../../../../lib/apps/fabro-server/src/se
 # teaching at call time, not only in the prompt — the belt-and-
 # suspenders arm the run 01M9GSSWGBMGCZ0QPNJEKN3Z09 added).
 const TOOL_COMMON = ($SCRIPTS_DIR | path join '../../../../lib/components/fabro-tool/src/common.rs')
+# The create door (denkhaus/work#2204): the prompt's claim that
+# fabro_work_create files its decisions AND links must hold against the
+# door's own source — the decision write rides the create beside the
+# link rows (FILED_DECISION, the one wire-name owner).
+const CREATE_DOOR = ($SCRIPTS_DIR | path join '../../../../lib/apps/fabro-server/src/server/handler/work/items.rs')
 const MARKER = 'already_linked — idempotent success: the record is already disposed, never re-issue this link'
 
 # One needle per contract arm: {needle: the prompt's own wording, why:
@@ -102,8 +107,26 @@ def main []: nothing -> nothing {
         print -e 'triage-contract-smoke: the manage tool description lost its marker teaching (fabro-tool common.rs)'
         $failed = true
     }
+    # Create-door arm (denkhaus/work#2204): the prompt claims
+    # `fabro_work_create file their decisions and links` — the parity
+    # pin holds the door to that sentence. The create door's source must
+    # carry the decision write beside its link write (the FILED_DECISION
+    # const is the one owner of the `filed` wire name); a create that
+    # links without deciding re-opens the provenance gap the item
+    # closed. Same backslash-continuation unwrap as the door arms above.
+    let create_door = (open --raw $CREATE_DOOR
+        | str replace --all --regex '\\\n\s*' ''
+        | collapse)
+    if not ($create_door | str contains 'observation_triage::FILED_DECISION') {
+        print -e 'triage-contract-smoke: the create door lost its filed-decision write — the prompt claims fabro_work_create files decisions AND links (denkhaus/work#2204)'
+        $failed = true
+    }
+    if not ($text | str contains 'fabro_work_create file') {
+        print -e 'triage-contract-smoke: the prompt lost its create-door filing claim (the decisions-and-links sentence)'
+        $failed = true
+    }
     if $failed {
         error make {msg: 'triage-contract-smoke: the triager prompt no longer teaches the already_linked echo as terminal (denkhaus/work#2121)'}
     }
-    print 'triage-contract-smoke: ok — the already_linked echo stays terminal in the triage prompt: named, marker quoted verbatim against the door, one generation, advance without re-verify (work#2121)'
+    print 'triage-contract-smoke: ok — the already_linked echo stays terminal in the triage prompt: named, marker quoted verbatim against the door, one generation, advance without re-verify (work#2121); the create door files its decision beside its link (work#2204)'
 }

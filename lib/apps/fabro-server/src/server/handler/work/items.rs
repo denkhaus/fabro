@@ -526,6 +526,19 @@ pub(in crate::server::handler) async fn create_work_item(
     // close. Each landed link is a write door of the triage read model
     // (work#1385): the referenced record's derived state re-derives
     // once and materializes beside the record.
+    // The decision half (denkhaus/work#2204): the create door writes the
+    // filing run's triage decision server-side BESIDE the link —
+    // `decision: filed`, the filing run as `by_run`, the clock, and a
+    // durable reason naming the item. Parity with the manage door's
+    // link_existing block: a filed record's audit trail names who
+    // decided, when and why, one path, no second write door to fail. A
+    // user-surface filing records no writer run (`by_run` null — the
+    // same block, an operator's hand).
+    let filed_by_run = match &caller {
+        super::WorkCaller::RunWorker { run_id, .. } => Some(*run_id),
+        super::WorkCaller::User { .. } => None,
+    };
+    let filed_reason = format!("filed as {}", item.item_key);
     for reference in observations {
         state
             .work_store()
@@ -549,6 +562,39 @@ pub(in crate::server::handler) async fn create_work_item(
                     format!(
                         "The work item was created ({}), but linking its observation failed — \
                          retry the same create; the link dedupe keeps the chain whole.",
+                        item.item_key
+                    ),
+                )
+            })?;
+        // The decision row rides the link (the ADR-0044 order the manage
+        // door writes): the upsert is latest-wins and the link beats the
+        // decision in the derivation, so the retry after a failed write
+        // stays idempotent. A failure fails the REQUEST exactly like the
+        // link half — never a silently decisionless filing.
+        state
+            .work_store()
+            .decide_observation(
+                &reference.run_id,
+                reference.seq,
+                super::super::observation_triage::FILED_DECISION,
+                &filed_reason,
+                filed_by_run.as_ref(),
+            )
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = ?err,
+                    item_key = %item.item_key,
+                    run_id = %reference.run_id,
+                    seq = reference.seq,
+                    "filed decision write failed at create"
+                );
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "The work item was created ({}), but recording its filed decision \
+                         failed — retry the same create; the link dedupe and the decision \
+                         upsert keep the chain whole.",
                         item.item_key
                     ),
                 )

@@ -36,6 +36,15 @@ pub(super) const NO_FILING_DECISION: &str = "no_filing";
 /// OpenAPI enum.
 pub(super) const FILING_BLOCKED_DECISION: &str = "filing_blocked";
 
+/// The wire name of the `filed` decision (denkhaus/work#2204): the
+/// decision the CREATE door writes server-side beside its link rows —
+/// a filing run's own audit block (`by_run`, `decided_at`, decision,
+/// `reason`), parity with the manage door's `link_existing` block. A
+/// const beside [`NO_FILING_DECISION`] so the wire vocabulary has one
+/// owner; the manage door's action enum stays untouched (filing is not
+/// a manage action).
+pub(super) const FILED_DECISION: &str = "filed";
+
 /// The bounded concurrency of one record's tracker resolution joins
 /// (work#1379): a page with hundreds of distinct linked items must not
 /// fire unbounded concurrent tracker reads — the secondary-rate-limit
