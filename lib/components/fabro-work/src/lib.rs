@@ -30,8 +30,9 @@ pub use materialization::{
 pub use store::{
     AWAITING_MERGE_ESCALATION_AFTER, AddEdgeOutcome, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX,
     GrantOutcome, GrantRequest, LinkOutcome, ObservationDecision, ObservationLink, ProjectDeletion,
-    ProjectionMarker, RunFiledItem, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim,
-    WorkClaimEvent, WorkItemEdge, WorkOutboxEntry, WorkProject, WorkStore,
+    ProjectionMarker, RunFiledItem, RunItemAssociation, TransferOutcome, TransferRefusal,
+    TransferRequest, WorkClaim, WorkClaimEvent, WorkItemEdge, WorkOutboxEntry, WorkProject,
+    WorkStore,
 };
 pub use tracker::{
     NullTracker, OPS_TOPIC_LABEL, TrackerProvider, WorkItem, WorkItemComment, WorkItemDraft,

@@ -1413,12 +1413,12 @@ async fn squash_commit_stamp(
     target: &RunId,
     pr_number: u64,
 ) -> Option<String> {
-    let claims = match state
+    let association = match state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(target))
+        .run_item_associations(std::slice::from_ref(target))
         .await
     {
-        Ok(claims) => claims,
+        Ok(associations) => associations.get(target).cloned(),
         Err(error) => {
             tracing::warn!(
                 error = ?error,
@@ -1428,17 +1428,17 @@ async fn squash_commit_stamp(
             return None;
         }
     };
-    let claim = claims.first()?;
+    let association = association?;
     let stamp = format!(
         "Merge of run pull request #{pr_number}.\n\n\
          Fabro-Run: {run}\n\
          Fabro-Work-Item: {item}",
-        run = claim.run_id,
-        item = claim.item_key,
+        run = target,
+        item = association.item_key,
     );
     info!(
         target_run_id = %target,
-        item_key = %claim.item_key,
+        item_key = %association.item_key,
         "merge door: the squash commit carries the claimed work item key"
     );
     Some(stamp)

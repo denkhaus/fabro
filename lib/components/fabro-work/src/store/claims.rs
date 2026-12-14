@@ -112,6 +112,27 @@ pub struct WorkClaim {
     pub merge_stall_escalated_at: Option<DateTime<Utc>>,
 }
 
+/// The run → work-item association (denkhaus/work#2233): the one shape
+/// every server surface reads when it asks "which (project, item) did
+/// this run work?". The ledger's LATEST claim — live or terminal — IS
+/// the association, and it outlives the claim itself: a `Landed` or
+/// `Released` claim still names the item, while the run row's
+/// `current_work_item` copy is projection state the fold clears at
+/// `WorkLanded`/`WorkReleased` (work#1128) — no surface may join on the
+/// row copy (work#989 proved that pattern dead for landed runs: two
+/// surfaces reading the two policies gave two answers). `claim_state`
+/// carries the state so consumers can apply their own state policy
+/// (the board decoration restores a landed run's item but leaves a
+/// released claim to the neutral fallback, work#2058); `lane` rides
+/// along because the re-drive thread transfer needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunItemAssociation {
+    pub project_id:  String,
+    pub item_key:    String,
+    pub lane:        String,
+    pub claim_state: ClaimState,
+}
+
 /// One transition of a claim. `seq` starts at 1 per claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkClaimEvent {
@@ -772,6 +793,35 @@ LIMIT 1
             }
         }
         Ok(latest)
+    }
+
+    /// The run → work-item association door (denkhaus/work#2233): one
+    /// read, one policy — the LEDGER's latest claim names each run's
+    /// (project, item, lane, state), live or terminal, never the run
+    /// row's `current_work_item` copy (the projection fold clears that
+    /// copy at `WorkLanded`/`WorkReleased`, work#1128). Runs that never
+    /// claimed resolve to nothing; one association per run that ever
+    /// claimed; a re-claim supersedes the earlier item. The claim-row
+    /// read ([`Self::latest_claims_of_runs`]) stays the door's engine —
+    /// callers that need only the association consume this shape and
+    /// never re-build it.
+    pub async fn run_item_associations(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<HashMap<RunId, RunItemAssociation>> {
+        Ok(self
+            .latest_claims_of_runs(run_ids)
+            .await?
+            .into_iter()
+            .map(|claim| {
+                (claim.run_id, RunItemAssociation {
+                    project_id:  claim.project_id,
+                    item_key:    claim.item_key,
+                    lane:        claim.lane,
+                    claim_state: claim.state,
+                })
+            })
+            .collect())
     }
 
     /// Every claim of one item, oldest first — the acceptance fold's
@@ -1525,6 +1575,69 @@ mod tests {
             "a run without claims resolves to no work item"
         );
         assert_eq!(latest.len(), 2, "one claim per run that ever claimed");
+    }
+
+    /// The association door (denkhaus/work#2233): the SAME latest-claim
+    /// policy keyed by run id — a landed claim still names the item, a
+    /// re-claim supersedes the earlier item, and a run without claims
+    /// resolves to nothing.
+    #[tokio::test]
+    async fn run_item_associations_key_runs_to_their_latest_claims() {
+        let (_directory, store) = store().await;
+        let run_a = fabro_types::RunId::new();
+        let run_b = fabro_types::RunId::new();
+        let run_c = fabro_types::RunId::new();
+
+        // run A: item 1 granted then landed, then item 3 granted (live).
+        let first = match store
+            .grant(&request("denkhaus/work#1", run_a))
+            .await
+            .unwrap()
+        {
+            GrantOutcome::Granted(claim) => claim,
+            other => panic!("expected a grant, got {other:?}"),
+        };
+        store.land(&first.claim_id, None).await.unwrap();
+        store
+            .grant(&request("denkhaus/work#3", run_a))
+            .await
+            .unwrap();
+
+        // run B: item 2 granted then released — terminal, still names the item.
+        let second = match store
+            .grant(&request("denkhaus/work#2", run_b))
+            .await
+            .unwrap()
+        {
+            GrantOutcome::Granted(claim) => claim,
+            other => panic!("expected a grant, got {other:?}"),
+        };
+        store
+            .release(&second.claim_id, "test release")
+            .await
+            .unwrap();
+
+        let associations = store
+            .run_item_associations(&[run_a, run_b, run_c])
+            .await
+            .unwrap();
+        assert_eq!(associations.len(), 2, "one association per claimed run");
+        let association = associations
+            .get(&run_a)
+            .expect("run A's association is the re-claim");
+        assert_eq!(association.item_key, "denkhaus/work#3");
+        assert_eq!(association.claim_state, ClaimState::Granted);
+        assert_eq!(association.project_id, "fabro");
+        assert_eq!(association.lane, "loop");
+        let association = associations
+            .get(&run_b)
+            .expect("run B's association survives the release");
+        assert_eq!(association.item_key, "denkhaus/work#2");
+        assert_eq!(association.claim_state, ClaimState::Released);
+        assert!(
+            !associations.contains_key(&run_c),
+            "a run without claims resolves to no association"
+        );
     }
 
     #[tokio::test]

@@ -41,7 +41,7 @@ use fabro_store::{RunSummaryListQuery, RunSummarySort, RunSummaryVisibility};
 use fabro_types::{
     OrchestrationField, OrchestrationVerdict, PullRequestState, RunId, RunStatusKind,
 };
-use fabro_work::{AcceptanceState, WorkClaim};
+use fabro_work::{AcceptanceState, RunItemAssociation};
 
 use super::{AppState, acceptance};
 
@@ -154,15 +154,14 @@ pub(crate) async fn queue(
     let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
     // The decoration carries the claim's item AND project (work#1113):
     // queue consumers read scoped doors (the closure radius) with the
-    // claim's own project, never a hardcoded one.
-    let claim_by_run: HashMap<RunId, WorkClaim> = state
+    // claim's own project, never a hardcoded one. The association door
+    // (work#2233) reads the ledger once — no caller builds the
+    // run → (project, item) association itself.
+    let associations = state
         .work_store()
-        .latest_claims_of_runs(&run_ids)
+        .run_item_associations(&run_ids)
         .await
-        .context("reading the queued runs' latest claims")?
-        .into_iter()
-        .map(|claim| (claim.run_id, claim))
-        .collect();
+        .context("reading the queued runs' item associations")?;
 
     let data = state.decorate_run_summaries(runs).await;
     let mut entries = Vec::with_capacity(data.len());
@@ -183,18 +182,18 @@ pub(crate) async fn queue(
         // extra store round-trip.
         let merge_verdict = wire_merge_verdict(merge_verdicts.get(&run.id));
         let closable_verdict = wire_closable_verdict(closable_verdicts.get(&run.id));
-        let (work_item, project, acceptance) = match claim_by_run.get(&run.id) {
-            Some(claim) => {
+        let (work_item, project, acceptance) = match associations.get(&run.id) {
+            Some(association) => {
                 // The claimed entry carries the item's acceptance fold
                 // (denkhaus/work#1555): re-derived per read, never
                 // stored — and folded ONCE per item per read through
                 // the memo the pool walk already shares.
                 let fold = memo
-                    .fold(state, &claim.project_id, &claim.item_key, maps)
+                    .fold(state, &association.project_id, &association.item_key, maps)
                     .await?;
                 (
-                    Some(claim.item_key.clone()),
-                    Some(claim.project_id.clone()),
+                    Some(association.item_key.clone()),
+                    Some(association.project_id.clone()),
                     Some(wire_acceptance(fold)),
                 )
             }
@@ -302,25 +301,27 @@ async fn pool_readmission(
         return Ok(Vec::new());
     }
     let ids: Vec<RunId> = candidates.iter().map(|run| run.id).collect();
-    let claim_by_run: HashMap<RunId, WorkClaim> = state
+    let associations = state
         .work_store()
-        .latest_claims_of_runs(&ids)
+        .run_item_associations(&ids)
         .await
-        .context("reading the candidates' latest claims")?
-        .into_iter()
-        .map(|claim| (claim.run_id, claim))
-        .collect();
+        .context("reading the candidates' item associations")?;
     let mut admitted = Vec::new();
     for run in candidates {
-        let Some(claim) = claim_by_run.get(&run.id) else {
+        let Some(association) = associations.get(&run.id) else {
             // Never claimed: no item chain to re-anchor.
             continue;
         };
         let merge_verdict = verdicts.0.get(&run.id).copied();
         let fold = memo
-            .fold(state, &claim.project_id, &claim.item_key, verdicts)
+            .fold(
+                state,
+                &association.project_id,
+                &association.item_key,
+                verdicts,
+            )
             .await?;
-        if readmits_pool_run(Some(claim), merge_verdict, fold) {
+        if readmits_pool_run(Some(association), merge_verdict, fold) {
             admitted.push(run.id);
         }
     }
@@ -338,15 +339,15 @@ async fn pool_readmission(
 /// the mark door's repair-flip evidence check (denkhaus/work#2172), so
 /// the queue arm and the door cannot drift.
 pub(in crate::server) fn readmits_pool_run(
-    claim: Option<&WorkClaim>,
+    association: Option<&RunItemAssociation>,
     merge_verdict: Option<OrchestrationVerdict>,
     item_fold: AcceptanceState,
 ) -> bool {
-    match claim {
+    match association {
         // Never claimed: no item chain to re-anchor.
         None => false,
-        Some(claim) => {
-            if claim.state.holds_item() {
+        Some(association) => {
+            if association.claim_state.holds_item() {
                 // A live claim keeps the run in the queue through the
                 // plain anti-join — the walk only re-admits pool runs.
                 return false;
@@ -399,27 +400,31 @@ pub(in crate::server) async fn pool_readmission_evidence(
     {
         return Ok(false);
     }
-    let claim = state
+    let association = state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(target))
+        .run_item_associations(std::slice::from_ref(target))
         .await
-        .context("reading the target run's latest claim")?
-        .into_iter()
-        .next();
-    let Some(claim) = claim else {
+        .context("reading the target run's item association")?
+        .get(target)
+        .cloned();
+    let Some(association) = association else {
         // Never claimed: no item chain to re-anchor.
         return Ok(false);
     };
     let verdicts = acceptance::verdict_maps(state).await?;
     let fold = acceptance::item_fold(
         state,
-        &claim.project_id,
-        &claim.item_key,
+        &association.project_id,
+        &association.item_key,
         (&verdicts.0, &verdicts.1),
     )
     .await
     .context("folding the claimed item")?;
-    Ok(readmits_pool_run(Some(&claim), current_merge_verdict, fold))
+    Ok(readmits_pool_run(
+        Some(&association),
+        current_merge_verdict,
+        fold,
+    ))
 }
 
 /// The fold-once item memo (denkhaus/work#2125): one queue read folds
@@ -559,27 +564,17 @@ mod tests {
     fn the_pool_readmission_decision_admits_only_released_open_items() {
         use fabro_work::ClaimState;
 
-        fn claim(state: ClaimState) -> WorkClaim {
-            WorkClaim {
-                claim_id: "claim-1".to_string(),
-                project_id: "fabro".to_string(),
-                item_key: "denkhaus/work#1".to_string(),
-                run_id: fabro_types::RunId::new(),
-                lane: "develop".to_string(),
-                state,
-                granted_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-                released_at: None,
-                release_reason: None,
-                pr_url: None,
-                label_projected_at: None,
-                label_cleared_at: None,
-                merge_stall_escalated_at: None,
+        fn association(state: ClaimState) -> RunItemAssociation {
+            RunItemAssociation {
+                project_id:  "fabro".to_string(),
+                item_key:    "denkhaus/work#1".to_string(),
+                lane:        "develop".to_string(),
+                claim_state: state,
             }
         }
 
-        let released = claim(ClaimState::Released);
-        let live = claim(ClaimState::Active);
+        let released = association(ClaimState::Released);
+        let live = association(ClaimState::Active);
 
         let open_pool = AcceptanceState::NoClaimOpenItem;
         // The one admitting shape: released claim, open unlanded item,
