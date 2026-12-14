@@ -950,6 +950,69 @@ async fn artifacts_the_branch_and_the_diffs_are_recorded() {
     assert!(patch.contains("+line"), "{patch}");
 }
 
+/// denkhaus/work#2119: a recovery lap re-applies a prior run's work as
+/// commits the stage makes itself, then touches one more file. The
+/// checkpoint commit's parent is the stage's own last commit, so a
+/// parent-based diff carries only that final touch (+1/-0) while the
+/// re-applied seed work stays invisible to every diff reader. The
+/// checkpoint's diff must span the whole delta since the run's last
+/// checkpoint, so the blob door pages the re-applied patches too.
+#[tokio::test]
+async fn a_checkpoint_diff_spans_reapplied_commits_since_the_last_checkpoint() {
+    let mut harness = Harness::new();
+    harness.author = GitAuthor {
+        name:  "Fabro Pin".to_string(),
+        email: "pin@fabro.test".to_string(),
+    };
+    let workflow = workflow(
+        "  seed [shape=parallelogram, script=\"echo base > base.txt\"]\n  reapply \
+         [shape=parallelogram, script=\"echo re-applied > seed.txt && git add -A && git \
+         commit -q -m reapply && echo touch > touch.txt\"]",
+        "  start -> seed -> reapply -> exit",
+    );
+    let outcome = harness.run(&workflow, SETTINGS).await;
+    assert_eq!(outcome.status, RunStatus::Success, "{outcome:?}");
+
+    // The stage's own commit sits between the run's checkpoints: without
+    // the widening this subject would be the reapply checkpoint's parent.
+    let workspace = harness.workspace().await;
+    let subjects: Vec<String> = harness
+        .snapshot_commits(&workspace)
+        .await
+        .into_iter()
+        .map(|(_, subject, _)| subject)
+        .collect();
+    assert!(subjects.contains(&"reapply".to_string()), "{subjects:?}");
+
+    let checkpoints: Vec<_> = harness
+        .records
+        .records(&harness.run_id)
+        .into_iter()
+        .filter_map(|stored| match stored.record {
+            PlatformRecord::Checkpoint(record) => Some(record),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checkpoints.len(), 4, "start, seed, reapply, exit");
+    let reapply = &checkpoints[2];
+    let summary = reapply.diff_summary.expect("the reapply diff");
+    assert_eq!(
+        (summary.files_changed, summary.additions, summary.deletions),
+        (2, 2, 0),
+        "the diff spans the re-applied commit and the final touch, not only the touch"
+    );
+    let blob = reapply.patch_blob.expect("the reapply patch is a blob");
+    let bytes = harness
+        .blobs
+        .read(&blob)
+        .await
+        .expect("the blob reads")
+        .expect("the blob exists");
+    let patch = String::from_utf8_lossy(&bytes);
+    assert!(patch.contains("+re-applied"), "{patch}");
+    assert!(patch.contains("+touch"), "{patch}");
+}
+
 /// The node of every checkpoint record, in record order, with its firing.
 async fn checkpoint_nodes(harness: &Harness) -> Vec<(String, u64)> {
     let inspection = harness.inspection().await;

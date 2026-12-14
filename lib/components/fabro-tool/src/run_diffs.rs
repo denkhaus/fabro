@@ -56,7 +56,9 @@ pub struct FabroRunDiffsParams {
 #[strum(serialize_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum RunDiffEntryKind {
-    /// One stage checkpoint's diff from its parent commit.
+    /// One stage checkpoint's diff from its baseline commit (the parent,
+    /// widened to the run's last checkpoint when the work between them
+    /// arrived as commits the stage made itself, denkhaus/work#2119).
     Checkpoint,
     /// The run-level diff: the run branch's head against its base.
     Run,
