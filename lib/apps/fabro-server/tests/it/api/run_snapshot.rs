@@ -254,7 +254,9 @@ async fn snapshot_streams_a_bundle_the_salvage_fetch_recovers() {
 
 /// Work#1430's close condition: when `git bundle create` fails mid-write (the
 /// store cannot deliver its objects), the door answers a named 500 — never a
-/// 200 with a truncated bundle that looks like a good export.
+/// 200 with a truncated bundle that looks like a good export. Work#2236 adds
+/// the curation half: the 500 body is a curated message — no raw git stderr
+/// (or any raw error interpolation) rides the public response.
 #[tokio::test]
 async fn a_failed_bundle_creation_answers_500_instead_of_a_truncated_200() {
     let workspace = tempdir().unwrap();
@@ -306,6 +308,18 @@ async fn a_failed_bundle_creation_answers_500_instead_of_a_truncated_200() {
             .unwrap_or_default()
             .contains("git bundle"),
         "the refusal names the bundle failure: {body}"
+    );
+    // Work#2236: the body is curated — git's raw stderr (here "fatal: ..."
+    // object-reading errors naming paths and hashes) must NOT ride the
+    // response; the diagnosis path is the server log, not the body.
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        !detail.contains("fatal") && !detail.contains("error:"),
+        "the 500 body carries no raw git stderr (work#2236): {body}"
+    );
+    assert!(
+        detail.contains("server log"),
+        "the curated body points at the diagnosis path (work#2236): {body}"
     );
 }
 
