@@ -1347,7 +1347,9 @@ use crate::worker_control::{
     LocalWorkerControlBus, WorkerControlAcks, WorkerControlBus, WorkerControlCursor,
     WorkerControlReceiver,
 };
-use crate::worker_token::{WorkerScopeSet, WorkerTokenKeys, issue_worker_token_with_scopes};
+use crate::worker_token::{
+    WorkerScopeSet, WorkerTokenKeys, issue_worker_token_for_session, issue_worker_token_with_scopes,
+};
 
 pub const MINIMAL_DOT: &str = r#"digraph Test {
     graph [goal="Test"]
@@ -1667,6 +1669,24 @@ pub fn issue_test_supervisor_worker_token(run_id: &RunId) -> String {
         .expect("worker keys should derive");
     issue_worker_token_with_scopes(&keys, run_id, WorkerScopeSet::run_worker_supervisor())
         .expect("worker token should issue")
+}
+
+/// A supervisor worker token carrying the mint-time session claim
+/// (work#1699): the shape a full-access ask session's backend presents,
+/// so direct tool-file door calls append their audit event to `session`.
+pub fn issue_test_supervisor_worker_token_for_session(
+    run_id: &RunId,
+    session_id: &fabro_types::SessionId,
+) -> String {
+    let keys = WorkerTokenKeys::from_master_secret(SERVER_TEST_SESSION_SECRET.as_bytes())
+        .expect("worker keys should derive");
+    issue_worker_token_for_session(
+        &keys,
+        run_id,
+        WorkerScopeSet::run_worker_supervisor(),
+        *session_id,
+    )
+    .expect("worker token should issue")
 }
 
 pub fn bearer_request(method: Method, path: &str, bearer: &str, body: Body) -> Request<Body> {

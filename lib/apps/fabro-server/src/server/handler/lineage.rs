@@ -163,7 +163,7 @@ pub(crate) async fn rewind_run_internal(
             error!(
                 source_run_id = %id,
                 new_run_id = %outcome.new_run_id,
-                error = %err,
+                error = ?err,
                 "the rewound run was archived but its superseded record was not written"
             );
         }
@@ -207,7 +207,7 @@ async fn rewind_run(
             error!(
                 source_run_id = %id,
                 new_run_id = %outcome.new_run_id,
-                error = %err,
+                error = ?err,
                 "the rewound run was archived but its superseded record was not written"
             );
         }
@@ -274,11 +274,16 @@ async fn source_item_thread(state: &AppState, id: &RunId) -> Option<ItemThread> 
             lane:       claim.lane,
         });
     }
-    let latest = store.latest_claims_of_runs(&[*id]).await.ok()?;
-    latest.into_iter().next().map(|claim| ItemThread {
-        project_id: claim.project_id,
-        item_key:   claim.item_key,
-        lane:       claim.lane,
+    let association = store
+        .run_item_associations(&[*id])
+        .await
+        .ok()?
+        .get(id)
+        .cloned()?;
+    Some(ItemThread {
+        project_id: association.project_id,
+        item_key:   association.item_key,
+        lane:       association.lane,
     })
 }
 
@@ -537,7 +542,7 @@ async fn fork_at(
         // The new run's row exists and holds nothing to continue from: it
         // is reported failed with the reason, rather than left submitted.
         let message = error_util::collect_chain(&err).join(": ");
-        warn!(source_run_id = %id, new_run_id = %new_run_id, error = %message, "the fork could not be seeded");
+        warn!(source_run_id = %id, new_run_id = %new_run_id, error = ?err, "the fork could not be seeded");
         if let Err(record_err) = run_records::lifecycle(
             state,
             new_run_id,
@@ -545,7 +550,7 @@ async fn fork_at(
         )
         .await
         {
-            error!(new_run_id = %new_run_id, error = %record_err, "the fork's failure was not recorded");
+            error!(new_run_id = %new_run_id, error = ?record_err, "the fork's failure was not recorded");
         }
         return Err(fork_error(&err));
     }
@@ -579,10 +584,9 @@ async fn refuse_unready_successor(
     let graphs = admission::load(&state.store_ref().blobs(), &source.spec.admission)
         .await
         .map_err(|err| {
-            let chain = error_util::collect_chain(&err).join(": ");
             error!(
                 source_run_id = %source.spec.run_id,
-                error = %chain,
+                error = ?err,
                 "a successor's readiness check could not load the source admission"
             );
             ApiError::with_code(
@@ -774,7 +778,7 @@ async fn latest_checkpoint_sha(state: &AppState, id: &RunId) -> Option<String> {
 /// that could not be seeded is reported: the row exists, the reason is
 /// its evidence.
 async fn fail_retry_latest_successor(state: &AppState, new_run_id: RunId, message: String) {
-    warn!(new_run_id = %new_run_id, error = %message, "the retry-on-latest successor could not be driven");
+    warn!(new_run_id = %new_run_id, error = ?message, "the retry-on-latest successor could not be driven");
     if let Err(record_err) = run_records::lifecycle(
         state,
         new_run_id,
@@ -782,7 +786,7 @@ async fn fail_retry_latest_successor(state: &AppState, new_run_id: RunId, messag
     )
     .await
     {
-        error!(new_run_id = %new_run_id, error = %record_err, "the successor's failure was not recorded");
+        error!(new_run_id = %new_run_id, error = ?record_err, "the successor's failure was not recorded");
     }
 }
 
@@ -1062,7 +1066,7 @@ async fn retry_latest_run(
         ),
     });
     if let Err(err) = run_records::append(state.as_ref(), new_run_id, notice).await {
-        warn!(new_run_id = %new_run_id, error = %err, "the re-drive notice was not recorded");
+        warn!(new_run_id = %new_run_id, error = ?err, "the re-drive notice was not recorded");
     }
 
     // The claim handoff lands before the run starts: the successor

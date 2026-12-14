@@ -14,9 +14,7 @@ const TRANSCRIPT_MAX_EVENTS = 10_000;
  * it. The fold reuses the live-turn accumulator (`applyTurnEvent`), so a
  * resumed transcript renders exactly like a live one.
  */
-export function transcriptFromEvents(
-  events: readonly SessionStreamEvent[],
-): ThreadMessageLike[] {
+export function transcriptFromEvents(events: readonly SessionStreamEvent[]): ThreadMessageLike[] {
   const messages: ThreadMessageLike[] = [];
   let acc: TurnAccumulator = {
     activeTextIndex: null,
@@ -65,13 +63,12 @@ function propsText(event: SessionStreamEvent, key: string): string | null {
  * messages. Delta frames are skipped by the fold (their text lands in the
  * assistant_message events), so the transcript is complete without them.
  */
-export async function loadSessionTranscript(
-  sessionId: string,
-): Promise<ThreadMessageLike[]> {
+export async function loadSessionTranscript(sessionId: string): Promise<ThreadMessageLike[]> {
   const events: SessionStreamEvent[] = [];
   let sinceSeq = 1;
   while (events.length < TRANSCRIPT_MAX_EVENTS) {
-    const page = (await sessionsApi.listSessionEvents(sessionId, sinceSeq, TRANSCRIPT_PAGE_LIMIT)).data;
+    const page = (await sessionsApi.listSessionEvents(sessionId, sinceSeq, TRANSCRIPT_PAGE_LIMIT))
+      .data;
     events.push(...page.data);
     if (!page.data.length || !page.meta?.has_more) break;
     sinceSeq = page.data[page.data.length - 1]!.seq + 1;

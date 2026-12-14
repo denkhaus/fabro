@@ -11,11 +11,7 @@ import {
   PlayIcon,
   RectangleStackIcon,
 } from "@heroicons/react/24/outline";
-import type {
-  Automation,
-  BoardColumn,
-  ListRunsSortEnum,
-} from "@qltysh/fabro-api-client";
+import type { Automation, BoardColumn, ListRunsSortEnum } from "@qltysh/fabro-api-client";
 
 import { toRunWithStatus } from "../data/runs";
 import { ApiError, apiData, automationsApi } from "../lib/api-client";
@@ -26,10 +22,7 @@ import {
   gitTarget,
   workflowSourceLabel,
 } from "../lib/automation";
-import {
-  automationToFormValues,
-  triggersFromFormValues,
-} from "../components/automation-form";
+import { automationToFormValues, triggersFromFormValues } from "../components/automation-form";
 import { useAutomation, useAutomationRuns } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 import { useDataUpdatedAt } from "../hooks/use-data-updated-at";
@@ -57,10 +50,7 @@ import {
 } from "../components/runs-list/toggleable-column";
 import { EmptyState, ErrorState } from "../components/state";
 import { useToast } from "../components/toast";
-import {
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 
 export const handle = { hideHeader: true, wide: true };
 
@@ -125,14 +115,14 @@ function AutomationHeader({ automation }: { automation: Automation }) {
       const values = { ...automationToFormValues(automation), scheduleEnabled: true };
       await apiData(() =>
         automationsApi.replaceAutomation(automation.id, automation.revision, {
-          name:            automation.name,
-          description:     automation.description,
-          environment_id:  automation.environment_id ?? "",
-          target:          automation.target,
-          workflow:        automation.workflow,
+          name: automation.name,
+          description: automation.description,
+          environment_id: automation.environment_id ?? "",
+          target: automation.target,
+          workflow: automation.workflow,
           workflow_source: automation.workflow_source,
-          on_overlap:      automation.on_overlap ?? "skip",
-          triggers:        triggersFromFormValues(values),
+          on_overlap: automation.on_overlap ?? "skip",
+          triggers: triggersFromFormValues(values),
         }),
       );
       await mutate(queryKeys.automations.detail(automation.id));
@@ -198,7 +188,8 @@ function AutomationHeader({ automation }: { automation: Automation }) {
               Run target · {target?.repo ?? UNSUPPORTED_TARGET_LABEL}
               {target ? (
                 <span className="text-fg-muted/70">
-                  {" · "}{target.branch}
+                  {" · "}
+                  {target.branch}
                   {target.tag ? ` · ${target.tag}` : ""}
                   {target.sha ? ` · ${target.sha.slice(0, 8)}` : ""}
                 </span>
@@ -212,9 +203,7 @@ function AutomationHeader({ automation }: { automation: Automation }) {
                 <span className="text-coral">Environment required</span>
               )}
             </Chip>
-            {scheduleTrigger ? (
-              <Chip icon={ClockIcon}>{scheduleTrigger.expression}</Chip>
-            ) : null}
+            {scheduleTrigger ? <Chip icon={ClockIcon}>{scheduleTrigger.expression}</Chip> : null}
           </div>
           {automation.description ? (
             <p className="mt-3 max-w-prose text-sm leading-relaxed text-fg-3">
@@ -250,10 +239,7 @@ function AutomationHeader({ automation }: { automation: Automation }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <Link
-            to={`/automations/${automation.id}/edit`}
-            className={SECONDARY_BUTTON_CLASS}
-          >
+          <Link to={`/automations/${automation.id}/edit`} className={SECONDARY_BUTTON_CLASS}>
             Edit
           </Link>
           <button
@@ -383,7 +369,7 @@ function AutomationRunsList({ automationId }: { automationId: string }) {
     });
 
   const runsQuery = useAutomationRuns(automationId, {
-    limit:  pageSize,
+    limit: pageSize,
     offset: (page - 1) * pageSize,
   });
 

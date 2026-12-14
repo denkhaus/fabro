@@ -911,6 +911,30 @@ fn format_platform_record(ts: &str, record: &Value, styles: &Styles) -> Option<S
                     .apply_to(format!("Resolution {sha} pushed: {branch} (by {by})"))
             ))
         }
+        // Fire attribution on the stream (denkhaus/work#2224): the
+        // counterpart of the server's fire log line — source and caller
+        // of the automation fire that created this run.
+        "automation.fired" => {
+            let automation_id = record
+                .get("automation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let source = record
+                .get("fire_source")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            let caller = record
+                .get("caller_subject")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            Some(format!(
+                "{ts}   Automation fire: {} {}",
+                styles.dim.apply_to(automation_id),
+                styles
+                    .dim
+                    .apply_to(format!("({source}, fired by {caller})")),
+            ))
+        }
         "work.claimed" => {
             let item = record
                 .get("item_key")
@@ -1181,6 +1205,29 @@ mod tests {
         let line = format_pretty(&completed, &styles, &mut state).expect("a branch line");
         assert!(line.contains("branch a"), "{line}");
         assert!(line.contains("  2s"), "{line}");
+    }
+
+    #[test]
+    fn an_automation_fire_record_names_source_and_caller() {
+        let styles = Styles::new(false);
+        let mut state = PrettyState::default();
+        let fired = platform(
+            2,
+            &json!({
+                "kind": "automation.fired",
+                "automation_id": "develop",
+                "trigger_id": "schedule",
+                "fire_source": "scheduled",
+                "due_at": "2026-12-14T05:00:00Z",
+                "caller_kind": "system",
+                "caller_subject": "engine"
+            }),
+        );
+        let line = format_pretty(&fired, &styles, &mut state).expect("a fire line");
+        assert!(
+            line.contains("Automation fire: develop (scheduled, fired by engine)"),
+            "{line}"
+        );
     }
 
     #[test]

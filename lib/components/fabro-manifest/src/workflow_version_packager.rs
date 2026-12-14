@@ -44,7 +44,7 @@ fn package_blocking(
             debug!(
                 entrypoint = %source.entrypoint,
                 file_count = source.files.len(),
-                error = %err,
+                error = ?err,
                 "workflow version packaging failed"
             );
             ToolError::message(render_packaging_error(&err))

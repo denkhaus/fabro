@@ -2,10 +2,7 @@ import { useEffect, useRef } from "react";
 import type { RunStreamItem } from "@qltysh/fabro-api-client";
 import type { Key } from "swr";
 
-import {
-  subscribeToCrossTabSse,
-  type CrossTabSseCoordinator,
-} from "./cross-tab-sse";
+import { subscribeToCrossTabSse, type CrossTabSseCoordinator } from "./cross-tab-sse";
 import { isStreamItemPayload } from "./petri-stream";
 import { queryKeys } from "./query-keys";
 import {
@@ -62,9 +59,7 @@ export function subscribeToLiveEvents(
  * Synchronizes React with the shared live-events SSE stream. The subscription is
  * closed before resubscribe and on unmount; `onItem` sees the latest render.
  */
-export function useLiveEventsSubscription(
-  onItem: (item: RunStreamItem) => void,
-) {
+export function useLiveEventsSubscription(onItem: (item: RunStreamItem) => void) {
   const onItemRef = useRef(onItem);
   onItemRef.current = onItem;
 

@@ -575,7 +575,7 @@ pub(in crate::server::handler) async fn claim_next(
                 {
                     tracing::warn!(
                         claim_id = %claim.claim_id,
-                        error = %error,
+                        error = ?error,
                         "tracker claim projection failed; queued for retry"
                     );
                     let _ = state
@@ -753,7 +753,7 @@ async fn refuse_closed_item(
 /// never fatal to the claim path.
 async fn append_work_record(state: &Arc<AppState>, run_id: RunId, record: PlatformRecord) {
     if let Err(error) = run_records::append(state, run_id, record).await {
-        tracing::warn!(run_id = %run_id, error = %error, "work record append failed");
+        tracing::warn!(run_id = %run_id, error = ?error, "work record append failed");
     }
 }
 
@@ -787,7 +787,7 @@ pub(super) async fn best_effort_clear_claim(
     let tracker = match state.work_tracker_for_project(project).await {
         Ok(tracker) => tracker,
         Err(error) => {
-            tracing::warn!(error = %error, "tracker unavailable for claim clear");
+            tracing::warn!(error = ?error, "tracker unavailable for claim clear");
             return;
         }
     };
@@ -797,7 +797,7 @@ pub(super) async fn best_effort_clear_claim(
     {
         tracing::warn!(
             claim_id = %claim.claim_id,
-            error = %error,
+            error = ?error,
             "tracker claim clear failed; queued for retry"
         );
         let _ = state
@@ -2710,7 +2710,7 @@ mod resolve_self_tests {
 
     /// The request's auth slot for a worker token carrying `scopes`.
     fn worker_auth_slot(scopes: WorkerScopeSet) -> RequestAuth {
-        let context = RequestAuthContext::authenticated_worker(RunId::new(), scopes);
+        let context = RequestAuthContext::authenticated_worker(RunId::new(), scopes, None);
         RequestAuth(AuthContextSlot(Arc::new(std::sync::Mutex::new(context))))
     }
 

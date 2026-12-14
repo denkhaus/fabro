@@ -1,5 +1,6 @@
 const TEMPLATE_REFERENCE_PATTERN = /\{\{\s*(secrets|env|vars)\./i;
-const CREDENTIAL_KEY_PATTERN = /authorization|password|passwd|secret|token|api[-_]?key|_(key|token|secret)$/i;
+const CREDENTIAL_KEY_PATTERN =
+  /authorization|password|passwd|secret|token|api[-_]?key|_(key|token|secret)$/i;
 
 // True when a key/value pair looks credential-bearing and should be nudged
 // toward a secret. Never flags an already-templated value.
@@ -11,8 +12,9 @@ export function looksLikeCredential(key: string, value: string): boolean {
 
 function looksHighEntropy(value: string): boolean {
   if (value.length < 20 || /\s/.test(value)) return false;
-  const classes = [/[a-z]/.test(value), /[A-Z]/.test(value), /\d/.test(value)]
-    .filter(Boolean).length;
+  const classes = [/[a-z]/.test(value), /[A-Z]/.test(value), /\d/.test(value)].filter(
+    Boolean,
+  ).length;
   return classes >= 2;
 }
 

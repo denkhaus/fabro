@@ -53,13 +53,13 @@ const SECTION_STORAGE_PREFIX = "fabro:stage-insights-section:";
 type SectionKey = "todos" | "context" | "files" | "subagents" | "tools" | "skills" | "mcps";
 
 const SECTIONS_DEFAULT_OPEN: Record<SectionKey, boolean> = {
-  todos:     true,
-  context:   false,
-  files:     false,
+  todos: true,
+  context: false,
+  files: false,
   subagents: false,
-  tools:     false,
-  skills:    false,
-  mcps:      false,
+  tools: false,
+  skills: false,
+  mcps: false,
 };
 
 export interface StageInsightsSidebarProps {
@@ -110,9 +110,7 @@ export function StageInsightsSidebar({ stage, contextWindow }: StageInsightsSide
     >
       <div className="flex h-7 items-center justify-between">
         {!collapsed && (
-          <h3 className="px-2 text-xs font-medium uppercase tracking-wider text-fg-muted">
-            Agent
-          </h3>
+          <h3 className="px-2 text-xs font-medium uppercase tracking-wider text-fg-muted">Agent</h3>
         )}
         <button
           type="button"
@@ -185,7 +183,11 @@ export function StageInsightsSidebar({ stage, contextWindow }: StageInsightsSide
           empty={skills.available.length === 0}
           hideCountWhenCollapsed
         >
-          <SkillsSection activated={skills.activated} available={skills.available} activatedNames={activatedSkillNames} />
+          <SkillsSection
+            activated={skills.activated}
+            available={skills.available}
+            activatedNames={activatedSkillNames}
+          />
         </CollapsibleSection>
 
         <CollapsibleSection
@@ -272,7 +274,9 @@ function CollapsibleSection({
           className={`size-3 shrink-0 text-fg-muted transition-transform duration-150 ${open ? "rotate-90" : ""}`}
         />
         <Icon className="size-4 shrink-0 text-fg-muted" />
-        <span className="flex-1 text-xs font-medium uppercase tracking-wider text-fg-3">{title}</span>
+        <span className="flex-1 text-xs font-medium uppercase tracking-wider text-fg-3">
+          {title}
+        </span>
         <span className="font-mono text-xs tabular-nums text-fg-muted">{count}</span>
       </button>
       {open && (
@@ -358,8 +362,15 @@ function countTodoStats(list: TodoListProjection | null): TodoStats {
   return { done, total: items.length };
 }
 
-function TodoSection({ todos, otherLists }: { todos: TodoListProjection | null; otherLists: number }) {
-  if (!todos || (todos.items?.length ?? 0) === 0) return <p className="text-xs text-fg-muted">No todos.</p>;
+function TodoSection({
+  todos,
+  otherLists,
+}: {
+  todos: TodoListProjection | null;
+  otherLists: number;
+}) {
+  if (!todos || (todos.items?.length ?? 0) === 0)
+    return <p className="text-xs text-fg-muted">No todos.</p>;
   const items = Array.from(todos.items ?? []);
   items.sort((a, b) => a.order - b.order);
   return (
@@ -383,13 +394,23 @@ function TodoRow({ todo }: { todo: TodoProjection }) {
   const muted = todo.status === TodoStatus.COMPLETED;
   return (
     <li className="flex items-start gap-1.5">
-      <Icon className={`mt-0.5 size-3.5 shrink-0 ${color} ${spin ? "animate-spin" : ""}`} aria-label={srLabel} />
-      <span className={`min-w-0 text-xs ${muted ? "text-fg-muted line-through" : "text-fg-2"}`}>{todo.subject}</span>
+      <Icon
+        className={`mt-0.5 size-3.5 shrink-0 ${color} ${spin ? "animate-spin" : ""}`}
+        aria-label={srLabel}
+      />
+      <span className={`min-w-0 text-xs ${muted ? "text-fg-muted line-through" : "text-fg-2"}`}>
+        {todo.subject}
+      </span>
     </li>
   );
 }
 
-function todoStatusVisual(status: TodoStatus): { Icon: IconType; color: string; srLabel: string; spin?: boolean } {
+function todoStatusVisual(status: TodoStatus): {
+  Icon: IconType;
+  color: string;
+  srLabel: string;
+  spin?: boolean;
+} {
   switch (status) {
     case TodoStatus.COMPLETED:
       return { Icon: CheckCircleIcon, color: "text-mint", srLabel: "Completed" };
@@ -455,7 +476,9 @@ function ContextWindowSection({ collapsed, snapshot, compactions }: ContextWindo
           className={`size-3 shrink-0 text-fg-muted transition-transform duration-150 ${open ? "rotate-90" : ""}`}
         />
         <Squares2X2Icon className="size-4 shrink-0 text-fg-muted" />
-        <span className="flex-1 text-xs font-medium uppercase tracking-wider text-fg-3">Context</span>
+        <span className="flex-1 text-xs font-medium uppercase tracking-wider text-fg-3">
+          Context
+        </span>
         <span className="font-mono text-xs tabular-nums text-fg-muted">{pctLabel}</span>
       </button>
 
@@ -487,7 +510,10 @@ function CompactionsRow({ compactions }: { compactions: AgentSessionCompaction[]
 function ContextBar({ snapshot }: { snapshot: StageContextWindow | null }) {
   if (!snapshot || snapshot.usage_percent == null) {
     return (
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-overlay-strong" aria-hidden="true" />
+      <div
+        className="h-1.5 w-full overflow-hidden rounded-full bg-overlay-strong"
+        aria-hidden="true"
+      />
     );
   }
   const breakdown = nonZeroBreakdown(snapshot.breakdown);
@@ -504,13 +530,16 @@ function ContextBar({ snapshot }: { snapshot: StageContextWindow | null }) {
       >
         {Math.round(snapshot.usage_percent)}%
       </meter>
-      <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-overlay-strong" aria-hidden="true">
+      <div
+        className="flex h-1.5 w-full overflow-hidden rounded-full bg-overlay-strong"
+        aria-hidden="true"
+      >
         {breakdown.map((item) => (
           <span
             key={item.category}
             className="block h-full"
             style={{
-              width:           `${item.usage_percent * scale}%`,
+              width: `${item.usage_percent * scale}%`,
               backgroundColor: categoryColor(item.category),
             }}
           />
@@ -525,7 +554,9 @@ function ContextBreakdown({ snapshot }: { snapshot: StageContextWindow | null })
     return <p className="mt-2 px-2 text-xs text-fg-muted">Context usage not yet available.</p>;
   }
   if (snapshot.staleness === ContextWindowStaleness.UNAVAILABLE) {
-    return <p className="mt-2 px-2 text-xs text-fg-muted">Context usage unavailable for this stage.</p>;
+    return (
+      <p className="mt-2 px-2 text-xs text-fg-muted">Context usage unavailable for this stage.</p>
+    );
   }
   const totalTokens = snapshot.input_tokens ?? 0;
   const contextWindow = snapshot.context_window_tokens ?? null;
@@ -538,7 +569,9 @@ function ContextBreakdown({ snapshot }: { snapshot: StageContextWindow | null })
       <div className="flex items-baseline justify-between font-mono text-xs tabular-nums text-fg-3">
         <span>{formatTokenCount(totalTokens, { compactDecimal: true })}</span>
         {contextWindow != null && (
-          <span className="text-fg-muted">/ {formatTokenCount(contextWindow, { compactDecimal: true })}</span>
+          <span className="text-fg-muted">
+            / {formatTokenCount(contextWindow, { compactDecimal: true })}
+          </span>
         )}
       </div>
       <ul className="space-y-1">
@@ -549,7 +582,9 @@ function ContextBreakdown({ snapshot }: { snapshot: StageContextWindow | null })
               style={{ backgroundColor: categoryColor(item.category) }}
               aria-hidden="true"
             />
-            <span className="flex-1 truncate text-xs text-fg-3">{categoryLabel(item.category)}</span>
+            <span className="flex-1 truncate text-xs text-fg-3">
+              {categoryLabel(item.category)}
+            </span>
             <span className="font-mono text-xs tabular-nums text-fg-muted">
               {formatTokenCount(item.tokens, { compactDecimal: true })}
             </span>
@@ -559,7 +594,9 @@ function ContextBreakdown({ snapshot }: { snapshot: StageContextWindow | null })
       {snapshot.warnings.length > 0 && (
         <ul className="space-y-1">
           {snapshot.warnings.map((w) => (
-            <li key={w.code} className="text-[11px] text-amber">⚠ {w.message}</li>
+            <li key={w.code} className="text-[11px] text-amber">
+              ⚠ {w.message}
+            </li>
           ))}
         </ul>
       )}
@@ -631,7 +668,9 @@ function FilesSection({ files, lastFile }: { files: string[]; lastFile: string |
         return (
           <li key={path} title={path} className="flex items-center gap-1.5">
             <DocumentTextIcon className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-            <span className={`min-w-0 flex-1 truncate font-mono text-[11px] ${isLast ? "text-fg-2" : "text-fg-3"}`}>
+            <span
+              className={`min-w-0 flex-1 truncate font-mono text-[11px] ${isLast ? "text-fg-2" : "text-fg-3"}`}
+            >
               {fileLabel(path)}
             </span>
             {isLast && (
@@ -665,7 +704,8 @@ function SubagentsSection({ subagents }: { subagents: AgentSessionSubagent[] }) 
 
 function SubagentRow({ subagent }: { subagent: AgentSessionSubagent }) {
   const { status } = subagent;
-  const title = status.status === "failed" ? `${subagent.task}\n${status.error.message}` : subagent.task;
+  const title =
+    status.status === "failed" ? `${subagent.task}\n${status.error.message}` : subagent.task;
   return (
     <li className="flex items-center gap-1.5" title={title}>
       <SubagentStatusIcon subagent={subagent} />
@@ -679,12 +719,20 @@ function SubagentStatusIcon({ subagent }: { subagent: AgentSessionSubagent }) {
   const { status } = subagent;
   switch (status.status) {
     case "running":
-      return <ArrowPathIcon className="size-3.5 shrink-0 animate-spin text-teal-500" aria-label="Running" />;
+      return (
+        <ArrowPathIcon
+          className="size-3.5 shrink-0 animate-spin text-teal-500"
+          aria-label="Running"
+        />
+      );
     case "completed":
       return status.success ? (
         <CheckCircleIcon className="size-3.5 shrink-0 text-mint" aria-label="Completed" />
       ) : (
-        <ExclamationTriangleIcon className="size-3.5 shrink-0 text-amber" aria-label="Completed without success" />
+        <ExclamationTriangleIcon
+          className="size-3.5 shrink-0 text-amber"
+          aria-label="Completed without success"
+        />
       );
     case "failed":
       return <XCircleIcon className="size-3.5 shrink-0 text-coral" aria-label="Failed" />;
@@ -732,7 +780,9 @@ function SkillsSection({ activated, available, activatedNames }: SkillsSectionPr
             <li key={`${skill.name}:${skill.source}`} className="flex items-center gap-1.5">
               <SkillSourceIcon source={skill.source} />
               <span className="min-w-0 flex-1 truncate text-xs text-fg-2">{skill.name}</span>
-              <span className="text-[10px] uppercase tracking-wider text-fg-muted">{skill.source}</span>
+              <span className="text-[10px] uppercase tracking-wider text-fg-muted">
+                {skill.source}
+              </span>
             </li>
           ))}
         </ul>
@@ -798,9 +848,9 @@ function mcpServerRows(servers: Record<string, AgentSessionMcpServer>): McpServe
     return {
       name,
       status,
-      error:     server.disconnected ?? server.error ?? null,
+      error: server.disconnected ?? server.error ?? null,
       toolCount: server.tools.length,
-      invoked:   server.invoked,
+      invoked: server.invoked,
     };
   });
 }
@@ -812,11 +862,16 @@ function McpSection({ servers }: { servers: McpServerRow[] }) {
       {servers.map((server) => {
         // Dim unused servers so the eye lands on the invoked ones first;
         // failed and disconnected servers keep their tone regardless.
-        const nameClass = server.status === "ready" && !server.invoked
-          ? "min-w-0 flex-1 truncate text-xs text-fg-muted"
-          : "min-w-0 flex-1 truncate text-xs text-fg-2";
+        const nameClass =
+          server.status === "ready" && !server.invoked
+            ? "min-w-0 flex-1 truncate text-xs text-fg-muted"
+            : "min-w-0 flex-1 truncate text-xs text-fg-2";
         return (
-          <li key={server.name} className="flex items-center gap-1.5" title={server.error ?? undefined}>
+          <li
+            key={server.name}
+            className="flex items-center gap-1.5"
+            title={server.error ?? undefined}
+          >
             <McpStatusIcon status={server.status} />
             <span className={nameClass}>{server.name}</span>
             <McpStatusBadge server={server} />
@@ -854,9 +909,7 @@ function McpStatusBadge({ server }: { server: McpServerRow }) {
         </span>
       );
     case "disconnected":
-      return (
-        <span className="text-[10px] uppercase tracking-wider text-amber">Disconnected</span>
-      );
+      return <span className="text-[10px] uppercase tracking-wider text-amber">Disconnected</span>;
     case "failed":
       return <span className="text-[10px] uppercase tracking-wider text-coral">Failed</span>;
   }

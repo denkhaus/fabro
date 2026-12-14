@@ -288,7 +288,7 @@ fn wire_global_observation(
         text: record.text.clone(),
         recorded_at: chrono::DateTime::from_timestamp_millis(stored.recorded_at.cast_signed()),
         stage,
-        state: observation_triage::wire_state(triage),
+        state: triage,
         linked_work_items: links,
         triage: observation_triage::wire_triage_decision(decision),
     }
@@ -1407,18 +1407,20 @@ async fn resolve_parked_run(
 /// supersedes the earlier item. A run that never claimed merges
 /// unstamped, and a claim-read failure merges unstamped too (a dedupe
 /// marker must never strand a merge) — both are the door's normal
-/// unstamped path, only the read failure is logged.
-async fn squash_commit_stamp(
+/// unstamped path, only the read failure is logged. Shared by the
+/// run-scoped merge door (denkhaus/work#2162), which stamps its squash
+/// merges through the same read.
+pub(super) async fn squash_commit_stamp(
     state: &Arc<AppState>,
     target: &RunId,
     pr_number: u64,
 ) -> Option<String> {
-    let claims = match state
+    let association = match state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(target))
+        .run_item_associations(std::slice::from_ref(target))
         .await
     {
-        Ok(claims) => claims,
+        Ok(associations) => associations.get(target).cloned(),
         Err(error) => {
             tracing::warn!(
                 error = ?error,
@@ -1428,17 +1430,17 @@ async fn squash_commit_stamp(
             return None;
         }
     };
-    let claim = claims.first()?;
+    let association = association?;
     let stamp = format!(
         "Merge of run pull request #{pr_number}.\n\n\
          Fabro-Run: {run}\n\
          Fabro-Work-Item: {item}",
-        run = claim.run_id,
-        item = claim.item_key,
+        run = target,
+        item = association.item_key,
     );
     info!(
         target_run_id = %target,
-        item_key = %claim.item_key,
+        item_key = %association.item_key,
         "merge door: the squash commit carries the claimed work item key"
     );
     Some(stamp)
@@ -1671,7 +1673,7 @@ fn wire_observation(
         stage,
         linked_work_items,
         recorded_at: chrono::DateTime::from_timestamp_millis(recorded_at_ms.cast_signed()),
-        state: observation_triage::wire_state(triage),
+        state: triage,
         triage: observation_triage::wire_triage_decision(decision),
     }
 }

@@ -16,6 +16,12 @@
 // May contain unused imports in some cases
 // @ts-ignore
 import type { Run } from './run';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { RunOrchestrationVerdict } from './run-orchestration-verdict';
+// May contain unused imports in some cases
+// @ts-ignore
+import type { RunQueueEntryAcceptance } from './run-queue-entry-acceptance';
 
 /**
  * One adjudication-queue entry: a terminal run without a settled verdict on the queried field, decorated with the work item and project of its latest claim. `work_item` and `project` are null when the run never claimed one — the claim ledger is the run → work-item edge, and a released claim still names the item.
@@ -33,58 +39,14 @@ export interface RunQueueEntry {
     /**
      * The run\'s latest verdict on the QUERIED field. `pending` means the run was never adjudicated on the field (absence); `parked` means an open operator escalation keeps the run queued — it re-enters every pass until resolved (stage D part 2). `enabled` and `refused` appear only under a settled-verdict filter (stage E) — the entry names the verdict the filter selected. `verified` is the adjudicator\'s park verdict (second arm) — the run left the queue and waits only for its close. This column is the QUERIED field\'s echo (denkhaus/work#1616), naming whichever field the field query parameter selected, so a reader cannot tell the merge verdict from the closable verdict from this column alone — read merge_verdict and closable_verdict, which name their field.
      */
-    'verdict': RunQueueEntryVerdictEnum;
+    'verdict': RunOrchestrationVerdict;
     /**
      * The run\'s latest verdict on the MERGE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the merge field.
      */
-    'merge_verdict': RunQueueEntryMergeVerdictEnum;
+    'merge_verdict': RunOrchestrationVerdict;
     /**
      * The run\'s latest verdict on the CLOSABLE field (denkhaus/work#1616): the distinct, field-named column a reader reads instead of guessing which field the ambiguous verdict echo belongs to. pending means the run was never adjudicated on the field (absence); the other values mirror the verdict column\'s semantics on the closable field. The 2026-11-22 incident class (#1615): a field=closable row reading verdict=pending with merge_verdict=enabled means the merger owns the run — the merge verdict is settled, the closable verdict is not.
      */
-    'closable_verdict': RunQueueEntryClosableVerdictEnum;
-    /**
-     * The acceptance fold of the entry\'s claimed work item (denkhaus/work#1555): the derived, never-stored reader for the done-state across tracker state, claim ledger, run verdicts and PR projection. Null when the run never claimed a work item. Both production failure classes are named states: `closed_unlanded` (item closed while no claim ever landed — the closed-with-unlanded-halves class, work#1463) and `closable_landed` (integrated, item not closed — the landed-but-open class when nothing closes it).
-     */
-    'acceptance'?: RunQueueEntryAcceptanceEnum | null;
+    'closable_verdict': RunOrchestrationVerdict;
+    'acceptance'?: RunQueueEntryAcceptance | null;
 }
-
-export const RunQueueEntryVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryVerdictEnum = typeof RunQueueEntryVerdictEnum[keyof typeof RunQueueEntryVerdictEnum];
-export const RunQueueEntryMergeVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryMergeVerdictEnum = typeof RunQueueEntryMergeVerdictEnum[keyof typeof RunQueueEntryMergeVerdictEnum];
-export const RunQueueEntryClosableVerdictEnum = {
-    PENDING: 'pending',
-    PARKED: 'parked',
-    ENABLED: 'enabled',
-    REFUSED: 'refused',
-    VERIFIED: 'verified'
-} as const;
-
-export type RunQueueEntryClosableVerdictEnum = typeof RunQueueEntryClosableVerdictEnum[keyof typeof RunQueueEntryClosableVerdictEnum];
-export const RunQueueEntryAcceptanceEnum = {
-    NO_CLAIM_OPEN_ITEM: 'no_claim_open_item',
-    NO_CLAIM_CLOSED_ITEM: 'no_claim_closed_item',
-    WAITING_FOR_MERGE_VERDICT: 'waiting_for_merge_verdict',
-    MERGE_REFUSED: 'merge_refused',
-    WAITING_FOR_CLOSABLE: 'waiting_for_closable',
-    VERIFIED_AWAITING_CLOSE: 'verified_awaiting_close',
-    CLOSABLE_LANDED: 'closable_landed',
-    CLOSED_UNLANDED: 'closed_unlanded',
-    LANDED_CLOSED: 'landed_closed'
-} as const;
-
-export type RunQueueEntryAcceptanceEnum = typeof RunQueueEntryAcceptanceEnum[keyof typeof RunQueueEntryAcceptanceEnum];

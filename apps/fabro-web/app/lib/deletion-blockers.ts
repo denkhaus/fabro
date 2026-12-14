@@ -60,8 +60,9 @@ function parseDetail(entry: unknown): DeletionBlockerDetail | null {
     blocking_items: Array.isArray(blockingItems)
       ? blockingItems.filter(
           (item): item is DeletionBlockerItem =>
-            item != null && typeof item === "object"
-              && typeof (item as Record<string, unknown>).item_key === "string",
+            item != null &&
+            typeof item === "object" &&
+            typeof (item as Record<string, unknown>).item_key === "string",
         )
       : null,
   };
@@ -80,9 +81,7 @@ export function deletionBlockersFromMeta(
   if (meta == null || typeof meta !== "object") return [];
   const raw = (meta as Record<string, unknown>).deletion_blockers;
   if (!Array.isArray(raw)) return [];
-  return raw
-    .map(parseDetail)
-    .filter((detail): detail is DeletionBlockerDetail => detail !== null);
+  return raw.map(parseDetail).filter((detail): detail is DeletionBlockerDetail => detail !== null);
 }
 
 /**
@@ -103,9 +102,7 @@ export function deletionRefusalBlockers(
  * toast and badge titles compose them after an em dash or semicolon. */
 function meaningClause(meaning: string): string {
   const clause = meaning.trim().replace(/\.$/, "");
-  return clause.length > 0
-    ? clause.charAt(0).toLowerCase() + clause.slice(1)
-    : clause;
+  return clause.length > 0 ? clause.charAt(0).toLowerCase() + clause.slice(1) : clause;
 }
 
 /** One blocker as a taught clause: the server-rendered meaning, the
@@ -137,13 +134,14 @@ const ITEM_STATE_LABEL: Record<string, string> = {
  * the API doors. */
 function describeDeletionBlockerItems(detail: DeletionBlockerDetail): string {
   return (detail.blocking_items ?? [])
-    .map((item) => `${item.item_key} is ${ITEM_STATE_LABEL[item.item_state ?? ""] ?? item.item_state ?? "open"}`)
+    .map(
+      (item) =>
+        `${item.item_key} is ${ITEM_STATE_LABEL[item.item_state ?? ""] ?? item.item_state ?? "open"}`,
+    )
     .join(", ");
 }
 
-export function describeDeletionBlockers(
-  details: readonly DeletionBlockerDetail[],
-): string[] {
+export function describeDeletionBlockers(details: readonly DeletionBlockerDetail[]): string[] {
   return details.map(describeDeletionBlocker);
 }
 

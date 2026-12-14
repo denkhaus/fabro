@@ -25,38 +25,40 @@ const TERMINAL_CELL_HEIGHT_PX = 19;
 const TERMINAL_LINE_HEIGHT = TERMINAL_CELL_HEIGHT_PX / TERMINAL_FONT_SIZE;
 
 const TERMINAL_THEME = {
-  background:          TERMINAL_BACKGROUND,
-  foreground:          "#E6EDF3",
-  cursor:              "#7AC4E5",
-  cursorAccent:        TERMINAL_BACKGROUND,
+  background: TERMINAL_BACKGROUND,
+  foreground: "#E6EDF3",
+  cursor: "#7AC4E5",
+  cursorAccent: TERMINAL_BACKGROUND,
   selectionBackground: "#1F4F73",
 
-  black:   TERMINAL_BACKGROUND,
-  red:     "#FF6B6B",
-  green:   "#5EE6A8",
-  yellow:  "#FFC857",
-  blue:    "#82AAFF",
+  black: TERMINAL_BACKGROUND,
+  red: "#FF6B6B",
+  green: "#5EE6A8",
+  yellow: "#FFC857",
+  blue: "#82AAFF",
   magenta: "#C792EA",
-  cyan:    "#7AC4E5",
-  white:   "#D5DCE3",
+  cyan: "#7AC4E5",
+  white: "#D5DCE3",
 
-  brightBlack:   "#4B5563",
-  brightRed:     "#FF8B8B",
-  brightGreen:   "#85F5C2",
-  brightYellow:  "#FFD98A",
-  brightBlue:    "#A4C4FF",
+  brightBlack: "#4B5563",
+  brightRed: "#FF8B8B",
+  brightGreen: "#85F5C2",
+  brightYellow: "#FFD98A",
+  brightBlue: "#A4C4FF",
   brightMagenta: "#E0B6FF",
-  brightCyan:    "#A8DFF5",
-  brightWhite:   "#FFFFFF",
+  brightCyan: "#A8DFF5",
+  brightWhite: "#FFFFFF",
 };
 
 function sendResize(socket: WebSocket | null, terminal: XtermTerminal | null) {
   if (!socket || socket.readyState !== WebSocket.OPEN || !terminal) return;
-  socket.send(JSON.stringify({
-    type: "resize",
-    cols: terminal.cols,
-    rows: terminal.rows,
-  }));
+  socket.send(
+    JSON.stringify({
+      type: "resize",
+      cols: terminal.cols,
+      rows: terminal.rows,
+    }),
+  );
 }
 
 /**
@@ -121,7 +123,7 @@ export function useTerminalSession({
       const terminal = new Terminal({
         cursorBlink: true,
         convertEol: true,
-        fontFamily: "\"JetBrains Mono\", ui-monospace, monospace",
+        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: TERMINAL_FONT_SIZE,
         lineHeight: TERMINAL_LINE_HEIGHT,
         scrollback: 5000,
@@ -139,11 +141,13 @@ export function useTerminalSession({
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
 
-      disposables.push(terminal.onData((data) => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(textEncoder.encode(data));
-        }
-      }));
+      disposables.push(
+        terminal.onData((data) => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(textEncoder.encode(data));
+          }
+        }),
+      );
 
       const handleOpen = () => {
         sendResize(socket, terminal);
@@ -167,13 +171,11 @@ export function useTerminalSession({
           });
           return;
         }
-        const bytes = event.data instanceof ArrayBuffer
-          ? new Uint8Array(event.data)
-          : event.data;
+        const bytes = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data;
         terminal.write(bytes);
       };
       const handleClose = () => {
-        setStatus((current) => current === "error" ? current : "closed");
+        setStatus((current) => (current === "error" ? current : "closed"));
       };
       const handleError = () => {
         setStatus("error");
@@ -215,9 +217,10 @@ export function useTerminalSession({
       disposeResources();
       setStatus("error");
       setError({
-        message: error instanceof Error
-          ? `Terminal initialization failed: ${error.message}`
-          : "Terminal initialization failed.",
+        message:
+          error instanceof Error
+            ? `Terminal initialization failed: ${error.message}`
+            : "Terminal initialization failed.",
         recoverable: true,
       });
     });

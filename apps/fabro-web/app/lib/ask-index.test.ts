@@ -29,9 +29,7 @@ describe("listAllAskSessions", () => {
       offset: 10,
       loadPage: async (limit, offset) => {
         calls.push([limit, offset]);
-        return indexPage([
-          sessionSummary({ capability: "full_access" }),
-        ]);
+        return indexPage([sessionSummary({ capability: "full_access" })]);
       },
     });
 

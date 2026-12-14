@@ -3,11 +3,11 @@ import TestRenderer, { act } from "react-test-renderer";
 import type { VncPreviewResponse } from "@qltysh/fabro-api-client";
 
 interface VncQueryState {
-  data?:        VncPreviewResponse;
-  error?:       Error;
-  isLoading:    boolean;
+  data?: VncPreviewResponse;
+  error?: Error;
+  isLoading: boolean;
   isValidating: boolean;
-  mutate:       ReturnType<typeof mock>;
+  mutate: ReturnType<typeof mock>;
 }
 
 let lastEnabled: boolean | undefined;
@@ -15,9 +15,9 @@ let vncState: VncQueryState = makeIdleState();
 
 function makeIdleState(): VncQueryState {
   return {
-    isLoading:    false,
+    isLoading: false,
     isValidating: false,
-    mutate:       mock(() => Promise.resolve()),
+    mutate: mock(() => Promise.resolve()),
   };
 }
 
@@ -40,9 +40,7 @@ const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 function renderPanel(provider: string | null): TestRenderer.ReactTestRenderer {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
-    renderer = TestRenderer.create(
-      <VncPanel runId="run_1" provider={provider} />,
-    );
+    renderer = TestRenderer.create(<VncPanel runId="run_1" provider={provider} />);
   });
   mountedRenderers.push(renderer);
   return renderer;
@@ -71,10 +69,10 @@ describe("vncSupported", () => {
 describe("describeVncError", () => {
   test("treats 501 as non-recoverable unsupported", () => {
     const error = new ApiError({
-      status:    501,
-      message:   "VNC unsupported on docker",
+      status: 501,
+      message: "VNC unsupported on docker",
       requestId: null,
-      body:      null,
+      body: null,
     });
     const described = describeVncError(error);
     expect(described.recoverable).toBe(false);
@@ -83,10 +81,10 @@ describe("describeVncError", () => {
 
   test("treats 409 as recoverable startup failure", () => {
     const error = new ApiError({
-      status:    409,
-      message:   "Computer Use start failed",
+      status: 409,
+      message: "Computer Use start failed",
       requestId: null,
-      body:      null,
+      body: null,
     });
     const described = describeVncError(error);
     expect(described.recoverable).toBe(true);
@@ -95,22 +93,22 @@ describe("describeVncError", () => {
 
   test("treats 404 as non-recoverable", () => {
     const error = new ApiError({
-      status:    404,
-      message:   "Run not found",
+      status: 404,
+      message: "Run not found",
       requestId: null,
-      body:      null,
+      body: null,
     });
     expect(describeVncError(error).recoverable).toBe(false);
   });
 
   test("falls back to a generic recoverable error for unknown shapes", () => {
     expect(describeVncError(new Error("network down"))).toEqual({
-      title:       "VNC unavailable",
+      title: "VNC unavailable",
       description: "network down",
       recoverable: true,
     });
     expect(describeVncError("oops")).toEqual({
-      title:       "VNC unavailable",
+      title: "VNC unavailable",
       description: "Could not load the VNC preview.",
       recoverable: true,
     });
@@ -148,18 +146,16 @@ describe("VncPanel render", () => {
     vncState = {
       ...makeIdleState(),
       data: {
-        url:             "https://preview.example.com/sb-1/6080?token=abc",
-        provider:        "daytona",
-        port:            6080,
+        url: "https://preview.example.com/sb-1/6080?token=abc",
+        provider: "daytona",
+        port: 6080,
         expires_in_secs: 3600,
       },
     };
     const renderer = renderPanel("daytona");
     const iframes = renderer.root.findAll((node) => node.type === "iframe");
     expect(iframes).toHaveLength(1);
-    expect(iframes[0]?.props.src).toBe(
-      "https://preview.example.com/sb-1/6080?token=abc",
-    );
+    expect(iframes[0]?.props.src).toBe("https://preview.example.com/sb-1/6080?token=abc");
     expect(iframes[0]?.props.allow).toContain("clipboard-write");
     expect(iframes[0]?.props.sandbox).toContain("allow-same-origin");
   });
@@ -168,10 +164,10 @@ describe("VncPanel render", () => {
     vncState = {
       ...makeIdleState(),
       error: new ApiError({
-        status:    409,
-        message:   "Sandbox not running",
+        status: 409,
+        message: "Sandbox not running",
         requestId: null,
-        body:      null,
+        body: null,
       }),
     };
     const renderer = renderPanel("daytona");
@@ -197,17 +193,15 @@ describe("VncPanel render", () => {
       ...makeIdleState(),
       mutate,
       data: {
-        url:             "https://preview.example.com/sb-1/6080?token=abc",
-        provider:        "daytona",
-        port:            6080,
+        url: "https://preview.example.com/sb-1/6080?token=abc",
+        provider: "daytona",
+        port: 6080,
         expires_in_secs: 3600,
       },
     };
     const renderer = renderPanel("daytona");
     const reconnectButton = renderer.root.find(
-      (node) =>
-        node.type === "button" &&
-        node.props["aria-label"] === "Reconnect VNC",
+      (node) => node.type === "button" && node.props["aria-label"] === "Reconnect VNC",
     );
     act(() => reconnectButton.props.onClick());
     expect(mutate).toHaveBeenCalledTimes(1);

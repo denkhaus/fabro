@@ -29,13 +29,9 @@ export function EmptyState({
 }) {
   return (
     <StatePanel>
-      {Icon ? (
-        <Icon className="mb-3 size-6 text-fg-muted" aria-hidden="true" />
-      ) : null}
+      {Icon ? <Icon className="mb-3 size-6 text-fg-muted" aria-hidden="true" /> : null}
       <p className="text-sm font-medium text-fg">{title}</p>
-      {description ? (
-        <p className="mt-1 max-w-[48ch] text-sm/6 text-fg-3">{description}</p>
-      ) : null}
+      {description ? <p className="mt-1 max-w-[48ch] text-sm/6 text-fg-3">{description}</p> : null}
       {action ? <div className="mt-4">{action}</div> : null}
     </StatePanel>
   );
@@ -52,20 +48,11 @@ export function ErrorState({
 }) {
   return (
     <StatePanel>
-      <ExclamationTriangleIcon
-        className="mb-3 size-6 text-coral"
-        aria-hidden="true"
-      />
+      <ExclamationTriangleIcon className="mb-3 size-6 text-coral" aria-hidden="true" />
       <p className="text-sm font-medium text-fg">{title}</p>
-      {description ? (
-        <p className="mt-1 max-w-[48ch] text-sm/6 text-fg-3">{description}</p>
-      ) : null}
+      {description ? <p className="mt-1 max-w-[48ch] text-sm/6 text-fg-3">{description}</p> : null}
       {onRetry ? (
-        <button
-          type="button"
-          onClick={onRetry}
-          className={`${SECONDARY_BUTTON_CLASS} mt-4`}
-        >
+        <button type="button" onClick={onRetry} className={`${SECONDARY_BUTTON_CLASS} mt-4`}>
           Try again
         </button>
       ) : null}
@@ -91,12 +78,7 @@ export function Spinner({ className = "" }: { className?: string }) {
       aria-hidden="true"
     >
       <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-      <path
-        d="M14 8a6 6 0 0 0-6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }

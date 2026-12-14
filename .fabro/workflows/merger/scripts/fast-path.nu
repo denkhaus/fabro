@@ -16,7 +16,10 @@
 # the original checkout is restored. A green smoke marks
 # closable:enabled; a red smoke parks (the integration broke the line —
 # the operator sees the parked run, the next pass re-smokes after a
-# fix or revert).
+# fix or revert). Since denkhaus/work#1944 (the #804 window) the smoke
+# is path-adaptive: a merged range touching a loop-asset path also
+# runs the fabro-dot shape suite, so a merged shape change without its
+# snap update parks the run naming the shape pin.
 #
 # PARKED runs re-enter every pass (only enabled and refused free a
 # run): they route to the agent pass — an open escalation is a judgment
@@ -43,6 +46,7 @@
 use ../../../scripts/lib/work_channel.nu [
     server, run-merge-argv, cli, read-queue-hard, mark-run-hard, work-close-argv, work-claims-argv, emit-envelope, title-own-run
 ]
+use ../../../../scripts/lib/verification_commons.nu [loop-asset-path?]
 
 const CALLER = 'merger-fast-path'
 const FIELD = 'closable'
@@ -67,6 +71,16 @@ def mark-run [run_id: string, verdict: string]: nothing -> bool {
 # 2026-11-03 incident this comment memorializes). Returns 'green' or
 # 'red' — transport failures are RED too (fail-closed: an
 # unverifiable tree never enables a close).
+#
+# The path-adaptive shape arm (denkhaus/work#1944, the #804 window):
+# when the merged range (pre-fetch line tip -> merged tip) touches a
+# loop-asset path, the smoke ALSO runs the fabro-dot shape suite on
+# the merged tree — a stale shape snap is a TEST failure, invisible to
+# cargo check, which is how a red pin sat unseen on the merged trunk
+# for a day (#804). A red shape suite is a red smoke (the run parks)
+# and the red output names the shape pin. The session-side net stays
+# where it is (verify.nu's loop-asset arm); this closes the
+# merge-without-snap window.
 def smoke-merged-tree []: nothing -> string {
     let original = (do { git rev-parse HEAD } | complete)
     if $original.exit_code != 0 {
@@ -74,6 +88,11 @@ def smoke-merged-tree []: nothing -> string {
         return 'red'
     }
     let original_sha = ($original.stdout | str trim)
+    # The pre-merge line tip, captured BEFORE the fetch ages the
+    # remote-tracking ref — the diff base of the shape arm. Null when
+    # the ref does not resolve (fail-closed selection below).
+    let base = (do { git rev-parse origin/denkhaus } | complete)
+    let base_sha = (if $base.exit_code == 0 { $base.stdout | str trim } else { null })
     let fetch = (do { git fetch origin denkhaus } | complete)
     if $fetch.exit_code != 0 {
         print -e $"($CALLER): smoke fetch failed: ($fetch.stderr | str trim | str substring 0..200)"
@@ -85,17 +104,47 @@ def smoke-merged-tree []: nothing -> string {
         return 'red'
     }
     let check = (do { cargo check --workspace --quiet } | complete)
-    # Restore the engine's checkout WHATEVER the check said — the SHA is
+    # The shape arm: run the fabro-dot suite when the merged range IS
+    # (or may be — fail-closed on an unreadable base or diff) a
+    # loop-asset diff. Null means the suite was not selected.
+    let shape = (if $base_sha == null {
+        smoke-shape-suite
+    } else {
+        let paths = (do { git diff --name-only $base_sha FETCH_HEAD } | complete)
+        let names = (if $paths.exit_code == 0 { $paths.stdout | lines | compact } else { null })
+        if $names == null or (loop-asset-diff? $names) { smoke-shape-suite } else { null }
+    })
+    # Restore the engine's checkout WHATEVER the checks said — the SHA is
     # the unambiguous target (a branch name would detach a session that
     # started on one).
     let restore = (do { git checkout -q $original_sha } | complete)
     if $restore.exit_code != 0 {
         print -e $"($CALLER): smoke restore failed: ($restore.stderr | str trim | str substring 0..200)"
     }
-    if $check.exit_code == 0 { 'green' } else {
+    if $check.exit_code != 0 {
         print -e $"($CALLER): smoke RED — the integrated tree does not check: ($check.stderr | str trim | str substring 0..300)"
-        'red'
+        return 'red'
     }
+    if $shape != null and $shape.exit_code != 0 {
+        print -e $"($CALLER): smoke RED — the fabro-dot shape pin failed on the integrated tree \(work#1944, the #804 window\): ($shape.stderr | str trim | str substring 0..300)"
+        return 'red'
+    }
+    'green'
+}
+
+# The fabro-dot shape suite run on the merged tip — the suite whose
+# insta pin covers every checked-in workflow bundle's shape.
+def smoke-shape-suite []: nothing -> any {
+    do { cargo nextest run -p fabro-dot } | complete
+}
+
+# Pure: does a merged diff select the shape arm? TRUE when any path in
+# the merged range is a loop asset — verification_commons.nu's
+# loop-asset-path?, the SAME predicate verify.nu's loop-asset arm
+# uses. Exported so the unit smoke pins the selection arms with no git
+# plumbing.
+export def loop-asset-diff? [paths: list<string>]: nothing -> bool {
+    $paths | any {|p| loop-asset-path? $p }
 }
 
 # Pure: the provider-agnostic repository spelling of a forge origin URL

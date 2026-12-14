@@ -1159,6 +1159,51 @@ mod next_item {
         );
     }
 
+    /// work#2234: a p4 item is listable and filterable end to end —
+    /// the read side carries the full p0-p4 family, the same set the
+    /// write doors accept (a p4 item used to be settable but
+    /// unfilterable).
+    #[tokio::test]
+    async fn a_p4_item_is_filterable_end_to_end() {
+        let mut p4 = item(1, 1);
+        p4.labels.push("prio:p4".to_string());
+        let mut p1 = item(2, 2);
+        p1.labels.push("prio:p1".to_string());
+        let tracker = FakeTracker::with_items(vec![p4, p1]);
+        let app = app_with_tracker(Arc::clone(&tracker)).await;
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(api("/projects/fabro/work-items?priority=p4"))
+                    .body(Body::empty())
+                    .expect("work-item test step should succeed"),
+            )
+            .await
+            .expect("work-item test step should succeed");
+        let page = response_json(response, StatusCode::OK, "p4 priority list").await;
+        let keys = page["data"]
+            .as_array()
+            .expect("the list returns an array")
+            .iter()
+            .map(|item| item["itemKey"].as_str().expect("keys are strings"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec!["denkhaus/work#1"],
+            "only the p4-labeled item answers: {page}"
+        );
+
+        let filters = tracker.filters.lock().await;
+        assert_eq!(
+            filters[0].priority.as_deref(),
+            Some("p4"),
+            "the p4 param reaches the tracker filter"
+        );
+    }
+
     /// The comment READ verb over HTTP (ADR-0039 stage D part 2,
     /// denkhaus/work#1107): the answer channel serves the provider's
     /// comments in CHRONOLOGICAL order untouched (the operator's answer
@@ -1838,6 +1883,113 @@ mod next_item {
                 .collect::<Vec<_>>(),
             vec![("denkhaus/work#1", bench_run)],
             "only the bench run's filing is registered for the sweep"
+        );
+    }
+
+    /// The decision half of create-with-refs (denkhaus/work#2204): a
+    /// worker filing through the create door writes its OWN audit block
+    /// beside the link — `by_run` names the filing run, `decision` is
+    /// `filed`, the reason names the item, and the clock is set: parity
+    /// with a link_existing record's decision block.
+    #[tokio::test]
+    async fn a_worker_filing_with_observation_refs_writes_its_filed_decision_block() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target, test_store_bundle,
+        };
+
+        let tracker = FakeTracker::with_items(vec![]);
+        let (store, artifact_store) = test_store_bundle();
+        let state = TestAppStateBuilder::new()
+            .store_bundle(Arc::clone(&store), artifact_store)
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        // The filing run owns the record it files (a triager files a
+        // painpoint it read on another run; the worker's own record is
+        // the minimal fixture of the same shape).
+        let worker = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        store
+            .run_summary_store()
+            .platform_records()
+            .append(
+                &worker,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      "worker-filed painpoint".to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation record seed");
+        let token = state.test_issue_worker_token_with_run_tools(&worker);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "title": "Worker filed decision item",
+                            "body": "the finding, the run it came from, what closes it",
+                            "labels": ["prio:p2", "type:bug"],
+                            "observations": [{"runId": worker.to_string(), "seq": 1}],
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let body = response_json(response, StatusCode::CREATED, "worker create with refs").await;
+
+        // The decision row rode the create beside the link: the source
+        // record carries the full audit block.
+        let work = fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+        let decisions = work
+            .decisions_for_run(&worker)
+            .await
+            .expect("decisions read");
+        assert_eq!(decisions.len(), 1, "one decision per referenced record");
+        let decision = &decisions[0];
+        assert_eq!(decision.seq, 1, "the decision keys on the record's seq");
+        assert_eq!(decision.decision, "filed", "the filing decision value");
+        assert_eq!(
+            decision.by_run,
+            Some(worker),
+            "the filing run is the deciding run: {decision:?}"
+        );
+        assert_eq!(
+            decision.reason,
+            format!(
+                "filed as {}",
+                body["itemKey"]
+                    .as_str()
+                    .expect("the create echoes its item key")
+            ),
+            "the reason names the filed item: {decision:?}"
+        );
+        let age_seconds = (chrono::Utc::now() - decision.decided_at).num_seconds();
+        assert!(
+            (0..300).contains(&age_seconds),
+            "the decision's clock is set to the filing moment: {decision:?}"
+        );
+        let links = work
+            .linked_observations_for_runs(&[worker])
+            .await
+            .expect("links read");
+        assert_eq!(
+            links.len(),
+            1,
+            "the link row landed beside the decision: {links:?}"
         );
     }
 
@@ -5989,29 +6141,37 @@ mod list_sort {
     /// The priority filter is an enum, not a free string (work#1669):
     /// a free-form value builds a `prio:<value>` tracker label — a
     /// comma-bearing one would inject labels into the forge query. The
-    /// canonical p0-p3 names pass; everything else is refused with the
-    /// enum list.
+    /// canonical p0-p4 names pass (work#2234: the read side carries
+    /// the full family, the same set the write doors accept); everything
+    /// else is refused with the enum list.
     #[tokio::test]
     async fn the_priority_filter_is_an_enum() {
         let app = app_through_view(RecordingTracker::new(items())).await;
-        // A canonical name is accepted (the listing itself is the
-        // empty-label arm's business — this asserts no refusal).
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(api("/projects/fabro/work-items?priority=p1"))
-                    .body(Body::empty())
-                    .expect("work-item test step should succeed"),
-            )
-            .await
-            .expect("work-item test step should succeed");
-        assert_eq!(response.status(), StatusCode::OK);
+        // Canonical names are accepted, p4 included (the listing itself
+        // is the empty-label arm's business — this asserts no refusal).
+        for canonical in ["p1", "p4"] {
+            let uri = format!("/projects/fabro/work-items?priority={canonical}");
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(api(&uri))
+                        .body(Body::empty())
+                        .expect("work-item test step should succeed"),
+                )
+                .await
+                .expect("work-item test step should succeed");
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{canonical} is a canonical priority name"
+            );
+        }
 
         // (An EMPTY `priority=` reads as unset — the query deserializer
         // drops the empty value; it is not a refusal case.)
-        for bad in ["p4", "p0,p1", "P0", "urgent"] {
+        for bad in ["p0,p1", "P0", "urgent", "p5", "p12"] {
             let bad = bad.replace(' ', "%20");
             let uri = format!("/projects/fabro/work-items?priority={bad}");
             let response = app
@@ -6029,7 +6189,7 @@ mod list_sort {
                 response_json(response, StatusCode::BAD_REQUEST, "unknown priority").await;
             let detail = refused.to_string();
             assert!(
-                detail.contains("p0 | p1 | p2 | p3"),
+                detail.contains("p0 | p1 | p2 | p3 | p4"),
                 "the refusal names the enum: {detail}"
             );
         }

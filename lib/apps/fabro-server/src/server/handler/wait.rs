@@ -334,7 +334,7 @@ async fn wait_until_merged(
                                 Ok(Err(err)) => {
                                     tracing::warn!(
                                         run_id = %id,
-                                        error = %err,
+                                        error = ?err,
                                         "Check-run fetch failed during blocked-gate verdict;                                      treating gate as young (no failure evidence)"
                                     );
                                     None

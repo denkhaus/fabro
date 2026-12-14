@@ -1,7 +1,4 @@
-import {
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   useFloatingTooltipMeasurements,
@@ -50,30 +47,33 @@ function floatingStyle(
   const halfWidth = width / 2;
   const minCenter = VIEWPORT_MARGIN + halfWidth;
   const maxCenter = viewportWidth - VIEWPORT_MARGIN - halfWidth;
-  const left = width > 0
-    ? clamp(centerX, minCenter, maxCenter)
-    : clamp(centerX, VIEWPORT_MARGIN, viewportWidth - VIEWPORT_MARGIN);
+  const left =
+    width > 0
+      ? clamp(centerX, minCenter, maxCenter)
+      : clamp(centerX, VIEWPORT_MARGIN, viewportWidth - VIEWPORT_MARGIN);
   const resolvedPlacement = resolvePlacement(rect, placement, size.height, viewportHeight);
 
   if (resolvedPlacement === "top") {
-    const top = size.height > 0
-      ? Math.max(VIEWPORT_MARGIN, rect.top - OFFSET - size.height)
-      : rect.top - OFFSET;
+    const top =
+      size.height > 0
+        ? Math.max(VIEWPORT_MARGIN, rect.top - OFFSET - size.height)
+        : rect.top - OFFSET;
     return {
       left,
-      maxWidth:  availableWidth,
+      maxWidth: availableWidth,
       top,
       transform: size.height > 0 ? "translateX(-50%)" : "translate(-50%, -100%)",
     };
   }
 
-  const top = size.height > 0
-    ? Math.min(viewportHeight - VIEWPORT_MARGIN - size.height, rect.bottom + OFFSET)
-    : rect.bottom + OFFSET;
+  const top =
+    size.height > 0
+      ? Math.min(viewportHeight - VIEWPORT_MARGIN - size.height, rect.bottom + OFFSET)
+      : rect.bottom + OFFSET;
   return {
     left,
-    maxWidth:  availableWidth,
-    top:       Math.max(VIEWPORT_MARGIN, top),
+    maxWidth: availableWidth,
+    top: Math.max(VIEWPORT_MARGIN, top),
     transform: "translateX(-50%)",
   };
 }

@@ -1316,6 +1316,27 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// Deletes an automation definition when `revision` matches the
+    /// server's current revision (optimistic concurrency via `If-Match`).
+    /// On success the definition is gone; callers that want a snapshot of
+    /// what was removed read it before deleting.
+    pub async fn delete_automation(&self, id: &str, revision: &str) -> Result<()> {
+        self.send_api(|client| {
+            let id = id.to_string();
+            let revision = revision.to_string();
+            async move {
+                client
+                    .delete_automation()
+                    .id(id)
+                    .if_match(revision)
+                    .send()
+                    .await
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Lists the durable runs one automation created, walking all pages
     /// newest-first as the server orders them.
     pub async fn list_automation_runs(&self, id: &str) -> Result<Vec<Run>> {
@@ -2968,6 +2989,7 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    /// Re-lane an unambiguously misrouted work item to the operator
     /// queue (denkhaus/work#2154, operator decision 2026-12-12): the
     /// run re-lane door — the placement is fixed server-side (no lane,
     /// the `ops` topic label on), a locked item is refused, and the
@@ -4497,7 +4519,7 @@ mod tests {
     use chrono::Duration as ChronoDuration;
     use fabro_types::{SandboxProviderKind, WorkflowPath};
     use fabro_util::exit;
-    use httpmock::Method::{GET, POST, PUT};
+    use httpmock::Method::{DELETE, GET, POST, PUT};
     use httpmock::{HttpMockResponse, MockServer};
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -5050,6 +5072,27 @@ mod tests {
 
         mock.assert_async().await;
         assert_eq!(automation.id.as_str(), "nightly-deps");
+    }
+
+    #[tokio::test]
+    async fn delete_automation_sends_if_match() {
+        let server = MockServer::start_async().await;
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(DELETE)
+                    .path("/api/v1/automations/nightly-deps")
+                    .header("if-match", "revision-1");
+                then.status(204);
+            })
+            .await;
+        let client = Client::new_no_proxy(&server.url("")).unwrap();
+
+        client
+            .delete_automation("nightly-deps", "revision-1")
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
     }
 
     #[tokio::test]

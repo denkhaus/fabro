@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type {
-  Usage,
-  ReasoningOutput,
-  StageModelUsage,
-} from "@qltysh/fabro-api-client";
+import type { Usage, ReasoningOutput, StageModelUsage } from "@qltysh/fabro-api-client";
 
 import { makeUsage } from "../lib/test-fixtures";
 import { EventDetails, ModelUsagePopover } from "./run-stages";
@@ -86,9 +82,7 @@ const PROVIDER_USED: StageModelUsage = {
 };
 
 function popoverMarkup(usage: Usage): string {
-  return renderToStaticMarkup(
-    <ModelUsagePopover providerUsed={PROVIDER_USED} usage={usage} />,
-  );
+  return renderToStaticMarkup(<ModelUsagePopover providerUsed={PROVIDER_USED} usage={usage} />);
 }
 
 describe("ModelUsagePopover usage", () => {
@@ -129,9 +123,7 @@ describe("ModelUsagePopover usage", () => {
   });
 
   test("still shows tokens when nothing priced the stage", () => {
-    const html = popoverMarkup(
-      makeUsage({ input: 1_000, output: 500 }),
-    );
+    const html = popoverMarkup(makeUsage({ input: 1_000, output: 500 }));
 
     expect(html).toContain("Uncached");
     expect(html).toContain("1.0k");
@@ -139,9 +131,7 @@ describe("ModelUsagePopover usage", () => {
   });
 
   test("shows a provider-reported cost when token counts are unavailable", () => {
-    const html = popoverMarkup(
-      makeUsage({}, { usd_micros: 720_000, source: "provider" }),
-    );
+    const html = popoverMarkup(makeUsage({}, { usd_micros: 720_000, source: "provider" }));
 
     expect(html).toContain("kimi-k3");
     expect(html).toContain("Cost");

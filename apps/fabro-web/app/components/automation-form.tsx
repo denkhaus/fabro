@@ -50,32 +50,32 @@ export interface AutomationFormValues {
 }
 
 export const EMPTY_AUTOMATION_FORM: AutomationFormValues = {
-  id:                         "",
-  name:                       "",
-  description:                "",
-  environmentId:   "",
-  workProject:                "",
-  targetRepository:           "",
-  targetBranch:               "main",
-  targetTag:                  "",
-  targetSha:                  "",
-  workflow:                   "",
-  usesRemoteWorkflow:         false,
-  workflowSourceRepository:  "",
-  workflowSourceBranch:      "main",
-  workflowSourceTag:         "",
-  workflowSourceSha:         "",
-  manualEnabled:             true,
-  scheduleEnabled:           false,
-  cron:                      "0 9 * * 1-5",
-  breakerThreshold:          "",
+  id: "",
+  name: "",
+  description: "",
+  environmentId: "",
+  workProject: "",
+  targetRepository: "",
+  targetBranch: "main",
+  targetTag: "",
+  targetSha: "",
+  workflow: "",
+  usesRemoteWorkflow: false,
+  workflowSourceRepository: "",
+  workflowSourceBranch: "main",
+  workflowSourceTag: "",
+  workflowSourceSha: "",
+  manualEnabled: true,
+  scheduleEnabled: false,
+  cron: "0 9 * * 1-5",
+  breakerThreshold: "",
 };
 
 const CRON_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
-  { label: "Every hour",      value: "0 * * * *" },
-  { label: "Daily 9:00 UTC",  value: "0 9 * * *" },
-  { label: "Weekdays 9:00",   value: "0 9 * * 1-5" },
-  { label: "Mondays 8:00",    value: "0 8 * * 1" },
+  { label: "Every hour", value: "0 * * * *" },
+  { label: "Daily 9:00 UTC", value: "0 9 * * *" },
+  { label: "Weekdays 9:00", value: "0 9 * * 1-5" },
+  { label: "Mondays 8:00", value: "0 8 * * 1" },
 ];
 
 export function automationToFormValues(automation: Automation): AutomationFormValues {
@@ -84,28 +84,26 @@ export function automationToFormValues(automation: Automation): AutomationFormVa
   const target = gitTarget(automation.target);
   const workflowSource = automation.workflow_source;
   return {
-    id:                         automation.id,
-    name:                       automation.name,
-    description:                automation.description ?? "",
-    environmentId:   automation.environment_id ?? "",
-    workProject:                automation.work_project ?? "",
-    targetRepository:           target?.repo ?? "",
-    targetBranch:               target?.branch ?? EMPTY_AUTOMATION_FORM.targetBranch,
-    targetTag:                  target?.tag ?? "",
-    targetSha:                  target?.sha ?? "",
-    workflow:                   automation.workflow,
-    usesRemoteWorkflow:         workflowSource != null,
-    workflowSourceRepository:  workflowSource?.repo ?? "",
-    workflowSourceBranch:      workflowSource?.branch ?? "main",
-    workflowSourceTag:         workflowSource?.tag ?? "",
-    workflowSourceSha:         workflowSource?.sha ?? "",
-    manualEnabled:             apiTrigger?.enabled ?? false,
-    scheduleEnabled:           scheduleTrigger?.enabled ?? false,
-    cron:                      scheduleTrigger?.expression ?? "0 9 * * 1-5",
+    id: automation.id,
+    name: automation.name,
+    description: automation.description ?? "",
+    environmentId: automation.environment_id ?? "",
+    workProject: automation.work_project ?? "",
+    targetRepository: target?.repo ?? "",
+    targetBranch: target?.branch ?? EMPTY_AUTOMATION_FORM.targetBranch,
+    targetTag: target?.tag ?? "",
+    targetSha: target?.sha ?? "",
+    workflow: automation.workflow,
+    usesRemoteWorkflow: workflowSource != null,
+    workflowSourceRepository: workflowSource?.repo ?? "",
+    workflowSourceBranch: workflowSource?.branch ?? "main",
+    workflowSourceTag: workflowSource?.tag ?? "",
+    workflowSourceSha: workflowSource?.sha ?? "",
+    manualEnabled: apiTrigger?.enabled ?? false,
+    scheduleEnabled: scheduleTrigger?.enabled ?? false,
+    cron: scheduleTrigger?.expression ?? "0 9 * * 1-5",
     breakerThreshold:
-      scheduleTrigger?.breaker_threshold != null
-        ? String(scheduleTrigger.breaker_threshold)
-        : "",
+      scheduleTrigger?.breaker_threshold != null ? String(scheduleTrigger.breaker_threshold) : "",
   };
 }
 
@@ -122,22 +120,21 @@ export function automationFormValuesFromRun(
     run.workflow.slug,
     "New automation",
   );
-  const workflowName = firstPresentString(
-    run.workflow.name,
-    run.workflow.graph_name,
-    name,
-  );
+  const workflowName = firstPresentString(run.workflow.name, run.workflow.graph_name, name);
   const canonicalTarget = gitTarget(runState?.spec.target);
-  const targetRepository = canonicalTarget?.repo
-    ?? githubRepositoryFromSettings(settings)
-    ?? githubRepositoryName(run.repository?.name)
-    ?? githubRepositoryFromOriginUrl(run.repository?.origin_url)
-    ?? "";
+  const targetRepository =
+    canonicalTarget?.repo ??
+    githubRepositoryFromSettings(settings) ??
+    githubRepositoryName(run.repository?.name) ??
+    githubRepositoryFromOriginUrl(run.repository?.origin_url) ??
+    "";
   const cloneBranch = sandboxRuntime(run.sandbox)?.clone_branch;
   const sourceEnvironment = settings?.run?.environment;
-  const environmentId = sourceEnvironment
-    && environments?.some(
-      (environment) => environment.id === sourceEnvironment.id && isCloneBasedEnvironment(environment),
+  const environmentId =
+    sourceEnvironment &&
+    environments?.some(
+      (environment) =>
+        environment.id === sourceEnvironment.id && isCloneBasedEnvironment(environment),
     )
       ? sourceEnvironment.id
       : "";
@@ -147,9 +144,7 @@ export function automationFormValuesFromRun(
     name,
     environmentId,
     targetRepository,
-    targetBranch: canonicalTarget?.branch
-      ?? cloneBranch
-      ?? EMPTY_AUTOMATION_FORM.targetBranch,
+    targetBranch: canonicalTarget?.branch ?? cloneBranch ?? EMPTY_AUTOMATION_FORM.targetBranch,
     targetTag: canonicalTarget?.tag ?? "",
     targetSha: canonicalTarget?.sha ?? "",
     workflow: run.workflow.slug?.trim() || kebabify(workflowName),
@@ -164,9 +159,9 @@ export function triggersFromFormValues(values: AutomationFormValues): Automation
   if (values.scheduleEnabled) {
     const threshold = values.breakerThreshold.trim();
     triggers.push({
-      id:         "schedule",
-      type:       "schedule",
-      enabled:    true,
+      id: "schedule",
+      type: "schedule",
+      enabled: true,
       expression: values.cron.trim(),
       // A configured threshold round-trips through every save; an empty
       // field stays absent so the server default applies (fabro-3d97).
@@ -201,11 +196,11 @@ function isOptionalShaValid(sha: string): boolean {
 /** Canonical Git target sent in create/replace requests. */
 export function targetFromFormValues(values: AutomationFormValues): GitRunTarget {
   return {
-    kind:   "git",
-    repo:   values.targetRepository.trim(),
+    kind: "git",
+    repo: values.targetRepository.trim(),
     branch: values.targetBranch.trim(),
-    tag:    values.targetTag.trim() || undefined,
-    sha:    values.targetSha.trim().toLowerCase() || undefined,
+    tag: values.targetTag.trim() || undefined,
+    sha: values.targetSha.trim().toLowerCase() || undefined,
   };
 }
 
@@ -223,10 +218,10 @@ export function workflowSourceFromFormValues(
 ): AutomationGitWorkflowSource | undefined {
   if (!values.usesRemoteWorkflow) return undefined;
   return {
-    repo:   values.workflowSourceRepository.trim(),
+    repo: values.workflowSourceRepository.trim(),
     branch: values.workflowSourceBranch.trim(),
-    tag:    values.workflowSourceTag.trim() || undefined,
-    sha:    values.workflowSourceSha.trim().toLowerCase() || undefined,
+    tag: values.workflowSourceTag.trim() || undefined,
+    sha: values.workflowSourceSha.trim().toLowerCase() || undefined,
   };
 }
 
@@ -246,9 +241,7 @@ function firstPresentString(...values: Array<string | null | undefined>): string
   return "";
 }
 
-function githubRepositoryFromSettings(
-  settings?: WorkflowSettings | null,
-): string | null {
+function githubRepositoryFromSettings(settings?: WorkflowSettings | null): string | null {
   const owner = settings?.run?.scm?.owner;
   const repository = settings?.run?.scm?.repository;
   if (!owner || !repository) return null;
@@ -325,10 +318,12 @@ export function AutomationFormFields({
   const compatibleEnvironments = environments
     .filter(isCloneBasedEnvironment)
     .sort((left, right) => left.id.localeCompare(right.id));
-  const selectedEnvironmentMissing = values.environmentId !== ""
-    && !compatibleEnvironments.some((environment) => environment.id === values.environmentId);
-  const selectedWorkProjectMissing = values.workProject !== ""
-    && !workProjects.some((project) => project.projectId === values.workProject);
+  const selectedEnvironmentMissing =
+    values.environmentId !== "" &&
+    !compatibleEnvironments.some((environment) => environment.id === values.environmentId);
+  const selectedWorkProjectMissing =
+    values.workProject !== "" &&
+    !workProjects.some((project) => project.projectId === values.workProject);
 
   function patch(partial: Partial<AutomationFormValues>) {
     onChange({ ...values, ...partial });
@@ -385,7 +380,10 @@ export function AutomationFormFields({
             />
           </Row>
         )}
-        <Row title={<Label optional>Description</Label>} help="A short summary teammates will see when browsing automations.">
+        <Row
+          title={<Label optional>Description</Label>}
+          help="A short summary teammates will see when browsing automations."
+        >
           <textarea
             name="description"
             aria-label="Automation description"
@@ -409,7 +407,9 @@ export function AutomationFormFields({
               aria-label="Automation environment"
               value={values.environmentId}
               onChange={(event) => patch({ environmentId: event.target.value })}
-              disabled={environmentsLoading || environmentsError || compatibleEnvironments.length === 0}
+              disabled={
+                environmentsLoading || environmentsError || compatibleEnvironments.length === 0
+              }
               className={`${INPUT_CLASS} font-mono`}
             >
               <option value="">
@@ -481,8 +481,8 @@ export function AutomationFormFields({
             ) : !workProjectsLoading && workProjects.length === 0 ? (
               <p className="text-xs leading-relaxed text-fg-muted">
                 No work projects are registered. Declare one under{" "}
-                <span className="font-mono">[work.projects.&lt;id&gt;]</span> in the server
-                settings before saving this automation.
+                <span className="font-mono">[work.projects.&lt;id&gt;]</span> in the server settings
+                before saving this automation.
               </p>
             ) : selectedWorkProjectMissing ? (
               <p className="text-xs leading-relaxed text-coral">
@@ -542,9 +542,11 @@ export function AutomationFormFields({
         <Row
           title={<Label optional>Exact SHA</Label>}
           help={
-            shaValid
-              ? "A 40-character commit SHA pins exact content and takes precedence over branch and tag."
-              : <span className="text-coral">Enter exactly 40 hexadecimal characters.</span>
+            shaValid ? (
+              "A 40-character commit SHA pins exact content and takes precedence over branch and tag."
+            ) : (
+              <span className="text-coral">Enter exactly 40 hexadecimal characters.</span>
+            )
           }
         >
           <input
@@ -646,9 +648,11 @@ export function AutomationFormFields({
             <Row
               title={<Label optional>Exact SHA</Label>}
               help={
-                workflowSourceShaValid
-                  ? "A 40-character commit SHA takes precedence over tag and branch. It is fetched directly and need not be reachable from the named branch."
-                  : <span className="text-coral">Enter exactly 40 hexadecimal characters.</span>
+                workflowSourceShaValid ? (
+                  "A 40-character commit SHA takes precedence over tag and branch. It is fetched directly and need not be reachable from the named branch."
+                ) : (
+                  <span className="text-coral">Enter exactly 40 hexadecimal characters.</span>
+                )
               }
             >
               <input

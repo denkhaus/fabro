@@ -317,10 +317,14 @@ pub(in crate::server) async fn deletion_blockers_of(
 
 /// The gatherer's error mapping: a curated public message (the store
 /// error never reaches the wire) and the full cause in the log.
-fn read_failed(run_id: &RunId, what: &str, err: &dyn std::fmt::Display) -> ApiError {
+fn read_failed(
+    run_id: &RunId,
+    what: &str,
+    err: &(impl std::fmt::Display + std::fmt::Debug),
+) -> ApiError {
     tracing::error!(
         run_id = %run_id,
-        error = %err,
+        error = ?err,
         "delete check: reading the run's facts failed"
     );
     ApiError::new(
@@ -491,20 +495,21 @@ pub(in crate::server) async fn deletion_facts_of(
     // dead for every landed run. The state reads the materialized view,
     // the linked items' own rule: an item is known closed only when the
     // view says so, so a view row never seen counts open — the
-    // conservative side for a delete.
-    let latest_claim = state
+    // conservative side for a delete. Read through the association
+    // door (work#2233): one run → item policy for every surface.
+    let association = state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(run_id))
+        .run_item_associations(std::slice::from_ref(run_id))
         .await
-        .map_err(|err| read_failed(run_id, "run claims", &err))?
-        .into_iter()
-        .next();
+        .map_err(|err| read_failed(run_id, "run item associations", &err))?
+        .get(run_id)
+        .cloned();
     let mut open_current_work_item = false;
-    if let Some(claim) = latest_claim.as_ref() {
+    if let Some(association) = association.as_ref() {
         let view = state
             .stores
             .work_item_views
-            .get(&claim.project_id, &claim.item_key)
+            .get(&association.project_id, &association.item_key)
             .await
             .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
         if linked_state_stale(
@@ -698,7 +703,7 @@ async fn delete_github_origin_branch(
             run_publish::TokenMint::Failed(error) => {
                 tracing::error!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "minting the branch-deletion push token failed"
                 );
                 ApiError::new(
@@ -716,7 +721,7 @@ async fn delete_github_origin_branch(
     let client = state.http_client().map_err(|err| {
         tracing::error!(
             run_id = %run_id,
-            error = %err,
+            error = ?err,
             "building the branch-deletion HTTP client failed"
         );
         ApiError::new(
@@ -767,7 +772,7 @@ async fn delete_github_origin_branch(
             tracing::error!(
                 run_id = %run_id,
                 branch = %branch,
-                error = %rendered,
+                error = ?rendered,
                 "deleting the run's origin branch failed"
             );
             Err(ApiError::new(
@@ -797,7 +802,7 @@ async fn delete_local_origin_branch(
         .map_err(|error| {
             tracing::error!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "preparing the server git work directory failed"
             );
             ApiError::new(
@@ -824,7 +829,7 @@ async fn delete_local_origin_branch(
     let attempt = timeout(BRANCH_DELETE_TIMEOUT, command.output()).await;
     let output = match attempt {
         Ok(output) => output.map_err(|err| {
-            tracing::error!(run_id = %run_id, error = %err, "spawning git push failed");
+            tracing::error!(run_id = %run_id, error = ?err, "spawning git push failed");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "deleting the run's origin branch failed to run git",
@@ -1029,13 +1034,14 @@ pub(in crate::server) async fn page_deletion(
     // set — each run's own association is its ledger's LATEST claim,
     // live or terminal: the claim names the project and item, and the
     // fold's row copy (`current_work_item`, cleared at WorkLanded,
-    // work#1128) is no input at all.
+    // work#1128) is no input at all. Read through the association
+    // door (work#2233): one run → item policy for every surface.
     let current_threads: HashMap<RunId, (String, String)> = state
         .work_store()
-        .latest_claims_of_runs(&run_ids)
+        .run_item_associations(&run_ids)
         .await?
         .into_iter()
-        .map(|claim| (claim.run_id, (claim.project_id, claim.item_key)))
+        .map(|(run_id, association)| (run_id, (association.project_id, association.item_key)))
         .collect();
     let mut distinct: Vec<(String, String)> = links
         .iter()

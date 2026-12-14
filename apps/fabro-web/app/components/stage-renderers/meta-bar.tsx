@@ -14,13 +14,7 @@ import { elapsedSecsSince, useTickingNow } from "../../lib/time";
  * extra labels. The trailing slot is right-aligned for renderer-specific
  * metadata (chips, counts, model badges, etc.).
  */
-export function StageMetaBar({
-  stage,
-  children,
-}: {
-  stage: Stage;
-  children?: ReactNode;
-}) {
+export function StageMetaBar({ stage, children }: { stage: Stage; children?: ReactNode }) {
   const isActive = ACTIVE_STAGE_STATES.has(stage.status);
   // Re-render every second while running so the elapsed clock keeps up.
   const now = useTickingNow(isActive);
@@ -42,9 +36,7 @@ export function StageMetaBar({
         {stageStatusLabel(stage.status)}
       </span>
       {stage.startedAt ? (
-        <Tooltip label={`Started ${formatAbsoluteTs(stage.startedAt)}`}>
-          {durationNode}
-        </Tooltip>
+        <Tooltip label={`Started ${formatAbsoluteTs(stage.startedAt)}`}>{durationNode}</Tooltip>
       ) : (
         durationNode
       )}

@@ -33,17 +33,23 @@ use std::future::Future;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use fabro_api::types::{
-    RunQueueEntry, RunQueueEntryAcceptance, RunQueueEntryClosableVerdict,
-    RunQueueEntryMergeVerdict, RunQueueEntryVerdict,
-};
+use fabro_api::types::RunQueueEntry;
 use fabro_store::{RunSummaryListQuery, RunSummarySort, RunSummaryVisibility};
 use fabro_types::{
-    OrchestrationField, OrchestrationVerdict, PullRequestState, RunId, RunStatusKind,
+    OrchestrationField, OrchestrationVerdict, PullRequestState, RunId, RunOrchestrationVerdict,
+    RunStatusKind,
 };
-use fabro_work::{AcceptanceState, WorkClaim};
+use fabro_work::{AcceptanceState, RunItemAssociation};
 
 use super::{AppState, acceptance};
+
+// The three verdict columns fold through the ONE shared impl
+// (denkhaus/work#2235): `RunOrchestrationVerdict::from(Option<&
+// OrchestrationVerdict>)` in fabro-types — the absent-means-pending fold
+// the queried-field echo and both field-named columns read. The field
+// NAME carries the distinction; the fold and the wire type are minted
+// once, so a new OrchestrationVerdict variant is a compile error in
+// exactly one exhaustive match, never three synchronized ones.
 
 /// One parsed queue read — the typed shape the shared grammar
 /// (`fabro_types::queue_grammar`) produces and this module consumes.
@@ -154,48 +160,42 @@ pub(crate) async fn queue(
     let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
     // The decoration carries the claim's item AND project (work#1113):
     // queue consumers read scoped doors (the closure radius) with the
-    // claim's own project, never a hardcoded one.
-    let claim_by_run: HashMap<RunId, WorkClaim> = state
+    // claim's own project, never a hardcoded one. The association door
+    // (work#2233) reads the ledger once — no caller builds the
+    // run → (project, item) association itself.
+    let associations = state
         .work_store()
-        .latest_claims_of_runs(&run_ids)
+        .run_item_associations(&run_ids)
         .await
-        .context("reading the queued runs' latest claims")?
-        .into_iter()
-        .map(|claim| (claim.run_id, claim))
-        .collect();
+        .context("reading the queued runs' item associations")?;
 
     let data = state.decorate_run_summaries(runs).await;
     let mut entries = Vec::with_capacity(data.len());
     for run in data {
-        let verdict = match verdicts.get(&run.id) {
-            Some(OrchestrationVerdict::Parked) => RunQueueEntryVerdict::Parked,
-            Some(OrchestrationVerdict::Enabled) => RunQueueEntryVerdict::Enabled,
-            Some(OrchestrationVerdict::Refused) => RunQueueEntryVerdict::Refused,
-            Some(OrchestrationVerdict::Verified) => RunQueueEntryVerdict::Verified,
-            _ => RunQueueEntryVerdict::Pending,
-        };
-        // The field-named verdict columns (denkhaus/work#1616): the
-        // ambiguous queried-field echo above kept a reader from telling
-        // the merge verdict from the closable verdict — the 2026-11-22
+        // The three verdict columns (denkhaus/work#1616 and #2235): the
+        // ambiguous queried-field echo kept a reader from telling the
+        // merge verdict from the closable verdict — the 2026-11-22
         // #1615 incident read a closable-pending row as "the merge
-        // verdict is unset". Both columns come from the SAME verdict-map
-        // pair the whole assembly reads once, so the decoration costs no
-        // extra store round-trip.
-        let merge_verdict = wire_merge_verdict(merge_verdicts.get(&run.id));
-        let closable_verdict = wire_closable_verdict(closable_verdicts.get(&run.id));
-        let (work_item, project, acceptance) = match claim_by_run.get(&run.id) {
-            Some(claim) => {
+        // verdict is unset". All three columns fold through the SAME
+        // verdict-map pair the whole assembly reads once and the ONE
+        // shared From impl, so the decoration costs no extra store
+        // round-trip and no second fold definition.
+        let verdict: RunOrchestrationVerdict = verdicts.get(&run.id).into();
+        let merge_verdict: RunOrchestrationVerdict = merge_verdicts.get(&run.id).into();
+        let closable_verdict: RunOrchestrationVerdict = closable_verdicts.get(&run.id).into();
+        let (work_item, project, acceptance) = match associations.get(&run.id) {
+            Some(association) => {
                 // The claimed entry carries the item's acceptance fold
                 // (denkhaus/work#1555): re-derived per read, never
                 // stored — and folded ONCE per item per read through
                 // the memo the pool walk already shares.
                 let fold = memo
-                    .fold(state, &claim.project_id, &claim.item_key, maps)
+                    .fold(state, &association.project_id, &association.item_key, maps)
                     .await?;
                 (
-                    Some(claim.item_key.clone()),
-                    Some(claim.project_id.clone()),
-                    Some(wire_acceptance(fold)),
+                    Some(association.item_key.clone()),
+                    Some(association.project_id.clone()),
+                    Some(fold),
                 )
             }
             None => (None, None, None),
@@ -211,32 +211,6 @@ pub(crate) async fn queue(
         });
     }
     Ok(QueuePage { entries, has_more })
-}
-
-/// The MERGE field's verdict column (denkhaus/work#1616): the same
-/// absent-means-pending fold the queried-field echo applies, on the
-/// merge field's own map.
-fn wire_merge_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryMergeVerdict {
-    match verdict {
-        Some(OrchestrationVerdict::Parked) => RunQueueEntryMergeVerdict::Parked,
-        Some(OrchestrationVerdict::Enabled) => RunQueueEntryMergeVerdict::Enabled,
-        Some(OrchestrationVerdict::Refused) => RunQueueEntryMergeVerdict::Refused,
-        Some(OrchestrationVerdict::Verified) => RunQueueEntryMergeVerdict::Verified,
-        _ => RunQueueEntryMergeVerdict::Pending,
-    }
-}
-
-/// The CLOSABLE field's verdict column (denkhaus/work#1616): the same
-/// absent-means-pending fold the queried-field echo applies, on the
-/// closable field's own map.
-fn wire_closable_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryClosableVerdict {
-    match verdict {
-        Some(OrchestrationVerdict::Parked) => RunQueueEntryClosableVerdict::Parked,
-        Some(OrchestrationVerdict::Enabled) => RunQueueEntryClosableVerdict::Enabled,
-        Some(OrchestrationVerdict::Refused) => RunQueueEntryClosableVerdict::Refused,
-        Some(OrchestrationVerdict::Verified) => RunQueueEntryClosableVerdict::Verified,
-        _ => RunQueueEntryClosableVerdict::Pending,
-    }
 }
 
 /// How many pool re-admission candidates one walk inspects
@@ -293,34 +267,40 @@ async fn pool_readmission(
         )
         .await
         .context("listing terminal runs with an open pull request")?;
+    // `None` filters nothing (work#2117): the read's store query applies
+    // no workflow filter for an unscoped read, and the Rust-side filter
+    // must match that no-filter shape — not silently keep only runs
+    // whose slug is None.
     let candidates: Vec<_> = candidates
         .data
         .into_iter()
-        .filter(|run| run.workflow.slug.as_deref() == workflow)
+        .filter(|run| workflow.is_none_or(|slug| run.workflow.slug.as_deref() == Some(slug)))
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let ids: Vec<RunId> = candidates.iter().map(|run| run.id).collect();
-    let claim_by_run: HashMap<RunId, WorkClaim> = state
+    let associations = state
         .work_store()
-        .latest_claims_of_runs(&ids)
+        .run_item_associations(&ids)
         .await
-        .context("reading the candidates' latest claims")?
-        .into_iter()
-        .map(|claim| (claim.run_id, claim))
-        .collect();
+        .context("reading the candidates' item associations")?;
     let mut admitted = Vec::new();
     for run in candidates {
-        let Some(claim) = claim_by_run.get(&run.id) else {
+        let Some(association) = associations.get(&run.id) else {
             // Never claimed: no item chain to re-anchor.
             continue;
         };
         let merge_verdict = verdicts.0.get(&run.id).copied();
         let fold = memo
-            .fold(state, &claim.project_id, &claim.item_key, verdicts)
+            .fold(
+                state,
+                &association.project_id,
+                &association.item_key,
+                verdicts,
+            )
             .await?;
-        if readmits_pool_run(Some(claim), merge_verdict, fold) {
+        if readmits_pool_run(Some(association), merge_verdict, fold) {
             admitted.push(run.id);
         }
     }
@@ -338,15 +318,15 @@ async fn pool_readmission(
 /// the mark door's repair-flip evidence check (denkhaus/work#2172), so
 /// the queue arm and the door cannot drift.
 pub(in crate::server) fn readmits_pool_run(
-    claim: Option<&WorkClaim>,
+    association: Option<&RunItemAssociation>,
     merge_verdict: Option<OrchestrationVerdict>,
     item_fold: AcceptanceState,
 ) -> bool {
-    match claim {
+    match association {
         // Never claimed: no item chain to re-anchor.
         None => false,
-        Some(claim) => {
-            if claim.state.holds_item() {
+        Some(association) => {
+            if association.claim_state.holds_item() {
                 // A live claim keeps the run in the queue through the
                 // plain anti-join — the walk only re-admits pool runs.
                 return false;
@@ -399,27 +379,31 @@ pub(in crate::server) async fn pool_readmission_evidence(
     {
         return Ok(false);
     }
-    let claim = state
+    let association = state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(target))
+        .run_item_associations(std::slice::from_ref(target))
         .await
-        .context("reading the target run's latest claim")?
-        .into_iter()
-        .next();
-    let Some(claim) = claim else {
+        .context("reading the target run's item association")?
+        .get(target)
+        .cloned();
+    let Some(association) = association else {
         // Never claimed: no item chain to re-anchor.
         return Ok(false);
     };
     let verdicts = acceptance::verdict_maps(state).await?;
     let fold = acceptance::item_fold(
         state,
-        &claim.project_id,
-        &claim.item_key,
+        &association.project_id,
+        &association.item_key,
         (&verdicts.0, &verdicts.1),
     )
     .await
     .context("folding the claimed item")?;
-    Ok(readmits_pool_run(Some(&claim), current_merge_verdict, fold))
+    Ok(readmits_pool_run(
+        Some(&association),
+        current_merge_verdict,
+        fold,
+    ))
 }
 
 /// The fold-once item memo (denkhaus/work#2125): one queue read folds
@@ -480,26 +464,63 @@ impl ItemFoldMemo {
     }
 }
 
-/// The wire acceptance state for a derived one (denkhaus/work#1555):
-/// the API type stays the generated enum — no parallel DTO, the same
-/// posture as the observation feed's `wire_state`.
-fn wire_acceptance(state: AcceptanceState) -> RunQueueEntryAcceptance {
-    match state {
-        AcceptanceState::NoClaimOpenItem => RunQueueEntryAcceptance::NoClaimOpenItem,
-        AcceptanceState::NoClaimClosedItem => RunQueueEntryAcceptance::NoClaimClosedItem,
-        AcceptanceState::WaitingForMergeVerdict => RunQueueEntryAcceptance::WaitingForMergeVerdict,
-        AcceptanceState::MergeRefused => RunQueueEntryAcceptance::MergeRefused,
-        AcceptanceState::WaitingForClosable => RunQueueEntryAcceptance::WaitingForClosable,
-        AcceptanceState::VerifiedAwaitingClose => RunQueueEntryAcceptance::VerifiedAwaitingClose,
-        AcceptanceState::ClosableLanded => RunQueueEntryAcceptance::ClosableLanded,
-        AcceptanceState::ClosedUnlanded => RunQueueEntryAcceptance::ClosedUnlanded,
-        AcceptanceState::LandedClosed => RunQueueEntryAcceptance::LandedClosed,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-fold pin (denkhaus/work#2235, the close-when criterion):
+    /// every verdict `OrchestrationVerdict` carries — plus the absent
+    /// case — folds through the ONE shared `From` impl into the wire
+    /// type, and the three queue columns all fold from the same impl
+    /// (the type witness below compiles only because all three columns
+    /// ARE `RunOrchestrationVerdict`, the one replaced type). Adding a
+    /// verdict variant touches one fold (the exhaustive match in
+    /// fabro-types) and one schema, never three of each — and the inner
+    /// match being exhaustive means a new variant is a compile error,
+    /// not a silent `pending` in one column (the #1615 drift class).
+    #[test]
+    fn the_one_wire_fold_covers_every_verdict_and_the_absent_case() {
+        for (input, expected) in [
+            (None, RunOrchestrationVerdict::Pending),
+            (
+                Some(OrchestrationVerdict::Parked),
+                RunOrchestrationVerdict::Parked,
+            ),
+            (
+                Some(OrchestrationVerdict::Enabled),
+                RunOrchestrationVerdict::Enabled,
+            ),
+            (
+                Some(OrchestrationVerdict::Refused),
+                RunOrchestrationVerdict::Refused,
+            ),
+            (
+                Some(OrchestrationVerdict::Verified),
+                RunOrchestrationVerdict::Verified,
+            ),
+        ] {
+            assert_eq!(
+                RunOrchestrationVerdict::from(input.as_ref()),
+                expected,
+                "the one fold maps {input:?} to the wire variant"
+            );
+        }
+    }
+
+    /// The one-type pin (denkhaus/work#2235): all three queue columns
+    /// carry the SAME wire type — this compiles only because the
+    /// generated `RunQueueEntry` fields are all the replaced
+    /// `RunOrchestrationVerdict`, not three parallel generated enums.
+    #[expect(dead_code, reason = "compile-time type-identity witness")]
+    fn the_three_verdict_columns_share_one_type(
+        entry: &RunQueueEntry,
+    ) -> (
+        RunOrchestrationVerdict,
+        RunOrchestrationVerdict,
+        RunOrchestrationVerdict,
+    ) {
+        (entry.verdict, entry.merge_verdict, entry.closable_verdict)
+    }
 
     /// The fold-once invariant (denkhaus/work#2125): the memo resolves
     /// each `(project, item)` at most ONCE no matter how many consumers
@@ -559,27 +580,17 @@ mod tests {
     fn the_pool_readmission_decision_admits_only_released_open_items() {
         use fabro_work::ClaimState;
 
-        fn claim(state: ClaimState) -> WorkClaim {
-            WorkClaim {
-                claim_id: "claim-1".to_string(),
-                project_id: "fabro".to_string(),
-                item_key: "denkhaus/work#1".to_string(),
-                run_id: fabro_types::RunId::new(),
-                lane: "develop".to_string(),
-                state,
-                granted_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-                released_at: None,
-                release_reason: None,
-                pr_url: None,
-                label_projected_at: None,
-                label_cleared_at: None,
-                merge_stall_escalated_at: None,
+        fn association(state: ClaimState) -> RunItemAssociation {
+            RunItemAssociation {
+                project_id:  "fabro".to_string(),
+                item_key:    "denkhaus/work#1".to_string(),
+                lane:        "develop".to_string(),
+                claim_state: state,
             }
         }
 
-        let released = claim(ClaimState::Released);
-        let live = claim(ClaimState::Active);
+        let released = association(ClaimState::Released);
+        let live = association(ClaimState::Active);
 
         let open_pool = AcceptanceState::NoClaimOpenItem;
         // The one admitting shape: released claim, open unlanded item,
@@ -723,14 +734,14 @@ mod tests {
     /// fabro-store `run_summary_store.rs`); together the two pins close
     /// clause 2's worklists.
     ///
-    /// Found while pinning, left for a follow-up item: the walk's
-    /// candidate filter compares `run.workflow.slug.as_deref() ==
-    /// workflow` — an UNFILTERED read (`workflow = None`) keeps only
-    /// slug-less runs, so the pool arm silently admits nothing there.
-    /// No declared worklist reads the pool arm unfiltered (every
-    /// production caller scopes the workflow), so this is not a clause-2
-    /// hole — but the walk's own doc names no workflow carve-out, and
-    /// the plain unfiltered merge sweep under-serves pool candidates.
+    /// Found while pinning, fixed as work#2117: the walk's candidate
+    /// filter used to compare `run.workflow.slug.as_deref() ==
+    /// workflow`, so an UNFILTERED read (`workflow = None`) kept only
+    /// slug-less runs — a semantic mismatch with the store SQL, which
+    /// applies no workflow filter for `None`. The filter now skips
+    /// itself for `None` (the no-filter call shape); the pin
+    /// `the_pool_readmission_walk_admits_slug_carrying_runs_unfiltered`
+    /// proves it end to end.
     /// Residual gap, documented as work#2167's fix direction item 2
     /// (unlanded): the walk's candidate listing reads the SUMMARY PR
     /// copy — a stale summary hides a pool candidate the petri fold
@@ -798,6 +809,81 @@ mod tests {
             "the pool arm re-admits the refused PR-carrying run: the settled \
              refusal must not strand a terminal run's open pull request \
              outside every worklist (work#2168 clause 2); got {:?}",
+            page.entries
+                .iter()
+                .map(|entry| entry.run.id)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The no-filter call shape's pin (work#2117): the pool arm's
+    /// Rust-side workflow filter skips itself when workflow is None,
+    /// matching the store SQL's no-filter behavior — a slug-carrying
+    /// pool candidate is admitted on the unscoped read, where the old
+    /// equality comparison against the Option silently kept only runs
+    /// whose slug was None.
+    #[tokio::test]
+    async fn the_pool_readmission_walk_admits_slug_carrying_runs_unfiltered() {
+        let (state, store) = state_with_project().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: format!("denkhaus/work/{run_id}"),
+                run_id,
+                lane: "develop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("the grant wins");
+        };
+        store
+            .release(&claim.claim_id, "run failed pre-verdict")
+            .await
+            .expect("release");
+        // The seeded run's workflow slug is Some("develop") — exactly
+        // the shape the old filter dropped on the unscoped read.
+        seed_terminal_pr_run(&state, run_id).await;
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunOrchestration(
+                    fabro_store::platform_records::RunOrchestrationRecord {
+                        field:   fabro_types::OrchestrationField::Merge,
+                        verdict: fabro_types::OrchestrationVerdict::Refused,
+                        by_run:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("verdict seed");
+
+        // The merge field's PLAIN sweep, UNSCOPED (workflow = None): the
+        // no-filter call shape whose Rust-side filter must match the
+        // store SQL's no-filter behavior.
+        let page = queue(
+            &state,
+            &AdjudicationQueueQuery {
+                field:       OrchestrationField::Merge,
+                workflow:    None,
+                verdict:     None,
+                requirement: None,
+            },
+            10,
+        )
+        .await
+        .expect("the queue reads");
+
+        assert!(
+            page.entries.iter().any(|entry| entry.run.id == run_id),
+            "the pool arm admits the slug-carrying run on the unscoped \
+             read (work#2117): the Rust-side filter must skip itself for \
+             workflow = None like the store SQL does; got {:?}",
             page.entries
                 .iter()
                 .map(|entry| entry.run.id)

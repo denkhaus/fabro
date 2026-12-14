@@ -8,10 +8,7 @@ describe("PullRequestChip", () => {
     let renderer: TestRenderer.ReactTestRenderer | undefined;
     act(() => {
       renderer = TestRenderer.create(
-        <PullRequestChip
-          number={42}
-          url="https://github.com/acme/widgets/pull/42"
-        />,
+        <PullRequestChip number={42} url="https://github.com/acme/widgets/pull/42" />,
       );
     });
 

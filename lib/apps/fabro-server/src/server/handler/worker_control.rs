@@ -188,7 +188,7 @@ fn receive_worker_control_ack(run_id: RunId, acks: &WorkerControlAcks, text: &st
         Err(error) => {
             tracing::debug!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "worker control stream carried a text frame that is not an acknowledgement"
             );
         }

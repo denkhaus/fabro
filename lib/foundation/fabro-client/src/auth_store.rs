@@ -261,6 +261,11 @@ impl AuthStore {
         &self,
         f: impl FnOnce() -> Result<T, AuthStoreError>,
     ) -> Result<T, AuthStoreError> {
+        // work#2160: a read on a fresh HOME (sandboxes, new installs)
+        // has no parent directory yet, and the lock open failed with
+        // ENOENT before the read could answer "no credentials" —
+        // create the directory like the write paths do.
+        self.ensure_parent_dir()?;
         let _lock = open_locked_file(self.lock_path(), LockMode::Shared)?;
         f()
     }
@@ -617,6 +622,25 @@ mod tests {
 
         assert!(store.get(&target).unwrap().is_none());
         assert!(store.list().unwrap().is_empty());
+    }
+
+    /// work#2160: a fresh HOME (a run sandbox, a new install) has no
+    /// store directory at all; the shared lock open used to fail with
+    /// "failed to lock auth store ... No such file or directory" before
+    /// the read could answer "no credentials".
+    #[cfg(unix)]
+    #[test]
+    fn get_and_list_create_missing_parent_dir_instead_of_failing_the_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AuthStore::new(temp.path().join("nested").join("dir").join("auth.json"));
+        let target = https_target("https://fabro.example.com");
+
+        assert!(store.get(&target).unwrap().is_none());
+        assert!(store.list().unwrap().is_empty());
+        assert!(
+            temp.path().join("nested").join("dir").is_dir(),
+            "the store directory must be created so the lock file can live there"
+        );
     }
 
     #[test]

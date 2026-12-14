@@ -1,16 +1,6 @@
 import { useState } from "react";
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from "@headlessui/react";
-import {
-  ChevronUpDownIcon,
-  CheckIcon,
-  FolderIcon,
-  CpuChipIcon,
-} from "@heroicons/react/16/solid";
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from "@headlessui/react";
+import { ChevronUpDownIcon, CheckIcon, FolderIcon, CpuChipIcon } from "@heroicons/react/16/solid";
 
 type Choice = { id: string; label: string };
 

@@ -253,7 +253,7 @@ impl SlackService {
             Ok(Some(projection)) => projection,
             Ok(None) => return,
             Err(err) => {
-                warn!(run_id = %run_id, error = %err, "Skipping Slack question: the run's projection could not be loaded");
+                warn!(run_id = %run_id, error = ?err, "Skipping Slack question: the run's projection could not be loaded");
                 return;
             }
         };
@@ -317,7 +317,7 @@ impl SlackService {
                 warn!(
                     run_id = %run_id,
                     event = event_name,
-                    error = %err,
+                    error = ?err,
                     "Skipping Slack lifecycle notification because run projection could not be loaded"
                 );
                 return;
@@ -359,7 +359,7 @@ impl SlackService {
                 })
                 .collect::<HashSet<_>>(),
             Err(err) => {
-                warn!(run_id = %run_id, error = %err, "Skipping Slack lifecycle notification: sent notifications could not be read");
+                warn!(run_id = %run_id, error = ?err, "Skipping Slack lifecycle notification: sent notifications could not be read");
                 return;
             }
         };
@@ -410,7 +410,7 @@ impl SlackService {
                             operation:  None,
                         });
                         if let Err(err) = run_records::append(state, run_id, record).await {
-                            warn!(run_id = %run_id, error = %err, "the Slack notification was sent but not recorded");
+                            warn!(run_id = %run_id, error = ?err, "the Slack notification was sent but not recorded");
                         }
                     }
                     Err(err) => {
@@ -418,7 +418,7 @@ impl SlackService {
                             run_id = %run_id,
                             event = event_name,
                             notification_route = route_name.as_str(),
-                            error = %err,
+                            error = ?err,
                             "Failed to post Slack lifecycle notification"
                         );
                     }
@@ -598,7 +598,7 @@ fn resolve_slack_lifecycle_route_channel(
                 run_id = %run_id,
                 notification_route = route_name,
                 event = event_name,
-                error = %err,
+                error = ?err,
                 "Skipping Slack lifecycle notification route with unresolved channel"
             );
             return None;

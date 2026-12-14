@@ -67,9 +67,9 @@ describe("readInstallError", () => {
       },
     );
 
-    await expect(
-      readInstallError(response, "install request failed"),
-    ).resolves.toBe("invalid token");
+    await expect(readInstallError(response, "install request failed")).resolves.toBe(
+      "invalid token",
+    );
   });
 
   test("falls back to the provided message when the body is not structured JSON", async () => {
@@ -78,9 +78,9 @@ describe("readInstallError", () => {
       headers: { "Content-Type": "text/plain" },
     });
 
-    await expect(
-      readInstallError(response, "install request failed"),
-    ).resolves.toBe("install request failed (500)");
+    await expect(readInstallError(response, "install request failed")).resolves.toBe(
+      "install request failed (500)",
+    );
   });
 });
 
@@ -125,9 +125,9 @@ describe("install object-store requests", () => {
       },
     });
 
-    await expect(
-      putInstallObjectStore("test-install-token", { provider: "s3" }),
-    ).rejects.toThrow("Bucket is required.");
+    await expect(putInstallObjectStore("test-install-token", { provider: "s3" })).rejects.toThrow(
+      "Bucket is required.",
+    );
   });
 });
 
@@ -143,9 +143,7 @@ describe("install sandbox requests", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("/install/sandbox/test");
     expect(calls[0]!.method).toBe("post");
-    expect(calls[0]!.data).toBe(
-      JSON.stringify({ provider: "daytona", api_key: "dtn_test" }),
-    );
+    expect(calls[0]!.data).toBe(JSON.stringify({ provider: "daytona", api_key: "dtn_test" }));
   });
 
   test("putInstallSandbox surfaces structured API errors", async () => {
@@ -163,8 +161,8 @@ describe("install sandbox requests", () => {
       },
     });
 
-    await expect(
-      putInstallSandbox("test-install-token", { provider: "daytona" }),
-    ).rejects.toThrow("api_key is required for daytona");
+    await expect(putInstallSandbox("test-install-token", { provider: "daytona" })).rejects.toThrow(
+      "api_key is required for daytona",
+    );
   });
 });

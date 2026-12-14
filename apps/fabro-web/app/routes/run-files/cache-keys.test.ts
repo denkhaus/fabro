@@ -5,17 +5,17 @@ import { fileCacheKey } from "./cache-keys";
 describe("fileCacheKey", () => {
   test("identical inputs produce the same key", () => {
     const first = fileCacheKey({
-      runId:    "run_1",
-      toSha:    "abc1234",
-      side:     "old",
-      path:     "src/app.ts",
+      runId: "run_1",
+      toSha: "abc1234",
+      side: "old",
+      path: "src/app.ts",
       contents: "export const value = 1;\n",
     });
     const second = fileCacheKey({
-      runId:    "run_1",
-      toSha:    "abc1234",
-      side:     "old",
-      path:     "src/app.ts",
+      runId: "run_1",
+      toSha: "abc1234",
+      side: "old",
+      path: "src/app.ts",
       contents: "export const value = 1;\n",
     });
 
@@ -26,8 +26,8 @@ describe("fileCacheKey", () => {
     const base = {
       runId: "run_1",
       toSha: "abc1234",
-      side:  "new" as const,
-      path:  "src/app.ts",
+      side: "new" as const,
+      path: "src/app.ts",
     };
 
     expect(fileCacheKey({ ...base, contents: "one" })).not.toBe(
@@ -37,8 +37,8 @@ describe("fileCacheKey", () => {
 
   test("changing file name or side changes the key", () => {
     const base = {
-      runId:    "run_1",
-      toSha:    "abc1234",
+      runId: "run_1",
+      toSha: "abc1234",
       contents: "same",
     };
 
@@ -53,10 +53,10 @@ describe("fileCacheKey", () => {
   test("missing toSha still produces a deterministic key", () => {
     expect(
       fileCacheKey({
-        runId:    "run_1",
-        toSha:    null,
-        side:     "new",
-        path:     "src/app.ts",
+        runId: "run_1",
+        toSha: null,
+        side: "new",
+        path: "src/app.ts",
         contents: "same",
       }),
     ).toMatch(/^fabro-run-file:run_1:no-sha:new:src\/app\.ts:[0-9a-f]{8}$/);

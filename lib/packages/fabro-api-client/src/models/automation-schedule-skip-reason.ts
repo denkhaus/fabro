@@ -19,7 +19,8 @@
  */
 
 export const AutomationScheduleSkipReason = {
-    WORKLIST_EMPTY: 'worklist_empty'
+    WORKLIST_EMPTY: 'worklist_empty',
+    OVERLAP_HELD: 'overlap_held'
 } as const;
 
 export type AutomationScheduleSkipReason = typeof AutomationScheduleSkipReason[keyof typeof AutomationScheduleSkipReason];

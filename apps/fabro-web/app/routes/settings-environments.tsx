@@ -175,9 +175,7 @@ function EnvironmentsPanel({ environments }: { environments: Environment[] }) {
     <>
       <Panel title="Environments">
         {environments.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No environments defined yet.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No environments defined yet.</div>
         ) : (
           environments.map((environment) => (
             <EnvironmentRow
@@ -194,8 +192,7 @@ function EnvironmentsPanel({ environments }: { environments: Environment[] }) {
         title="Delete environment"
         description={
           <>
-            Delete{" "}
-            <span className="font-mono text-fg-2">{pendingDelete?.id}</span>? Runs that
+            Delete <span className="font-mono text-fg-2">{pendingDelete?.id}</span>? Runs that
             select this environment will fail until it is recreated.
           </>
         }
@@ -229,9 +226,7 @@ function EnvironmentRow({
           </span>
           <Badge>{environment.provider}</Badge>
         </div>
-        <div className="mt-0.5 truncate text-xs/5 text-fg-3">
-          {resourcesSummary(environment)}
-        </div>
+        <div className="mt-0.5 truncate text-xs/5 text-fg-3">{resourcesSummary(environment)}</div>
       </div>
       <div
         className="min-w-0 truncate font-mono text-xs text-fg-2"

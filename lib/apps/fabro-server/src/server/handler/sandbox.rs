@@ -4,17 +4,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderValue, header};
+use chrono::Utc;
 use fabro_redact::SecretRedactor;
+use fabro_types::session_event::{SessionEventBody, SessionToolDoor, SessionToolDoorCallProps};
 use fabro_types::{RunSandboxInstance, SandboxProviderKind};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use futures_util::stream::{StreamExt as _, unfold};
 use pebble_coding_agent::sandbox_driver::{display_for_log, resolve_path};
 use sandbox_driver::{
     ExecSpec, FileKind, Filesystem, ListeningPort, PtyOptions, PtySize, Sandbox, Services as _,
 };
 use tokio::sync::OwnedMutexGuard;
+use tokio_util::io::ReaderStream;
 
+use super::super::ask_fabro_runtime::append_run_session_event;
 use super::super::{
     ApiError, AppState, Bytes, HeaderMap, IntoResponse, Json, NamedTempFile, Path,
     PreviewUrlRequest, PreviewUrlResponse, Query, RequiredUser, Response, Router, RunId,
@@ -23,7 +30,7 @@ use super::super::{
     State, StatusCode, VncPreviewResponse, fs, get, octet_stream_response, parse_run_id_path, post,
     reject_if_archived,
 };
-use crate::principal_middleware::RequireRunSelfReader;
+use crate::principal_middleware::{RequireRunSelfReader, WorkerMintedSession};
 use crate::run_files_fallback;
 use crate::run_files_security::{SUPERVISOR_READ_MAX_BYTES, is_sensitive};
 use crate::sandbox_access::{self, ProviderAccess};
@@ -327,7 +334,7 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
                     Ok(WsMessage::Close(_)) => break,
                     Ok(WsMessage::Ping(_) | WsMessage::Pong(_)) => {}
                     Err(err) => {
-                        tracing::debug!(error = %err, run_id = %id, "run terminal websocket closed with error");
+                        tracing::debug!(error = ?err, run_id = %id, "run terminal websocket closed with error");
                         break;
                     }
                 }
@@ -354,7 +361,7 @@ async fn terminal_websocket(mut socket: WebSocket, state: Arc<AppState>, id: Run
         }
     }
     if let Err(err) = session.close().await {
-        tracing::warn!(error = %display_for_log(&err, &SecretRedactor), run_id = %id, "failed to close run terminal session");
+        tracing::warn!(error = ?display_for_log(&err, &SecretRedactor), run_id = %id, "failed to close run terminal session");
     }
 }
 
@@ -776,8 +783,11 @@ fn push_unique(values: &mut Vec<String>, value: String) {
 /// (`/sandbox/tool-file`), whose read cap exists because an agent reads
 /// autonomously, a download here is a human's explicit act, so the whole
 /// file transfers however large it is. The transfer lands in a server
-/// temp file before the response; that cost is accepted, not capped.
-/// The git fallback arm (`fallback_file`) carries the same policy.
+/// temp file and the response STREAMS from it (work#2097): the body is
+/// a `Body::from_stream` over the staged file, so server RAM stays flat
+/// however large the file is; only the temp-disk cost is accepted, not
+/// capped. The git fallback arm (`fallback_file`) carries the same
+/// policy.
 async fn get_sandbox_file(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -826,17 +836,13 @@ async fn get_sandbox_file(
         )
         .into_response();
     }
-    match fs::read(temp.path()).await {
-        Ok(bytes) => octet_stream_response(bytes.into()),
-        Err(err) => {
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
-        }
-    }
+    streamed_file_response(temp)
 }
 
 /// The git fallback's file read for the browser door: the same
 /// deliberately unbounded operator download (the work#2039 policy)
-/// over the fallback's worktree (denkhaus/work#1933).
+/// over the fallback's worktree (denkhaus/work#1933), streamed off the
+/// staging temp file like the live arm (work#2097).
 async fn fallback_file(
     fallback: &run_files_fallback::GitFallback,
     params: &SandboxFileParams,
@@ -862,12 +868,111 @@ async fn fallback_file(
         )
         .into_response();
     }
-    match fs::read(temp.path()).await {
-        Ok(bytes) => octet_stream_response(bytes.into()),
+    streamed_file_response(temp)
+}
+
+/// Build the download door's response as a STREAM over the staged temp
+/// file (work#2097): the sandbox (or git fallback) transfer already
+/// landed the bytes in the server temp file, and the response body
+/// streams them chunk-by-chunk via `Body::from_stream`/`ReaderStream`
+/// instead of `fs::read`-ing the whole file into RAM first — server
+/// memory stays flat however large the file is. The unbounded policy
+/// (work#2039) is unchanged: this is a transport fix, not a cap.
+///
+/// The temp file's last handle rides the body: it is deleted exactly
+/// when the response body finishes (or is abandoned), mirroring the
+/// snapshot export door's staging cleanup.
+fn streamed_file_response(temp: NamedTempFile) -> Response {
+    let reader = match temp.reopen() {
+        Ok(reader) => fs::File::from_std(reader),
         Err(err) => {
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                .into_response();
+        }
+    };
+    let length = temp.as_file().metadata().map(|m| m.len()).ok();
+    let cleanup = unfold(Some(temp), |temp| async move {
+        drop(temp);
+        None::<(Result<Bytes, std::io::Error>, Option<NamedTempFile>)>
+    });
+    let stream = ReaderStream::new(reader).chain(cleanup);
+    let mut response = Body::from_stream(stream).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Some(length) = length {
+        if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+            response.headers_mut().insert(header::CONTENT_LENGTH, value);
         }
     }
+    response
+}
+
+/// Record a worker principal's direct tool-file door call (work#1699,
+/// option (b)): the door-side session-event audit. Fires only when the
+/// calling worker token carries its mint-time session claim — a
+/// sessionless token (the run's launch token, the run channel) has no
+/// session to key the record to, and a user principal's door call is a
+/// user-UI action whose audit stays in the tracing logs. The event is
+/// appended BEFORE the door's own work, keyed to the session's own run
+/// anchor (a runless supervisor session never claims the run it read),
+/// with the accessed run and the requested path in the properties. A
+/// store failure refuses the call: the audit precedes the read, so a
+/// read that cannot be audited does not happen.
+async fn record_tool_door_call(
+    state: &Arc<AppState>,
+    worker_session: &WorkerMintedSession,
+    run_id: &RunId,
+    door: SessionToolDoor,
+    path: Option<String>,
+) -> Result<(), Response> {
+    let Some(session_id) = worker_session.0 else {
+        return Ok(());
+    };
+    let anchor = state
+        .stores
+        .session_events
+        .owner(session_id)
+        .await
+        .map_err(|err| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("resolving the session's run anchor failed: {err:?}"),
+            )
+            .into_response()
+        })?;
+    let Some(anchor) = anchor else {
+        // A signed token naming no recorded session: nothing to key the
+        // audit to. Our mints only name live sessions, so this is drift,
+        // not policy — the call itself is unaffected.
+        tracing::warn!(
+            target: "sandbox_doors",
+            session_id = %session_id,
+            "worker token named an unrecorded session; door-call audit skipped"
+        );
+        return Ok(());
+    };
+    append_run_session_event(
+        state,
+        anchor,
+        session_id,
+        SessionEventBody::ToolDoorCall(SessionToolDoorCallProps {
+            run_id: *run_id,
+            door,
+            path,
+        }),
+        Utc::now(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("recording the door-call audit event failed: {err:?}"),
+        )
+        .into_response()
+    })
 }
 
 /// The tool-listing door (ADR-0046 phase 2, work#1680):
@@ -878,19 +983,31 @@ async fn fallback_file(
 /// the sandbox through the same inspection reconnect the sandbox tab
 /// uses, and sensitive-path entries are dropped from the listing.
 ///
-/// Audit posture (work#1699): a call made THROUGH the supervisor
-/// tools carries the tool-call session events (work#1680's audit);
-/// a call made DIRECTLY against this door — plain HTTP by a
-/// supervisor-capable principal, typically the UI — emits no session
-/// event by accepted decision. Direct door calls are user-UI actions
-/// and their audit lives in the tracing logs; door-side session
-/// events would require the mint-time session-id claim work#1680
-/// deliberately skipped.
+/// Audit posture (work#1699, operator decision 2026-12-14 — option (b),
+/// superseding the (a)-posture doc comments PR #977 landed): a call made
+/// THROUGH the supervisor tools carries the tool-call session events
+/// (work#1680's audit), and a call made DIRECTLY against this door by a
+/// WORKER principal appends the door-side `run.session.tool_door.call`
+/// event to the session its token was minted for (the mint-time
+/// session-id claim). A user principal's direct call stays a user-UI
+/// action whose audit lives in the tracing logs.
 async fn list_sandbox_tool_files(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
     Query(params): Query<SandboxToolFilesParams>,
+    worker_session: WorkerMintedSession,
 ) -> Response {
+    if let Err(response) = record_tool_door_call(
+        &state,
+        &worker_session,
+        &id,
+        SessionToolDoor::ToolFiles,
+        params.path.clone(),
+    )
+    .await
+    {
+        return response;
+    }
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
@@ -944,19 +1061,31 @@ async fn list_sandbox_tool_files(
 /// operator download door (`/sandbox/file`) is deliberately unbounded
 /// (work#2039) — an explicit human download transfers the whole file.
 ///
-/// Audit posture (work#1699): a call made THROUGH the supervisor
-/// tools carries the tool-call session events (work#1680's audit);
-/// a call made DIRECTLY against this door — plain HTTP by a
-/// supervisor-capable principal, typically the UI — emits no session
-/// event by accepted decision. Direct door calls are user-UI actions
-/// and their audit lives in the tracing logs; door-side session
-/// events would require the mint-time session-id claim work#1680
-/// deliberately skipped.
+/// Audit posture (work#1699, operator decision 2026-12-14 — option (b),
+/// superseding the (a)-posture doc comments PR #977 landed): a call made
+/// THROUGH the supervisor tools carries the tool-call session events
+/// (work#1680's audit), and a call made DIRECTLY against this door by a
+/// WORKER principal appends the door-side `run.session.tool_door.call`
+/// event to the session its token was minted for (the mint-time
+/// session-id claim). A user principal's direct call stays a user-UI
+/// action whose audit lives in the tracing logs.
 async fn get_sandbox_tool_file(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
     Query(params): Query<SandboxFileParams>,
+    worker_session: WorkerMintedSession,
 ) -> Response {
+    if let Err(response) = record_tool_door_call(
+        &state,
+        &worker_session,
+        &id,
+        SessionToolDoor::ToolFile,
+        Some(params.path.clone()),
+    )
+    .await
+    {
+        return response;
+    }
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
@@ -1210,7 +1339,7 @@ async fn remove_sandbox_archive(sandbox: &dyn Sandbox, archive_remote: &str) {
         ),
         Err(err) => tracing::warn!(
             path = %archive_remote,
-            error = %display_for_log(&err, &SecretRedactor),
+            error = ?display_for_log(&err, &SecretRedactor),
             "Removing the sandbox archive failed"
         ),
     }
@@ -1990,6 +2119,62 @@ mod retrieve_sandbox_tests {
         assert_eq!(
             TOOL_LIST_MAX_DEPTH,
             usize::try_from(fabro_tool::RUN_FILES_MAX_DEPTH).expect("the tool bound fits usize")
+        );
+    }
+
+    /// work#2097 pin: the download door's response is a STREAMING body
+    /// over the staged temp file (shared by the live sandbox arm and
+    /// the git fallback arm), not a fully-buffered `Vec<u8>`. The pin
+    /// proves stream-ness two ways: the body's size hint carries no
+    /// exact bound (a buffered `Bytes` body would), and the staged temp
+    /// file is still on disk at response-build time (nothing read it
+    /// into memory yet). The streamed bytes must hash identical to the
+    /// staged file's content, and the staging file is deleted once the
+    /// body is consumed.
+    #[tokio::test]
+    async fn download_door_streams_the_staged_file_instead_of_buffering() {
+        use axum::body::HttpBody as _;
+        use sha2::{Digest as _, Sha256};
+        use tempfile::NamedTempFile;
+        use tokio::fs;
+
+        use super::streamed_file_response;
+
+        let content: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let temp = NamedTempFile::new().expect("staging temp file");
+        fs::write(temp.path(), &content)
+            .await
+            .expect("stage the file content");
+        let staged_path = temp.path().to_path_buf();
+        let expected_hash = Sha256::digest(&content);
+
+        let response = streamed_file_response(temp);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        assert_eq!(response.headers()["content-length"], "100000");
+
+        let body = response.into_body();
+        assert!(
+            body.size_hint().exact().is_none(),
+            "the body must be a stream without an exact size hint, not a \
+             fully-buffered Bytes body"
+        );
+        assert!(
+            staged_path.exists(),
+            "the staged file must still be on disk at response-build time"
+        );
+
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("collect the streamed body");
+        assert_eq!(bytes.as_ref(), content.as_slice());
+        assert_eq!(Sha256::digest(bytes.as_ref()), expected_hash);
+        assert!(
+            !staged_path.exists(),
+            "the staging file is deleted once the body is consumed"
         );
     }
 }

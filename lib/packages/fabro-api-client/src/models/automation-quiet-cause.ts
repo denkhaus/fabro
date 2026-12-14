@@ -21,6 +21,7 @@
 export const AutomationQuietCause = {
     DISABLED: 'disabled',
     HELD: 'held',
+    HELD_BY_LAP: 'held_by_lap',
     BREAKER: 'breaker',
     LAST_ERROR: 'last_error',
     IDLE: 'idle',

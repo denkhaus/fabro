@@ -30,7 +30,6 @@ use fabro_store::{
     StoredPlatformRecord,
 };
 use fabro_types::BlobHash;
-use fabro_util::error::collect_chain;
 use serde_json::{Map, Value, json};
 
 use super::super::{
@@ -444,7 +443,7 @@ fn wire_platform_record(stored: &StoredPlatformRecord) -> Result<PetriPlatformRe
 fn platform_store_error_response(run_id: RunId, err: &fabro_store::Error) -> Response {
     tracing::error!(
         run_id = %run_id,
-        error = %collect_chain(err).join(": "),
+        error = ?err,
         "platform record store failed"
     );
     ApiError::with_code(
@@ -531,7 +530,7 @@ fn store_error_response(run_id: RunId, err: &StoreError) -> Response {
         StoreError::Backend { .. } => {
             tracing::error!(
                 run_id = %run_id,
-                error = %collect_chain(err).join(": "),
+                error = ?err,
                 "Petri run store failed"
             );
             ApiError::with_code(

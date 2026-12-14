@@ -3,11 +3,7 @@ import { StageOutcome, StageState } from "@qltysh/fabro-api-client";
 import TestRenderer, { act } from "react-test-renderer";
 import { MemoryRouter } from "react-router";
 
-import {
-  makeStage as baseMakeStage,
-  setupReactTestEnv,
-  textContent,
-} from "../../lib/test-utils";
+import { makeStage as baseMakeStage, setupReactTestEnv, textContent } from "../../lib/test-utils";
 import type { Stage } from "../stage-sidebar";
 import type { ParallelBranchSummary, ParallelOverview } from "./helpers";
 import { ParallelChildren } from "./parallel-children";
@@ -104,13 +100,10 @@ function statValue(renderer: TestRenderer.ReactTestRenderer, label: string): str
 
 describe("ParallelChildren", () => {
   test("renders live branch names, statuses, counts, and stage links", () => {
-    const renderer = renderParallel(
-      overview(2),
-      [
-        branchStage("review_glm", 0, StageState.SUCCEEDED),
-        branchStage("review_opus", 1, StageState.RUNNING),
-      ],
-    );
+    const renderer = renderParallel(overview(2), [
+      branchStage("review_glm", 0, StageState.SUCCEEDED),
+      branchStage("review_opus", 1, StageState.RUNNING),
+    ]);
 
     const rows = branchRowText(renderer);
     expect(rows).toHaveLength(2);
@@ -146,13 +139,10 @@ describe("ParallelChildren", () => {
   });
 
   test("keeps looped fork links scoped to the selected fork visit", () => {
-    const renderer = renderParallel(
-      overview(1),
-      [
-        branchStage("review_glm", 0, StageState.SUCCEEDED, "fork@1", 1),
-        branchStage("review_glm", 0, StageState.RUNNING, "fork@2", 2),
-      ],
-    );
+    const renderer = renderParallel(overview(1), [
+      branchStage("review_glm", 0, StageState.SUCCEEDED, "fork@1", 1),
+      branchStage("review_glm", 0, StageState.RUNNING, "fork@2", 2),
+    ]);
 
     expect(hrefs(renderer)).toEqual(["/runs/run-1/stages/review_glm@1"]);
   });
@@ -161,7 +151,9 @@ describe("ParallelChildren", () => {
     // Branches queued behind `max_parallel` reserve no stage identity, so the
     // observed indexes are sparse. Sizing the list by entry count would drop
     // the only running branch.
-    const renderer = renderParallel(overview(null), [branchStage("review_opus", 2, StageState.RUNNING)]);
+    const renderer = renderParallel(overview(null), [
+      branchStage("review_opus", 2, StageState.RUNNING),
+    ]);
 
     expect(branchRowText(renderer)).toEqual([
       "PendingBranch 1",
@@ -173,7 +165,9 @@ describe("ParallelChildren", () => {
   });
 
   test("renders branches with no stage or result yet as pending placeholders", () => {
-    const renderer = renderParallel(overview(3), [branchStage("review_glm", 0, StageState.RUNNING)]);
+    const renderer = renderParallel(overview(3), [
+      branchStage("review_glm", 0, StageState.RUNNING),
+    ]);
 
     expect(branchRowText(renderer)).toEqual([
       "Runningreview_glm",
@@ -198,9 +192,9 @@ describe("ParallelChildren", () => {
   test("keeps duplicate branch targets in index order and only links recorded stages", () => {
     const renderer = renderParallel(
       overview(2, [
-          { id: "review", status: StageOutcome.FAILED },
-          { id: "review", status: StageOutcome.FAILED },
-        ]),
+        { id: "review", status: StageOutcome.FAILED },
+        { id: "review", status: StageOutcome.FAILED },
+      ]),
       [branchStage("review", 0, StageState.SUCCEEDED)],
     );
 
@@ -229,20 +223,14 @@ describe("ParallelChildren", () => {
     const running = renderParallel(overview(2), allStages);
     const completed = renderParallel(
       overview(2, [
-          { id: "partial", status: StageOutcome.PARTIALLY_SUCCEEDED },
-          { id: "skipped", status: StageOutcome.SKIPPED },
-        ]),
+        { id: "partial", status: StageOutcome.PARTIALLY_SUCCEEDED },
+        { id: "skipped", status: StageOutcome.SKIPPED },
+      ]),
       allStages,
     );
 
-    expect([
-      statValue(running, "Succeeded"),
-      statValue(running, "Failed"),
-    ]).toEqual(["0", "0"]);
-    expect([
-      statValue(completed, "Succeeded"),
-      statValue(completed, "Failed"),
-    ]).toEqual(["0", "0"]);
+    expect([statValue(running, "Succeeded"), statValue(running, "Failed")]).toEqual(["0", "0"]);
+    expect([statValue(completed, "Succeeded"), statValue(completed, "Failed")]).toEqual(["0", "0"]);
   });
 
   test("uses item labels and avoids ambiguous id-only links", () => {

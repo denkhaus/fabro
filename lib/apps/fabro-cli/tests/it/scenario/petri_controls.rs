@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use fabro_petri::engine::{self, RunStatus};
 use fabro_static::EnvVars;
 use fabro_test::{TwinScenario, TwinScenarios, TwinToolCall, test_context, twin_openai};
+use fabro_types::RunStatusKind;
 use serde_json::{Value, json};
 
 use super::petri::{
@@ -337,12 +338,12 @@ async fn a_pause_holds_the_next_stage_until_the_unpause() {
     let workspace = two_stage_workspace(&context, &gate, &marker);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     wait_until_gate_is_polled(&gate);
     eprintln!("run {run_id}: a is waiting on the gate");
 
     pause(&server, &run_id).await;
-    wait_for_status(&server, &run_id, &["paused"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Paused]).await;
     wait_for_no_pending_control(&server, &run_id).await;
     eprintln!("run {run_id} is paused");
 
@@ -353,12 +354,16 @@ async fn a_pause_holds_the_next_stage_until_the_unpause() {
     assert_eq!(run_status(&server, &run_id).await, "paused");
 
     unpause(&server, &run_id).await;
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -408,13 +413,13 @@ async fn the_user_signals_pause_and_unpause_the_worker() {
     let workspace = two_stage_workspace(&context, &gate, &marker);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     eprintln!("run {run_id}: a is waiting on the gate; sending SIGUSR1 to worker {worker}");
 
     fabro_proc::sigusr1(worker);
-    wait_for_status(&server, &run_id, &["paused"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Paused]).await;
     eprintln!("run {run_id} is paused");
 
     std::fs::write(&gate, "go").expect("the gate opens");
@@ -425,12 +430,16 @@ async fn the_user_signals_pause_and_unpause_the_worker() {
     assert!(pending_control(&server, &run_id).await.is_null());
 
     fabro_proc::sigusr2(worker);
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -517,7 +526,7 @@ async fn a_steer_reaches_the_agent_stage_on_the_twin() {
         MODEL,
     ]);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     wait_until_gate_is_polled(&gate);
     eprintln!("run {run_id}: the agent's tool is waiting on the gate");
     // A stage that is not running: refused in the response, and on the
@@ -534,12 +543,16 @@ async fn a_steer_reaches_the_agent_stage_on_the_twin() {
     eprintln!("run {run_id}: the steer is recorded");
     std::fs::write(&gate, "go").expect("the gate opens");
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -675,7 +688,7 @@ async fn two_live_agent_stages_are_steered_apart_by_their_labels() {
         MODEL,
     ]);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     wait_until_gate_is_polled(&gate_a);
     wait_until_gate_is_polled(&gate_b);
     eprintln!("run {run_id}: both agents' tools are waiting on their gates");
@@ -717,12 +730,16 @@ async fn two_live_agent_stages_are_steered_apart_by_their_labels() {
     std::fs::write(&gate_a, "go").expect("gate a opens");
     std::fs::write(&gate_b, "go").expect("gate b opens");
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -808,19 +825,23 @@ async fn an_interrupt_ends_the_turn_and_its_text_is_the_next_input() {
         MODEL,
     ]);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     wait_until_gate_is_polled(&gate);
     eprintln!("run {run_id}: the agent's tool is waiting on the gate; interrupting");
     interrupt_by_cli(&context, &server, &run_id, INTERRUPT_STEER);
     wait_for_stream_count(&server, &run_id, "control.requested", 1).await;
     eprintln!("run {run_id}: the interrupt is recorded");
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -948,16 +969,20 @@ async fn an_interrupt_of_a_gate_stage_is_refused_with_no_live_turn() {
     // assertion names the vocabulary enum, not the wire literal.
     assert_eq!(
         run_status_kind(&server, &run_id).await,
-        fabro_types::RunStatusKind::HumanNeeded
+        RunStatusKind::HumanNeeded
     );
 
     answer(&server, &run_id, &question_id, json!({ "kind": "yes" })).await;
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
-        status.parse::<fabro_types::RunStatusKind>().ok(),
-        Some(fabro_types::RunStatusKind::Succeeded),
+        status,
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -1015,10 +1040,14 @@ async fn a_control_the_worker_never_answers_is_pending() {
     )]);
 
     answer(&server, &run_id, &question_id, json!({ "kind": "yes" })).await;
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "server stderr:\n{}",
         server.stderr_text()
     );
@@ -1040,11 +1069,11 @@ async fn a_run_paused_before_a_crash_resumes_paused() {
     let workspace = two_stage_workspace(&context, &gate, &marker);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     pause(&server, &run_id).await;
-    wait_for_status(&server, &run_id, &["paused"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Paused]).await;
     wait_for_no_pending_control(&server, &run_id).await;
     // `a` finishes under the pause; `b` reaches admission and is held.
     std::fs::write(&gate, "go").expect("the gate opens");
@@ -1077,12 +1106,16 @@ async fn a_run_paused_before_a_crash_resumes_paused() {
     assert!(pending_control(&server, &run_id).await.is_null());
 
     unpause(&server, &run_id).await;
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );

@@ -21,9 +21,7 @@ export function meta() {
 
 // The create form only offers Token and File. OAuth secrets are written by
 // provider sign-in flows, never typed by hand.
-function isFormType(
-  value: string,
-): value is typeof SecretType.TOKEN | typeof SecretType.FILE {
+function isFormType(value: string): value is typeof SecretType.TOKEN | typeof SecretType.FILE {
   return value === SecretType.TOKEN || value === SecretType.FILE;
 }
 
@@ -101,7 +99,10 @@ function CreateSecretForm() {
   return (
     <form onSubmit={onSubmit} className="space-y-6">
       <Panel title="Secret">
-        <Row title={<Label required>Type</Label>} help="Tokens are exposed as environment variables; files are written to a path inside the sandbox.">
+        <Row
+          title={<Label required>Type</Label>}
+          help="Tokens are exposed as environment variables; files are written to a path inside the sandbox."
+        >
           <SelectInput
             name="type"
             value={type}
@@ -110,7 +111,7 @@ function CreateSecretForm() {
             }}
             options={[
               { value: SecretType.TOKEN, label: "Token (environment variable)" },
-              { value: SecretType.FILE,  label: "File" },
+              { value: SecretType.FILE, label: "File" },
             ]}
           />
         </Row>
@@ -142,7 +143,10 @@ function CreateSecretForm() {
             className={`${INPUT_CLASS} resize-y font-mono`}
           />
         </Row>
-        <Row title={<Label optional>Description</Label>} help="Helps operators recognize what this secret is for.">
+        <Row
+          title={<Label optional>Description</Label>}
+          help="Helps operators recognize what this secret is for."
+        >
           <input
             type="text"
             name="description"

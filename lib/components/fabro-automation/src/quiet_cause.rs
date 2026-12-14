@@ -38,6 +38,11 @@ pub enum QuietCause {
     /// no `last_error` — the quiet has a known cause (the work#1162
     /// contract).
     Held,
+    /// A non-terminal lap of the gear holds this schedule's slots: the
+    /// boundaries fold into the work#1435 coalesced catch-up holdover,
+    /// and the overlap-held skip record (denkhaus/work#2064) makes the
+    /// hold durable — naming the holding lap through `held_by_run`.
+    HeldByLap,
     /// The trigger's breaker tripped and paused it after repeated
     /// same-signature failures.
     Breaker,
@@ -90,9 +95,11 @@ impl QuietCause {
     /// not quiet at all (its line succeeded within the window).
     ///
     /// Priority (a known cause suppresses the drift arms): held, breaker,
-    /// idle (fresh skip), last_error, then drift; `last_error` sits below
-    /// the per-trigger causes because a fresh skip or hold names the
-    /// CURRENT quiet more precisely than a possibly-stale error record.
+    /// the fresh-skip arm (idle, or held_by_lap for an overlap-held
+    /// record — work#2064), last_error, then drift; `last_error` sits
+    /// below the per-trigger causes because a fresh skip or hold names
+    /// the CURRENT quiet more precisely than a possibly-stale error
+    /// record.
     #[must_use]
     pub fn classify(
         trigger: &ScheduleTrigger,
@@ -124,12 +131,19 @@ impl QuietCause {
             // quiet cause; the consumers stay silent for it.
             None => return None,
         };
-        if trigger
+        if let Some(skip) = trigger
             .skip
             .as_ref()
-            .is_some_and(|skip| (facts.now - skip.at).num_seconds() <= window_seconds)
+            .filter(|skip| (facts.now - skip.at).num_seconds() <= window_seconds)
         {
-            return Some(Self::Idle);
+            // The fresh-skip arm is the reason's: a worklist-empty skip
+            // is idle (the workflow chose to wait), an overlap-held skip
+            // is a lap holding the line (denkhaus/work#2064 — the record
+            // names the run in `held_by_run`).
+            return Some(match skip.reason {
+                crate::ScheduleSkipReason::WorklistEmpty => Self::Idle,
+                crate::ScheduleSkipReason::OverlapHeld => Self::HeldByLap,
+            });
         }
         if automation_last_error.is_some() {
             return Some(Self::LastError);
@@ -252,9 +266,14 @@ mod tests {
     }
 
     fn skip(minutes_ago: i64) -> ScheduleSkipState {
+        skip_with_reason(minutes_ago, ScheduleSkipReason::WorklistEmpty)
+    }
+
+    fn skip_with_reason(minutes_ago: i64, reason: ScheduleSkipReason) -> ScheduleSkipState {
         ScheduleSkipState {
-            at:     now() - chrono::Duration::minutes(minutes_ago),
-            reason: ScheduleSkipReason::WorklistEmpty,
+            at: now() - chrono::Duration::minutes(minutes_ago),
+            reason,
+            held_by_run: None,
         }
     }
 
@@ -330,6 +349,67 @@ mod tests {
                 "a skip {minutes_ago}m old (window {WINDOW_MINUTES}m) is idle"
             );
         }
+    }
+
+    /// A fresh overlap-held skip record is the held-by-lap cause
+    /// (denkhaus/work#2064): a non-terminal lap holds the line, the
+    /// boundaries fold into the coalesced holdover, and the record — not
+    /// a run, not an error — is the durable signal naming it. Exactly at
+    /// the window the record is still fresh (the rule is strictly
+    /// older-than), pinning the boundary.
+    #[test]
+    fn a_fresh_overlap_held_skip_record_is_held_by_lap_at_and_below_the_window() {
+        for minutes_ago in [0, 10, WINDOW_MINUTES] {
+            assert_eq!(
+                QuietCause::classify(
+                    &trigger(
+                        true,
+                        None,
+                        None,
+                        Some(skip_with_reason(
+                            minutes_ago,
+                            ScheduleSkipReason::OverlapHeld
+                        ))
+                    ),
+                    None,
+                    &facts(None, None),
+                    &QuietCauseParams::default(),
+                ),
+                Some(QuietCause::HeldByLap),
+                "an overlap-held skip {minutes_ago}m old (window {WINDOW_MINUTES}m) is held_by_lap"
+            );
+        }
+    }
+
+    /// An overlap-held record older than the window means the holding lap
+    /// terminalized (or the record stopped refreshing) and the catch-up
+    /// has not landed either — the drift rule applies again, exactly like
+    /// a stale worklist-empty record.
+    #[test]
+    fn a_stale_overlap_held_skip_record_falls_through_to_drift_lag() {
+        assert_eq!(
+            QuietCause::classify(
+                &trigger(
+                    true,
+                    None,
+                    None,
+                    Some(skip_with_reason(
+                        WINDOW_MINUTES + 1,
+                        ScheduleSkipReason::OverlapHeld
+                    )),
+                ),
+                None,
+                &facts(None, None),
+                &QuietCauseParams::default(),
+            ),
+            Some(QuietCause::DriftLag)
+        );
+    }
+
+    /// The wire name of the new arm (the read model's vocabulary).
+    #[test]
+    fn held_by_lap_renders_snake_case() {
+        assert_eq!(QuietCause::HeldByLap.to_string(), "held_by_lap");
     }
 
     /// A skip record older than the window means the scheduler stopped

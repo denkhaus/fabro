@@ -1,13 +1,5 @@
-import {
-  useMemo,
-  useRef,
-  type CSSProperties,
-} from "react";
-import {
-  FileTree,
-  useFileTree,
-  useFileTreeSelection,
-} from "@pierre/trees/react";
+import { useMemo, useRef, type CSSProperties } from "react";
+import { FileTree, useFileTree, useFileTreeSelection } from "@pierre/trees/react";
 import {
   themeToTreeStyles,
   type FileTree as FileTreeModel,
@@ -21,11 +13,11 @@ import { useChangedFilesTreeSync } from "../../hooks/use-changed-files-tree-sync
 type TreeThemeStyle = CSSProperties & Record<`--${string}`, string | number>;
 
 const CHANGE_KIND_TO_GIT_STATUS: Record<NonNullable<FileDiff["change_kind"]>, GitStatus> = {
-  added:     "added",
-  modified:  "modified",
-  deleted:   "deleted",
-  renamed:   "renamed",
-  symlink:   "modified",
+  added: "added",
+  modified: "modified",
+  deleted: "deleted",
+  renamed: "renamed",
+  symlink: "modified",
   submodule: "modified",
 };
 
@@ -35,7 +27,7 @@ function filePath(file: FileDiff): string {
 
 function gitStatusFor(file: FileDiff): GitStatus {
   return file.change_kind
-    ? CHANGE_KIND_TO_GIT_STATUS[file.change_kind] ?? "modified"
+    ? (CHANGE_KIND_TO_GIT_STATUS[file.change_kind] ?? "modified")
     : "modified";
 }
 
@@ -73,18 +65,14 @@ interface FileTreeSidebarProps {
   onSelect: (path: string) => void;
 }
 
-export function FileTreeSidebar({
-  files,
-  selectedPath,
-  onSelect,
-}: FileTreeSidebarProps) {
+export function FileTreeSidebar({ files, selectedPath, onSelect }: FileTreeSidebarProps) {
   const paths = useMemo(() => files.map(filePath), [files]);
   const changedPaths = useMemo(() => new Set(paths), [paths]);
 
   const gitStatus = useMemo<GitStatusEntry[]>(
     () =>
       files.map((file) => ({
-        path:   filePath(file),
+        path: filePath(file),
         status: gitStatusFor(file),
       })),
     [files],
@@ -104,12 +92,12 @@ export function FileTreeSidebar({
   const { model } = useFileTree({
     paths,
     flattenEmptyDirectories: true,
-    initialExpansion:        "open",
-    initialSelectedPaths:    selectedPath ? [selectedPath] : undefined,
+    initialExpansion: "open",
+    initialSelectedPaths: selectedPath ? [selectedPath] : undefined,
     gitStatus,
-    icons:                   "standard",
-    density:                 "default",
-    onSelectionChange:       (selected) => {
+    icons: "standard",
+    density: "default",
+    onSelectionChange: (selected) => {
       const selectedFile = lastSelectedFile(selected, changedPathsRef.current);
       if (!selectedFile) return;
       pendingSelectedPathRef.current = selectedFile;
@@ -134,8 +122,8 @@ export function FileTreeSidebar({
   const themeStyles = useMemo<TreeThemeStyle>(
     () => ({
       ...(themeToTreeStyles(pierreDark) as TreeThemeStyle),
-      backgroundColor:                   "transparent",
-      "--trees-bg-override":             "transparent",
+      backgroundColor: "transparent",
+      "--trees-bg-override": "transparent",
       "--trees-padding-inline-override": "0px",
     }),
     [],
@@ -150,9 +138,7 @@ export function FileTreeSidebar({
       {paths.length > 0 ? (
         <FileTree model={model} className="min-h-0 flex-1 overflow-hidden" />
       ) : (
-        <output className="min-h-0 flex-1 px-3 py-2 text-sm text-fg-muted">
-          No changed files
-        </output>
+        <output className="min-h-0 flex-1 px-3 py-2 text-sm text-fg-muted">No changed files</output>
       )}
     </aside>
   );

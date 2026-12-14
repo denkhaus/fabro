@@ -37,7 +37,7 @@ use fabro_store::{PlatformRecord, PlatformRecordKind, PlatformRecordStore};
 use fabro_test::{
     apply_test_isolation, expect_reqwest_json, fabro_snapshot, isolated_storage_dir, test_context,
 };
-use fabro_types::{RunId, RunLifecycleKind, RunLifecycleRecord, RunStreamItem};
+use fabro_types::{RunId, RunLifecycleKind, RunLifecycleRecord, RunStatusKind, RunStreamItem};
 use fabro_vault::{SecretType, Vault};
 
 use crate::cmd::support::created_run_id;
@@ -525,15 +525,20 @@ pub(super) async fn run_status_kind(
     fabro_types::RunStatusKind::from_str(&wire).expect("the run's status kind is in the vocabulary")
 }
 
+/// Wait for the run to reach one of the expected status kinds
+/// (work#2079): the expectation is the typed vocabulary, so a status
+/// rename fails this wait's `RunStatusKind::from_str` parse at the
+/// first poll instead of stranding the wait on a stale wire literal
+/// until the timeout.
 pub(super) async fn wait_for_status(
     server: &RunningServer,
     run_id: &str,
-    expected: &[&str],
-) -> String {
+    expected: &[RunStatusKind],
+) -> RunStatusKind {
     let deadline = Instant::now() + RUN_TIMEOUT;
     loop {
-        let status = run_status(server, run_id).await;
-        if expected.contains(&status.as_str()) {
+        let status = run_status_kind(server, run_id).await;
+        if expected.contains(&status) {
             return status;
         }
         assert!(
@@ -700,9 +705,13 @@ async fn a_petri_run_executes_in_the_server_launched_worker() {
     let workspace = write_petri_workspace(&context, "echo hello from petri");
     let run_id = run_detached(&context, &server, &workspace);
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let run = run_json(&server, &format!("runs/{run_id}")).await;
-    assert_eq!(status, "succeeded", "run: {run}");
+    assert_eq!(status, RunStatusKind::Succeeded, "run: {run}");
     let state = run_json(&server, &format!("runs/{run_id}/state")).await;
     assert!(
         state["spec"]["admission"]["graph"]["digest"].is_string(),
@@ -753,7 +762,7 @@ async fn a_petri_run_resumes_in_a_new_worker_after_the_server_restarts() {
     let workspace = write_petri_workspace(&context, &script);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     eprintln!("run {run_id} is running");
     let worker = wait_for_worker(&run_id);
     eprintln!("worker {worker} launched");
@@ -777,7 +786,12 @@ async fn a_petri_run_resumes_in_a_new_worker_after_the_server_restarts() {
 
     server.launch().await;
     eprintln!("server restarted");
-    let status = wait_for_status(&server, &run_id, &["running", "succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Running,
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     eprintln!("run {run_id} is {status} after the restart");
     let resumed = wait_for_worker(&run_id);
     assert_ne!(resumed, worker, "a new worker was launched");
@@ -786,12 +800,16 @@ async fn a_petri_run_resumes_in_a_new_worker_after_the_server_restarts() {
     eprintln!("stage is waiting on the gate again");
     std::fs::write(&gate, "go").expect("the gate opens");
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let items = settled_stream(&server, &run_id).await;
     let names = stream_names(&items);
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "stream: {names:?}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -959,10 +977,14 @@ async fn a_human_gate_in_the_worker_is_answered_through_the_api() {
     )
     .await;
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "server stderr:\n{}",
         server.stderr_text()
     );
@@ -1014,10 +1036,14 @@ async fn two_parallel_gates_in_the_worker_each_bind_their_own_answer() {
     answer(&server, &run_id, &b, serde_json::json!({ "kind": "yes" })).await;
     answer(&server, &run_id, &a, serde_json::json!({ "kind": "no" })).await;
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "server stderr:\n{}",
         server.stderr_text()
     );
@@ -1052,10 +1078,14 @@ async fn an_unanswered_gate_in_the_worker_expires_with_its_default() {
     let pending = wait_for_questions(&server, &run_id, 1).await;
     assert_eq!(pending[0]["timeout_seconds"], 2.0, "{}", pending[0]);
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "server stderr:\n{}",
         server.stderr_text()
     );
@@ -1143,10 +1173,14 @@ async fn a_finished_petri_run_reads_back_through_the_cli() {
     let server = RunningServer::start().await;
     let workspace = write_petri_workspace(&context, "echo hello from petri");
     let run_id = run_detached(&context, &server, &workspace);
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "server stderr:\n{}",
         server.stderr_text()
     );
@@ -1293,8 +1327,12 @@ async fn attach_asks_a_petri_gate_at_the_terminal_and_answers_it() {
         markers.join("no").exists() && !markers.join("yes").exists(),
         "the no branch ran"
     );
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
-    assert_eq!(status, "succeeded");
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
+    assert_eq!(status, RunStatusKind::Succeeded);
     server.shutdown();
 }
 
@@ -1314,7 +1352,7 @@ async fn events_follow_streams_a_petri_run_live_to_its_end() {
         ),
     );
     let run_id = run_detached(&context, &server, &workspace);
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
 
     let target = server.target();
     let mut follow_cmd = Command::new(env!("CARGO_BIN_EXE_fabro"));
@@ -1428,10 +1466,14 @@ pub(super) fn crash(server: &mut RunningServer, worker: u32, gate: Option<&Path>
 /// Wait for the run to succeed after a restart, with the server's stderr
 /// on failure.
 pub(super) async fn wait_for_success(server: &RunningServer, run_id: &str) {
-    let status = wait_for_status(server, run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(server, run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "run: {}\nserver stderr:\n{}",
         run_json(server, &format!("runs/{run_id}")).await,
         server.stderr_text()
@@ -1465,7 +1507,7 @@ async fn a_crash_after_a_durable_finish_keeps_its_one_commit() {
     let workspace = three_stage_bundle(&context, &gate);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     crash(&mut server, worker, Some(&gate));
@@ -1505,7 +1547,7 @@ async fn a_crash_before_the_commit_lands_reruns_the_stage_once() {
     server.hold("commit", "two");
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     server.wait_until_held(&run_id, "commit", "two");
     crash(&mut server, worker, None);
@@ -1543,7 +1585,7 @@ async fn a_crash_before_the_record_reconciles_it_from_the_run_branch() {
     server.hold("record", "two");
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     server.wait_until_held(&run_id, "record", "two");
     let before = server.checkpoints(&run_id).await;
@@ -1582,7 +1624,7 @@ async fn a_deleted_workspace_is_restored_from_its_snapshot() {
     let workspace = three_stage_bundle(&context, &gate);
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     crash(&mut server, worker, Some(&gate));
@@ -1627,7 +1669,7 @@ async fn a_failure_route_sees_the_same_committed_files_after_a_crash() {
     );
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     // The route is running on the committed failure: the crash lands here.
@@ -1673,9 +1715,13 @@ async fn a_failed_checkpoint_fails_the_run_and_a_restart_leaves_it_failed() {
          -> next -> exit\n  wreck -> fix [condition=\"outcome=failed\"]\n  fix -> exit\n}\n",
     );
     let run_id = run_detached(&context, &server, &workspace);
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let run = run_json(&server, &format!("runs/{run_id}")).await;
-    assert_eq!(status, "failed", "run: {run}");
+    assert_eq!(status, RunStatusKind::Failed, "run: {run}");
     // The run's failure travels on the stream as the platform record of
     // its terminal lifecycle transition, with the failure's message as the
     // reason.
@@ -1752,7 +1798,7 @@ async fn a_petri_fork_runs_fresh_processes_and_records_worker_crashes() {
     );
     let run_id = run_detached(&context, &server, &workspace);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     wait_until_gate_is_polled(&gate);
     eprintln!("source {run_id} holds at the second stage (worker {worker})");
@@ -1785,7 +1831,7 @@ async fn a_petri_fork_runs_fresh_processes_and_records_worker_crashes() {
 
     // The fork auto-launches its own worker beside the source's
     // (starting it explicitly is refused while an engine process runs).
-    wait_for_status(&server, &fork_id, &["running"]).await;
+    wait_for_status(&server, &fork_id, &[RunStatusKind::Running]).await;
     let fork_worker = wait_for_worker(&fork_id);
     assert_ne!(
         fork_worker, worker,
@@ -1819,7 +1865,7 @@ async fn a_petri_fork_runs_fresh_processes_and_records_worker_crashes() {
 
     // The crash: kill the fork's worker whole process group.
     fabro_proc::sigkill_process_group(fork_worker);
-    wait_for_status(&server, &fork_id, &["failed"]).await;
+    wait_for_status(&server, &fork_id, &[RunStatusKind::Failed]).await;
     let fork_state = run_json(&server, &format!("runs/{fork_id}")).await;
     let rendered = fork_state.to_string();
     assert!(
@@ -1830,7 +1876,7 @@ async fn a_petri_fork_runs_fresh_processes_and_records_worker_crashes() {
 
     // The source keeps running untouched, then finishes when released.
     std::fs::write(&gate, "release\n").expect("the gate writes");
-    wait_for_status(&server, &run_id, &["succeeded"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Succeeded]).await;
     server.shutdown();
 }
 
@@ -1845,8 +1891,12 @@ async fn a_delete_right_after_the_run_reads_ended_is_accepted() {
     let server = RunningServer::start().await;
     let workspace = write_petri_workspace(&context, "true");
     let run_id = run_detached(&context, &server, &workspace);
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
-    assert_eq!(status, "succeeded");
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
+    assert_eq!(status, RunStatusKind::Succeeded);
 
     let response = fabro_test::test_http_client()
         .delete(format!("{}/api/v1/runs/{run_id}", server.api_base_url))

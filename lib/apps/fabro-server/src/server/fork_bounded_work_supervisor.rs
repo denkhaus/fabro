@@ -253,7 +253,7 @@ pub(crate) async fn run_bounded_work_supervisor(
                                 // next interval tick retries it — until
                                 // the retry cap refuses the dispatch.
                                 *failures.entry(run_id).or_default() += 1;
-                                warn!(run_id = %run_id, error = %err, label, "bounded work supervisor worker failed");
+                                warn!(run_id = %run_id, error = ?err, label, "bounded work supervisor worker failed");
                             }
                             (None, result) => {
                                 warn!(?result, label, "bounded work supervisor worker finished without a tracked run id");
@@ -263,9 +263,9 @@ pub(crate) async fn run_bounded_work_supervisor(
                     Some(Err(err)) => {
                         if let Some(run_id) = active.remove(&err.id()) {
                             *failures.entry(run_id).or_default() += 1;
-                            warn!(run_id = %run_id, error = %err, label, "bounded work supervisor worker stopped unexpectedly");
+                            warn!(run_id = %run_id, error = ?err, label, "bounded work supervisor worker stopped unexpectedly");
                         } else {
-                            warn!(error = %err, label, "bounded work supervisor worker stopped unexpectedly");
+                            warn!(error = ?err, label, "bounded work supervisor worker stopped unexpectedly");
                         }
                     }
                     None => {},
@@ -276,7 +276,7 @@ pub(crate) async fn run_bounded_work_supervisor(
 
     while let Some(joined) = workers.join_next().await {
         if let Err(err) = joined {
-            warn!(error = %err, label, "bounded work supervisor worker stopped during shutdown");
+            warn!(error = ?err, label, "bounded work supervisor worker stopped during shutdown");
         }
     }
 }

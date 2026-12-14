@@ -9,13 +9,12 @@ export function StatusFilterButton({
   value,
   onChange,
 }: {
-  value:    Set<BoardColumn>;
+  value: Set<BoardColumn>;
   onChange: (next: Set<BoardColumn>) => void;
 }) {
   // Empty set and a full selection both mean "no filter is narrowing the
   // result set", so leave the button looking inactive in both cases.
-  const active =
-    value.size > 0 && value.size < STATUS_FILTER_OPTIONS.length;
+  const active = value.size > 0 && value.size < STATUS_FILTER_OPTIONS.length;
 
   const selectedList = STATUS_FILTER_OPTIONS.filter((c) => value.has(c));
   const buttonLabel = (() => {
@@ -61,7 +60,10 @@ export function StatusFilterButton({
               {({ selected }) => (
                 <>
                   <span className="flex items-center gap-2">
-                    <span className={`size-2 shrink-0 rounded-full ${display.dot}`} aria-hidden="true" />
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${display.dot}`}
+                      aria-hidden="true"
+                    />
                     <span className={selected ? display.text : "text-fg-2"}>{display.label}</span>
                   </span>
                   {selected ? (

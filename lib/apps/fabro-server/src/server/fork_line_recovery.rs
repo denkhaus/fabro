@@ -308,7 +308,7 @@ pub(crate) async fn provider_window_open(state: &AppState, selector: &str) -> bo
                 // lock manual fires for a whole cadence.
                 tracing::warn!(
                     selector,
-                    error = %message,
+                    error = ?message,
                     "line gate: provider probe failed without a usage-window signature — failing open (fabro-986b)"
                 );
                 true
@@ -416,7 +416,7 @@ pub(crate) async fn provider_gate_tick(
                             Err(err) => {
                                 tracing::warn!(
                                     source_run_id = %parked_run_id,
-                                    error = %err,
+                                    error = ?err,
                                     "line gate: rewind of the parked run failed — the next schedule fire recovers the line"
                                 );
                             }
@@ -432,6 +432,11 @@ pub(crate) async fn provider_gate_tick(
                             Arc::clone(&state),
                             automation.clone(),
                             trigger.id.clone(),
+                            // Fire-path observability (denkhaus/work#1948):
+                            // this reopen fire names itself, so it is
+                            // never mistaken for a slot fire or an API
+                            // caller in the one-query answer.
+                            super::automation_fire::AutomationFireSource::LineRecovery,
                             now,
                         ));
                     }

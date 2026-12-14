@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use fabro_types::{
     AskFabroCapability, BENCH_ORIGIN_LABEL_KEY, BlobHash, DiffSummary, GitIdentity,
     OrchestrationField, OrchestrationVerdict, PairId, PairTarget, Principal, PullRequestCreationId,
@@ -189,6 +190,9 @@ pub enum PlatformRecordKind {
     #[serde(rename = "session.capability")]
     #[strum(serialize = "session.capability")]
     SessionCapability,
+    #[serde(rename = "automation.fired")]
+    #[strum(serialize = "automation.fired")]
+    AutomationFired,
 }
 
 /// One platform record, tagged by `kind` on the wire.
@@ -330,6 +334,12 @@ pub enum PlatformRecord {
     /// `run.session.capability.changed` event.
     #[serde(rename = "session.capability")]
     SessionCapability(SessionCapabilityRecord),
+    /// One automation fire that created this run (denkhaus/work#2224):
+    /// the run-stream counterpart of the structured fire log record
+    /// (denkhaus/work#1948), so fire attribution — who or what fired
+    /// this run — survives log rotation and retention.
+    #[serde(rename = "automation.fired")]
+    AutomationFired(AutomationFiredRecord),
 }
 
 impl PlatformRecord {
@@ -368,6 +378,7 @@ impl PlatformRecord {
             Self::WorkLanded(_) => PlatformRecordKind::WorkLanded,
             Self::ObservationRecorded(_) => PlatformRecordKind::ObservationRecorded,
             Self::SessionCapability(_) => PlatformRecordKind::SessionCapability,
+            Self::AutomationFired(_) => PlatformRecordKind::AutomationFired,
             Self::RunOrchestration(_) => PlatformRecordKind::RunOrchestration,
             Self::SandboxReaped(_) => PlatformRecordKind::SandboxReaped,
         }
@@ -411,7 +422,8 @@ impl PlatformRecord {
             | Self::ObservationRecorded(_)
             | Self::RunOrchestration(_)
             | Self::SandboxReaped(_)
-            | Self::SessionCapability(_) => None,
+            | Self::SessionCapability(_)
+            | Self::AutomationFired(_) => None,
         }
     }
 }
@@ -562,6 +574,33 @@ pub struct SessionCapabilityRecord {
     /// Who flipped the session, as the principal's login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor:      Option<String>,
+}
+
+/// One automation fire that created this run (denkhaus/work#2224): the
+/// run-stream audit of the fire, so fire attribution survives log
+/// rotation. The record's run is the run the fire created; the payload
+/// mirrors the fire log record's field contract (denkhaus/work#1948) —
+/// the caller, the fire source, the automation, the trigger and the
+/// due slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationFiredRecord {
+    /// The automation that fired, as its id string.
+    pub automation_id:  String,
+    /// The trigger that fired: the api trigger on the manual path, the
+    /// schedule trigger otherwise.
+    pub trigger_id:     String,
+    /// The fire path, in the log's fixed `fire_source` vocabulary
+    /// (`api`, `scheduled`, `catch_up`, `line_recovery`).
+    pub fire_source:    String,
+    /// The slot a scheduled fire was due at; `None` on the api path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at:         Option<DateTime<Utc>>,
+    /// Who the fire answers to: the principal's kind (`user`, `worker`,
+    /// ...), as the log's `caller_kind` field spells it.
+    pub caller_kind:    String,
+    /// Who the fire answers to, as the principal's display form (the
+    /// login, the worker's run id, ...) — the log's `caller_subject`.
+    pub caller_subject: String,
 }
 
 /// How long one observation entry may be — enforced at the append
@@ -1572,14 +1611,17 @@ impl PlatformRecordStore {
 
     /// Remove ONE observation record by its append-only `(run_id, seq)`
     /// identity (denkhaus/work#1550): the record row and its
-    /// MATERIALIZED triage state row go together, so no read surface
-    /// serves a state for a record that no longer exists. The answer
-    /// says whether a record was there: `false` is the caller's 404.
-    /// Work-store rows keyed to the identity (links, decisions) are
+    /// MATERIALIZED triage state row go together IN ONE TRANSACTION
+    /// (denkhaus/work#2203 — a failure between two separate deletes
+    /// could leave a state keyed to a removed record), so no read
+    /// surface serves a state for a record that no longer exists. The
+    /// answer says whether a record was there: `false` is the caller's
+    /// 404. Work-store rows keyed to the identity (links, decisions) are
     /// left behind as inert rows — the same state a link written for a
     /// not-yet-appended seq sits in; they never re-materialize because
     /// the re-derive hook only runs from write doors on a live record.
     pub async fn remove_observation(&self, run_id: &RunId, seq: u64) -> Result<bool> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let removed = sqlx::query(
             "DELETE FROM platform_records \
              WHERE run_id = ? AND seq = ? AND kind = ?",
@@ -1587,7 +1629,7 @@ impl PlatformRecordStore {
         .bind(run_id.to_string())
         .bind(column(seq))
         .bind(PlatformRecordKind::ObservationRecorded.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?
         .rows_affected()
             > 0;
@@ -1595,9 +1637,10 @@ impl PlatformRecordStore {
             sqlx::query("DELETE FROM observation_triage_state WHERE run_id = ? AND seq = ?")
                 .bind(run_id.to_string())
                 .bind(column(seq))
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?;
         }
+        transaction.commit().await?;
         Ok(removed)
     }
 
@@ -1914,6 +1957,16 @@ mod tests {
                         .expect("a parseable session id"),
                     capability: fabro_types::AskFabroCapability::FullAccess,
                     actor:      Some("octocat".to_string()),
+                })
+            }
+            PlatformRecordKind::AutomationFired => {
+                PlatformRecord::AutomationFired(AutomationFiredRecord {
+                    automation_id:  "develop".to_string(),
+                    trigger_id:     "schedule".to_string(),
+                    fire_source:    "scheduled".to_string(),
+                    due_at:         Some(DateTime::<Utc>::UNIX_EPOCH),
+                    caller_kind:    "system".to_string(),
+                    caller_subject: "engine".to_string(),
                 })
             }
             PlatformRecordKind::ObservationRecorded => {

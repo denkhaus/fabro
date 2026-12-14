@@ -418,15 +418,16 @@ def check-workspace-compiles [condensed: bool] {
 source ../.fabro/scripts/lib/spec_paths.nu
 
 # Pure: one path against the product-lane deny-list — EXACTLY develop's
-# implementer fs_hide set (.agents/**, ADR-0049: loop assets are product
-# surfaces now). `.mulch/**` is deliberately NOT denied: develop's implementer
+# graph-level delivery exclusion (.agents/**, work#1648; ADR-0049: loop
+# assets are product surfaces now). `.mulch/**` is deliberately NOT
+# denied: develop's implementer
 # has a mandatory lesson-capture contract (`mulch record` writes the
 # git-tracked expertise files) — refusing it would false-red every
 # lesson-recording product run (fabro-70b5 spec review).
 def product-denied? [p: string]: nothing -> bool {
     # ADR-0049: loop assets are product surfaces — the only denied path
     # is the .agents/ mirror (owned by `just sync-style-guide`; the
-    # implementer's fs_hide list is the same single entry).
+    # graph-level delivery exclusion denies the same single entry).
     $p | str starts-with ".agents/"
 }
 
@@ -479,7 +480,7 @@ def check-dot-snapshot [base: record]: nothing -> bool {
 # ── Web tier (work#1304 + work#1336) ───────────────────────────────────
 # The verify.nu web lane's gate twin: a diff touching apps/fabro-web/** or
 # lib/packages/** (the bun workspace members) runs the web surface's
-# typecheck + tests. Cold-start arm: the install runs first when
+# biome format:check (work#1992) + typecheck + tests. Cold-start arm: the install runs first when
 # node_modules is absent, bounded and with a progress line — a fresh
 # checkout's first `bun test` used to die on a missing module until a
 # manual `bun install`. A Rust-only diff skips the tier in one path check
@@ -498,7 +499,7 @@ def check-web [base: record, condensed: bool]: nothing -> bool {
         print '== web tier skipped — no fabro-web/lib-packages files in the diff =='
         return true
     }
-    print $"== bun web tier — typecheck + tests \(($WEB_DIR)\) =="
+    print $"== bun web tier — format:check + typecheck + tests \(($WEB_DIR)\) =="
     if (not ($"($WEB_DIR)/node_modules" | path exists)) {
         print $"web tier: no node_modules in ($WEB_DIR) — installing \(bun install --frozen-lockfile, bounded at ($WEB_INSTALL_TIMEOUT_SECS)s\)"
         let res = (if (which timeout | is-empty) {
@@ -518,6 +519,18 @@ def check-web [base: record, condensed: bool]: nothing -> bool {
         }
         print 'web deps installed'
     }
+    let res = (do { ^bun run --cwd $WEB_DIR format:check } | complete)
+    if $res.exit_code != 0 {
+        if $condensed {
+            emit-condensed $res.stdout 'format:check stdout'
+            emit-condensed $res.stderr 'format:check stderr'
+        } else {
+            print ($res.stdout | str trim -r -c "\n" | lines | last 30)
+            print ($res.stderr | str trim -r -c "\n" | lines | last 30)
+        }
+        return false
+    }
+    print 'format:check clean'
     let res = (do { ^bun run --cwd $WEB_DIR typecheck } | complete)
     if $res.exit_code != 0 {
         if $condensed {

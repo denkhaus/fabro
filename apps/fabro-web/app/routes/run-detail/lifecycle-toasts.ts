@@ -1,8 +1,5 @@
 import type { ToastInput } from "../../components/toast";
-import type {
-  LifecycleMutationResult,
-  PreviewMutationResult,
-} from "../../lib/mutations";
+import type { LifecycleMutationResult, PreviewMutationResult } from "../../lib/mutations";
 import {
   canArchiveRun,
   canCancel,
@@ -30,10 +27,10 @@ export function createLifecycleToastState(): LifecycleToastState {
   return {
     activeArchiveToastId: null,
     lastProcessed: {
-      cancel:    null,
-      approve:   null,
-      deny:      null,
-      archive:   null,
+      cancel: null,
+      approve: null,
+      deny: null,
+      archive: null,
       unarchive: null,
     },
   };
@@ -45,20 +42,13 @@ export function updateLifecycleToastState(
   stateRef: { current: LifecycleToastState },
   toastApi: ToastApi,
 ) {
-  stateRef.current = handleLifecycleToastResult(
-    intent,
-    result,
-    stateRef.current,
-    toastApi,
-  );
+  stateRef.current = handleLifecycleToastResult(intent, result, stateRef.current, toastApi);
 }
 
 /** The run detail's lifecycle affordances: the state owns the doors and
  * the archived flag owns the unarchive door (work#1546 — the state is
  * the label, the archive is the overlay, never a status). */
-export function lifecycleActionVisibility(
-  run: Pick<RunItem, "lifecycleStatus" | "archived">,
-) {
+export function lifecycleActionVisibility(run: Pick<RunItem, "lifecycleStatus" | "archived">) {
   return {
     showPrimaryCancel: canCancel(run.lifecycleStatus),
     showArchive: canArchiveRun(run),

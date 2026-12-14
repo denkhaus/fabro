@@ -9,9 +9,7 @@ async function render(content: string, className?: string) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   await act(async () => {
-    renderer = TestRenderer.create(
-      <InlineMarkdown content={content} className={className} />,
-    );
+    renderer = TestRenderer.create(<InlineMarkdown content={content} className={className} />);
   });
   mountedRenderers.push(renderer!);
   return renderer!;

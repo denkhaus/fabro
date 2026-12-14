@@ -532,7 +532,7 @@ async fn set_session_capability(
         });
         if let Err(err) = run_records::append(&state, run_id, record).await {
             error!(
-                error = %err,
+                error = ?err,
                 run_id = %run_id,
                 session_id = %session_id,
                 "Failed to append the session capability record"
@@ -955,7 +955,7 @@ async fn run_streaming_turn(
                 .put(session_id, run_id, &agent.to_record(), Utc::now())
                 .await
             {
-                error!(error = %err, session_id = %session_id, "Failed to persist Ask Fabro session record");
+                error!(error = ?err, session_id = %session_id, "Failed to persist Ask Fabro session record");
             }
         }
         TurnExecutionOutcome { result, output }

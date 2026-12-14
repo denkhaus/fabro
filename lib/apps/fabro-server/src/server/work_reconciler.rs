@@ -25,10 +25,13 @@
 //!   the next pass UNLESS the parked run carries an open pull request — that
 //!   claim stays for the merge ladder (the work#2147 carve-out)
 //!   (denkhaus/work#2091: "next run re-enters" is true by construction, the
-//!   park record stays for the human); a claim whose run is terminal releases
-//!   on the acceptance fold's release arms — a refused verdict or a stuck
-//!   window fires IN THE SAME PASS whatever pull request the projection
-//!   carries, the verdict outranking the awaiting-merge routing
+//!   park record stays for the human); a refused verdict releases a FINISHED
+//!   park's claim too (denkhaus/work#2225: the queue admits finished parks,
+//!   work#2155, so the adjudicator can refuse a non-terminal run — the refusal
+//!   outranks the park, the open item returns to the queue); a claim whose run
+//!   is terminal releases on the acceptance fold's release arms — a refused
+//!   verdict or a stuck window fires IN THE SAME PASS whatever pull request the
+//!   projection carries, the verdict outranking the awaiting-merge routing
 //!   (denkhaus/work#2168 clause 1) — and otherwise moves to `awaiting_merge`
 //!   (PR open) or holds for the adjudicator (no PR — the failed family releases
 //!   pre-verdict, denkhaus/work#1620) — run status is the truth, wall-clock age
@@ -413,7 +416,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                             }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = %error,
+                                                error = ?error,
                                                 "work reconciler: claim projection retry failed"
                                             ),
                                         }
@@ -579,7 +582,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
                                             }
                                             Err(error) => tracing::warn!(
                                                 claim_id = %claim.claim_id,
-                                                error = %error,
+                                                error = ?error,
                                                 "work reconciler: claim clear retry failed"
                                             ),
                                         }
@@ -595,7 +598,7 @@ pub(crate) async fn run_pass(state: &AppState) -> ReconcileReport {
             Err(error) => {
                 tracing::warn!(
                     project = %project.project_id,
-                    error = %error,
+                    error = ?error,
                     "work reconciler: claim read failed"
                 );
             }
@@ -662,7 +665,7 @@ async fn pass_tracker(
         Err(error) => {
             tracing::warn!(
                 project = %project.project_id,
-                error = %error,
+                error = ?error,
                 "work reconciler: tracker unavailable; store-side claim arms still run"
             );
             *cache = PassTracker::Dark;
@@ -819,7 +822,7 @@ async fn collect_labels(
                 .record_failure(&project.project_id, started);
             tracing::warn!(
                 project = %project.project_id,
-                error = %error,
+                error = ?error,
                 "work reconciler: label gc failed"
             );
         }
@@ -927,7 +930,7 @@ async fn drain_outbox(
                     .join(": ");
                 if let Err(fail_error) = state.work_store().fail(&entry.id, &chain, retry_at).await
                 {
-                    tracing::warn!(error = %fail_error, "work reconciler: outbox fail bookkeeping");
+                    tracing::warn!(error = ?fail_error, "work reconciler: outbox fail bookkeeping");
                 }
             }
         }
@@ -1006,9 +1009,50 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
 /// re-verified here before any close (the create door records
 /// conservatively when it cannot read the projection), a row whose run
 /// turned out NOT to be bench-originated is dismissed without a close,
-/// and a run whose record is gone is swept as an orphan — the item
-/// stays open with nothing left to wait for. Idempotent and retried
+/// and a run whose record is confirmed gone is swept as an orphan — the
+/// item stays open with nothing left to wait for. A projection read
+/// FAILURE is not a missing record (denkhaus/work#2133): it holds the
+/// row for the next pass, like a tracker failure — only a confirmed
+/// absence sweeps. Idempotent and retried
 /// every pass: a tracker failure holds the row for the next one.
+/// One filed row's sweep disposition, decided off the run's projection
+/// read (denkhaus/work#2133): a read ERROR holds the row for the next
+/// pass — the create door's conservative record resolves only once the
+/// read answers — while a CONFIRMED-missing record (Ok(None)) is the
+/// orphan verdict that sweeps.
+#[derive(Debug, PartialEq, Eq)]
+enum BenchFiledDisposition {
+    /// A terminal bench run, a verifiably non-bench run, or a
+    /// confirmed-missing run record — the row sweeps.
+    Sweep,
+    /// A live bench run, or a projection read failure — the row waits
+    /// for the next pass.
+    Hold,
+}
+
+fn bench_filed_disposition(
+    projection_read: Result<Option<Arc<fabro_types::RunProjection>>, anyhow::Error>,
+) -> BenchFiledDisposition {
+    match projection_read {
+        Ok(Some(projection)) => match (
+            projection.status.is_terminal(),
+            projection
+                .spec
+                .labels
+                .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
+        ) {
+            (true, _) | (_, false) => BenchFiledDisposition::Sweep,
+            (false, true) => BenchFiledDisposition::Hold,
+        },
+        // No run record answers: the run is gone, the item is orphaned
+        // debris — sweep it now.
+        Ok(None) => BenchFiledDisposition::Sweep,
+        // A read failure is not a missing record: hold the row for the
+        // next pass, like the tracker-failure arms.
+        Err(_) => BenchFiledDisposition::Hold,
+    }
+}
+
 async fn sweep_bench_filed_items(
     state: &AppState,
     project: &fabro_work::WorkProject,
@@ -1035,25 +1079,20 @@ async fn sweep_bench_filed_items(
         // sweep, live bench runs wait, and a row whose run is verifiably
         // NOT bench-originated is dismissed — the conservative create
         // record resolved, never a production item closed.
-        let sweep_now = match super::run_records::projection(state, row.run_id)
-            .await
-            .ok()
-            .flatten()
-        {
-            Some(projection) => match (
-                projection.status.is_terminal(),
-                projection
-                    .spec
-                    .labels
-                    .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
-            ) {
-                (true, _) | (_, false) => true,
-                (false, true) => false,
-            },
-            // No run record answers: the run is gone, the item is
-            // orphaned debris — sweep it now.
-            None => true,
-        };
+        // A projection read ERROR holds the row for the next pass
+        // (denkhaus/work#2133): the create door's conservative record
+        // resolves only once the read says so — only a CONFIRMED-missing
+        // record (Ok(None)) is the orphan verdict that sweeps.
+        let projection_read = super::run_records::projection(state, row.run_id).await;
+        if let Err(error) = &projection_read {
+            tracing::warn!(
+                item_key = %row.item_key,
+                run_id = %row.run_id,
+                error = ?error,
+                "work reconciler: bench filing projection read failed; held for the next pass"
+            );
+        }
+        let sweep_now = bench_filed_disposition(projection_read) == BenchFiledDisposition::Sweep;
         if !sweep_now {
             continue;
         }
@@ -1311,6 +1350,51 @@ async fn reconcile_run_state(
         .await;
         return;
     }
+    // The refused release outranks the park (denkhaus/work#2225): the
+    // adjudication queue admits FINISHED parks (work#2155 — parked,
+    // soft_stop, owner_pending), so the adjudicator can refuse a run
+    // that is NOT terminal. A park nothing re-enters but the operator
+    // once held that claim forever against a settled judgment: the
+    // refusal says this lap will not deliver, so the claim releases and
+    // the OPEN item returns to the queue re-claimable (the 2026-12-13
+    // live burn on work#1648: the claim sat `granted` 1 h 40 past a
+    // 14:35 refusal while re-serve laps burned adjudication on the same
+    // item). The verdict guard keeps every OTHER park shape pinned —
+    // no verdict, `enabled`, `verified` — the operator's park
+    // disposition stays their releaser (work#2168's boundary, held).
+    // The fold keeps its own ordering: integration evidence (a
+    // `closable` enabled verdict, an observed-merged PR) outranks the
+    // refusal and falls through to the ordinary routing below, so a
+    // claim the merge ladder still owes a verdict for never releases
+    // here. Terminal runs keep the full ladder below — this arm is the
+    // finished parks' only verdict door.
+    if projection.status.is_finished_park()
+        && verdicts.0.get(&claim.run_id).copied()
+            == Some(fabro_types::OrchestrationVerdict::Refused)
+    {
+        let fold = match super::acceptance::live_claim_fold(
+            state,
+            claim,
+            verdicts,
+            Some(projection.as_ref()),
+        )
+        .await
+        {
+            Ok(fold) => fold,
+            Err(error) => {
+                tracing::warn!(
+                    claim_id = %claim.claim_id,
+                    error = ?error,
+                    "work reconciler: acceptance fold read failed; claim holds"
+                );
+                return;
+            }
+        };
+        if let ReconcilerDisposition::Release(reason) = reconciler_disposition(fold) {
+            release_verdict(state, claim, reason, report).await;
+            return;
+        }
+    }
     if !projection.status.is_terminal() {
         return;
     }
@@ -1447,7 +1531,7 @@ async fn release_if_closed_at_tracker(
             tracing::warn!(
                 claim_id = %claim.claim_id,
                 item_key = %claim.item_key,
-                error = %error,
+                error = ?error,
                 "work reconciler: live item read failed; the closed-item check retries next interval"
             );
             false
@@ -1835,14 +1919,14 @@ mod tests {
         (state, store)
     }
 
-    /// Seed one run's committed projection (the reconciler's read side):
-    /// the status and labels are the inputs under test, nothing else.
-    async fn seed_run_row(
-        state: &AppState,
+    /// Build one run's projection in memory (status and labels are the
+    /// inputs under test, nothing else) — the shared source for the
+    /// DB-seeding helper and the direct disposition unit tests.
+    fn run_projection_with(
         run_id: fabro_types::RunId,
         status: fabro_types::RunStatus,
         labels: std::collections::HashMap<String, String>,
-    ) {
+    ) -> fabro_types::RunProjection {
         let mut projection = fabro_types::RunProjection::new(
             "bench run".to_string(),
             fabro_types::RunSpec {
@@ -1863,9 +1947,21 @@ mod tests {
                 fork_source_ref: None,
                 admission: fabro_types::PetriAdmission::default(),
             },
-            chrono::Utc::now(),
+            Utc::now(),
         );
         projection.status = status;
+        projection
+    }
+
+    /// Seed one run's committed projection (the reconciler's read side):
+    /// the status and labels are the inputs under test, nothing else.
+    async fn seed_run_row(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        status: fabro_types::RunStatus,
+        labels: std::collections::HashMap<String, String>,
+    ) {
+        let projection = run_projection_with(run_id, status, labels);
         let pool = state.stores.run_summaries.pool();
         let mut tx = pool.begin().await.expect("seed tx");
         fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
@@ -1965,11 +2061,13 @@ mod tests {
     /// never fires when the cadence breaks: the 2026-12-10 pileup held
     /// live claims ~36 h past their verdicts.
     ///
-    /// Boundary (the live-verified five-run shape): a NON-terminal
-    /// parked run's claim still holds — the hold seam's RunActive pin
-    /// precedes the verdict arms for non-terminal runs by design, and
-    /// the parked run's releaser is the operator's park disposition,
-    /// not the reconciler's verdict ladder.
+    /// Boundary (the live-verified five-run shape, RETIRED by
+    /// denkhaus/work#2225): a NON-terminal parked run's refused claim
+    /// used to hold — the parked run's releaser was the operator's park
+    /// disposition. Since work#2155 the queue admits finished parks, so
+    /// refusals land on non-terminal runs and the reconciler now
+    /// releases them (see
+    /// [`a_refused_verdict_releases_a_finished_parks_claim`]).
     #[tokio::test]
     async fn a_refused_verdict_releases_a_pr_carrying_terminal_run_s_claim_in_one_pass() {
         let tracker = Arc::new(ScriptedTracker::default());
@@ -2038,6 +2136,225 @@ mod tests {
                 == Some("merge refused: the adjudicator rejected the run")),
             "the release carries the verdict's own reason: {released:?}"
         );
+    }
+
+    /// THE FINISHED-PARK REFUSED RELEASE (denkhaus/work#2225, the
+    /// 2026-12-13 claim-deadlock): the queue admits finished parks
+    /// (work#2155), so the adjudicator can refuse a run that is NOT
+    /// terminal — and the release arms used to live behind the
+    /// terminal gate, so a parked run's refused claim held forever
+    /// while nothing re-entered the run (live burn: work#1648's claim
+    /// sat `granted` 1 h 40 past a 14:35 refusal, re-serve laps
+    /// burning adjudication on the same item). Every finished-park
+    /// reason releases on the refusal, the item returns to the queue
+    /// (the re-grant wins), and the release carries the verdict's own
+    /// reason.
+    #[tokio::test]
+    async fn a_refused_verdict_releases_a_finished_parks_claim() {
+        for blocked_reason in [
+            fabro_types::BlockedReason::Parked,
+            fabro_types::BlockedReason::OwnerPending,
+        ] {
+            let tracker = Arc::new(ScriptedTracker::default());
+            let (state, store) = state_with(Arc::clone(&tracker)).await;
+            let run_id = fabro_types::RunId::new();
+            let item_key = format!("denkhaus/work/{run_id}");
+            let granted = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key: item_key.clone(),
+                    run_id,
+                    lane: "loop".to_string(),
+                })
+                .await
+                .expect("grant");
+            assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+            // The worker concluded, the park pins the claim: NOT terminal.
+            seed_run_row(
+                &state,
+                run_id,
+                fabro_types::RunStatus::Blocked { blocked_reason },
+                std::collections::HashMap::new(),
+            )
+            .await;
+            append_verdict(
+                &state,
+                &run_id,
+                fabro_types::OrchestrationField::Merge,
+                fabro_types::OrchestrationVerdict::Refused,
+            )
+            .await;
+
+            // ONE pass releases the claim (the item is open: no view row).
+            let _ = run_pass(&state).await;
+
+            assert!(
+                store
+                    .active_claim_for_run(&run_id)
+                    .await
+                    .expect("claim read")
+                    .is_none(),
+                "{blocked_reason:?}: the refused verdict released the finished park's claim"
+            );
+            let released = store
+                .released_claims_of_run(&run_id)
+                .await
+                .expect("released read");
+            assert!(
+                released.iter().any(|claim| claim.release_reason.as_deref()
+                    == Some("merge refused: the adjudicator rejected the run")),
+                "{blocked_reason:?}: the release carries the verdict's own reason: {released:?}"
+            );
+            // The queue return: the item re-grants to a fresh lap with no
+            // manual release — the deadlock's whole damage healed.
+            let reclaimed = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key:   item_key.clone(),
+                    run_id:     fabro_types::RunId::new(),
+                    lane:       "loop".to_string(),
+                })
+                .await
+                .expect("re-grant");
+            assert!(
+                matches!(reclaimed, fabro_work::GrantOutcome::Granted(_)),
+                "{blocked_reason:?}: the released item is re-claimable"
+            );
+        }
+    }
+
+    /// The closed-item half of the smoke arm (denkhaus/work#2225): a
+    /// refused finished park on a CLOSED item releases as today — the
+    /// fold reads the closed view row and the claim leaves the ledger
+    /// in the same pass (the tracker-gated closed-item arm stays the
+    /// live-read authority when its interval is due; this pin proves
+    /// the fold arm covers the shape between checks).
+    #[tokio::test]
+    async fn a_refused_finished_park_on_a_closed_item_releases_as_today() {
+        let tracker = Arc::new(ScriptedTracker::default());
+        let (state, store) = state_with(Arc::clone(&tracker)).await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: "denkhaus/work#2225".to_string(),
+                run_id,
+                lane: "loop".to_string(),
+            })
+            .await
+            .expect("grant");
+        assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+        seed_run_row(
+            &state,
+            run_id,
+            fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            },
+            std::collections::HashMap::new(),
+        )
+        .await;
+        append_verdict(
+            &state,
+            &run_id,
+            fabro_types::OrchestrationField::Merge,
+            fabro_types::OrchestrationVerdict::Refused,
+        )
+        .await;
+        state
+            .stores
+            .work_item_views
+            .put("fabro", &fabro_work::WorkItem {
+                item_key:   "denkhaus/work#2225".to_string(),
+                title:      "the deadlock item".to_string(),
+                body:       String::new(),
+                state:      "closed".to_string(),
+                labels:     Vec::new(),
+                priority:   0,
+                url:        "https://github.com/denkhaus/work/issues/2225".to_string(),
+                updated_at: None,
+                created_at: None,
+                closed_at:  Some(chrono::Utc::now()),
+            })
+            .await
+            .expect("closed view row seed");
+
+        let _ = run_pass(&state).await;
+
+        assert!(
+            store
+                .active_claim_for_run(&run_id)
+                .await
+                .expect("claim read")
+                .is_none(),
+            "the closed item's refused finished-park claim released"
+        );
+    }
+
+    /// The unchanged shapes (denkhaus/work#2225): an `enabled` verdict
+    /// on a finished park keeps the claim pinned (the merger's
+    /// worklist, not a release), and integration evidence — an
+    /// observed-merged PR — outranks the refusal on a finished park
+    /// exactly as it does on every other shape (the fold answers
+    /// `closable_landed`, never a release; the claim the merge ladder
+    /// still owes a verdict for holds).
+    #[tokio::test]
+    async fn enabled_and_integration_evidence_shapes_hold_a_finished_parks_claim() {
+        for (merge, pr_state) in [
+            (
+                fabro_types::OrchestrationVerdict::Enabled,
+                None::<fabro_types::PullRequestState>,
+            ),
+            (
+                fabro_types::OrchestrationVerdict::Refused,
+                Some(fabro_types::PullRequestState::Merged),
+            ),
+        ] {
+            let tracker = Arc::new(ScriptedTracker::default());
+            let (state, store) = state_with(Arc::clone(&tracker)).await;
+            let run_id = fabro_types::RunId::new();
+            let granted = store
+                .grant(&fabro_work::GrantRequest {
+                    project_id: "fabro".to_string(),
+                    item_key: format!("denkhaus/work/{run_id}"),
+                    run_id,
+                    lane: "loop".to_string(),
+                })
+                .await
+                .expect("grant");
+            assert!(matches!(granted, fabro_work::GrantOutcome::Granted(_)));
+
+            let status = fabro_types::RunStatus::Blocked {
+                blocked_reason: fabro_types::BlockedReason::Parked,
+            };
+            match pr_state {
+                Some(pr_state) => {
+                    seed_run_row_with_pr(&state, run_id, status, Some(pr_state)).await;
+                }
+                None => {
+                    seed_run_row(&state, run_id, status, std::collections::HashMap::new()).await;
+                }
+            }
+            append_verdict(
+                &state,
+                &run_id,
+                fabro_types::OrchestrationField::Merge,
+                merge,
+            )
+            .await;
+
+            let _ = run_pass(&state).await;
+
+            assert!(
+                store
+                    .active_claim_for_run(&run_id)
+                    .await
+                    .expect("claim read")
+                    .is_some(),
+                "merge={merge:?}, pr={pr_state:?}: the finished park's claim stays held"
+            );
+        }
     }
 
     // ── The tracker-unavailable gate (denkhaus/work#2167) ──────────────
@@ -2313,6 +2630,10 @@ mod tests {
         let green = fabro_types::RunId::new();
         let live = fabro_types::RunId::new();
         let misrecorded = fabro_types::RunId::new();
+        // A filing whose run record is CONFIRMED gone (no seeded row):
+        // the orphan verdict still sweeps (denkhaus/work#2133 pin — a
+        // read error must not have narrowed this arm).
+        let gone = fabro_types::RunId::new();
         let bench_labels = || {
             std::collections::HashMap::from([(
                 fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
@@ -2354,15 +2675,18 @@ mod tests {
         )
         .await;
 
-        // The debris shapes: an open item of an aborted probe, and the
-        // item a GREEN probe closed itself — the sweep must not re-close.
+        // The debris shapes: an open item of an aborted probe, the item a
+        // GREEN probe closed itself (the sweep must not re-close), and
+        // an open item whose run record is gone (orphan debris).
         tracker.serve("denkhaus/work#2017", "open").await;
         tracker.serve("denkhaus/work#2013", "closed").await;
+        tracker.serve("denkhaus/work#2015", "open").await;
         for (item_key, run_id) in [
             ("denkhaus/work#2017", ended),
             ("denkhaus/work#2013", green),
             ("denkhaus/work#2016", live),
             ("denkhaus/work#2012", misrecorded),
+            ("denkhaus/work#2015", gone),
         ] {
             store
                 .record_run_filed_item("fabro", item_key, &run_id)
@@ -2374,10 +2698,14 @@ mod tests {
 
         assert_eq!(
             tracker.closed.lock().await.as_slice(),
-            &["denkhaus/work#2017".to_string()],
-            "only the aborted probe's open debris closed"
+            &[
+                "denkhaus/work#2017".to_string(),
+                "denkhaus/work#2015".to_string()
+            ],
+            "the aborted probe's open debris and the confirmed-orphan \
+             filing closed"
         );
-        assert_eq!(report.bench_items_closed, 1);
+        assert_eq!(report.bench_items_closed, 2);
         let unswept = store
             .unswept_run_filed_items("fabro")
             .await
@@ -2395,6 +2723,58 @@ mod tests {
         // The sweep is idempotent: a second pass closes nothing again.
         let report = run_pass(&state).await;
         assert_eq!(report.bench_items_closed, 0);
+    }
+
+    /// THE READ-ERROR HOLD (denkhaus/work#2133): the sweep's projection
+    /// read must distinguish a read FAILURE from a missing run record —
+    /// only a confirmed absence (Ok(None)) is the orphan verdict, an
+    /// injected `Err` holds the row for the next pass so a transient
+    /// store failure can never drive the sweep's irreversible close.
+    #[test]
+    fn bench_filed_disposition_separates_read_errors_from_missing_records() {
+        let bench_labels = || {
+            std::collections::HashMap::from([(
+                fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
+                "b-17".to_string(),
+            )])
+        };
+        let terminal = fabro_types::RunStatus::Failed {
+            reason: fabro_types::FailureReason::WorkflowError,
+        };
+        let live = fabro_types::RunStatus::Running;
+        let projection = |status, labels| {
+            Arc::new(run_projection_with(
+                fabro_types::RunId::new(),
+                status,
+                labels,
+            ))
+        };
+
+        assert_eq!(
+            bench_filed_disposition(Err(anyhow::anyhow!("transient projection read failure"))),
+            BenchFiledDisposition::Hold,
+            "a read error holds the row — never the irreversible close"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(None)),
+            BenchFiledDisposition::Sweep,
+            "a confirmed-missing record stays the orphan verdict"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(terminal, bench_labels())))),
+            BenchFiledDisposition::Sweep,
+            "a terminal bench run sweeps"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(live, bench_labels())))),
+            BenchFiledDisposition::Hold,
+            "a live bench run waits"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(live, std::collections::HashMap::new())))),
+            BenchFiledDisposition::Sweep,
+            "a verifiably non-bench run is dismissed"
+        );
     }
 
     /// The boot-burst remedy (denkhaus/work#1607): the first pass waits

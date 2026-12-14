@@ -38,7 +38,7 @@ pub(super) fn stream_response(
             )),
         },
         Err(e) => {
-            error!(error = %e, "LLM stream event error");
+            error!(error = ?e, "LLM stream event error");
             Ok(Event::default().event("stream_event").data(
                 json!({
                     "type": "error",

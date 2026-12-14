@@ -80,8 +80,7 @@ export function groupArtifactsByFile(
     // Oldest first, so each version's delta is the change that capture introduced.
     versions.sort(
       (a, b) =>
-        (stageInfo.get(a.stageId)?.order ?? -1) -
-          (stageInfo.get(b.stageId)?.order ?? -1) ||
+        (stageInfo.get(a.stageId)?.order ?? -1) - (stageInfo.get(b.stageId)?.order ?? -1) ||
         a.retry - b.retry ||
         a.stageId.localeCompare(b.stageId),
     );

@@ -55,6 +55,7 @@ mod container;
 mod create;
 mod daemon;
 mod exec;
+mod fork_name_conflict;
 mod forward;
 mod fs;
 mod image;

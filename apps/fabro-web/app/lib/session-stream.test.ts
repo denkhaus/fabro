@@ -1,11 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 
 import { ApiError } from "./api-client";
-import {
-  attachSessionEvents,
-  streamSessionTurn,
-  type SessionStreamEvent,
-} from "./session-stream";
+import { attachSessionEvents, streamSessionTurn, type SessionStreamEvent } from "./session-stream";
 
 const encoder = new TextEncoder();
 
@@ -85,9 +81,7 @@ describe("session stream helpers", () => {
       onEvent: (event) => events.push(event),
     });
 
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "/api/v1/sessions/ses_1/attach?since_seq=7",
-    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/sessions/ses_1/attach?since_seq=7");
     expect(events[0]?.seq).toBe(7);
   });
 
@@ -115,12 +109,14 @@ describe("session stream helpers", () => {
       Promise.resolve(
         new Response(
           JSON.stringify({
-            errors: [{
-              status: "409",
-              title: "Conflict",
-              detail: "Session already has an active turn.",
-              code: "session_active_turn",
-            }],
+            errors: [
+              {
+                status: "409",
+                title: "Conflict",
+                detail: "Session already has an active turn.",
+                code: "session_active_turn",
+              },
+            ],
           }),
           {
             status: 409,

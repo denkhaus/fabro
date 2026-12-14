@@ -49,6 +49,7 @@ use petri_runtime::executor::{EnvError, ExecEnv, OutputMode, ProcessSpec, Sig};
 use petri_runtime::ir::LogStream;
 use tokio::process::Command;
 use tokio::{fs, time};
+use tracing::debug;
 
 use crate::fork_exec_guard::{EXEC_RETRY_DELAYS, retry_on_resource_unavailable};
 
@@ -76,6 +77,14 @@ const TRANSFER_DIR: &str = "/tmp/fabro-snapshots";
 /// The largest piece of a bundle read out of a sandbox at once: half the
 /// plugin transport's 16 MiB cap on one file read.
 const TRANSFER_PART_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The backoff before the publish fetch's single slow-window retry
+/// (denkhaus/work#2104): one fetch that outran `commit_timeout_ms` under
+/// concurrent gear laps is retried once after this pause. The checkpoint
+/// layer owns the retry — the budget stays a per-command budget, so the
+/// retry is one more attempt of at most the same bound plus this backoff,
+/// never an unbounded ladder.
+const FETCH_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
 /// Directories never committed, the legacy executor's list: build output
 /// and dependency caches a stage regenerates.
@@ -542,6 +551,12 @@ impl RunWorkspaces {
     /// (fabro-aa5f): a path here is a path the checkpoint is about to make
     /// durable — or, since ADR-0051, to quarantine.
     pub async fn staged_paths(&self, site: &Site) -> Result<Vec<String>, CheckpointError> {
+        // A commit first ensures the repository exists — the scan must
+        // see the same. The FIRST checkpoint of a run can scan a
+        // workspace whose repository no commit initialized yet: the
+        // graph-level delivery exclusion (work#1648) runs the scan on
+        // every node, shape-only nodes that never ran a script included.
+        self.ensure_repository(site).await?;
         self.stage(site, &[]).await?;
         let base = self
             .head(site)
@@ -1175,12 +1190,44 @@ impl RunWorkspaces {
             })?;
         let staged = staged.to_string_lossy().into_owned();
         let fetched = self
-            .git(&Site::Host(repository.to_path_buf()), "fetch", &[
-                "fetch", "-q", &staged, branch,
-            ])
+            .fetch_staged_bundle(&Site::Host(repository.to_path_buf()), &staged, branch)
             .await;
         let _ = fs::remove_file(&staged).await;
-        fetched.map(|_| ())
+        fetched
+    }
+
+    /// The publish fetch of a staged bundle, with the slow-window retry of
+    /// denkhaus/work#2104: under five parallel gear laps a single fetch once
+    /// outran `checkpoint.commit_timeout_ms` and killed the lap 0ms after the
+    /// timeout. The checkpoint layer owns the retry (not a workflow
+    /// declaration): a fetch that times out is retried once, after
+    /// [`FETCH_RETRY_BACKOFF`], each attempt still bounded by the commit
+    /// timeout — one slow window survives, a second slow fetch fails as
+    /// before. Every other failure passes through untouched: the
+    /// incomplete-bundle class belongs to the heal path around this call.
+    async fn fetch_staged_bundle(
+        &self,
+        site: &Site,
+        staged: &str,
+        branch: &str,
+    ) -> Result<(), CheckpointError> {
+        let first = self
+            .git(site, "fetch", &["fetch", "-q", staged, branch])
+            .await;
+        let attempt = match first {
+            Err(CheckpointError::TimedOut { .. }) => {
+                debug!(
+                    run = %self.run_id,
+                    timeout = ?self.timeout,
+                    "the checkpoint publish fetch timed out in a slow window, retrying once after backoff (denkhaus/work#2104)"
+                );
+                time::sleep(FETCH_RETRY_BACKOFF).await;
+                self.git(site, "fetch", &["fetch", "-q", staged, branch])
+                    .await
+            }
+            other => other,
+        };
+        attempt.map(|_| ())
     }
 
     /// Whether the sandbox checkout's repository is shallow: its bundles
@@ -1218,7 +1265,7 @@ impl RunWorkspaces {
                 "backfilled the snapshot repository's ancestry from the platform worktree"
             ),
             Err(error) => tracing::warn!(
-                error = %error,
+                error = ?error,
                 worktree = %worktree,
                 "could not backfill the snapshot repository's ancestry from the platform worktree"
             ),
@@ -1677,6 +1724,13 @@ fn command_detail(error: &CheckpointError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use petri_runtime::executor::{ByteStream, ExitStatus, LineStream, OutputChunk, ProcessHandle};
+    use tokio::sync::mpsc;
+
     use super::*;
 
     fn workspaces(dir: &Path) -> RunWorkspaces {
@@ -2393,5 +2447,151 @@ mod tests {
             count >= 3,
             "the repository holds the run branch's whole ancestry, not a graft: {count} commits"
         );
+    }
+
+    /// A sandbox environment whose every spawn is one scripted `git` exit
+    /// status, counted: the seam the fetch-retry tests drive. The process
+    /// never really runs, so a `timed_out` status is the slow-fetch window
+    /// made deterministic — the environment reports the deadline the
+    /// checkpoint's timeout would have enforced.
+    struct ScriptedEnv {
+        workspace: String,
+        script:    Mutex<VecDeque<ExitStatus>>,
+        spawns:    AtomicUsize,
+    }
+
+    impl ScriptedEnv {
+        fn new(script: Vec<ExitStatus>) -> Arc<Self> {
+            Arc::new(Self {
+                workspace: "/workspace".to_string(),
+                script:    Mutex::new(script.into_iter().collect()),
+                spawns:    AtomicUsize::new(0),
+            })
+        }
+
+        fn spawned(&self) -> usize {
+            self.spawns.load(Ordering::SeqCst)
+        }
+    }
+
+    struct ScriptedHandle {
+        status: ExitStatus,
+        bytes:  Option<mpsc::Receiver<OutputChunk>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProcessHandle for ScriptedHandle {
+        fn lines(&mut self) -> Option<LineStream> {
+            None
+        }
+
+        fn bytes(&mut self) -> Option<ByteStream> {
+            self.bytes.take()
+        }
+
+        async fn wait(&mut self) -> Result<ExitStatus, EnvError> {
+            Ok(self.status)
+        }
+
+        async fn signal(&mut self, _sig: Sig) -> Result<(), EnvError> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ExecEnv for ScriptedEnv {
+        async fn spawn(&self, _spec: ProcessSpec) -> Result<Box<dyn ProcessHandle>, EnvError> {
+            self.spawns.fetch_add(1, Ordering::SeqCst);
+            let status = self
+                .script
+                .lock()
+                .expect("the script")
+                .pop_front()
+                .unwrap_or(ExitStatus::code(0));
+            // A channel whose sender is already dropped: no output, the
+            // drain loop in run_sandbox ends at once.
+            let (_sender, receiver) = mpsc::channel(1);
+            Ok(Box::new(ScriptedHandle {
+                status,
+                bytes: Some(receiver),
+            }))
+        }
+
+        fn workspace_path(&self) -> &str {
+            &self.workspace
+        }
+
+        async fn read_file(&self, _relative: &Path) -> Result<Option<Vec<u8>>, EnvError> {
+            Ok(None)
+        }
+
+        async fn write_file(&self, _relative: &Path, _contents: &[u8]) -> Result<(), EnvError> {
+            Ok(())
+        }
+
+        fn grace(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+    }
+
+    /// The pin of denkhaus/work#2104: a publish fetch that outruns the
+    /// commit timeout once — the slow-fetch window that killed three gear
+    /// laps — is retried after the backoff and succeeds, so the checkpoint
+    /// commit (and the lap) survives the window.
+    #[tokio::test]
+    async fn a_slow_fetch_window_is_retried_once_and_survives() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let workspaces = workspaces(dir.path());
+        let env = ScriptedEnv::new(vec![ExitStatus::timed_out(9), ExitStatus::code(0)]);
+        let site = Site::Sandbox(env.clone());
+        workspaces
+            .fetch_staged_bundle(&site, "/tmp/staged.bundle", "refs/heads/fabro/run/run-1")
+            .await
+            .expect("the retried fetch succeeds");
+        assert_eq!(
+            env.spawned(),
+            2,
+            "the timed-out fetch was retried exactly once"
+        );
+    }
+
+    /// The retry is bounded: a second slow window fails the fetch as
+    /// before, with exactly one retry spent.
+    #[tokio::test]
+    async fn a_second_slow_fetch_window_still_fails_the_fetch() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let workspaces = workspaces(dir.path());
+        let env = ScriptedEnv::new(vec![ExitStatus::timed_out(9), ExitStatus::timed_out(9)]);
+        let site = Site::Sandbox(env.clone());
+        let error = workspaces
+            .fetch_staged_bundle(&site, "/tmp/staged.bundle", "refs/heads/fabro/run/run-1")
+            .await
+            .expect_err("two slow windows exhaust the retry");
+        assert!(
+            matches!(error, CheckpointError::TimedOut { .. }),
+            "the failure stays the timeout class: {error}"
+        );
+        assert_eq!(env.spawned(), 2, "no attempt beyond the single retry");
+    }
+
+    /// Only the timeout class retries: a fetch that fails outright is
+    /// passed through untouched — the incomplete-bundle heal around the
+    /// publish owns every other failure, and this seam must not mask it
+    /// with a blind retry.
+    #[tokio::test]
+    async fn a_failed_fetch_is_not_retried() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let workspaces = workspaces(dir.path());
+        let env = ScriptedEnv::new(vec![ExitStatus::code(128)]);
+        let site = Site::Sandbox(env.clone());
+        let error = workspaces
+            .fetch_staged_bundle(&site, "/tmp/staged.bundle", "refs/heads/fabro/run/run-1")
+            .await
+            .expect_err("the outright failure surfaces");
+        assert!(
+            matches!(error, CheckpointError::Command { .. }),
+            "the failure stays the command class: {error}"
+        );
+        assert_eq!(env.spawned(), 1, "an outright failure is not retried");
     }
 }

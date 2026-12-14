@@ -476,6 +476,7 @@ models/run-observation-list.ts
 models/run-observation.ts
 models/run-orchestration-mark-request.ts
 models/run-orchestration-mark-response.ts
+models/run-orchestration-verdict.ts
 models/run-origin.ts
 models/run-pair-status-response.ts
 models/run-prepare-settings.ts
@@ -484,6 +485,7 @@ models/run-provenance.ts
 models/run-push-resolution-request.ts
 models/run-push-resolution-response.ts
 models/run-question.ts
+models/run-queue-entry-acceptance.ts
 models/run-queue-entry.ts
 models/run-queue-list.ts
 models/run-reference.ts

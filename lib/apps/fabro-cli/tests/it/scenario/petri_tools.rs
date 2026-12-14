@@ -28,7 +28,7 @@ use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::host_tools::recorded::{self, ExecutionId, InvocationId, ToolCall};
 use fabro_static::EnvVars;
 use fabro_test::{TwinScenario, TwinScenarios, TwinToolCall, test_context, twin_openai};
-use fabro_types::{WorkflowPath, WorkflowVersion};
+use fabro_types::{RunStatusKind, WorkflowPath, WorkflowVersion};
 use serde_json::{Value, json};
 
 use super::petri::{RunningServer, run_detached_with, run_json, wait_for_status};
@@ -235,12 +235,16 @@ async fn an_agent_starts_a_child_run_with_a_run_tool_inside_a_petri_run() {
     let run_id = run_detached_with(&context, &server, &workspace, RUN_ARGS);
 
     eprintln!("run {run_id} started");
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     eprintln!("run {run_id} is {status}");
     let run = run_json(&server, &format!("runs/{run_id}")).await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "run: {run}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -270,11 +274,15 @@ async fn an_agent_starts_a_child_run_with_a_run_tool_inside_a_petri_run() {
     // honors a run's resolved auto-approve (fabro-b6c5, cb0ba449d): an
     // orchestrated line's child starts directly instead of waiting for a
     // person, as the server's own contract test pins.
-    let child_status = wait_for_status(&server, &child_id, &["succeeded", "failed"]).await;
+    let child_status = wait_for_status(&server, &child_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     eprintln!("child run {child_id} is {child_status}");
     assert_eq!(
         child_status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "child: {}",
         run_json(&server, &format!("runs/{child_id}")).await
     );
@@ -310,11 +318,15 @@ async fn a_run_hook_blocks_a_run_tool_inside_a_petri_run() {
     let workspace = write_agent_workspace(&context, BLOCKING_HOOK);
     let run_id = run_detached_with(&context, &server, &workspace, RUN_ARGS);
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let run = run_json(&server, &format!("runs/{run_id}")).await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "run: {run}\nserver stderr:\n{}",
         server.stderr_text()
     );
@@ -386,11 +398,15 @@ async fn a_sub_agent_calls_an_inherited_run_tool_inside_a_petri_run() {
     let workspace = write_agent_workspace(&context, "");
     let run_id = run_detached_with(&context, &server, &workspace, RUN_ARGS);
 
-    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    let status = wait_for_status(&server, &run_id, &[
+        RunStatusKind::Succeeded,
+        RunStatusKind::Failed,
+    ])
+    .await;
     let run = run_json(&server, &format!("runs/{run_id}")).await;
     assert_eq!(
         status,
-        "succeeded",
+        RunStatusKind::Succeeded,
         "run: {run}\nserver stderr:\n{}",
         server.stderr_text()
     );

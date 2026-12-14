@@ -21,11 +21,7 @@ export function useMountEffect(setup: EffectCallback): void {
  * while `active` is true and is always cleared before the hook resubscribes or
  * unmounts.
  */
-export function useInterval(
-  callback: () => void,
-  delayMs: number,
-  active = true,
-): void {
+export function useInterval(callback: () => void, delayMs: number, active = true): void {
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
 
@@ -41,11 +37,7 @@ export function useInterval(
  * while `active` is true and is always cleared before it can fire after
  * unmount.
  */
-export function useTimeout(
-  callback: () => void,
-  delayMs: number,
-  active = true,
-): void {
+export function useTimeout(callback: () => void, delayMs: number, active = true): void {
   const callbackRef = useRef(callback);
   callbackRef.current = callback;
 
@@ -191,10 +183,7 @@ export function useMediaQuery(query: string, serverSnapshot = false): boolean {
     () => typeof window !== "undefined" && window.matchMedia(query).matches,
     [query],
   );
-  const getServerSnapshot = useCallback(
-    () => serverSnapshot,
-    [serverSnapshot],
-  );
+  const getServerSnapshot = useCallback(() => serverSnapshot, [serverSnapshot]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
@@ -210,13 +199,10 @@ export function useLocationHash(serverSnapshot = ""): string {
     return () => window.removeEventListener("hashchange", onStoreChange);
   }, []);
   const getSnapshot = useCallback(
-    () => typeof window === "undefined" ? serverSnapshot : window.location.hash,
+    () => (typeof window === "undefined" ? serverSnapshot : window.location.hash),
     [serverSnapshot],
   );
-  const getServerSnapshot = useCallback(
-    () => serverSnapshot,
-    [serverSnapshot],
-  );
+  const getServerSnapshot = useCallback(() => serverSnapshot, [serverSnapshot]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }

@@ -96,21 +96,19 @@ function mapAutomations(result: AutomationListResponse | undefined): AutomationR
   return automations.map((a) => {
     const target = gitTarget(a.target);
     return {
-      id:         a.id,
-      revision:   a.revision,
-      name:       a.name,
-      workflow:   a.workflow,
+      id: a.id,
+      revision: a.revision,
+      name: a.name,
+      workflow: a.workflow,
       repository: target?.repo ?? UNSUPPORTED_TARGET_LABEL,
       environmentId: a.environment_id,
-      workflowSource: a.workflow_source
-        ? workflowSourceSummary(a.workflow_source)
-        : undefined,
-      schedule:   findScheduleTrigger(a)?.expression,
+      workflowSource: a.workflow_source ? workflowSourceSummary(a.workflow_source) : undefined,
+      schedule: findScheduleTrigger(a)?.expression,
       scheduleEnabled: findScheduleTrigger(a)?.enabled ?? false,
       breakerPaused: findScheduleTrigger(a)?.breaker?.paused_at != null,
       apiEnabled: hasEnabledApiTrigger(a),
-      icon:       slugIconMap[a.workflow] ?? CodeBracketIcon,
-      color:      slugColorMap[a.workflow] ?? "var(--color-teal-500)",
+      icon: slugIconMap[a.workflow] ?? CodeBracketIcon,
+      color: slugColorMap[a.workflow] ?? "var(--color-teal-500)",
       automation: a,
     };
   });
@@ -119,7 +117,11 @@ function mapAutomations(result: AutomationListResponse | undefined): AutomationR
 function PlayIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-      <path fillRule="evenodd" d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653Z" clipRule="evenodd" />
+      <path
+        fillRule="evenodd"
+        d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653Z"
+        clipRule="evenodd"
+      />
     </svg>
   );
 }
@@ -142,20 +144,26 @@ function AutomationCard({
   onDelete: () => void;
 }) {
   const Icon = automation.icon;
-  const runDisabled = busy || running || !automation.apiEnabled || automation.environmentId === null;
+  const runDisabled =
+    busy || running || !automation.apiEnabled || automation.environmentId === null;
   return (
     <div className="group flex items-center gap-4 rounded-md border border-line bg-panel/80 p-4 transition-all duration-200 hover:border-line-strong hover:bg-panel hover:shadow-lg hover:shadow-black/20">
       <Link to={`/automations/${automation.id}`} className="flex min-w-0 flex-1 items-center gap-4">
         <div
           className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-panel-alt/60"
-          style={{ borderColor: `color-mix(in srgb, ${automation.color} 20%, transparent)`, color: automation.color }}
+          style={{
+            borderColor: `color-mix(in srgb, ${automation.color} 20%, transparent)`,
+            color: automation.color,
+          }}
         >
           <Icon className="size-4" />
         </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-fg-2 group-hover:text-fg">{automation.name}</span>
+            <span className="text-sm font-medium text-fg-2 group-hover:text-fg">
+              {automation.name}
+            </span>
             <span className="font-mono text-xs text-fg-muted">{automation.workflow}</span>
             {automation.breakerPaused && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber/20 bg-amber/10 px-2 py-0.5 text-[11px] font-medium text-amber">
@@ -178,7 +186,8 @@ function AutomationCard({
           <p className="mt-1 text-xs text-fg-muted">
             Run target · {automation.repository}
             <span className={automation.environmentId ? "" : " text-coral"}>
-              {" · "}{automation.environmentId ?? "environment required"}
+              {" · "}
+              {automation.environmentId ?? "environment required"}
             </span>
           </p>
           <p className="mt-0.5 truncate text-xs text-fg-muted">
@@ -193,11 +202,7 @@ function AutomationCard({
           onClick={onToggle}
           disabled={toggling || busy}
           aria-label={automation.scheduleEnabled ? "Pause schedule" : "Resume schedule"}
-          title={
-            automation.scheduleEnabled
-              ? "Pause schedule"
-              : "Resume schedule"
-          }
+          title={automation.scheduleEnabled ? "Pause schedule" : "Resume schedule"}
           className={
             automation.scheduleEnabled
               ? "flex size-8 shrink-0 items-center justify-center rounded-full border border-amber/20 text-amber transition-colors hover:border-amber/50 hover:bg-amber/10 hover:text-fg disabled:cursor-not-allowed disabled:opacity-60"
@@ -205,7 +210,10 @@ function AutomationCard({
           }
         >
           {toggling ? (
-            <ArrowPathIcon className="size-3.5 animate-spin [animation-duration:450ms]" aria-hidden="true" />
+            <ArrowPathIcon
+              className="size-3.5 animate-spin [animation-duration:450ms]"
+              aria-hidden="true"
+            />
           ) : automation.scheduleEnabled ? (
             <PauseIcon className="size-3.5" />
           ) : (
@@ -230,7 +238,10 @@ function AutomationCard({
           className="flex size-8 shrink-0 items-center justify-center rounded-full border border-mint/20 text-mint transition-colors hover:border-mint/50 hover:bg-mint/10 hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-mint"
         >
           {running ? (
-            <ArrowPathIcon className="size-3.5 animate-spin [animation-duration:450ms]" aria-hidden="true" />
+            <ArrowPathIcon
+              className="size-3.5 animate-spin [animation-duration:450ms]"
+              aria-hidden="true"
+            />
           ) : (
             <PlayIcon className="size-3.5" />
           )}
@@ -294,9 +305,9 @@ function RowMenu({
 type TriggerFilter = "all" | "scheduled" | "manual";
 
 const TRIGGER_FILTER_OPTIONS: { value: TriggerFilter; label: string }[] = [
-  { value: "all",       label: "All triggers" },
+  { value: "all", label: "All triggers" },
   { value: "scheduled", label: "Scheduled" },
-  { value: "manual",    label: "Manual" },
+  { value: "manual", label: "Manual" },
 ];
 
 export default function Automations() {
@@ -350,9 +361,7 @@ export default function Automations() {
           workflow_source: source.workflow_source ?? undefined,
           on_overlap: source.on_overlap ?? "skip",
           triggers: source.triggers.map((trigger) =>
-            trigger.type === "schedule"
-              ? { ...trigger, enabled: resuming }
-              : trigger,
+            trigger.type === "schedule" ? { ...trigger, enabled: resuming } : trigger,
           ),
         }),
       );
@@ -482,9 +491,8 @@ export default function Automations() {
         title="Delete automation"
         description={
           <>
-            Delete{" "}
-            <span className="font-mono text-fg-2">{pendingDelete?.name}</span>? This
-            removes the automation and stops any scheduled triggers. Existing runs are not affected.
+            Delete <span className="font-mono text-fg-2">{pendingDelete?.name}</span>? This removes
+            the automation and stops any scheduled triggers. Existing runs are not affected.
           </>
         }
         confirmLabel="Delete"

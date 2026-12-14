@@ -16,10 +16,7 @@ afterEach(() => {
   teardownReactEnv = undefined;
 });
 
-function renderLinkClass(props: {
-  state?: string | null;
-  stale?: boolean | null;
-}): string {
+function renderLinkClass(props: { state?: string | null; stale?: boolean | null }): string {
   let renderer!: TestRenderer.ReactTestRenderer;
   act(() => {
     renderer = TestRenderer.create(

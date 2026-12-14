@@ -4148,6 +4148,27 @@ async fn create_work_item_links_its_observation_refs() {
         record["linked_work_items"][0]["item_key"], "create-linked fixture item",
         "the link row landed with the create: {record}"
     );
+    // The decision half (denkhaus/work#2204): the create door writes the
+    // filed decision beside the link — decision, reason, clock. A
+    // user-surface filing names no writer run (by_run null), the same
+    // block with an operator's hand.
+    assert_eq!(
+        record["triage"]["decision"], "filed",
+        "the filing decision rode the create: {record}"
+    );
+    assert_eq!(
+        record["triage"]["reason"], "filed as create-linked fixture item",
+        "the reason names the filed item: {record}"
+    );
+    assert!(
+        record["triage"]["decided_at"].is_string(),
+        "the decision's clock rode the create: {record}"
+    );
+    assert_eq!(
+        record["triage"]["by_run"],
+        json!(null),
+        "a user-surface filing names no writer run: {record}"
+    );
 }
 
 /// The materialized write-door pin (denkhaus/work#1385): the triage

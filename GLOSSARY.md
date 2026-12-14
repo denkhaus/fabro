@@ -414,7 +414,10 @@ text and "Answer Question"; the detail pane renders the options.
 
 The one server-side classification of "why is the schedule quiet?"
 (denkhaus/work#1459): held (the provider-window gate is holding fires),
-breaker (the trigger's breaker tripped), last_error (the automation
+held_by_lap (a non-terminal lap holds the slots — they fold into the
+work#1435 overlap holdover, and the work#2064 overlap-held skip record
+names the holding run in `held_by_run`), breaker (the trigger's breaker
+tripped), last_error (the automation
 recorded a scheduler error), idle (a fresh slot skip on the workflow's
 declared fire condition), drift_lag (the silent stall — no success, no
 attempt, no fresh skip within the tick window), drift (fires attempted

@@ -1,7 +1,7 @@
 # Toolchain image for the merged world (fabro-5453): Rust workspace gate
-# plus workspace toolset (just, nu, rg via mise — same pins as the lab
+# plus workspace toolset (just, nu via mise — same pins as the lab
 # runner image .fabro/Dockerfile.mise on denkhaus-lab until the worlds
-# unify).
+# unify; rg is a direct release binary, see the ripgrep layer).
 #
 # Base is ubuntu:24.04, NOT buildpack-deps:noble: the buildpack image
 # carries 5 critical and 112 high CVEs from its kitchen-sink library set
@@ -150,6 +150,55 @@ RUN cargo chef cook --all-targets --recipe-path ./recipe.json
 # re-download every crate on each source-only cook.
 RUN cargo fetch --locked
 
+# sandbox-driver Host plugin (denkhaus/work#2098): Petri reaches every
+# sandbox provider through sandbox-driver's JSON-RPC plugin protocol —
+# HOST scopes on this very machine included (PluginSettings resolves
+# `sandbox-driver-<kind>` from PATH; a debug build runs an unpinned
+# plugin in dev mode). The vendored petri test suite AGENTS.md tells
+# agents to run (`cd vendor/petri && cargo nextest run --locked -p
+# petri-attractor-steps`) therefore needs `sandbox-driver-host` ON PATH:
+# without the binary, 108/239 tests fail wholesale with routable step
+# failures in every run sandbox — the image never shipped it. Built from
+# the checkout's vendored fork snapshot (the same sources the [patch]
+# blocks pin, ADR-0034, so plugin and vendored sources cannot drift),
+# warm off the chef-cook target dir. Pinned by
+# .fabro/scripts/toolchain-vendored-suite-fixtures.nu.
+FROM chef-cook AS plugin-build
+WORKDIR /src/vendor/sandbox-driver
+RUN cargo build --locked -p sandbox-driver-host
+
+# The releases/latest probe (denkhaus/work#2092, the deploy-lockstep
+# pin): the final stage's fetch layer must refresh when a deploy ships
+# a NEW release, without engine-side threading of a build-arg (the
+# item's alternative shape — version the fetch layer on a computed
+# digest of releases/latest instead of the arg). The probe ADDs the
+# GitHub API's releases/latest document: a remote ADD is fetched by
+# the builder and its content participates in the layer cache, so
+# every cook observes the CURRENT latest release. The trim RUN then
+# reduces the document to the one stable line that matters, the
+# tag_name — the trimmed /release-tag file IS the digest the final
+# stage keys its fetch layer on (the COPY --from line below): a new
+# release tag busts exactly the fetch layer and the layers after it
+# while the dep cooks above stay cached, and the API document's noise
+# (asset download counts and timestamps riding the same response) is
+# absorbed here — the trim re-runs, the file does not change, the
+# fetch layer stays a cache hit. A deploy followed by a fresh lap's
+# cook therefore yields a sandbox whose fabro version matches the
+# deployed server's tag BY CONSTRUCTION, not by cache accident.
+# Pinned by .fabro/scripts/toolchain-cli-fetch-smoke.nu
+# (battery-runner: the four tag-resolution modes, the probe trim arms,
+# and the ordered cache-key wiring pin). sed, not jq: the base stage carries no jq (it is
+# installed in the final stage by the openapi-generator layer), and
+# the tag_name line is a one-liner anyway. The API call is
+# unauthenticated (one per cook; the repo is public).
+FROM base AS release-pin
+ADD https://api.github.com/repos/denkhaus/fabro/releases/latest /tmp/fabro-latest.json
+RUN set -eux; \
+    tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        /tmp/fabro-latest.json | head -n1)"; \
+    test -n "$tag"; \
+    printf '%s\n' "$tag" > /release-tag
+
 FROM base AS final
 # Warm dependency layers: cooked target dir plus the registry/git caches
 # (lithos-llm and sandbox-driver are still git-rev dependencies; petri and
@@ -160,12 +209,27 @@ COPY --from=chef-cook /opt/target /opt/target
 COPY --from=chef-cook /root/.cargo/registry /root/.cargo/registry
 COPY --from=chef-cook /root/.cargo/git /root/.cargo/git
 
+# The Host plugin binary (stage above), installed — not symlinked — so
+# the per-run terminal cleanup that deletes /opt/target never takes it
+# with it. On PATH beside the CLI, the vendored petri suites' host-scope
+# steps resolve it (denkhaus/work#2098).
+COPY --from=plugin-build /opt/target/debug/sandbox-driver-host /usr/local/bin/sandbox-driver-host
+RUN set -eux; test -x /usr/local/bin/sandbox-driver-host
+
 # Workspace toolset via mise (fabro-5453 world merger): the develop workflow
 # on the merged world invokes `just qualitygate` (tester) and `nu` hook
-# scripts (stage journal), and agents need rg. Mirrors the lab runner image:
-# mise pins the versions, shims resolve them; per-run `mise install` stays a
-# no-op version check. bun/just/nushell/ripgrep pins MUST match the lab
-# image until the worlds are unified.
+# scripts (stage journal). Mirrors the lab runner image: mise pins the
+# versions, shims resolve them; per-run `mise install` stays a no-op
+# version check. bun/just/nushell pins MUST match the lab image until the
+# worlds are unified. ripgrep is the ONE deliberate deviation from the
+# lab exemplar (denkhaus/work#2098): it installs as a direct musl-static
+# binary below, not a mise shim — a mise shim resolves its tool through
+# MISE_DATA_DIR / MISE_TRUSTED_CONFIG_PATHS, which petri's host plugin
+# does NOT forward to scope commands (empty env, PATH/HOME and a few
+# friends only), so every shim call inside a plugin-run command exits 1
+# ("rg is not a valid shim") and reddens the vendored pebble environment
+# contract's grep check in every run sandbox. The pin VALUE stays the
+# lab image's 15.2.0; only the mechanism changes.
 ARG MISE_VERSION=v2026.8.10
 # Tool-agnostic layering (ADR-0017, fabro-66db): the engine's clone
 # contract places this repository at /repos/denkhaus/fabro with a
@@ -196,11 +260,31 @@ RUN set -eux; \
         bun@1.4.0 \
         aqua:nushell/nushell@0.117.0 \
         just@1.58.0 \
-        aqua:BurntSushi/ripgrep@15.2.0 \
     && bun --version \
     && nu --version \
-    && just --version \
-    && rg --version
+    && just --version
+
+# ripgrep (denkhaus/work#2098): the 15.2.0 the lab image and the former
+# mise toolset pin, as a musl-static release binary in /usr/local/bin —
+# the same class as seeds/mulch above. A real binary on PATH works in
+# both worlds: agent shells AND the plugin-scrubbed command environments
+# the vendored petri suites spawn (see the mise block above for why a
+# shim cannot). Pinned by .fabro/scripts/toolchain-vendored-suite-fixtures.nu.
+ARG RG_VERSION=15.2.0
+ARG RG_SHA256_X86_64=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+ARG RG_SHA256_AARCH64=800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+        amd64) triple=x86_64-unknown-linux-musl; sha="${RG_SHA256_X86_64}";; \
+        arm64) triple=aarch64-unknown-linux-musl; sha="${RG_SHA256_AARCH64}";; \
+        *) echo "unsupported TARGETARCH ${TARGETARCH}"; exit 1;; \
+    esac; \
+    curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/ripgrep-${RG_VERSION}-${triple}.tar.gz" -o /tmp/rg.tgz; \
+    echo "${sha}  /tmp/rg.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/rg.tgz -C /tmp "ripgrep-${RG_VERSION}-${triple}/rg"; \
+    install -m 0755 "/tmp/ripgrep-${RG_VERSION}-${triple}/rg" /usr/local/bin/rg; \
+    rm -rf /tmp/rg.tgz "/tmp/ripgrep-${RG_VERSION}-${triple}"; \
+    rg --version
 
 # seeds (seeds-e160, repinned 0.14.0 2026-11-21 matching .mise.toml; 0.7.0
 # 2026-10-10): the tracker
@@ -327,20 +411,23 @@ RUN mulch --version \
 # proceeds with a LOUD warning — the same tolerate-absent tolerance as
 # the fabro upgrade door.
 #
-# Tools: curl ships in base; jq is installed by the openapi-generator
-# layer ABOVE — keep that layer before this one. The API call is
-# unauthenticated (one per cook; the repo is public).
+# Tools: curl ships in base. The latest-release tag arrives from the
+# release-pin stage above (the probe owns the API call, so this RUN no
+# longer needs jq — the openapi-generator layer's jq install order no
+# longer constrains this one).
 #
-# CACHE (named for the work#1978 caveat): an ARG referenced in the RUN
-# below is part of that layer's BuildKit cache key — a changed
-# FABRO_VERSION_TAG value busts the fetch layer (the pin refreshes on
-# server-version change, exactly the deploy semantics wanted) and the
-# layers after it (the bun package cache re-installs from its warm
-# cache, seconds); the dep cooks ABOVE the ARG line stay cached. The
-# engine-side threading that passes the deployed server's own tag at
-# run init is the follow-up; until it lands the arg stays an explicit
-# build door.
+# CACHE (the work#1978 caveat, closed by work#2092): two inputs key
+# this layer's BuildKit cache. (a) The ARG referenced in the RUN below
+# — a changed FABRO_VERSION_TAG value busts the fetch layer (the
+# operator escape hatch keeps its explicit-build-door semantics) and
+# the layers after it (the bun package cache re-installs from its warm
+# cache, seconds). (b) The COPY --from=release-pin line — the trimmed
+# latest-release tag participates in the cache key, so a DEPLOYED new
+# release busts the same layer with no engine threading: the sandbox
+# CLI lands in lockstep with the deployed server by construction. In
+# both cases the dep cooks ABOVE stay cached.
 ARG FABRO_VERSION_TAG=
+COPY --from=release-pin /release-tag /tmp/fabro-release-tag
 COPY Cargo.toml /tmp/fabro-version-Cargo.toml
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
@@ -358,9 +445,11 @@ RUN set -eux; \
             echo "FATAL: no workspace version found in the checkout's Cargo.toml" >&2; \
             exit 1; \
         fi; \
-        tag="$(curl --fail-with-body -sSL -H 'Accept: application/vnd.github+json' \
-            https://api.github.com/repos/denkhaus/fabro/releases/latest \
-            | jq -er '.tag_name')"; \
+        tag="$(cat /tmp/fabro-release-tag)"; \
+        if [ -z "$tag" ]; then \
+            echo "FATAL: no latest release tag found in the release-pin probe output" >&2; \
+            exit 1; \
+        fi; \
         case "$tag" in \
             "$version"|"$version"-*) ;; \
             *) echo "FATAL: trunk version ${version} has no release yet — the latest release tag is '${tag}'. Cut the release for this tip (just host-release), or set build-arg FABRO_VERSION_TAG to pin an existing tag explicitly." >&2; exit 1;; \
@@ -377,7 +466,7 @@ RUN set -eux; \
     fi; \
     tar -xzf /tmp/fabro.tgz -C /usr/local/bin fabro; \
     chmod 0755 /usr/local/bin/fabro; \
-    rm -f /tmp/fabro.tgz /tmp/fabro.tgz.sha256 /tmp/fabro-version-Cargo.toml; \
+    rm -f /tmp/fabro.tgz /tmp/fabro.tgz.sha256 /tmp/fabro-version-Cargo.toml /tmp/fabro-release-tag; \
     /usr/local/bin/fabro --version
 # The release binary serves the validate-workflows fast path the same
 # way the self-compiled one did (scripts/validate-workflows.nu skips

@@ -3,11 +3,7 @@ import type { RunStreamItem } from "@qltysh/fabro-api-client";
 
 import { useToast } from "../components/toast";
 import { eventDedupeKey } from "../lib/cross-tab-sse";
-import {
-  petriBody,
-  petriEventName,
-  platformRecordKind,
-} from "../lib/petri-stream";
+import { petriBody, petriEventName, platformRecordKind } from "../lib/petri-stream";
 import { subscribeToRunEvents } from "../lib/run-events";
 import type { MutateFn } from "../lib/sse";
 import { getBool, getObject, getString } from "../lib/unknown";

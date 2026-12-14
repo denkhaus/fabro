@@ -8594,17 +8594,19 @@ paths:
           in: query
           required: false
           description: >-
-            Priority name (canonical values `p0`-`p3`); filters by the
+            Priority name (canonical values `p0`-`p4`); filters by the
             `prio:<priority>` tracker label in addition to the project
             (and lane) labels, in both list and search modes — the same
             label mechanism the tracker's lane and raw-label filters ride
             (denkhaus/work#1665). The value is an enum: a free-form
             string never builds a `prio:` label (a comma-bearing value
             would inject labels into the tracker query — work#1669); the
-            server refuses values outside the enum.
+            server refuses values outside the enum. The read side
+            carries the full p0-p4 family, the same set the write
+            doors accept (work#2234).
           schema:
             type: string
-            enum: [p0, p1, p2, p3]
+            enum: [p0, p1, p2, p3, p4]
         - name: sort
           in: query
           required: false
@@ -11035,9 +11037,12 @@ components:
             The one quiet-cause verdict for this schedule's line
             (denkhaus/work#1459): why the schedule is quiet, classified
             once server-side where the provider window, breaker, skip
-            record and run history meet. Known causes (`held`, `breaker`,
-            `last_error`, `idle`, `disabled`) suppress the drift arms, so
-            a held or breaker-paused line is never read as a stall;
+            record and run history meet. Known causes (`held`,
+            `held_by_lap`, `breaker`, `last_error`, `idle`, `disabled`)
+            suppress the drift arms, so a held or breaker-paused line is
+            never read as a stall; `held_by_lap` names a line whose slots
+            fold into the overlap holdover (work#2064: the skip record's
+            `held_by_run` names the holding lap);
             `drift_lag` is the silent stall and `drift` a line whose
             fires are attempted but not succeeding. Null when the line is
             not quiet (a success within the watchdog tick window).
@@ -11130,6 +11135,7 @@ components:
       enum:
         - disabled
         - held
+        - held_by_lap
         - breaker
         - last_error
         - idle
@@ -11153,11 +11159,19 @@ components:
           description: When the slot was skipped.
         reason:
           $ref: "#/components/schemas/AutomationScheduleSkipReason"
+        held_by_run:
+          type: ["string", "null"]
+          description: >-
+            The run id of the non-terminal lap holding the line
+            (denkhaus/work#2064): present only on the `overlap_held`
+            reason — the durable marker names the holding lap so the read
+            model says WHICH run owes the catch-up. Absent for every
+            other reason.
 
     AutomationScheduleSkipReason:
       description: Why a scheduled slot was skipped.
       type: string
-      enum: [worklist_empty]
+      enum: [worklist_empty, overlap_held]
       example: worklist_empty
 
     AutomationScheduleBreakerState:
@@ -11857,8 +11871,8 @@ components:
             item. Queue consumers read scoped doors (the closure
             radius) with THIS id — never a hardcoded one (work#1113).
         verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: The run's latest verdict on the QUERIED field.
             `pending` means the run was never adjudicated on the field
             (absence); `parked` means an open operator escalation keeps
@@ -11873,8 +11887,8 @@ components:
             from this column alone — read merge_verdict and
             closable_verdict, which name their field.
         merge_verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: |
             The run's latest verdict on the MERGE field
             (denkhaus/work#1616): the distinct, field-named column a
@@ -11883,8 +11897,8 @@ components:
             adjudicated on the field (absence); the other values mirror
             the verdict column's semantics on the merge field.
         closable_verdict:
-          type: string
-          enum: [pending, parked, enabled, refused, verified]
+          allOf:
+            - $ref: "#/components/schemas/RunOrchestrationVerdict"
           description: |
             The run's latest verdict on the CLOSABLE field
             (denkhaus/work#1616): the distinct, field-named column a
@@ -11897,27 +11911,50 @@ components:
             merger owns the run — the merge verdict is settled, the
             closable verdict is not.
         acceptance:
-          type: ["string", "null"]
-          enum:
-            - no_claim_open_item
-            - no_claim_closed_item
-            - waiting_for_merge_verdict
-            - merge_refused
-            - waiting_for_closable
-            - verified_awaiting_close
-            - closable_landed
-            - closed_unlanded
-            - landed_closed
-          description: |
-            The acceptance fold of the entry's claimed work item
-            (denkhaus/work#1555): the derived, never-stored reader for
-            the done-state across tracker state, claim ledger, run
-            verdicts and PR projection. Null when the run never
-            claimed a work item. Both production failure classes are
-            named states: `closed_unlanded` (item closed while no
-            claim ever landed — the closed-with-unlanded-halves class,
-            work#1463) and `closable_landed` (integrated, item not
-            closed — the landed-but-open class when nothing closes it).
+          oneOf:
+            - $ref: "#/components/schemas/RunQueueEntryAcceptance"
+            - type: "null"
+          description: >-
+            The acceptance fold of the entry's claimed work item —
+            null when the run never claimed one.
+
+    RunOrchestrationVerdict:
+      description: >-
+        The wire fold of an orchestration verdict onto one queue column
+        (denkhaus/work#2235): one schema and one fold for every verdict
+        column — the queried-field echo (`verdict`) and both field-named
+        columns (`merge_verdict`, `closable_verdict`) name THIS schema,
+        so the column carries the distinction, never the type. Unlike
+        the stored `OrchestrationVerdict`, `pending` IS a value here:
+        the queue's columns are required wire fields, and pending
+        spells the absence of a verdict record for the field.
+      type: string
+      enum: [pending, parked, enabled, refused, verified]
+
+    RunQueueEntryAcceptance:
+      description: >-
+        The acceptance fold of a queue entry's claimed work item
+        (denkhaus/work#1555): the derived, never-stored reader for
+        the done-state across tracker state, claim ledger, run
+        verdicts and PR projection. The API reuses the canonical
+        fabro-work enum (the with_replacement seam, work#2127): the
+        wire spellings are the enum's snake_case variants. Both
+        production failure classes are named states:
+        `closed_unlanded` (item closed while no claim ever landed —
+        the closed-with-unlanded-halves class, work#1463) and
+        `closable_landed` (integrated, item not closed — the
+        landed-but-open class when nothing closes it).
+      type: string
+      enum:
+        - no_claim_open_item
+        - no_claim_closed_item
+        - waiting_for_merge_verdict
+        - merge_refused
+        - waiting_for_closable
+        - verified_awaiting_close
+        - closable_landed
+        - closed_unlanded
+        - landed_closed
 
     RunQueueList:
       description: The adjudication queue with work-item decoration.
@@ -12907,6 +12944,7 @@ components:
         - run.session.assistant_message
         - run.session.tool_call.started
         - run.session.tool_call.completed
+        - run.session.tool_door.call
         - run.session.turn.succeeded
         - run.session.turn.failed
         - run.session.turn.interrupted
@@ -12915,9 +12953,14 @@ components:
       description: >-
         One recorded event of an Ask Fabro session: its position in the
         session (`seq`, from 1), the session and run it belongs to, when it
-        was recorded, the event's name and its properties. Every event but
-        `run.session.created` carries the `turn_id` it belongs to in its
-        properties. `run_id` is null for a runless session (work#1677).
+        was recorded, the event's name and its properties. Events that
+        belong to a turn (`run.session.turn.started` through
+        `run.session.turn.interrupted`) carry the `turn_id` in their
+        properties; the session's creation, capability changes, and
+        door-call audits (work#1699) do not. `run_id` is null for a
+        runless session (work#1677) and, for door-call audits, names the
+        session's own anchor — the accessed run rides in the event's
+        properties.
       type: object
       required:
         - seq

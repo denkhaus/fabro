@@ -21,8 +21,7 @@ describe("key/value helpers", () => {
 
   test("entriesFromMap round-trips through mapFromEntries", () => {
     const map = { FOO: "bar", BAZ: "qux" };
-    expect(mapFromEntries(entriesFromMap(map)))
-      .toEqual(map);
+    expect(mapFromEntries(entriesFromMap(map))).toEqual(map);
   });
 });
 

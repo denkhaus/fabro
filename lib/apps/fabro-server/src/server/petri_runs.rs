@@ -107,7 +107,7 @@ pub(crate) fn runtime_spec(
     ) {
         Ok(client) => client,
         Err(err) => {
-            warn!(error = %err, "Petri model client unavailable; LLM nodes stay unpinned");
+            warn!(error = ?err, "Petri model client unavailable; LLM nodes stay unpinned");
             None
         }
     };
@@ -159,7 +159,7 @@ fn settings_layer_toml(state: &AppState) -> Option<String> {
     match toml::to_string(&layer) {
         Ok(text) => Some(text),
         Err(err) => {
-            warn!(error = %err, "server run defaults do not serialize; Petri gets no settings layer");
+            warn!(error = ?err, "server run defaults do not serialize; Petri gets no settings layer");
             None
         }
     }
@@ -248,7 +248,7 @@ fn mcp_catalog_toml(catalog: &HashMap<String, McpServerSettings>) -> Option<Stri
     match toml::to_string(&table) {
         Ok(text) => Some(text),
         Err(err) => {
-            warn!(error = %err, "the MCP catalog does not serialize; Petri gets no catalog");
+            warn!(error = ?err, "the MCP catalog does not serialize; Petri gets no catalog");
             None
         }
     }
@@ -647,7 +647,7 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
             return;
         }
         Err(err) => {
-            error!(run_id = %run_id, error = %err, "Failed to load run state");
+            error!(run_id = %run_id, error = ?err, "Failed to load run state");
             finish(
                 &state,
                 run_id,
@@ -722,7 +722,7 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         run_records::transition(RunLifecycleKind::Running, RunStatus::Running),
     ] {
         if let Err(err) = run_records::lifecycle(&state, run_id, record).await {
-            error!(run_id = %run_id, error = %err, "Failed to persist run lifecycle record");
+            error!(run_id = %run_id, error = ?err, "Failed to persist run lifecycle record");
             finish(
                 &state,
                 run_id,
@@ -832,12 +832,12 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
             (status, None, record)
         }
         Conclusion::Failed { reason, message } => {
-            info!(run_id = %run_id, error = %message, "Petri run did not succeed");
+            info!(run_id = %run_id, error = ?message, "Petri run did not succeed");
             failed(reason, message)
         }
     };
     if let Err(err) = run_records::lifecycle(&state, run_id, record).await {
-        error!(run_id = %run_id, error = %err, "Failed to persist run outcome");
+        error!(run_id = %run_id, error = ?err, "Failed to persist run outcome");
     }
     // The managed run settled at Petri's finish, ahead of the store; the
     // terminal record refines its status and error and ends its live
@@ -915,7 +915,7 @@ pub(crate) async fn reconcile_on_startup(
                 warn!(
                     run_id = %run_id,
                     petri_key = %key,
-                    error = %reason,
+                    error = ?reason,
                     "Petri run left in flight by the previous server cannot resume; reporting it failed"
                 );
                 let (_, _, record) = failed(FailureReason::WorkflowError, reason);
@@ -974,7 +974,7 @@ async fn fail_before_execution(state: &Arc<AppState>, run_id: RunId, message: &s
     error!(run_id = %run_id, error = message, "Petri run cannot start");
     let (status, error, record) = failed(FailureReason::WorkflowError, message.to_string());
     if let Err(err) = run_records::lifecycle(state, run_id, record).await {
-        error!(run_id = %run_id, error = %err, "Failed to persist run failure status");
+        error!(run_id = %run_id, error = ?err, "Failed to persist run failure status");
     }
     finish(state, run_id, status, error);
 }

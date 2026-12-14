@@ -669,7 +669,7 @@ async fn materialize_sandbox_path(
             Err(err) if dead_sandbox_error(&projection, &err) => {
                 warn!(
                     run_id = %run_id,
-                    error = %display_for_log(&err, &SecretRedactor),
+                    error = ?display_for_log(&err, &SecretRedactor),
                     "the run's sandbox is unreachable; resolving its committed work from the origin"
                 );
                 return Err(err);
@@ -773,7 +773,7 @@ async fn serve_after_sandbox_death(
         Err(err) => {
             warn!(
                 run_id = %run_id,
-                error = %display_for_log(&err, &SecretRedactor),
+                error = ?display_for_log(&err, &SecretRedactor),
                 "the git fallback resolved but its diff failed; serving the stored final patch"
             );
             Ok(build_fallback_response(

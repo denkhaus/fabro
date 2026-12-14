@@ -17,12 +17,12 @@ export function ListPager({
   onPageChange,
   onPageSizeChange,
 }: {
-  page:             number;
-  pageSize:         number;
-  pageCount:        number | null;
-  hasMore:          boolean;
-  disabled:         boolean;
-  onPageChange:     (page: number) => void;
+  page: number;
+  pageSize: number;
+  pageCount: number | null;
+  hasMore: boolean;
+  disabled: boolean;
+  onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
 }) {
   const onFirstPage = page <= 1;
@@ -45,7 +45,9 @@ export function ListPager({
             className="appearance-none rounded-md border border-line bg-panel/80 py-1.5 pl-3 pr-8 text-sm text-fg-2 outline-none transition-colors focus:border-focus focus:ring-0 disabled:opacity-60"
           >
             {LIST_PAGE_SIZES.map((size) => (
-              <option key={size} value={size}>{size}</option>
+              <option key={size} value={size}>
+                {size}
+              </option>
             ))}
           </select>
           <ChevronDownIcon className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 text-fg-muted" />
@@ -97,8 +99,8 @@ function PagerButton({
   disabled,
   children,
 }: {
-  label:    string;
-  onClick:  () => void;
+  label: string;
+  onClick: () => void;
   disabled: boolean;
   children: React.ReactNode;
 }) {

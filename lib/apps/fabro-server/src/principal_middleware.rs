@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use fabro_types::{AuthMethod, BlobHash, IdpIdentity, Principal, RunId, StageId, UserPrincipal};
+use fabro_types::{
+    AuthMethod, BlobHash, IdpIdentity, Principal, RunId, SessionId, StageId, UserPrincipal,
+};
 use jsonwebtoken::decode_header;
 use strum::IntoStaticStr;
 
@@ -19,11 +21,15 @@ use crate::worker_token::{self, WORKER_TOKEN_KID, WorkerScopeSet};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RequestAuthContext {
-    pub principal:       Option<Principal>,
-    pub auth_status:     AuthStatus,
-    pub auth_error_code: Option<AuthErrorCode>,
-    pub user_profile:    Option<UserProfile>,
-    pub worker_scopes:   WorkerScopeSet,
+    pub principal:         Option<Principal>,
+    pub auth_status:       AuthStatus,
+    pub auth_error_code:   Option<AuthErrorCode>,
+    pub user_profile:      Option<UserProfile>,
+    pub worker_scopes:     WorkerScopeSet,
+    /// The session the worker token was minted for (work#1699), when the
+    /// token carries the claim — the door-side audit's key. `None` for a
+    /// sessionless worker token and for every non-worker principal.
+    pub worker_session_id: Option<SessionId>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +92,26 @@ pub(crate) struct CrossRunSupervisorRead;
 /// A worker-scoped route with one more path segment after the run id, handed
 /// back as its text for the handler to parse.
 pub(crate) struct RequireWorkerRunSegment(pub(crate) RunId, pub(crate) String);
+
+/// The worker principal's mint-time session claim (work#1699): the
+/// session the calling worker token was minted for, when it carries one.
+/// `None` for a sessionless worker token and for every non-worker
+/// principal — a door reading it audits the call into the named session
+/// and nothing otherwise.
+pub(crate) struct WorkerMintedSession(pub(crate) Option<SessionId>);
+
+impl<S: Send + Sync> FromRequestParts<S> for WorkerMintedSession {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let slot = auth_slot_from_parts(parts);
+        let context = slot.0.lock().expect("auth context lock poisoned");
+        Ok(Self(match &context.principal {
+            Some(Principal::Worker { .. }) => context.worker_session_id,
+            _ => None,
+        }))
+    }
+}
 pub(crate) struct RequireRunManagementTarget(pub(crate) RunId, pub(crate) Principal);
 pub(crate) struct RequireRunBlob(pub(crate) RunId, pub(crate) BlobHash);
 pub(crate) struct RequireRunStageScoped(pub(crate) RunId, pub(crate) String);
@@ -101,11 +127,12 @@ impl RequestAuthContext {
     #[must_use]
     pub(crate) fn initial() -> Self {
         Self {
-            principal:       None,
-            auth_status:     AuthStatus::Missing,
-            auth_error_code: None,
-            user_profile:    None,
-            worker_scopes:   WorkerScopeSet::default(),
+            principal:         None,
+            auth_status:       AuthStatus::Missing,
+            auth_error_code:   None,
+            user_profile:      None,
+            worker_scopes:     WorkerScopeSet::default(),
+            worker_session_id: None,
         }
     }
 
@@ -117,17 +144,23 @@ impl RequestAuthContext {
             auth_error_code: None,
             user_profile,
             worker_scopes: WorkerScopeSet::default(),
+            worker_session_id: None,
         }
     }
 
     #[must_use]
-    pub(crate) fn authenticated_worker(run_id: RunId, scopes: WorkerScopeSet) -> Self {
+    pub(crate) fn authenticated_worker(
+        run_id: RunId,
+        scopes: WorkerScopeSet,
+        session_id: Option<SessionId>,
+    ) -> Self {
         Self {
-            principal:       Some(Principal::Worker { run_id }),
-            auth_status:     AuthStatus::Authenticated,
-            auth_error_code: None,
-            user_profile:    None,
-            worker_scopes:   scopes,
+            principal:         Some(Principal::Worker { run_id }),
+            auth_status:       AuthStatus::Authenticated,
+            auth_error_code:   None,
+            user_profile:      None,
+            worker_scopes:     scopes,
+            worker_session_id: session_id,
         }
     }
 
@@ -150,11 +183,12 @@ impl RequestAuthContext {
     #[must_use]
     pub(crate) fn rejected(status: AuthStatus, code: Option<AuthErrorCode>) -> Self {
         Self {
-            principal:       None,
-            auth_status:     status,
-            auth_error_code: code,
-            user_profile:    None,
-            worker_scopes:   WorkerScopeSet::default(),
+            principal:         None,
+            auth_status:       status,
+            auth_error_code:   code,
+            user_profile:      None,
+            worker_scopes:     WorkerScopeSet::default(),
+            worker_session_id: None,
         }
     }
 
@@ -777,7 +811,11 @@ fn classify_request(req: &Request, state: &AppState) -> RequestAuthContext {
 
     if header.kid.as_deref() == Some(WORKER_TOKEN_KID) {
         return match worker_token::decode_worker_token(token, state.worker_token_keys()) {
-            Ok(decoded) => RequestAuthContext::authenticated_worker(decoded.run_id, decoded.scopes),
+            Ok(decoded) => RequestAuthContext::authenticated_worker(
+                decoded.run_id,
+                decoded.scopes,
+                decoded.session_id,
+            ),
             Err(JwtError::AccessTokenExpired) => RequestAuthContext::rejected(
                 AuthStatus::Expired,
                 Some(AuthErrorCode::AccessTokenExpired),
@@ -925,6 +963,7 @@ mod tests {
             run_id: run_id.to_string(),
             scope: scope.to_string(),
             jti: Uuid::new_v4().simple().to_string(),
+            session_id: None,
         };
         jsonwebtoken::encode(
             &worker_token_header(),
@@ -996,6 +1035,33 @@ mod tests {
         assert_eq!(context.auth_status, AuthStatus::Authenticated);
         assert_eq!(context.principal, Some(Principal::Worker { run_id }));
         assert!(!context.worker_scopes.has_agent_run_tools());
+        assert_eq!(
+            context.worker_session_id, None,
+            "a sessionless launch token carries no session claim"
+        );
+    }
+
+    /// work#1699: the mint-time session claim rides the worker token into
+    /// the request's auth context, so a door handler can key its
+    /// door-call audit event to the session the token was minted for.
+    #[test]
+    fn classifies_worker_session_claim() {
+        let state = crate::test_support::test_app_state();
+        let run_id = RunId::new();
+        let session_id = fabro_types::SessionId::new();
+        let token = crate::worker_token::issue_worker_token_for_session(
+            state.worker_token_keys(),
+            &run_id,
+            crate::worker_token::WorkerScopeSet::run_worker_supervisor(),
+            session_id,
+        )
+        .unwrap();
+        let request = request_with_bearer(Some(&token), auth_mode_for_state(state.as_ref()));
+
+        let context = classify_request(&request, state.as_ref());
+
+        assert_eq!(context.principal, Some(Principal::Worker { run_id }));
+        assert_eq!(context.worker_session_id, Some(session_id));
     }
 
     #[test]
@@ -1145,6 +1211,7 @@ mod tests {
         worker_slot.replace(RequestAuthContext::authenticated_worker(
             run_id,
             WorkerScopeSet::run_worker_with_agent_run_tools(),
+            None,
         ));
 
         assert_eq!(
@@ -1160,6 +1227,7 @@ mod tests {
         slot.replace(RequestAuthContext::authenticated_worker(
             run_id,
             WorkerScopeSet::run_worker(),
+            None,
         ));
 
         let err = require_run_management_actor(&slot).unwrap_err();
@@ -1186,6 +1254,7 @@ mod tests {
         slot.replace(RequestAuthContext::authenticated_worker(
             run_id,
             WorkerScopeSet::run_worker(),
+            None,
         ));
 
         assert_eq!(
@@ -1202,6 +1271,7 @@ mod tests {
         slot.replace(RequestAuthContext::authenticated_worker(
             token_run_id,
             WorkerScopeSet::run_worker_with_agent_run_tools(),
+            None,
         ));
 
         assert_eq!(
@@ -1220,6 +1290,7 @@ mod tests {
         slot.replace(RequestAuthContext::authenticated_worker(
             token_run_id,
             WorkerScopeSet::run_worker(),
+            None,
         ));
 
         let err = require_run_management_target(&slot, &route_run_id).unwrap_err();

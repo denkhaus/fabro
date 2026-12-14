@@ -27,11 +27,11 @@ export function buildRunCommitOptions(
       label = `${stage}@${visit}`;
     }
     return {
-      sha:     commit.sha,
+      sha: commit.sha,
       fromSha: commit.parents[0]?.sha ?? null,
-      toSha:   commit.sha,
+      toSha: commit.sha,
       label,
-      title:   `${commit.short_sha} ${commit.subject}`.trim(),
+      title: `${commit.short_sha} ${commit.subject}`.trim(),
     };
   });
 }

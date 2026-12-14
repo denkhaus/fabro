@@ -1,11 +1,6 @@
 import { useMemo, useState } from "react";
 import { useParams } from "react-router";
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from "@headlessui/react";
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from "@headlessui/react";
 import {
   CheckIcon,
   ChevronUpDownIcon,
@@ -29,10 +24,7 @@ export default function RunLogs() {
   const stagesQuery = useRunStages(id);
   const isLive = runQuery.data?.lifecycle.status.kind === "running";
   const logsQuery = useRunLogs(id, isLive ? LIVE_REFRESH_MS : undefined);
-  const stages = useMemo(
-    () => mapRunStagesToSidebarStages(stagesQuery.data),
-    [stagesQuery.data],
-  );
+  const stages = useMemo(() => mapRunStagesToSidebarStages(stagesQuery.data), [stagesQuery.data]);
 
   return (
     <div className="flex gap-6">
@@ -44,11 +36,7 @@ export default function RunLogs() {
   );
 }
 
-function RunLogsBody({
-  logsQuery,
-}: {
-  logsQuery: ReturnType<typeof useRunLogs>;
-}) {
+function RunLogsBody({ logsQuery }: { logsQuery: ReturnType<typeof useRunLogs> }) {
   if (logsQuery.error) {
     return (
       <ErrorState
@@ -83,8 +71,7 @@ const LEVEL_COLOR: Record<LogLevel, string> = {
   TRACE: "text-fg-muted",
 };
 
-const LOG_LINE_RE =
-  /^(\S+)(\s+)(TRACE|DEBUG|INFO|WARN|ERROR)(\s+)(.*)$/;
+const LOG_LINE_RE = /^(\S+)(\s+)(TRACE|DEBUG|INFO|WARN|ERROR)(\s+)(.*)$/;
 
 interface LogRecord {
   level: LogLevel | null;
@@ -128,9 +115,7 @@ function LogPanel({ text }: { text: string }) {
   const lines = useMemo(() => splitLogLines(text), [text]);
   const records = useMemo(() => parseRecords(lines), [lines]);
 
-  const [selectedLevels, setSelectedLevels] = useState<LogLevel[]>([
-    ...LOG_LEVELS,
-  ]);
+  const [selectedLevels, setSelectedLevels] = useState<LogLevel[]>([...LOG_LEVELS]);
   const [search, setSearch] = useState("");
 
   const allLevelsSelected = selectedLevels.length === LOG_LEVELS.length;
@@ -237,9 +222,7 @@ function LevelFilter({
                 aria-hidden="true"
               />
             </span>
-            <span className={`font-mono font-semibold ${LEVEL_COLOR[level]}`}>
-              {level}
-            </span>
+            <span className={`font-mono font-semibold ${LEVEL_COLOR[level]}`}>{level}</span>
           </ListboxOption>
         ))}
       </ListboxOptions>
@@ -247,13 +230,7 @@ function LevelFilter({
   );
 }
 
-function SearchInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-}) {
+function SearchInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <div className="relative w-full max-w-sm min-w-48 flex-1">
       <MagnifyingGlassIcon
@@ -279,7 +256,12 @@ function LogLine({ line, trailingNewline }: { line: string; trailingNewline: boo
   const newline = trailingNewline ? "\n" : "";
   const match = LOG_LINE_RE.exec(line);
   if (!match) {
-    return <span>{line}{newline}</span>;
+    return (
+      <span>
+        {line}
+        {newline}
+      </span>
+    );
   }
   const [, timestamp, gap1, level, gap2, rest] = match;
   return (

@@ -1,20 +1,11 @@
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useCallback, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
   ArrowUturnLeftIcon,
   ChevronRightIcon,
 } from "@heroicons/react/20/solid";
-import {
-  FileTree,
-  useFileTree,
-} from "@pierre/trees/react";
+import { FileTree, useFileTree } from "@pierre/trees/react";
 import { themeToTreeStyles } from "@pierre/trees";
 import pierreDark from "@pierre/theme/pierre-dark";
 import {
@@ -47,8 +38,8 @@ const EMPTY_SANDBOX_FILE_ENTRIES: SandboxFileEntry[] = [];
 type TreeThemeStyle = CSSProperties & Record<`--${string}`, string | number>;
 
 interface FilesystemPanelProps {
-  runId:          string;
-  leading?:       React.ReactNode;
+  runId: string;
+  leading?: React.ReactNode;
   rootDirectory?: string | null;
 }
 
@@ -192,11 +183,7 @@ interface PreviewState {
   byteLength?: number;
 }
 
-export default function FilesystemPanel({
-  runId,
-  leading,
-  rootDirectory,
-}: FilesystemPanelProps) {
+export default function FilesystemPanel({ runId, leading, rootDirectory }: FilesystemPanelProps) {
   const initialDirectory = rootDirectory || DEFAULT_DIR;
   const [currentDir, setCurrentDir] = useState<string>(initialDirectory);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
@@ -213,10 +200,7 @@ export default function FilesystemPanel({
   }, []);
 
   return (
-    <section
-      className="flex h-full min-h-0 flex-col"
-      aria-labelledby={`run-filesystem-${runId}`}
-    >
+    <section className="flex h-full min-h-0 flex-col" aria-labelledby={`run-filesystem-${runId}`}>
       <h2 id={`run-filesystem-${runId}`} className="sr-only">
         Filesystem
       </h2>
@@ -263,38 +247,22 @@ export default function FilesystemPanel({
           }}
           onNavigate={(relPath) => navigate(joinPath(currentDir, relPath))}
         />
-        <PreviewPane
-          runId={runId}
-          filePath={selectedFilePath}
-          declaredSize={selectedFileSize}
-        />
+        <PreviewPane runId={runId} filePath={selectedFilePath} declaredSize={selectedFileSize} />
       </div>
     </section>
   );
 }
 
-function Breadcrumbs({
-  path,
-  onNavigate,
-}: {
-  path: string;
-  onNavigate: (path: string) => void;
-}) {
+function Breadcrumbs({ path, onNavigate }: { path: string; onNavigate: (path: string) => void }) {
   const crumbs = buildBreadcrumbs(path);
   return (
-    <nav
-      aria-label="Sandbox path"
-      className="flex min-w-0 flex-wrap items-center gap-1 text-xs"
-    >
+    <nav aria-label="Sandbox path" className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
       {crumbs.map((crumb, index) => {
         const isLast = index === crumbs.length - 1;
         return (
           <span key={crumb.path} className="flex items-center gap-1">
             {index > 0 && (
-              <ChevronRightIcon
-                className="size-3 shrink-0 text-fg-muted"
-                aria-hidden="true"
-              />
+              <ChevronRightIcon className="size-3 shrink-0 text-fg-muted" aria-hidden="true" />
             )}
             {isLast ? (
               <span className="font-mono text-fg" aria-current="location">
@@ -349,19 +317,15 @@ function DirectoryPane({
   // `resetPaths` whenever the listing changes.
   const initialPathsRef = useRef(treeInputs.paths);
   const { model } = useFileTree({
-    paths:                   initialPathsRef.current,
+    paths: initialPathsRef.current,
     flattenEmptyDirectories: false,
-    initialExpansion:        "closed",
-    icons:                   "standard",
-    density:                 "default",
-    onSelectionChange:       (selected) => {
+    initialExpansion: "closed",
+    icons: "standard",
+    density: "default",
+    onSelectionChange: (selected) => {
       const last = selected[selected.length - 1];
       if (!last) return;
-      const result = classifySelection(
-        last,
-        fileEntriesRef.current,
-        directoriesRef.current,
-      );
+      const result = classifySelection(last, fileEntriesRef.current, directoriesRef.current);
       if (!result) return;
       if (result.kind === "file") {
         onSelectFileRef.current(result.entry);
@@ -376,8 +340,8 @@ function DirectoryPane({
   const themeStyles = useMemo<TreeThemeStyle>(
     () => ({
       ...(themeToTreeStyles(pierreDark) as TreeThemeStyle),
-      backgroundColor:                   "transparent",
-      "--trees-bg-override":             "transparent",
+      backgroundColor: "transparent",
+      "--trees-bg-override": "transparent",
       "--trees-padding-inline-override": "0px",
     }),
     [],
@@ -395,9 +359,7 @@ function DirectoryPane({
           <LoadingState label={`Listing ${currentDir}…`} />
         </div>
       ) : treeInputs.paths.length === 0 ? (
-        <output className="px-3 py-4 text-sm text-fg-muted">
-          Empty directory
-        </output>
+        <output className="px-3 py-4 text-sm text-fg-muted">Empty directory</output>
       ) : (
         <FileTree model={model} className="min-h-0 flex-1 overflow-auto" />
       )}
@@ -435,7 +397,7 @@ function PreviewPane({
     if (!filePath) return null;
     if (tooLarge) {
       return {
-        status:     "too-large",
+        status: "too-large",
         byteLength: declaredSize,
       };
     }
@@ -483,15 +445,10 @@ function PreviewPane({
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       <header className="flex shrink-0 items-center gap-3 border-b border-line bg-panel/60 px-4 py-2.5">
-        <span
-          className="min-w-0 truncate font-mono text-xs text-fg-2"
-          title={filePath}
-        >
+        <span className="min-w-0 truncate font-mono text-xs text-fg-2" title={filePath}>
           {name}
         </span>
-        {sizeLabel && (
-          <span className="font-mono text-xs text-fg-muted">{sizeLabel}</span>
-        )}
+        {sizeLabel && <span className="font-mono text-xs text-fg-muted">{sizeLabel}</span>}
         <div className="ml-auto flex items-center gap-2">
           <a
             href={downloadUrl(runId, filePath)}
@@ -507,12 +464,7 @@ function PreviewPane({
         </div>
       </header>
       <div className="min-h-0 flex-1">
-        <PreviewBody
-          preview={preview}
-          runId={runId}
-          fileName={name}
-          filePath={filePath}
-        />
+        <PreviewBody preview={preview} runId={runId} fileName={name} filePath={filePath} />
       </div>
     </div>
   );
@@ -570,19 +522,16 @@ function PreviewBody({
   if ((preview.text ?? "").length === 0) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        <EmptyState
-          title="Empty file"
-          description="This file has no contents."
-        />
+        <EmptyState title="Empty file" description="This file has no contents." />
       </div>
     );
   }
   const file: FileContents = {
-    name:     fileName,
+    name: fileName,
     contents: preview.text ?? "",
     cacheKey: sandboxFileCacheKey({
       runId,
-      path:     filePath,
+      path: filePath,
       contents: preview.text ?? "",
     }),
   };
@@ -591,14 +540,8 @@ function PreviewBody({
       poolOptions={pierrePoolOptions}
       highlighterOptions={pierreHighlighterOptions}
     >
-      <Virtualizer
-        className="h-full min-h-0 overflow-auto"
-        contentClassName="min-w-0 pb-4"
-      >
-        <File
-          file={file}
-          options={{ theme: "pierre-dark", disableFileHeader: true }}
-        />
+      <Virtualizer className="h-full min-h-0 overflow-auto" contentClassName="min-w-0 pb-4">
+        <File file={file} options={{ theme: "pierre-dark", disableFileHeader: true }} />
       </Virtualizer>
     </WorkerPoolContextProvider>
   );

@@ -1,11 +1,6 @@
 import { useMemo, useReducer, useRef, useState } from "react";
 import type { FormEvent, ReactNode, Ref } from "react";
-import {
-  Link,
-  Navigate,
-  useLocation,
-  useNavigate,
-} from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -105,14 +100,14 @@ type ObjectStoreForm = {
 type SandboxProvider = NonNullable<InstallSandboxInput["provider"]>;
 type SandboxForm = {
   provider: SandboxProvider;
-  apiKey:   string;
+  apiKey: string;
   apiKeySaved: boolean;
-  allowLocal:  boolean;
+  allowLocal: boolean;
 };
 type RunStepSubmit = (args: {
-  action:   () => Promise<void>;
+  action: () => Promise<void>;
   fallback: string;
-  next?:    string;
+  next?: string;
 }) => Promise<void>;
 type InstallDispatch = (action: InstallAction) => void;
 
@@ -155,23 +150,23 @@ type InstallAction =
 
 function initialInstallState(): InstallState {
   return {
-    sessionState:     { status: "idle" },
-    manualToken:      "",
-    llmSelection:     defaultProviderSelection(),
-    objectStoreForm:  defaultObjectStoreForm(),
-    sandboxForm:      defaultSandboxForm(),
-    canonicalUrl:     "",
-    githubStrategy:   "token",
-    tokenForm:        { token: "", username: "" },
-    appForm:          {
-      owner:           { kind: "personal" },
-      appName:         "Fabro",
+    sessionState: { status: "idle" },
+    manualToken: "",
+    llmSelection: defaultProviderSelection(),
+    objectStoreForm: defaultObjectStoreForm(),
+    sandboxForm: defaultSandboxForm(),
+    canonicalUrl: "",
+    githubStrategy: "token",
+    tokenForm: { token: "", username: "" },
+    appForm: {
+      owner: { kind: "personal" },
+      appName: "Fabro",
       allowedUsername: "",
     },
-    saveError:        null,
-    submitting:       false,
-    finishState:      null,
-    timedOut:         false,
+    saveError: null,
+    submitting: false,
+    finishState: null,
+    timedOut: false,
   };
 }
 
@@ -187,8 +182,8 @@ function hydrateInstallState(
   if (session.github?.strategy === "app") {
     githubStrategy = "app";
     appForm = {
-      owner:           session.github.owner ?? { kind: "personal" },
-      appName:         session.github.app_name || "Fabro",
+      owner: session.github.owner ?? { kind: "personal" },
+      appName: session.github.app_name || "Fabro",
       allowedUsername: session.github.allowed_username || "",
     };
   } else if (session.github?.strategy === "token") {
@@ -201,14 +196,12 @@ function hydrateInstallState(
 
   return {
     ...state,
-    sessionState:    { status: "ready", token, data: session },
+    sessionState: { status: "ready", token, data: session },
     canonicalUrl:
-      state.canonicalUrl ||
-      session.server?.canonical_url ||
-      session.prefill.canonical_url,
+      state.canonicalUrl || session.server?.canonical_url || session.prefill.canonical_url,
     objectStoreForm: hydrateObjectStoreForm(session),
-    sandboxForm:     hydrateSandboxForm(state.sandboxForm, session),
-    llmSelection:    hydrateProviderSelection(state.llmSelection, session),
+    sandboxForm: hydrateSandboxForm(state.sandboxForm, session),
+    llmSelection: hydrateProviderSelection(state.llmSelection, session),
     githubStrategy,
     tokenForm,
     appForm,
@@ -224,7 +217,10 @@ function installReducer(state: InstallState, action: InstallAction): InstallStat
     case "sessionReady":
       return hydrateInstallState(state, action.token, action.session);
     case "sessionFailed":
-      return { ...state, sessionState: { status: "error", token: action.token, message: action.message } };
+      return {
+        ...state,
+        sessionState: { status: "error", token: action.token, message: action.message },
+      };
     case "saveErrorChanged":
       return { ...state, saveError: action.message };
     case "submittingChanged":
@@ -269,7 +265,7 @@ function installReducer(state: InstallState, action: InstallAction): InstallStat
             action.kind === "org"
               ? {
                   kind: "org",
-                  slug: state.appForm.owner.kind === "org" ? state.appForm.owner.slug ?? "" : "",
+                  slug: state.appForm.owner.kind === "org" ? (state.appForm.owner.slug ?? "") : "",
                 }
               : { kind: "personal" },
         },
@@ -309,8 +305,8 @@ function sessionStateForInstallToken(
 
   if (queryError) {
     return {
-      status:  "error",
-      token:   installToken,
+      status: "error",
+      token: installToken,
       message: installSessionErrorMessage(queryError),
     };
   }
@@ -332,9 +328,7 @@ function readInitialInstallToken(): string | null {
  */
 function useInstallController() {
   const { pathname } = useLocation();
-  const [installToken, setInstallToken] = useState<string | null>(() =>
-    readInitialInstallToken(),
-  );
+  const [installToken, setInstallToken] = useState<string | null>(() => readInitialInstallToken());
   const [installState, dispatchInstall] = useReducer(
     installReducer,
     undefined,
@@ -348,8 +342,8 @@ function useInstallController() {
     },
     onError: (error) => {
       dispatchInstall({
-        type:    "sessionFailed",
-        token:   installToken,
+        type: "sessionFailed",
+        token: installToken,
         message: installSessionErrorMessage(error),
       });
     },
@@ -364,17 +358,15 @@ function useInstallController() {
     installSessionQuery.error,
   );
   const controllerState =
-    sessionState === installState.sessionState
-      ? installState
-      : { ...installState, sessionState };
+    sessionState === installState.sessionState ? installState : { ...installState, sessionState };
   const refreshInstallSession = async () => {
     if (!installToken) {
       throw new Error("Install token is required to refresh the session.");
     }
     const nextSession = await getInstallSession(installToken);
     dispatchInstall({
-      type:    "sessionReady",
-      token:   installToken,
+      type: "sessionReady",
+      token: installToken,
       session: nextSession,
     });
     await installSessionQuery.mutate(nextSession, { revalidate: false });
@@ -419,31 +411,26 @@ export default function InstallApp() {
   const session = sessionState.status === "ready" ? sessionState.data : null;
 
   const currentStep = useMemo<StepId>(
-    () =>
-      STEPPER_STEPS.find((step) => pathname.startsWith(step.href))?.id ??
-      "welcome",
+    () => STEPPER_STEPS.find((step) => pathname.startsWith(step.href))?.id ?? "welcome",
     [pathname],
   );
 
   const completedSteps = new Set(session?.completed_steps ?? []);
 
-  const sessionError =
-    sessionState.status === "error" ? sessionState.message : null;
+  const sessionError = sessionState.status === "error" ? sessionState.message : null;
 
   if (!installToken) {
     return (
       <TokenEntryScreen
         manualToken={manualToken}
-        onManualTokenChange={(value) =>
-          dispatchInstall({ type: "manualTokenChanged", value })
-        }
+        onManualTokenChange={(value) => dispatchInstall({ type: "manualTokenChanged", value })}
         sessionError={sessionError}
         onSubmit={() => {
           const nextToken = manualToken.trim();
           if (!nextToken) {
             dispatchInstall({
-              type:    "sessionFailed",
-              token:   null,
+              type: "sessionFailed",
+              token: null,
               message: "Paste the install token from the server logs.",
             });
             return;
@@ -472,7 +459,7 @@ export default function InstallApp() {
       }
     } catch (error) {
       dispatchInstall({
-        type:    "saveErrorChanged",
+        type: "saveErrorChanged",
         message: error instanceof Error ? error.message : args.fallback,
       });
     } finally {
@@ -484,9 +471,7 @@ export default function InstallApp() {
     return (
       <TokenEntryScreen
         manualToken={manualToken}
-        onManualTokenChange={(value) =>
-          dispatchInstall({ type: "manualTokenChanged", value })
-        }
+        onManualTokenChange={(value) => dispatchInstall({ type: "manualTokenChanged", value })}
         sessionError={sessionError}
         onSubmit={() => {
           const nextToken = manualToken.trim();
@@ -585,7 +570,7 @@ export default function InstallApp() {
               navigate("/install/finishing");
             } catch (error) {
               dispatchInstall({
-                type:    "saveErrorChanged",
+                type: "saveErrorChanged",
                 message: error instanceof Error ? error.message : "Install failed.",
               });
             } finally {
@@ -629,9 +614,9 @@ function LlmStep({
           className={SECONDARY_BUTTON_CLASS}
           onClick={() => {
             void runStepSubmit({
-              action:   () => putInstallLlm(installToken, []),
+              action: () => putInstallLlm(installToken, []),
               fallback: "Failed to skip LLM setup.",
-              next:     "/install/github",
+              next: "/install/github",
             });
           }}
         >
@@ -644,14 +629,14 @@ function LlmStep({
           const current = llmSelection[id] ?? { apiKey: "" };
           const provider = {
             provider: id,
-            api_key:  current.apiKey.trim(),
+            api_key: current.apiKey.trim(),
           };
           if (provider.api_key.length > 0) providers.push(provider);
         }
 
         if (providers.length === 0) {
           dispatchInstall({
-            type:    "saveErrorChanged",
+            type: "saveErrorChanged",
             message: "Add at least one provider API key before continuing.",
           });
           return;
@@ -659,13 +644,11 @@ function LlmStep({
 
         await runStepSubmit({
           action: async () => {
-            await Promise.all(
-              providers.map((provider) => testInstallLlm(installToken, provider)),
-            );
+            await Promise.all(providers.map((provider) => testInstallLlm(installToken, provider)));
             await putInstallLlm(installToken, providers);
           },
           fallback: "Failed to save LLM settings.",
-          next:     "/install/github",
+          next: "/install/github",
         });
       }}
     >
@@ -710,23 +693,20 @@ function ServerStep({
       onSubmit={async () => {
         if (!canonicalUrl.trim()) {
           dispatchInstall({
-            type:    "saveErrorChanged",
+            type: "saveErrorChanged",
             message: "Enter the canonical server URL before continuing.",
           });
           focusInput(canonicalUrlInputRef);
           return;
         }
         await runStepSubmit({
-          action:   () => putInstallServer(installToken, canonicalUrl.trim()),
+          action: () => putInstallServer(installToken, canonicalUrl.trim()),
           fallback: "Failed to save server settings.",
-          next:     "/install/object-store",
+          next: "/install/object-store",
         });
       }}
     >
-      <Field
-        label="Canonical URL"
-        hint="Auto-detected from forwarded headers when available."
-      >
+      <Field label="Canonical URL" hint="Auto-detected from forwarded headers when available.">
         <input
           type="url"
           name="canonical_url"
@@ -735,7 +715,7 @@ function ServerStep({
           value={canonicalUrl}
           onChange={(event) =>
             dispatchInstall({
-              type:  "canonicalUrlChanged",
+              type: "canonicalUrlChanged",
               value: event.target.value,
             })
           }
@@ -776,15 +756,13 @@ function ObjectStoreStep({
       description="This configures the backend for run artifacts. Fabro still keeps its local storage root on disk."
       error={saveError}
       submitting={submitting}
-      submittingLabel={
-        objectStoreForm.provider === "s3" ? "Checking access..." : "Saving..."
-      }
+      submittingLabel={objectStoreForm.provider === "s3" ? "Checking access..." : "Saving..."}
       backHref="/install/server"
       onSubmit={async () => {
         if (objectStoreForm.provider === "local") {
           if (!objectStoreForm.localRoot.trim()) {
             dispatchInstall({
-              type:    "saveErrorChanged",
+              type: "saveErrorChanged",
               message: "Enter the local object-store directory before continuing.",
             });
             focusInput(localRootInputRef);
@@ -793,7 +771,7 @@ function ObjectStoreStep({
         } else {
           if (!objectStoreForm.bucket.trim()) {
             dispatchInstall({
-              type:    "saveErrorChanged",
+              type: "saveErrorChanged",
               message: "Enter the S3 bucket before continuing.",
             });
             focusInput(bucketInputRef);
@@ -801,7 +779,7 @@ function ObjectStoreStep({
           }
           if (!objectStoreForm.region.trim()) {
             dispatchInstall({
-              type:    "saveErrorChanged",
+              type: "saveErrorChanged",
               message: "Enter the AWS region before continuing.",
             });
             focusInput(regionInputRef);
@@ -811,12 +789,10 @@ function ObjectStoreStep({
             const accessKeyId = objectStoreForm.accessKeyId.trim();
             const secretAccessKey = objectStoreForm.secretAccessKey.trim();
             const keepStoredCredentials =
-              objectStoreForm.manualCredentialsSaved &&
-              !accessKeyId &&
-              !secretAccessKey;
+              objectStoreForm.manualCredentialsSaved && !accessKeyId && !secretAccessKey;
             if (!keepStoredCredentials && !accessKeyId) {
               dispatchInstall({
-                type:    "saveErrorChanged",
+                type: "saveErrorChanged",
                 message: "Enter the AWS access key ID before continuing.",
               });
               focusInput(accessKeyIdInputRef);
@@ -824,7 +800,7 @@ function ObjectStoreStep({
             }
             if (!keepStoredCredentials && !secretAccessKey) {
               dispatchInstall({
-                type:    "saveErrorChanged",
+                type: "saveErrorChanged",
                 message: "Enter the AWS secret access key before continuing.",
               });
               focusInput(secretAccessKeyInputRef);
@@ -842,7 +818,7 @@ function ObjectStoreStep({
             await putInstallObjectStore(installToken, payload);
           },
           fallback: "Failed to save object-store settings.",
-          next:     "/install/sandbox",
+          next: "/install/sandbox",
         });
       }}
     >
@@ -852,7 +828,7 @@ function ObjectStoreStep({
         value={objectStoreForm.provider}
         onChange={(provider) => {
           dispatchInstall({
-            type:  "objectStorePatched",
+            type: "objectStorePatched",
             patch: { provider },
           });
           if (provider === "s3") {
@@ -872,7 +848,7 @@ function ObjectStoreStep({
               value={objectStoreForm.bucket}
               onChange={(event) =>
                 dispatchInstall({
-                  type:  "objectStorePatched",
+                  type: "objectStorePatched",
                   patch: { bucket: event.target.value },
                 })
               }
@@ -890,7 +866,7 @@ function ObjectStoreStep({
               value={objectStoreForm.region}
               onChange={(event) =>
                 dispatchInstall({
-                  type:  "objectStorePatched",
+                  type: "objectStorePatched",
                   patch: { region: event.target.value },
                 })
               }
@@ -906,7 +882,7 @@ function ObjectStoreStep({
             value={objectStoreForm.credentialMode}
             onChange={(credentialMode) => {
               dispatchInstall({
-                type:  "objectStorePatched",
+                type: "objectStorePatched",
                 patch: { credentialMode },
               });
               if (credentialMode === "access_key") {
@@ -925,7 +901,7 @@ function ObjectStoreStep({
                   value={objectStoreForm.accessKeyId}
                   onChange={(event) =>
                     dispatchInstall({
-                      type:  "objectStorePatched",
+                      type: "objectStorePatched",
                       patch: { accessKeyId: event.target.value },
                     })
                   }
@@ -944,7 +920,7 @@ function ObjectStoreStep({
                   value={objectStoreForm.secretAccessKey}
                   onChange={(value) =>
                     dispatchInstall({
-                      type:  "objectStorePatched",
+                      type: "objectStorePatched",
                       patch: { secretAccessKey: value },
                     })
                   }
@@ -953,24 +929,21 @@ function ObjectStoreStep({
               </Field>
               {objectStoreForm.manualCredentialsSaved ? (
                 <p className="text-xs text-fg-muted">
-                  Credentials saved. Leave both fields blank to keep them, or
-                  enter both fields to replace them.
+                  Credentials saved. Leave both fields blank to keep them, or enter both fields to
+                  replace them.
                 </p>
               ) : null}
             </div>
           ) : (
             <p className="text-xs/5 text-fg-muted">
-              Fabro will use AWS credentials already provided by the runtime,
-              such as EC2, ECS, or IRSA-based auth.
+              Fabro will use AWS credentials already provided by the runtime, such as EC2, ECS, or
+              IRSA-based auth.
             </p>
           )}
         </div>
       ) : (
         <div className="space-y-3">
-          <Field
-            label="Local directory"
-            hint="Root for run artifacts."
-          >
+          <Field label="Local directory" hint="Root for run artifacts.">
             <input
               ref={localRootInputRef}
               name="object_store_local_root"
@@ -978,7 +951,7 @@ function ObjectStoreStep({
               value={objectStoreForm.localRoot}
               onChange={(event) =>
                 dispatchInstall({
-                  type:  "objectStorePatched",
+                  type: "objectStorePatched",
                   patch: { localRoot: event.target.value },
                 })
               }
@@ -1020,9 +993,7 @@ function SandboxStep({
       description="Workflows run inside this sandbox. Docker uses the host daemon; Daytona runs each sandbox in its cloud."
       error={saveError}
       submitting={submitting}
-      submittingLabel={
-        sandboxForm.provider === "daytona" ? "Checking access..." : "Saving..."
-      }
+      submittingLabel={sandboxForm.provider === "daytona" ? "Checking access..." : "Saving..."}
       backHref="/install/object-store"
       onSubmit={async () => {
         if (sandboxForm.provider === "daytona") {
@@ -1030,7 +1001,7 @@ function SandboxStep({
           const keepStoredKey = sandboxForm.apiKeySaved && !apiKey;
           if (!keepStoredKey && !apiKey) {
             dispatchInstall({
-              type:    "saveErrorChanged",
+              type: "saveErrorChanged",
               message: "Enter the Daytona API key before continuing.",
             });
             focusInput(sandboxApiKeyInputRef);
@@ -1047,7 +1018,7 @@ function SandboxStep({
             await putInstallSandbox(installToken, payload);
           },
           fallback: "Failed to save sandbox settings.",
-          next:     "/install/llm",
+          next: "/install/llm",
         });
       }}
     >
@@ -1057,7 +1028,7 @@ function SandboxStep({
         value={sandboxForm.provider}
         onChange={(provider) => {
           dispatchInstall({
-            type:  "sandboxPatched",
+            type: "sandboxPatched",
             patch: { provider },
           });
           if (provider === "daytona") {
@@ -1072,19 +1043,17 @@ function SandboxStep({
           checked={sandboxForm.allowLocal}
           onChange={(event) =>
             dispatchInstall({
-              type:  "sandboxPatched",
+              type: "sandboxPatched",
               patch: { allowLocal: event.target.checked },
             })
           }
           className="mt-0.5 size-4 shrink-0 rounded border-white/20 bg-transparent accent-teal-500 focus:ring-1 focus:ring-teal-500/60"
         />
         <span className="min-w-0">
-          <span className="block text-sm font-medium text-fg">
-            Allow local sandboxes
-          </span>
+          <span className="block text-sm font-medium text-fg">Allow local sandboxes</span>
           <span className="mt-1 block text-xs/5 text-fg-3">
-            Permit runs that use the local provider, which executes directly on
-            the Fabro host. The runtime selected above stays the default.
+            Permit runs that use the local provider, which executes directly on the Fabro host. The
+            runtime selected above stays the default.
           </span>
         </span>
       </label>
@@ -1106,7 +1075,7 @@ function SandboxStep({
               value={sandboxForm.apiKey}
               onChange={(event) =>
                 dispatchInstall({
-                  type:  "sandboxPatched",
+                  type: "sandboxPatched",
                   patch: { apiKey: event.target.value },
                 })
               }
@@ -1119,8 +1088,8 @@ function SandboxStep({
         </div>
       ) : (
         <p className="rounded-lg bg-overlay px-4 py-3 text-sm/6 text-fg-3 outline-1 -outline-offset-1 outline-white/10">
-          Fabro will use the host Docker daemon. Make sure the server has
-          access to <code className="font-mono text-fg-2">/var/run/docker.sock</code>.
+          Fabro will use the host Docker daemon. Make sure the server has access to{" "}
+          <code className="font-mono text-fg-2">/var/run/docker.sock</code>.
         </p>
       )}
     </StepPanel>
@@ -1161,7 +1130,7 @@ function GithubStep({
           const trimmedToken = tokenForm.token.trim();
           if (!trimmedToken) {
             dispatchInstall({
-              type:    "saveErrorChanged",
+              type: "saveErrorChanged",
               message: "Provide the GitHub token before continuing.",
             });
             return;
@@ -1170,13 +1139,13 @@ function GithubStep({
             action: async () => {
               const username = await testInstallGithubToken(installToken, trimmedToken);
               dispatchInstall({
-                type:  "tokenFormReplaced",
+                type: "tokenFormReplaced",
                 value: { token: trimmedToken, username },
               });
               await putInstallGithubToken(installToken, trimmedToken, username);
             },
             fallback: "Failed to start GitHub setup.",
-            next:     "/install/review",
+            next: "/install/review",
           });
           return;
         }
@@ -1184,21 +1153,21 @@ function GithubStep({
         const { owner, appName, allowedUsername } = appForm;
         if (owner.kind === "org" && !(owner.slug ?? "").trim()) {
           dispatchInstall({
-            type:    "saveErrorChanged",
+            type: "saveErrorChanged",
             message: "Enter the organization slug for the GitHub App.",
           });
           return;
         }
         if (!appName.trim()) {
           dispatchInstall({
-            type:    "saveErrorChanged",
+            type: "saveErrorChanged",
             message: "Enter the GitHub App name before continuing.",
           });
           return;
         }
         if (!allowedUsername.trim()) {
           dispatchInstall({
-            type:    "saveErrorChanged",
+            type: "saveErrorChanged",
             message: "Enter the GitHub username that should be allowed to log in.",
           });
           return;
@@ -1211,14 +1180,10 @@ function GithubStep({
                 owner.kind === "org"
                   ? { kind: "org", slug: (owner.slug ?? "").trim() }
                   : { kind: "personal" },
-              app_name:         appName.trim(),
+              app_name: appName.trim(),
               allowed_username: allowedUsername.trim(),
             });
-            submitGithubManifest(
-              manifest.github_form_action,
-              manifest.manifest,
-              manifest.state,
-            );
+            submitGithubManifest(manifest.github_form_action, manifest.manifest, manifest.state);
           },
           fallback: "Failed to start GitHub setup.",
         });
@@ -1228,17 +1193,12 @@ function GithubStep({
         legend="Authentication"
         options={GITHUB_STRATEGY_OPTIONS}
         value={githubStrategy}
-        onChange={(strategy) =>
-          dispatchInstall({ type: "githubStrategyChanged", strategy })
-        }
+        onChange={(strategy) => dispatchInstall({ type: "githubStrategyChanged", strategy })}
       />
       {githubStrategy === "token" ? (
         <div className="space-y-5">
           <div>
-            <label
-              htmlFor="github_token"
-              className="text-sm font-medium text-fg"
-            >
+            <label htmlFor="github_token" className="text-sm font-medium text-fg">
               Personal access token
             </label>
             <div className="mt-2">
@@ -1248,7 +1208,7 @@ function GithubStep({
                 value={tokenForm.token}
                 onChange={(value) =>
                   dispatchInstall({
-                    type:  "tokenFormPatched",
+                    type: "tokenFormPatched",
                     patch: { token: value },
                   })
                 }
@@ -1258,8 +1218,7 @@ function GithubStep({
             {tokenForm.username ? (
               <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-mint">
                 <CheckCircleIcon className="size-4 shrink-0" />
-                Previously validated as{" "}
-                <span className="font-medium">@{tokenForm.username}</span>
+                Previously validated as <span className="font-medium">@{tokenForm.username}</span>
               </p>
             ) : null}
             <HelpDisclosure summary="Where do I get this?">
@@ -1279,9 +1238,7 @@ function GithubStep({
             legend="Owner"
             options={GITHUB_OWNER_OPTIONS}
             value={appForm.owner.kind}
-            onChange={(kind) =>
-              dispatchInstall({ type: "githubOwnerChanged", kind })
-            }
+            onChange={(kind) => dispatchInstall({ type: "githubOwnerChanged", kind })}
           />
           {appForm.owner.kind === "org" ? (
             <Field label="Organization slug">
@@ -1311,7 +1268,7 @@ function GithubStep({
               value={appForm.allowedUsername}
               onChange={(event) =>
                 dispatchInstall({
-                  type:  "appFormPatched",
+                  type: "appFormPatched",
                   patch: { allowedUsername: event.target.value },
                 })
               }
@@ -1356,8 +1313,8 @@ function TokenEntryScreen({
             Finish configuring this Fabro server
           </h1>
           <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-            Find the one-time install token in your terminal, Docker logs, or
-            platform log viewer, then paste it here to continue.
+            Find the one-time install token in your terminal, Docker logs, or platform log viewer,
+            then paste it here to continue.
           </p>
         </div>
         {/* react-doctor-disable-next-line react-doctor/no-prevent-default -- Install token entry is a client-side API step with no meaningful non-JS endpoint. */}
@@ -1400,8 +1357,7 @@ function TokenEntryScreen({
             <div className="flex gap-3">
               <dt className="w-24 shrink-0 text-fg-2">Local</dt>
               <dd>
-                Output of{" "}
-                <code className="font-mono text-fg-2">fabro server start</code>
+                Output of <code className="font-mono text-fg-2">fabro server start</code>
               </dd>
             </div>
             <div className="flex gap-3">
@@ -1412,7 +1368,10 @@ function TokenEntryScreen({
             </div>
             <div className="flex gap-3">
               <dt className="w-24 shrink-0 text-fg-2">Hosted</dt>
-              <dd>Your platform's log viewer or <code className="font-mono text-fg-2">journalctl</code></dd>
+              <dd>
+                Your platform's log viewer or{" "}
+                <code className="font-mono text-fg-2">journalctl</code>
+              </dd>
             </div>
           </dl>
         </section>
@@ -1489,11 +1448,7 @@ function Stepper({
             : isCurrent
               ? "bg-teal-500 text-on-primary"
               : "bg-overlay text-fg-muted outline-1 -outline-offset-1 outline-white/10";
-          const labelClass = isCurrent
-            ? "text-fg"
-            : isComplete
-              ? "text-fg-2"
-              : "text-fg-muted";
+          const labelClass = isCurrent ? "text-fg" : isComplete ? "text-fg-2" : "text-fg-muted";
           const connectorClass = isComplete ? "bg-mint/40" : "bg-line-strong";
           const inner = (
             <>
@@ -1503,16 +1458,11 @@ function Stepper({
               >
                 {isComplete ? <CheckIcon className="size-3.5" /> : index + 1}
               </span>
-              <span className={`text-xs font-medium ${labelClass}`}>
-                {step.label}
-              </span>
+              <span className={`text-xs font-medium ${labelClass}`}>{step.label}</span>
             </>
           );
           return (
-            <li
-              key={step.id}
-              className={`flex items-center ${isLast ? "" : "flex-1"}`}
-            >
+            <li key={step.id} className={`flex items-center ${isLast ? "" : "flex-1"}`}>
               {isLinkable ? (
                 <Link
                   to={step.href}
@@ -1527,10 +1477,7 @@ function Stepper({
                 </span>
               )}
               {isLast ? null : (
-                <span
-                  aria-hidden="true"
-                  className={`mx-3 h-px flex-1 ${connectorClass}`}
-                />
+                <span aria-hidden="true" className={`mx-3 h-px flex-1 ${connectorClass}`} />
               )}
             </li>
           );
@@ -1547,17 +1494,14 @@ function WelcomeScreen() {
         Set up your Fabro server
       </h1>
       <p className="mt-4 max-w-[56ch] text-base/7 text-fg-3 text-pretty sm:text-[0.9375rem]/7">
-        A short walkthrough to confirm the public server URL, choose the shared
-        object store and sandbox runtime, validate your LLM credentials, and
-        connect GitHub. When you finish, Fabro restarts into normal mode.
+        A short walkthrough to confirm the public server URL, choose the shared object store and
+        sandbox runtime, validate your LLM credentials, and connect GitHub. When you finish, Fabro
+        restarts into normal mode.
       </p>
       <ol className="mt-10 divide-y divide-line border-y border-line">
         {[
           ["Server URL", "Confirm where operators will reach Fabro."],
-          [
-            "Object store",
-            "Choose local disk or AWS S3 for artifacts.",
-          ],
+          ["Object store", "Choose local disk or AWS S3 for artifacts."],
           ["Sandbox", "Choose Docker or Daytona for workflow execution."],
           ["LLMs", "Validate API keys for Anthropic, OpenAI, or Gemini."],
           ["GitHub", "Choose a personal access token or a GitHub App."],
@@ -1624,9 +1568,7 @@ function StepPanel({
         <h1 className="text-2xl font-semibold tracking-tight text-fg text-balance sm:text-[1.75rem]">
           {title}
         </h1>
-        <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-          {description}
-        </p>
+        <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">{description}</p>
       </header>
       <div className="space-y-5">{children}</div>
       {error ? <ErrorMessage message={error} /> : null}
@@ -1672,8 +1614,7 @@ function ReviewScreen({
   onInstall: () => Promise<void>;
 }) {
   const llmSummary = describeLlmSummary(session?.llm);
-  const serverUrl =
-    session?.server?.canonical_url || session?.prefill.canonical_url || "Unknown";
+  const serverUrl = session?.server?.canonical_url || session?.prefill.canonical_url || "Unknown";
   return (
     // react-doctor-disable-next-line react-doctor/no-prevent-default -- Install finalization writes server config through the install API, not a native form action.
     <form
@@ -1689,8 +1630,8 @@ function ReviewScreen({
           Review and install
         </h1>
         <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-          Confirm the plan below. Fabro writes the configuration to disk, then
-          restarts into normal mode.
+          Confirm the plan below. Fabro writes the configuration to disk, then restarts into normal
+          mode.
         </p>
       </header>
       <dl className="divide-y divide-line border-y border-line">
@@ -1751,8 +1692,7 @@ function FinishingScreen({
       </header>
       {timedOut ? (
         <div className="rounded-lg bg-overlay px-4 py-3 text-sm/6 text-fg-2 outline-1 -outline-offset-1 outline-amber/30">
-          Run <code className="font-mono text-fg">fabro server start</code>, then
-          visit{" "}
+          Run <code className="font-mono text-fg">fabro server start</code>, then visit{" "}
           <code className="font-mono text-fg">{finishState.restart_url}</code>.
         </div>
       ) : (
@@ -1765,12 +1705,8 @@ function FinishingScreen({
       )}
       {finishState.dev_token ? (
         <div className="rounded-lg bg-overlay p-4 outline-1 -outline-offset-1 outline-white/10">
-          <p className="text-xs font-semibold tracking-wide text-fg uppercase">
-            Development token
-          </p>
-          <p className="mt-1 text-sm/6 text-fg-3">
-            Use this to sign in after the server restarts.
-          </p>
+          <p className="text-xs font-semibold tracking-wide text-fg uppercase">Development token</p>
+          <p className="mt-1 text-sm/6 text-fg-3">Use this to sign in after the server restarts.</p>
           <div className="mt-3">
             <CopyableToken token={finishState.dev_token} />
           </div>
@@ -1793,10 +1729,7 @@ function ProviderFields({
         const current = value[provider.id] ?? { apiKey: "" };
         return (
           <div key={provider.id}>
-            <label
-              htmlFor={`${provider.id}_api_key`}
-              className="text-sm font-medium text-fg"
-            >
+            <label htmlFor={`${provider.id}_api_key`} className="text-sm font-medium text-fg">
               {provider.label}
             </label>
             <div className="mt-2">
@@ -1829,9 +1762,9 @@ function CardPicker<T extends string>({
   value,
   onChange,
 }: {
-  legend:   string;
-  options:  ReadonlyArray<CardOption<T>>;
-  value:    T;
+  legend: string;
+  options: ReadonlyArray<CardOption<T>>;
+  value: T;
   onChange: (value: T) => void;
 }) {
   return (
@@ -1854,68 +1787,66 @@ function CardPicker<T extends string>({
 
 const GITHUB_STRATEGY_OPTIONS: ReadonlyArray<CardOption<GithubStrategy>> = [
   {
-    id:    "token",
+    id: "token",
     title: "Personal access token",
-    body:  "Quickest path. Validates a PAT and stores it in the vault.",
+    body: "Quickest path. Validates a PAT and stores it in the vault.",
   },
   {
-    id:    "app",
+    id: "app",
     title: "GitHub App",
-    body:  "Recommended for teams. Enables OAuth.",
+    body: "Recommended for teams. Enables OAuth.",
   },
 ];
 
 const OBJECT_STORE_PROVIDER_OPTIONS: ReadonlyArray<CardOption<ObjectStoreProvider>> = [
   {
-    id:    "local",
+    id: "local",
     title: "Local disk",
-    body:  "Uses the host filesystem for run artifacts.",
+    body: "Uses the host filesystem for run artifacts.",
   },
   {
-    id:    "s3",
+    id: "s3",
     title: "AWS S3",
-    body:  "Uses one S3 bucket with the fixed artifacts/ prefix.",
+    body: "Uses one S3 bucket with the fixed artifacts/ prefix.",
   },
 ];
 
-const OBJECT_STORE_CREDENTIAL_MODE_OPTIONS: ReadonlyArray<
-  CardOption<ObjectStoreCredentialMode>
-> = [
+const OBJECT_STORE_CREDENTIAL_MODE_OPTIONS: ReadonlyArray<CardOption<ObjectStoreCredentialMode>> = [
   {
-    id:    "runtime",
+    id: "runtime",
     title: "Use AWS runtime credentials",
-    body:  "Use credentials already supplied by the deployment environment.",
+    body: "Use credentials already supplied by the deployment environment.",
   },
   {
-    id:    "access_key",
+    id: "access_key",
     title: "Enter AWS access key credentials",
-    body:  "Store an access key pair in server.env for startup and validation.",
+    body: "Store an access key pair in server.env for startup and validation.",
   },
 ];
 
 const SANDBOX_PROVIDER_OPTIONS: ReadonlyArray<CardOption<SandboxProvider>> = [
   {
-    id:    "docker",
+    id: "docker",
     title: "Docker",
-    body:  "Default. Uses the host Docker daemon to run sandbox containers.",
+    body: "Default. Uses the host Docker daemon to run sandbox containers.",
   },
   {
-    id:    "daytona",
+    id: "daytona",
     title: "Daytona",
-    body:  "Each run gets a managed Daytona cloud sandbox. Requires an API key.",
+    body: "Each run gets a managed Daytona cloud sandbox. Requires an API key.",
   },
 ];
 
 const GITHUB_OWNER_OPTIONS: ReadonlyArray<CardOption<GithubOwnerKind>> = [
   {
-    id:    "personal",
+    id: "personal",
     title: "Personal account",
-    body:  "GitHub's personal app creation flow.",
+    body: "GitHub's personal app creation flow.",
   },
   {
-    id:    "org",
+    id: "org",
     title: "Organization",
-    body:  "GitHub's org flow — requires the org slug.",
+    body: "GitHub's org flow — requires the org slug.",
   },
 ];
 
@@ -1936,23 +1867,14 @@ function OptionCard({
     ? "bg-teal-500/10 outline-teal-500/60"
     : "bg-overlay outline-white/10 hover:bg-overlay-strong hover:outline-white/15";
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      className={`${base} ${state}`}
-    >
+    <button type="button" onClick={onSelect} aria-pressed={selected} className={`${base} ${state}`}>
       <span
         aria-hidden="true"
         className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full outline-1 -outline-offset-1 ${
-          selected
-            ? "bg-teal-500 outline-teal-500"
-            : "bg-transparent outline-white/20"
+          selected ? "bg-teal-500 outline-teal-500" : "bg-transparent outline-white/20"
         }`}
       >
-        {selected ? (
-          <span className="size-1.5 rounded-full bg-navy-950" />
-        ) : null}
+        {selected ? <span className="size-1.5 rounded-full bg-navy-950" /> : null}
       </span>
       <span className="min-w-0">
         <span className="block text-sm font-medium text-fg">{title}</span>
@@ -1962,11 +1884,7 @@ function OptionCard({
   );
 }
 
-function GithubAppDoneScreen({
-  github,
-}: {
-  github: InstallSessionResponse["github"];
-}) {
+function GithubAppDoneScreen({ github }: { github: InstallSessionResponse["github"] }) {
   if (!github || github.strategy !== "app") {
     return <Navigate to="/install/github" replace />;
   }
@@ -1978,22 +1896,14 @@ function GithubAppDoneScreen({
           GitHub App connected
         </h1>
         <p className="mt-3 max-w-[56ch] text-sm/6 text-fg-3 text-pretty">
-          The app credentials are staged. They'll be written into the runtime
-          env file when the install finishes.
+          The app credentials are staged. They'll be written into the runtime env file when the
+          install finishes.
         </p>
       </header>
       <dl className="divide-y divide-line border-y border-line">
         <SummaryRow label="Owner" value={describeGithubAppOwner(github.owner)} />
-        <SummaryRow
-          label="App"
-          value={github.slug || github.app_name || "GitHub App"}
-          mono
-        />
-        <SummaryRow
-          label="Allowed user"
-          value={github.allowed_username || "Unknown"}
-          mono
-        />
+        <SummaryRow label="App" value={github.slug || github.app_name || "GitHub App"} mono />
+        <SummaryRow label="Allowed user" value={github.allowed_username || "Unknown"} mono />
       </dl>
       <div className="flex justify-end">
         <Link to="/install/review" className={PRIMARY_BUTTON_CLASS}>
@@ -2029,15 +1939,7 @@ function SummaryRow({
   );
 }
 
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) {
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="block">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
@@ -2087,11 +1989,7 @@ function PasswordInput({
         className="absolute inset-y-0 right-0 flex items-center rounded-r-lg px-3 text-fg-muted outline-teal-500 hover:text-fg-2 focus-visible:outline-2 focus-visible:-outline-offset-2"
         aria-label={visible ? "Hide value" : "Show value"}
       >
-        {visible ? (
-          <EyeSlashIcon className="size-4" />
-        ) : (
-          <EyeIcon className="size-4" />
-        )}
+        {visible ? <EyeSlashIcon className="size-4" /> : <EyeIcon className="size-4" />}
       </button>
     </div>
   );
@@ -2129,13 +2027,7 @@ function CopyableToken({ token }: { token: string }) {
   );
 }
 
-function HelpDisclosure({
-  summary,
-  children,
-}: {
-  summary: string;
-  children: ReactNode;
-}) {
+function HelpDisclosure({ summary, children }: { summary: string; children: ReactNode }) {
   return (
     <details className="group mt-2">
       <summary className="inline-flex list-none items-center gap-1 rounded text-xs text-fg-3 outline-teal-500 select-none hover:text-fg-2 focus-visible:outline-2 focus-visible:outline-offset-2 [&::-webkit-details-marker]:hidden">
@@ -2147,13 +2039,7 @@ function HelpDisclosure({
   );
 }
 
-function ExternalLink({
-  href,
-  children,
-}: {
-  href: string;
-  children: ReactNode;
-}) {
+function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a
       href={href}
@@ -2176,20 +2062,13 @@ function Spinner({ className = "" }: { className?: string }) {
       aria-hidden="true"
     >
       <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-      <path
-        d="M14 8a6 6 0 0 0-6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
 
 function defaultProviderSelection(): ProviderSelection {
-  return Object.fromEntries(
-    INSTALL_PROVIDERS.map((provider) => [provider.id, { apiKey: "" }]),
-  );
+  return Object.fromEntries(INSTALL_PROVIDERS.map((provider) => [provider.id, { apiKey: "" }]));
 }
 
 function defaultObjectStoreForm(localRoot = ""): ObjectStoreForm {
@@ -2222,9 +2101,7 @@ function hydrateProviderSelection(
 function hydrateObjectStoreForm(session: InstallSessionResponse): ObjectStoreForm {
   const summary = session.object_store;
   if (!summary || summary.provider === "local") {
-    return defaultObjectStoreForm(
-      summary?.root ?? session.prefill.object_store_local_root,
-    );
+    return defaultObjectStoreForm(summary?.root ?? session.prefill.object_store_local_root);
   }
   return {
     provider: "s3",
@@ -2266,10 +2143,7 @@ function defaultSandboxForm(): SandboxForm {
   return { provider: "docker", apiKey: "", apiKeySaved: false, allowLocal: true };
 }
 
-function hydrateSandboxForm(
-  current: SandboxForm,
-  session: InstallSessionResponse,
-): SandboxForm {
+function hydrateSandboxForm(current: SandboxForm, session: InstallSessionResponse): SandboxForm {
   const summary = session.sandbox;
   if (!summary) {
     return current.apiKey ? { ...current, apiKeySaved: false } : defaultSandboxForm();
@@ -2278,10 +2152,10 @@ function hydrateSandboxForm(
     return { ...current, apiKeySaved: Boolean(summary.api_key_saved) };
   }
   return {
-    provider:    summary.provider === "daytona" ? "daytona" : "docker",
-    apiKey:      "",
+    provider: summary.provider === "daytona" ? "daytona" : "docker",
+    apiKey: "",
     apiKeySaved: Boolean(summary.api_key_saved),
-    allowLocal:  summary.allow_local ?? true,
+    allowLocal: summary.allow_local ?? true,
   };
 }
 
@@ -2291,7 +2165,7 @@ function buildSandboxPayload(form: SandboxForm): InstallSandboxInput {
   }
   const apiKey = form.apiKey.trim();
   const payload: InstallSandboxInput = {
-    provider:    "daytona",
+    provider: "daytona",
     allow_local: form.allowLocal,
   };
   if (apiKey) {
@@ -2315,9 +2189,7 @@ function describeLlmSummary(llm: InstallSessionResponse["llm"]): string {
   if (!llm) {
     return "Not configured";
   }
-  const providers = (llm.providers ?? []).map((provider) =>
-    describeProvider(provider.provider),
-  );
+  const providers = (llm.providers ?? []).map((provider) => describeProvider(provider.provider));
   return providers.length > 0 ? providers.join(", ") : "Skipped";
 }
 
@@ -2341,11 +2213,7 @@ function GithubSummaryRows({
           value={github.allowed_username ? `@${github.allowed_username}` : "Not set"}
           mono={Boolean(github.allowed_username)}
         />
-        <SummaryRow
-          label="GitHub callback URL"
-          value={githubCallbackUrl(serverUrl)}
-          mono
-        />
+        <SummaryRow label="GitHub callback URL" value={githubCallbackUrl(serverUrl)} mono />
       </>
     );
   }
@@ -2388,22 +2256,14 @@ function ObjectStoreSummaryRows({
       <SummaryRow label="Region" value={objectStore.region ?? "Not set"} mono />
       <SummaryRow
         label="Credentials"
-        value={
-          objectStore.credential_mode === "access_key"
-            ? "Access key"
-            : "Runtime credentials"
-        }
+        value={objectStore.credential_mode === "access_key" ? "Access key" : "Runtime credentials"}
       />
       <SummaryRow label="Prefix" value="artifacts/" mono />
     </>
   );
 }
 
-function SandboxSummaryRows({
-  sandbox,
-}: {
-  sandbox: InstallSessionResponse["sandbox"];
-}) {
+function SandboxSummaryRows({ sandbox }: { sandbox: InstallSessionResponse["sandbox"] }) {
   if (!sandbox) {
     return <SummaryRow label="Sandbox" value="Not configured" />;
   }
@@ -2411,19 +2271,14 @@ function SandboxSummaryRows({
     return (
       <>
         <SummaryRow label="Sandbox" value="Daytona" />
-        <SummaryRow
-          label="Daytona API key"
-          value={sandbox.api_key_saved ? "Saved" : "Not set"}
-        />
+        <SummaryRow label="Daytona API key" value={sandbox.api_key_saved ? "Saved" : "Not set"} />
       </>
     );
   }
   return <SummaryRow label="Sandbox" value="Docker" />;
 }
 
-function describeGithubAppOwner(
-  owner: InstallGithubAppOwner | undefined,
-): string {
+function describeGithubAppOwner(owner: InstallGithubAppOwner | undefined): string {
   if (!owner || owner.kind === "personal") return "Personal account";
   return owner.slug ? `@${owner.slug} (organization)` : "Organization";
 }

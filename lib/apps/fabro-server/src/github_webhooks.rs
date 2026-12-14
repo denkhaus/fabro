@@ -69,7 +69,7 @@ impl TailscaleFunnelManager {
             }
             Err(err) => {
                 warn!(
-                    error = %err,
+                    error = ?err,
                     url = %webhook_url,
                     "Failed to update GitHub App webhook URL"
                 );
@@ -130,10 +130,10 @@ async fn disable_tailscale_funnel(port: u16) {
         }
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            warn!(port, error = %stderr, "Failed to disable Tailscale funnel");
+            warn!(port, error = ?stderr, "Failed to disable Tailscale funnel");
         }
         Err(err) => {
-            warn!(port, error = %err, "Failed to disable Tailscale funnel");
+            warn!(port, error = ?err, "Failed to disable Tailscale funnel");
         }
     }
 }

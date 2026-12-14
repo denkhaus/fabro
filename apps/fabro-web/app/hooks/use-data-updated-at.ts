@@ -6,5 +6,5 @@ import { useMemo } from "react";
  * changes.
  */
 export function useDataUpdatedAt<T>(data: T | null | undefined): number | null {
-  return useMemo(() => data != null ? Date.now() : null, [data]);
+  return useMemo(() => (data != null ? Date.now() : null), [data]);
 }

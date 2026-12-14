@@ -30,16 +30,10 @@ export function WaitStatus({ stage }: { stage: Stage }) {
       <section className="flex items-center justify-center rounded-lg bg-panel py-12 outline-1 -outline-offset-1 outline-line">
         <div className="flex flex-col items-center gap-4">
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-fg-muted">
-            {isActive && (
-              <PauseCircleIcon className="size-3.5 text-amber" aria-hidden="true" />
-            )}
+            {isActive && <PauseCircleIcon className="size-3.5 text-amber" aria-hidden="true" />}
             {label}
           </div>
-          <div
-            className={`font-mono text-5xl tabular-nums ${
-              isActive ? "text-fg" : "text-fg-2"
-            }`}
-          >
+          <div className={`font-mono text-5xl tabular-nums ${isActive ? "text-fg" : "text-fg-2"}`}>
             {elapsed}
           </div>
         </div>

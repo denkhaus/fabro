@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  modelOfferingKey,
-  modelOfferingTestArgs,
-} from "./model-offerings";
+import { modelOfferingKey, modelOfferingTestArgs } from "./model-offerings";
 
 describe("model offering identity", () => {
   const openai = { id: "portable-model", provider: "openai" };
@@ -20,13 +17,7 @@ describe("model offering identity", () => {
   });
 
   test("includes the row provider in model-test request arguments", () => {
-    expect(modelOfferingTestArgs(openai)).toEqual([
-      "portable-model",
-      "openai",
-    ]);
-    expect(modelOfferingTestArgs(openrouter)).toEqual([
-      "portable-model",
-      "openrouter",
-    ]);
+    expect(modelOfferingTestArgs(openai)).toEqual(["portable-model", "openai"]);
+    expect(modelOfferingTestArgs(openrouter)).toEqual(["portable-model", "openrouter"]);
   });
 });

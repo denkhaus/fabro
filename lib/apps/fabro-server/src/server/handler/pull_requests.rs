@@ -20,6 +20,7 @@ use super::super::{
     PullRequestLink, RequireRunScoped, Response, Router, RunId, State, StatusCode, get, post,
     run_records, warn,
 };
+use super::orchestration;
 use crate::principal_middleware::RequiredRunManagementActor;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -116,7 +117,7 @@ pub(in crate::server) async fn load_server_github_credentials(
             ))
         }
         Err(err) => {
-            warn!(error = %err, "GitHub integration unavailable on server");
+            warn!(error = ?err, "GitHub integration unavailable on server");
             Err(ApiError::with_code(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "GitHub integration unavailable on server.",
@@ -472,7 +473,7 @@ async fn list_repository_pull_requests(
         })
         .into_response(),
         Err(ForgePullRequestError::Conflict(detail) | ForgePullRequestError::Failed(detail)) => {
-            warn!(error = %detail, "The label door listing failed");
+            warn!(error = ?detail, "The label door listing failed");
             ApiError::new(StatusCode::BAD_GATEWAY, detail).into_response()
         }
         Err(fabro_work::ForgePullRequestError::NotFound) => ApiError::with_code(
@@ -543,7 +544,7 @@ async fn merge_repository_pull_request(
         )
         .into_response(),
         Err(fabro_work::ForgePullRequestError::Failed(detail)) => {
-            warn!(error = %detail, "The label door merge failed");
+            warn!(error = ?detail, "The label door merge failed");
             ApiError::new(StatusCode::BAD_GATEWAY, detail).into_response()
         }
     }
@@ -784,7 +785,7 @@ async fn get_run_pull_request(
             .into_response()
         }
         Err(err) => {
-            warn!(error = %err, "Returning stored pull request without live GitHub details");
+            warn!(error = ?err, "Returning stored pull request without live GitHub details");
             Json(unavailable_pull_request_response(
                 record,
                 fabro_types::PullRequestDetailsUnavailableReason::FetchFailed,
@@ -808,16 +809,21 @@ async fn merge_run_pull_request(
         Err(err) => return err.into_response(),
     };
 
-    // No work-item stamp on this door: the run-scoped API merge has no
-    // claim context in scope — the merger door (orchestration) owns the
-    // stamp (denkhaus/work#2157).
+    // The run-scoped API merge stamps its squash commit exactly like the
+    // merger door does (denkhaus/work#2162, the #2157 failure mode): the
+    // claimed work item rides the durable Fabro-Work-Item / Fabro-Run
+    // trailers so key-anchored landedness checks resolve the merge
+    // mechanically. An unclaimed run (or a claim-read failure) merges
+    // unstamped — the helper's own normal path.
     match fabro_github::merge_pull_request(
         &github,
         &ctx.owner,
         &ctx.repo,
         ctx.number,
         body.method,
-        None,
+        orchestration::squash_commit_stamp(&state, &id, ctx.number)
+            .await
+            .as_deref(),
     )
     .await
     {

@@ -63,28 +63,35 @@ imported = "2026-12-09"
 vendor = "vendor/pebble"
 fork = "denkhaus/pebble"
 branch = "fabro"
-fork_sha = "cd22d8a88b391bf195bb57b58386470ad44f6577"
+fork_sha = "23d741a0bbc09db8a7012806f43281d87e52487e"
 upstream = "lithoscomputer/pebble"
 upstream_sha = "65a3bab8b35f4ce46ef0742599511a331de5885b"
-tree_sha = "3adc02a13eff79cb4a8b47e0a69f42b9fbdfdff5"
-content_sha256 = "1e8a753e001d3f8a2d2af2e7b9473df7b77c1b8f8cf9fbbb363699abdb3bbeba"
+tree_sha = "f6285d74091618f74f8729b99beef4a72a69c4d2"
+content_sha256 = "4ef18557f74c65a30ca481505bde97b7e6875b6228a6db75ea9434d387b341dd"
 files = 529
 crates = [
     "pebble-agent",
     "pebble-cli-core",
     "pebble-coding-agent",
 ]
-imported = "2026-12-11"
+imported = "2026-12-14"
 [sandbox-driver]
 vendor = "vendor/sandbox-driver"
 fork = "denkhaus/sandbox-driver"
 branch = "fabro"
+# In-tree edit ahead of the fork commit: denkhaus/work#1936 (docker
+# container-name collision retry with a distinct derived name,
+# fork_name_conflict.rs + presence pin) on top of the fork commit
+# b576b765. The fork_sha/tree_sha below still name the last EXPORTED
+# commit; run `just vendor export sandbox-driver -m "..."` on a host
+# with fork push access to land the fork commit and rewrite this
+# section to match.
 fork_sha = "b576b765f51d7931d7c306a42ec9609885479fc0"
 upstream = "lithoscomputer/sandbox-driver"
 upstream_sha = "90b0d825767105d4b42e59fdbd116c4d66b87d83"
 tree_sha = "33edf11a4470c29700f5779163317468cb038af5"
-content_sha256 = "ae7fc44220d07ded6fbc7a308b3204830486bf460261b6c862ccb50cba6e96ed"
-files = 249
+content_sha256 = "a82aa4158161881f3fcb4ce243c613b83a9e65ebc797184cfcf00cd307c67b50"
+files = 251
 crates = [
     "sandbox-driver",
     "sandbox-driver-daytona",

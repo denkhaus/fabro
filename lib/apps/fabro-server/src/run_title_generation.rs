@@ -5,7 +5,6 @@ use std::time::Duration;
 use fabro_llm::{Client, Request};
 use fabro_template::{TemplateContext, TemplateError};
 use fabro_types::{MAX_RUN_TITLE_CHARS, RunGraph, RunId};
-use fabro_util::error;
 use lithos_llm::catalog::ProviderId;
 use serde::Serialize;
 use toml::Value as TomlValue;
@@ -55,8 +54,7 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
         Err(err) => {
             // A checked-in template that will not render is a bug, not a
             // transient failure, so this is louder than a generation miss.
-            let rendered_error = error::collect_chain(&err).join(": ");
-            tracing::warn!(error = %rendered_error, "Run title prompt template failed to render");
+            tracing::warn!(error = ?err, "Run title prompt template failed to render");
             return current_title;
         }
     };
@@ -69,7 +67,7 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
     {
         Ok(request) => request,
         Err(err) => {
-            tracing::warn!(run_id = %input.prompt.run_id, error = %err, "Run title request is invalid");
+            tracing::warn!(run_id = %input.prompt.run_id, error = ?err, "Run title request is invalid");
             return current_title;
         }
     };
@@ -81,7 +79,7 @@ pub(crate) async fn generate_title_or_current(input: GenerateTitleInput<'_>) -> 
     {
         Ok(completion) => completion,
         Err(err) => {
-            tracing::warn!(run_id = %input.prompt.run_id, error = %err, "Run title generation failed");
+            tracing::warn!(run_id = %input.prompt.run_id, error = ?err, "Run title generation failed");
             return current_title;
         }
     };

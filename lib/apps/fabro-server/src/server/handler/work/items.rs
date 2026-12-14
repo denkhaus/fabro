@@ -19,7 +19,7 @@ use fabro_api::types::{
     WorkItemUpdateRequest,
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
-use fabro_types::{RunId, SortDirection};
+use fabro_types::{RunId, SortDirection, WorkPriority};
 use fabro_work::{
     AddEdgeOutcome, MaterializedTracker, TrackerProvider, WorkClaim, WorkItem, WorkItemDraft,
     WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject,
@@ -44,16 +44,6 @@ const FILING_MISSING_MANDATORY_LABELS_CODE: &str = "filing_missing_mandatory_lab
 /// The type-label vocabulary the mandate accepts (work#2026).
 const MANDATORY_TYPE_VALUES: [&str; 4] = ["task", "bug", "feature", "epic"];
 
-/// True when the label is one of `prio:p0`-`prio:p4` — exactly one
-/// digit 0-4 after the family prefix, so `prio:p12` or `prio:px` does
-/// not satisfy the mandate.
-fn is_priority_label(label: &str) -> bool {
-    match label.strip_prefix("prio:p") {
-        Some(rest) => matches!(rest, "0" | "1" | "2" | "3" | "4"),
-        None => false,
-    }
-}
-
 /// True when the label is one of `type:task|bug|feature|epic`.
 fn is_type_label(label: &str) -> bool {
     match label.strip_prefix("type:") {
@@ -70,7 +60,10 @@ fn is_type_label(label: &str) -> bool {
 /// in one round.
 fn validate_mandatory_filing_labels(labels: &[String]) -> Result<(), ApiError> {
     let mut missing: Vec<&'static str> = Vec::new();
-    if !labels.iter().any(|label| is_priority_label(label)) {
+    if !labels
+        .iter()
+        .any(|label| WorkPriority::is_family_label(label))
+    {
         missing.push("prio");
     }
     if !labels.iter().any(|label| is_type_label(label)) {
@@ -119,12 +112,15 @@ pub(in crate::server::handler) async fn list_work_items(
     // The priority filter is an enum, not a free string (work#1669):
     // the value rides the `prio:<priority>` tracker label, so a
     // comma-bearing free-form value would inject labels into the forge
-    // query. Refuse everything outside the canonical p0-p3 names — the
-    // spec's enum and this gate are the same list.
+    // query. The family gate and the refusal's name list format from
+    // `WorkPriority` (work#2234) — the spec's enum and this gate are
+    // the same list, p0-p4: the read side carries the full family, the
+    // same set the write doors accept.
     if let Some(priority) = params.priority.as_deref() {
-        if !matches!(priority, "p0" | "p1" | "p2" | "p3") {
+        if priority.parse::<WorkPriority>().is_err() {
             return Err(ApiError::bad_request(format!(
-                "unknown priority '{priority}' (p0 | p1 | p2 | p3)"
+                "unknown priority '{priority}' ({})",
+                WorkPriority::names_spelled_alternatives()
             )));
         }
     }
@@ -412,7 +408,7 @@ pub(in crate::server::handler) async fn get_work_item_runs(
             Err(error) => {
                 tracing::warn!(
                     run_id = %run_id,
-                    error = %error,
+                    error = ?error,
                     "linked run summary read failed; the runs read skips it"
                 );
             }
@@ -526,6 +522,19 @@ pub(in crate::server::handler) async fn create_work_item(
     // close. Each landed link is a write door of the triage read model
     // (work#1385): the referenced record's derived state re-derives
     // once and materializes beside the record.
+    // The decision half (denkhaus/work#2204): the create door writes the
+    // filing run's triage decision server-side BESIDE the link —
+    // `decision: filed`, the filing run as `by_run`, the clock, and a
+    // durable reason naming the item. Parity with the manage door's
+    // link_existing block: a filed record's audit trail names who
+    // decided, when and why, one path, no second write door to fail. A
+    // user-surface filing records no writer run (`by_run` null — the
+    // same block, an operator's hand).
+    let filed_by_run = match &caller {
+        super::WorkCaller::RunWorker { run_id, .. } => Some(*run_id),
+        super::WorkCaller::User { .. } => None,
+    };
+    let filed_reason = format!("filed as {}", item.item_key);
     for reference in observations {
         state
             .work_store()
@@ -549,6 +558,39 @@ pub(in crate::server::handler) async fn create_work_item(
                     format!(
                         "The work item was created ({}), but linking its observation failed — \
                          retry the same create; the link dedupe keeps the chain whole.",
+                        item.item_key
+                    ),
+                )
+            })?;
+        // The decision row rides the link (the ADR-0044 order the manage
+        // door writes): the upsert is latest-wins and the link beats the
+        // decision in the derivation, so the retry after a failed write
+        // stays idempotent. A failure fails the REQUEST exactly like the
+        // link half — never a silently decisionless filing.
+        state
+            .work_store()
+            .decide_observation(
+                &reference.run_id,
+                reference.seq,
+                super::super::observation_triage::FILED_DECISION,
+                &filed_reason,
+                filed_by_run.as_ref(),
+            )
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = ?err,
+                    item_key = %item.item_key,
+                    run_id = %reference.run_id,
+                    seq = reference.seq,
+                    "filed decision write failed at create"
+                );
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "The work item was created ({}), but recording its filed decision \
+                         failed — retry the same create; the link dedupe and the decision \
+                         upsert keep the chain whole.",
                         item.item_key
                     ),
                 )
@@ -864,18 +906,19 @@ pub(in crate::server::handler) async fn priority_work_item(
     let project = resolve_project(&state, &auth.0, &project_id).await?;
     // The 0-4 range the create door enforces: refuse outside it before
     // the tracker is touched, so the `prio:pN` label family stays
-    // well-formed (a `prio:p12` would rank nowhere in the queues).
-    if !(0..=4).contains(&request.priority) {
+    // well-formed (a `prio:p12` would rank nowhere in the queues). The
+    // range is `WorkPriority`'s family (work#2234) — one owner.
+    let Some(priority) =
+        WorkPriority::from_index(u8::try_from(request.priority).unwrap_or(u8::MAX))
+    else {
         return Err(ApiError::bad_request(format!(
             "priority must be 0-4 (0 is the highest), got {}",
             request.priority
         )));
-    }
+    };
     let tracker = tracker_for(&state, &project).await?;
-    let priority = u8::try_from(request.priority)
-        .expect("the range gate above refused every priority outside 0-4");
     let item = tracker
-        .set_priority(&project, &request.item_key, priority)
+        .set_priority(&project, &request.item_key, priority.index())
         .await
         .map_err(tracker_failed)?;
     Ok(Json(api_item(item)).into_response())

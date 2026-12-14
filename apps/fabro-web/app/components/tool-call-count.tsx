@@ -12,9 +12,7 @@ export function ToolCallCount({
   className?: string;
 }) {
   return (
-    <div
-      className={`inline-flex items-center gap-1.5 text-xs text-fg-muted ${className}`}
-    >
+    <div className={`inline-flex items-center gap-1.5 text-xs text-fg-muted ${className}`}>
       <WrenchScrewdriverIcon className="size-3.5" aria-hidden="true" />
       <span>
         {count} tool {plural(count, "call", "calls")}

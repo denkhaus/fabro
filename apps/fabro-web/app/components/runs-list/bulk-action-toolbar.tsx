@@ -38,7 +38,7 @@ export function BulkActionToolbar({
   onClear,
 }: {
   selectedRuns: RunWithStatus[];
-  onClear:      () => void;
+  onClear: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -46,14 +46,8 @@ export function BulkActionToolbar({
   const { push } = useToast();
 
   const count = selectedRuns.length;
-  const archivable = useMemo(
-    () => selectedRuns.filter((r) => canArchiveRun(r)),
-    [selectedRuns],
-  );
-  const unarchivable = useMemo(
-    () => selectedRuns.filter((r) => canUnarchive(r)),
-    [selectedRuns],
-  );
+  const archivable = useMemo(() => selectedRuns.filter((r) => canArchiveRun(r)), [selectedRuns]);
+  const unarchivable = useMemo(() => selectedRuns.filter((r) => canUnarchive(r)), [selectedRuns]);
   const approvable = useMemo(
     () => selectedRuns.filter((r) => r.pendingApproval === true),
     [selectedRuns],
@@ -69,14 +63,15 @@ export function BulkActionToolbar({
     label: BatchLifecycleLabel,
     eligible: RunWithStatus[],
     action: (ids: string[]) => Promise<{ summary: BatchRunLifecycleSummary }>,
-    summarize: (response: { summary: BatchRunLifecycleSummary }) => BatchLifecycleToast
-      = (response) => summarizeBatchLifecycleAction(label, response.summary),
+    summarize: (response: { summary: BatchRunLifecycleSummary }) => BatchLifecycleToast = (
+      response,
+    ) => summarizeBatchLifecycleAction(label, response.summary),
   ) {
     if (pending) return;
     if (eligible.length === 0) {
       push({
         message: `No selected ${plural(count, "run", "runs")} can be ${label.toLowerCase()}d.`,
-        tone:    "error",
+        tone: "error",
       });
       return;
     }
@@ -92,7 +87,7 @@ export function BulkActionToolbar({
         summarizeBatchLifecycleAction(label, {
           requested: eligible.length,
           succeeded: 0,
-          failed:    eligible.length,
+          failed: eligible.length,
         }),
       );
     } finally {
@@ -106,7 +101,7 @@ export function BulkActionToolbar({
     if (deletable.length === 0) {
       push({
         message: `No selected ${plural(count, "run", "runs")} can be deleted.`,
-        tone:    "error",
+        tone: "error",
       });
       return;
     }
@@ -220,10 +215,10 @@ function BulkActionButton({
   disabled,
   onClick,
 }: {
-  label:    string;
-  icon:     React.ReactNode;
+  label: string;
+  icon: React.ReactNode;
   disabled: boolean;
-  onClick:  () => void;
+  onClick: () => void;
 }) {
   return (
     <button

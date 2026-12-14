@@ -18,7 +18,10 @@ export function useTickingNow(active: boolean, intervalMs = 1000): number {
  * timestamp is missing or unparseable. Never negative. Pass the value from
  * `useTickingNow` as `now` so the count advances on each tick.
  */
-export function elapsedSecsSince(startedAt: string | null, now: number = Date.now()): number | null {
+export function elapsedSecsSince(
+  startedAt: string | null,
+  now: number = Date.now(),
+): number | null {
   if (!startedAt) return null;
   const startMs = Date.parse(startedAt);
   if (Number.isNaN(startMs)) return null;

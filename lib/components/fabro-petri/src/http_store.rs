@@ -217,7 +217,7 @@ impl Shared {
                         action,
                         attempt,
                         delay_ms = delay.as_millis(),
-                        error = %error,
+                        error = ?error,
                         "Petri store reply lost; resending the request"
                     );
                     time::sleep(delay).await;
@@ -292,7 +292,7 @@ impl Shared {
             Err(error) => warn!(
                 run_id = %key,
                 owner = %owner,
-                error = %error,
+                error = ?error,
                 "Petri run lease not released at drop; the server releases it when the worker exits"
             ),
         }

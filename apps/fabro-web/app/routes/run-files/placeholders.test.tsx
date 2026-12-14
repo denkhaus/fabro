@@ -106,20 +106,16 @@ describe("bannerCopyForReason", () => {
   });
 
   test("unknown / undefined reason falls back to sandbox_unreachable copy", () => {
-    expect(bannerCopyForReason(undefined)).toBe(
-      bannerCopyForReason("sandbox_unreachable"),
-    );
-    expect(bannerCopyForReason("made-up")).toBe(
-      bannerCopyForReason("sandbox_unreachable"),
-    );
+    expect(bannerCopyForReason(undefined)).toBe(bannerCopyForReason("sandbox_unreachable"));
+    expect(bannerCopyForReason("made-up")).toBe(bannerCopyForReason("sandbox_unreachable"));
   });
 });
 
 describe("placeholder rendering", () => {
   test("SensitivePlaceholder includes file name", () => {
-    expect(
-      renderedText(<SensitivePlaceholder name=".env.production" />),
-    ).toContain(".env.production");
+    expect(renderedText(<SensitivePlaceholder name=".env.production" />)).toContain(
+      ".env.production",
+    );
   });
 
   test("BinaryPlaceholder includes file name", () => {
@@ -130,21 +126,15 @@ describe("placeholder rendering", () => {
 
   test("TruncatedPlaceholder maps reason to copy", () => {
     expect(
-      renderedText(
-        <TruncatedPlaceholder name="big.rs" reason="budget_exhausted" />,
-      ),
+      renderedText(<TruncatedPlaceholder name="big.rs" reason="budget_exhausted" />),
     ).toContain("too many files");
-    expect(renderedText(<TruncatedPlaceholder name="big.rs" />)).toContain(
-      "too large",
-    );
+    expect(renderedText(<TruncatedPlaceholder name="big.rs" />)).toContain("too large");
   });
 
   test("SymlinkOrSubmodulePlaceholder shows the kind", () => {
-    expect(
-      renderedText(
-        <SymlinkOrSubmodulePlaceholder name="lnk" kind="submodule" />,
-      ),
-    ).toContain("submodule");
+    expect(renderedText(<SymlinkOrSubmodulePlaceholder name="lnk" kind="submodule" />)).toContain(
+      "submodule",
+    );
   });
 
   test("DegradedBanner renders nothing for sandbox_gone", () => {
@@ -152,8 +142,6 @@ describe("placeholder rendering", () => {
   });
 
   test("DegradedBanner picks copy based on reason", () => {
-    expect(
-      renderedText(<DegradedBanner reason="provider_unsupported" />),
-    ).toContain("provider");
+    expect(renderedText(<DegradedBanner reason="provider_unsupported" />)).toContain("provider");
   });
 });

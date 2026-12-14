@@ -37,8 +37,7 @@ mock.module("@assistant-ui/react", () => ({
   },
   ThreadPrimitive: {
     ...realAssistantUi.ThreadPrimitive,
-    If: (props: { children?: React.ReactNode }) =>
-      createElement("div", null, props.children),
+    If: (props: { children?: React.ReactNode }) => createElement("div", null, props.children),
   },
 }));
 

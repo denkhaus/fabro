@@ -11,11 +11,7 @@ function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>
   return (node.children ?? []).map(textFromNode).join("");
 }
 
-function CaptureToastApi({
-  onReady,
-}: {
-  onReady?: (api: ReturnType<typeof useToast>) => void;
-}) {
+function CaptureToastApi({ onReady }: { onReady?: (api: ReturnType<typeof useToast>) => void }) {
   const api = useToast();
   onReady?.(api);
 
@@ -28,9 +24,7 @@ function SonnerToastText() {
   return (
     <output aria-live="polite">
       {toasts.map((toast) => (
-        <p key={toast.id}>
-          {typeof toast.title === "function" ? toast.title() : toast.title}
-        </p>
+        <p key={toast.id}>{typeof toast.title === "function" ? toast.title() : toast.title}</p>
       ))}
     </output>
   );
@@ -46,15 +40,16 @@ async function flushSonnerUpdates() {
 describe("useToast", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    (globalThis as { requestAnimationFrame?: (callback: FrameRequestCallback) => number }).requestAnimationFrame = (
-      callback,
-    ) => setTimeout(callback, 0) as unknown as number;
+    (
+      globalThis as { requestAnimationFrame?: (callback: FrameRequestCallback) => number }
+    ).requestAnimationFrame = (callback) => setTimeout(callback, 0) as unknown as number;
   });
 
   afterEach(() => {
     sonnerToast.dismiss();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
-    delete (globalThis as { requestAnimationFrame?: (callback: FrameRequestCallback) => number }).requestAnimationFrame;
+    delete (globalThis as { requestAnimationFrame?: (callback: FrameRequestCallback) => number })
+      .requestAnimationFrame;
   });
 
   test("push renders a Sonner toast with the message", async () => {
@@ -108,12 +103,10 @@ describe("useToast", () => {
     await flushSonnerUpdates();
 
     expect(textFromNode(renderer!.toJSON())).toContain("Conflict");
-    expect(
-      sonnerToast.getToasts().find((toast) => toast.id === toastId),
-    ).toMatchObject({
+    expect(sonnerToast.getToasts().find((toast) => toast.id === toastId)).toMatchObject({
       duration: Infinity,
-      title:    "Conflict",
-      type:     "error",
+      title: "Conflict",
+      type: "error",
     });
 
     await act(async () => {

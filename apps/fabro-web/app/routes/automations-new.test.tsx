@@ -20,27 +20,23 @@ const queryCalls: Array<{ hook: string; id: string | undefined }> = [];
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 let teardownReactEnv: (() => void) | undefined;
 
-const createAutomationMock = mock((_payload: unknown) =>
-  Promise.resolve({ data: {} }),
-);
+const createAutomationMock = mock((_payload: unknown) => Promise.resolve({ data: {} }));
 const swrMutateMock = mock((_key: unknown) => Promise.resolve(undefined));
 
 mock.module("@headlessui/react", () => ({
   Dialog: ({ open, children }: any) =>
     open ? createElement("div", { role: "dialog" }, children) : null,
-  DialogPanel: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  DialogTitle: ({ children, ...props }: any) =>
-    createElement("h2", props, children),
+  DialogPanel: ({ children, ...props }: any) => createElement("div", props, children),
+  DialogTitle: ({ children, ...props }: any) => createElement("h2", props, children),
   Switch: ({ checked, onChange, children, ...props }: any) =>
     createElement(
       "button",
       {
         ...props,
-        type:           "button",
-        role:           "switch",
+        type: "button",
+        role: "switch",
         "aria-checked": checked,
-        onClick:        () => onChange(!checked),
+        onClick: () => onChange(!checked),
       },
       children,
     ),
@@ -53,36 +49,36 @@ const realQueries = await import("../lib/queries");
 mock.module("../lib/queries", () => ({
   ...realQueries,
   useWorkProjects: () => ({
-    data:      { data: currentWorkProjects, meta: { total: currentWorkProjects.length } },
-    error:     null,
+    data: { data: currentWorkProjects, meta: { total: currentWorkProjects.length } },
+    error: null,
     isLoading: false,
   }),
   useEnvironments: () => ({
-    data:      { data: currentEnvironments, meta: { total: currentEnvironments.length } },
-    error:     currentEnvironmentsError,
+    data: { data: currentEnvironments, meta: { total: currentEnvironments.length } },
+    error: currentEnvironmentsError,
     isLoading: false,
   }),
   useRun: (id: string | undefined) => {
     queryCalls.push({ hook: "useRun", id });
     return {
-      data:      currentRun,
-      error:     currentRunError,
+      data: currentRun,
+      error: currentRunError,
       isLoading: currentRunLoading,
     };
   },
   useRunSettings: (id: string | undefined) => {
     queryCalls.push({ hook: "useRunSettings", id });
     return {
-      data:      currentRunSettings,
-      error:     null,
+      data: currentRunSettings,
+      error: null,
       isLoading: false,
     };
   },
   useRunState: (id: string | undefined) => {
     queryCalls.push({ hook: "useRunState", id });
     return {
-      data:      currentRunState,
-      error:     null,
+      data: currentRunState,
+      error: null,
       isLoading: currentRunStateLoading,
     };
   },
@@ -112,73 +108,73 @@ mock.restore();
 
 function makeRun(overrides: Record<string, unknown> = {}) {
   return {
-    id:               "run_1",
-    children_count:   0,
-    goal:             "Fix CI",
-    title:            "Fix failing tests",
-    workflow:         {
-      slug:       "fix-ci",
-      name:       "Fix CI",
+    id: "run_1",
+    children_count: 0,
+    goal: "Fix CI",
+    title: "Fix failing tests",
+    workflow: {
+      slug: "fix-ci",
+      name: "Fix CI",
       graph_name: "ci_graph",
       node_count: 0,
       edge_count: 0,
     },
-    automation:       null,
-    repository:       {
-      name:       "fallback/repo",
+    automation: null,
+    repository: {
+      name: "fallback/repo",
       origin_url: "https://github.com/fallback/repo.git",
-      provider:   "github",
+      provider: "github",
     },
-    created_by:       TEST_PRINCIPAL,
-    origin:           { kind: "api" },
-    labels:           {},
-    lifecycle:        {
-      status:          { kind: "succeeded", reason: "completed" },
-      approval:        null,
+    created_by: TEST_PRINCIPAL,
+    origin: { kind: "api" },
+    labels: {},
+    lifecycle: {
+      status: { kind: "succeeded", reason: "completed" },
+      approval: null,
       pending_control: null,
-      queue_position:  null,
-      error:           null,
-      archived:        false,
-      archived_at:     null,
+      queue_position: null,
+      error: null,
+      archived: false,
+      archived_at: null,
     },
-    sandbox:          {
-      kind:     "ready",
-      plan:     { provider: "docker", image: null, snapshot: null },
+    sandbox: {
+      kind: "ready",
+      plan: { provider: "docker", image: null, snapshot: null },
       instance: {
         provider: "docker",
-        image:    null,
+        image: null,
         snapshot: null,
-        runtime:  {
-          id:                "container_1",
+        runtime: {
+          id: "container_1",
           working_directory: "/workspace",
-          repo_cloned:       true,
-          clone_origin_url:  "https://github.com/qltysh/fabro.git",
-          clone_branch:      "feature/from-run",
+          repo_cloned: true,
+          clone_origin_url: "https://github.com/qltysh/fabro.git",
+          clone_branch: "feature/from-run",
         },
       },
     },
-    models:           [],
+    models: [],
     source_directory: null,
-    timestamps:       {
-      created_at:     "2026-04-20T12:00:00Z",
-      started_at:     null,
-      last_event_at:  null,
-      completed_at:   null,
+    timestamps: {
+      created_at: "2026-04-20T12:00:00Z",
+      started_at: null,
+      last_event_at: null,
+      completed_at: null,
     },
-    timing:           null,
-    usage:          makeUsage(),
-    size:             "XS",
-    ask_fabro:        {
-      available:          false,
+    timing: null,
+    usage: makeUsage(),
+    size: "XS",
+    ask_fabro: {
+      available: false,
       unavailable_reason: "no_sandbox",
-      default_model:      null,
+      default_model: null,
     },
-    diff:             null,
-    pull_request:     null,
+    diff: null,
+    pull_request: null,
     current_question: null,
-    superseded_by:    null,
-    retried_from:     null,
-    links:            { web: null },
+    superseded_by: null,
+    retried_from: null,
+    links: { web: null },
     ...overrides,
   };
 }
@@ -187,14 +183,14 @@ function makeRunSettings() {
   return {
     run: {
       environment: {
-        id:       "default",
+        id: "default",
         provider: "docker",
       },
       scm: {
-        provider:   "github",
-        owner:      "qltysh",
+        provider: "github",
+        owner: "qltysh",
         repository: "fabro",
-        github:     null,
+        github: null,
       },
     },
   };
@@ -204,11 +200,11 @@ async function renderAutomationsNew(initialEntry: string) {
   const router = createMemoryRouter(
     [
       {
-        path:    "/automations",
+        path: "/automations",
         element: <div data-route="automations">Automations</div>,
       },
       {
-        path:    "/automations/new",
+        path: "/automations/new",
         element: <AutomationsNew />,
       },
     ],
@@ -235,11 +231,7 @@ function fieldValue(renderer: TestRenderer.ReactTestRenderer, label: string) {
   return byLabel(renderer, label).props.value;
 }
 
-function changeField(
-  renderer: TestRenderer.ReactTestRenderer,
-  label: string,
-  value: string,
-) {
+function changeField(renderer: TestRenderer.ReactTestRenderer, label: string, value: string) {
   act(() => {
     byLabel(renderer, label).props.onChange({ target: { value } });
   });
@@ -250,9 +242,7 @@ function switchChecked(renderer: TestRenderer.ReactTestRenderer, label: string) 
   return props["aria-checked"] ?? props.checked;
 }
 
-function textFromNode(
-  node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>,
-): string {
+function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>): string {
   if (!node) return "";
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(textFromNode).join(" ");
@@ -305,7 +295,9 @@ describe("AutomationsNew", () => {
     expect(switchChecked(renderer, "Enable manual and API triggers")).toBe(true);
     expect(switchChecked(renderer, "Enable scheduled triggers")).toBe(false);
     expect(switchChecked(renderer, "Use a remote workflow")).toBe(false);
-    expect(renderer.root.findAllByProps({ "aria-label": "Remote workflow repository" })).toHaveLength(0);
+    expect(
+      renderer.root.findAllByProps({ "aria-label": "Remote workflow repository" }),
+    ).toHaveLength(0);
   });
 
   test("environment selector offers Docker and Daytona but not local", async () => {
@@ -328,9 +320,7 @@ describe("AutomationsNew", () => {
     expect(textFromNode(renderer.toJSON())).toContain(
       "No Docker or Daytona environments are available",
     );
-    expect(
-      renderer.root.findByProps({ type: "submit" }).props.disabled,
-    ).toBe(true);
+    expect(renderer.root.findByProps({ type: "submit" }).props.disabled).toBe(true);
   });
 
   test("creation sends the selected environment id", async () => {
@@ -348,7 +338,7 @@ describe("AutomationsNew", () => {
     expect(createAutomationMock).toHaveBeenCalledTimes(1);
     expect(createAutomationMock.mock.calls[0]?.[0]).toMatchObject({
       environment_id: "daytona-smoke",
-      work_project:   "fabro",
+      work_project: "fabro",
     });
   });
 
@@ -379,9 +369,7 @@ describe("AutomationsNew", () => {
     expect(switchChecked(renderer, "Enable manual and API triggers")).toBe(true);
     expect(switchChecked(renderer, "Enable scheduled triggers")).toBe(false);
     expect(switchChecked(renderer, "Use a remote workflow")).toBe(false);
-    expect(
-      renderer.root.findAllByProps({ "aria-label": "Cron expression" }),
-    ).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ "aria-label": "Cron expression" })).toHaveLength(0);
     expect(queryCalls).toContainEqual({ hook: "useRun", id: "run_1" });
     expect(queryCalls).toContainEqual({ hook: "useRunState", id: "run_1" });
     expect(queryCalls).toContainEqual({ hook: "useRunSettings", id: "run_1" });
@@ -393,11 +381,11 @@ describe("AutomationsNew", () => {
     currentRunState = {
       spec: {
         target: {
-          kind:   "git",
-          repo:   "canonical/repo",
+          kind: "git",
+          repo: "canonical/repo",
           branch: "release",
-          tag:    "v2.0.0",
-          sha:    "0123456789abcdef0123456789abcdef01234567",
+          tag: "v2.0.0",
+          sha: "0123456789abcdef0123456789abcdef01234567",
         },
       },
     };
@@ -415,8 +403,8 @@ describe("AutomationsNew", () => {
   test("automationFormValuesFromRun kebab-cases the workflow name fallback", () => {
     const run = makeRun({
       workflow: {
-        slug:       "",
-        name:       "Patch CVEs",
+        slug: "",
+        name: "Patch CVEs",
         graph_name: "PatchCves",
         node_count: 0,
         edge_count: 0,

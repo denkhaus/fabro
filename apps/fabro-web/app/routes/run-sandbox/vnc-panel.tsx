@@ -1,20 +1,13 @@
 import { useMemo } from "react";
-import {
-  ArrowPathIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/20/solid";
+import { ArrowPathIcon, ArrowTopRightOnSquareIcon } from "@heroicons/react/20/solid";
 
 import { useSandboxVncPreview } from "../../lib/queries";
 import { ApiError } from "../../lib/api-client";
-import {
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from "../../components/state";
+import { EmptyState, ErrorState, LoadingState } from "../../components/state";
 import { SECONDARY_BUTTON_CLASS, Tooltip } from "../../components/ui";
 
 interface VncPanelProps {
-  runId:    string;
+  runId: string;
   provider: string | null;
   leading?: React.ReactNode;
 }
@@ -27,7 +20,7 @@ export function vncSupported(provider: string | null): boolean {
 }
 
 interface VncErrorState {
-  title:       string;
+  title: string;
   description: string;
   recoverable: boolean;
 }
@@ -36,44 +29,42 @@ export function describeVncError(error: unknown): VncErrorState {
   if (error instanceof ApiError) {
     if (error.status === 501) {
       return {
-        title:       "VNC not available",
-        description:
-          error.message
-          || "This sandbox provider does not expose a VNC desktop.",
+        title: "VNC not available",
+        description: error.message || "This sandbox provider does not expose a VNC desktop.",
         recoverable: false,
       };
     }
     if (error.status === 409) {
       return {
-        title:       "VNC unavailable",
+        title: "VNC unavailable",
         description:
-          error.message
-          || "Could not start the sandbox VNC service. The sandbox may not be running, or Computer Use failed to start.",
+          error.message ||
+          "Could not start the sandbox VNC service. The sandbox may not be running, or Computer Use failed to start.",
         recoverable: true,
       };
     }
     if (error.status === 404) {
       return {
-        title:       "Run not found",
+        title: "Run not found",
         description: error.message || "This run no longer has a sandbox.",
         recoverable: false,
       };
     }
     return {
-      title:       "VNC unavailable",
+      title: "VNC unavailable",
       description: error.message || "Could not load the VNC preview.",
       recoverable: true,
     };
   }
   if (error instanceof Error) {
     return {
-      title:       "VNC unavailable",
+      title: "VNC unavailable",
       description: error.message,
       recoverable: true,
     };
   }
   return {
-    title:       "VNC unavailable",
+    title: "VNC unavailable",
     description: "Could not load the VNC preview.",
     recoverable: true,
   };
@@ -88,10 +79,7 @@ export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
   );
 
   return (
-    <section
-      className="flex h-full min-h-0 flex-col"
-      aria-labelledby={`run-vnc-${runId}`}
-    >
+    <section className="flex h-full min-h-0 flex-col" aria-labelledby={`run-vnc-${runId}`}>
       <h2 id={`run-vnc-${runId}`} className="sr-only">
         VNC desktop
       </h2>
@@ -112,10 +100,7 @@ export default function VncPanel({ runId, provider, leading }: VncPanelProps) {
                 className={SECONDARY_BUTTON_CLASS}
                 aria-label="Open VNC desktop in new tab"
               >
-                <ArrowTopRightOnSquareIcon
-                  className="size-4"
-                  aria-hidden="true"
-                />
+                <ArrowTopRightOnSquareIcon className="size-4" aria-hidden="true" />
               </a>
             </Tooltip>
           )}
@@ -155,7 +140,7 @@ function StatusPill({
 }: {
   provider: string | null;
   loading: boolean;
-  error:   VncErrorState | null;
+  error: VncErrorState | null;
 }) {
   const { dot, label } = pillState({ provider, loading, error });
   return (
@@ -167,7 +152,9 @@ function StatusPill({
       <span>{label}</span>
       {provider && (
         <>
-          <span className="text-fg-muted" aria-hidden="true">·</span>
+          <span className="text-fg-muted" aria-hidden="true">
+            ·
+          </span>
           <span className="font-mono text-fg-3">{provider}</span>
         </>
       )}
@@ -182,7 +169,7 @@ function pillState({
 }: {
   provider: string | null;
   loading: boolean;
-  error:   VncErrorState | null;
+  error: VncErrorState | null;
 }): { dot: string; label: string } {
   if (!vncSupported(provider)) {
     return { dot: "bg-fg-muted", label: "Unsupported" };
@@ -205,8 +192,8 @@ function VncBody({
 }: {
   provider: string | null;
   loading: boolean;
-  url:     string | null;
-  error:   VncErrorState | null;
+  url: string | null;
+  error: VncErrorState | null;
   onRetry: () => void;
 }) {
   if (!vncSupported(provider)) {

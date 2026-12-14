@@ -920,7 +920,7 @@ async fn finalize_created_run(
     {
         Ok(created) => created,
         Err(error) => {
-            tracing::error!(error = %error, error_chain = ?error_util::collect_chain(&error), "Failed to persist admitted run intent");
+            tracing::error!(error = ?error, error_chain = ?error_util::collect_chain(&error), "Failed to persist admitted run intent");
             return intent_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to persist run",
@@ -947,7 +947,7 @@ async fn finalize_created_run(
             );
         }
         Err(error) => {
-            tracing::error!(error = %error, "Failed to read admitted run summary");
+            tracing::error!(error = ?error, "Failed to read admitted run summary");
             return intent_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to read created run",
@@ -1024,14 +1024,14 @@ fn run_intent_admission_error(error: RunIntentAdmissionError) -> Response {
             ..
         }) => {
             tracing::error!(
-                error = %error,
+                error = ?error,
                 error_chain = ?error_util::collect_chain(&error),
                 "Run intent admission failed"
             );
         }
         RunIntentAdmissionError::Lowering(_) => {
             tracing::warn!(
-                error = %error,
+                error = ?error,
                 error_chain = ?error_util::collect_chain(&error),
                 "Run intent admission rejected"
             );
@@ -1042,7 +1042,7 @@ fn run_intent_admission_error(error: RunIntentAdmissionError) -> Response {
             // ("Validation failed"), and a status-only trail cost the
             // 2026-11-09 outage diagnosis hours (denkhaus/work#1234).
             tracing::warn!(
-                error = %error,
+                error = ?error,
                 error_chain = ?error_util::collect_chain(&error),
                 detail = %compiler_error_detail(compiler),
                 "Run intent admission rejected"
@@ -1386,7 +1386,7 @@ fn spawn_generated_title_task(task: GeneratedTitleTask) {
             Ok(Some(projection)) => projection.title().to_string(),
             Ok(None) => return,
             Err(err) => {
-                tracing::warn!(run_id = %task.run_id, error = %err, "Failed to load the run for its title update");
+                tracing::warn!(run_id = %task.run_id, error = ?err, "Failed to load the run for its title update");
                 return;
             }
         };
@@ -1402,7 +1402,7 @@ fn spawn_generated_title_task(task: GeneratedTitleTask) {
         )
         .await
         {
-            tracing::warn!(run_id = %task.run_id, error = %err, "Failed to record the generated run title");
+            tracing::warn!(run_id = %task.run_id, error = ?err, "Failed to record the generated run title");
         }
     });
 }
@@ -1747,7 +1747,7 @@ async fn ask_operator_question(
         )
         .await
         {
-            warn!(run_id = %id, error = %err, "the operator question's expiry record failed");
+            warn!(run_id = %id, error = ?err, "the operator question's expiry record failed");
         }
     });
 

@@ -1,19 +1,10 @@
-import {
-  useImperativeHandle,
-  useRef,
-  useState,
-  type Ref,
-} from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { StopIcon } from "@heroicons/react/20/solid";
 
 import { ApiError } from "../lib/api-client";
 import { classNames } from "../lib/class-names";
 import { useInterruptRun, useSteerRun } from "../lib/mutations";
-import {
-  DockComposer,
-  RunDockShell,
-  DOCK_HEADER_BUTTON,
-} from "./run-dock";
+import { DockComposer, RunDockShell, DOCK_HEADER_BUTTON } from "./run-dock";
 import { ErrorMessage } from "./ui";
 
 const STEER_MAX_LENGTH = 8192;
@@ -28,10 +19,7 @@ export interface SteerBarHandle {
   focus(): void;
 }
 
-export function isInterruptDisabled(
-  waitingForSteer: boolean,
-  mutationPending: boolean,
-): boolean {
+export function isInterruptDisabled(waitingForSteer: boolean, mutationPending: boolean): boolean {
   return waitingForSteer || mutationPending;
 }
 
@@ -51,11 +39,7 @@ export function steerStatusLabel(waitingForSteer: boolean): string {
   return waitingForSteer ? "Interrupted — waiting for steering" : "Steering";
 }
 
-export function SteerBar({
-  runId,
-  waitingForSteer = false,
-  ref,
-}: SteerBarProps) {
+export function SteerBar({ runId, waitingForSteer = false, ref }: SteerBarProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Steering is an occasional control, so the dock starts collapsed and
   // stays out of the way until the operator opens it.

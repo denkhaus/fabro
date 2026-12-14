@@ -18,11 +18,7 @@ import { Tooltip } from "../components/ui";
 import { eventDedupeKey } from "../lib/cross-tab-sse";
 import { formatAbsoluteTs } from "../lib/format";
 import { useLiveEventsSubscription } from "../lib/live-events";
-import {
-  debugRowSearchText,
-  debugRowsFromStream,
-  type DebugRow,
-} from "../lib/petri-stream";
+import { debugRowSearchText, debugRowsFromStream, type DebugRow } from "../lib/petri-stream";
 
 export function meta() {
   return [{ title: "Live Events — Fabro" }];
@@ -32,10 +28,7 @@ export const handle = { wide: true, fullHeight: true };
 
 export const MAX_EVENTS = 1000;
 
-export function appendLiveEvent(
-  buffer: RunStreamItem[],
-  item: RunStreamItem,
-): RunStreamItem[] {
+export function appendLiveEvent(buffer: RunStreamItem[], item: RunStreamItem): RunStreamItem[] {
   const key = rowKey(item);
   if (buffer.some((event) => rowKey(event) === key)) {
     return buffer;
@@ -72,7 +65,7 @@ export default function SettingsLiveEvents() {
   }, [rows, selectedCategories, search]);
 
   const openRow = useMemo<DebugRow | null>(
-    () => (openKey != null ? rows.find((row) => rowKey(row.item) === openKey) ?? null : null),
+    () => (openKey != null ? (rows.find((row) => rowKey(row.item) === openKey) ?? null) : null),
     [rows, openKey],
   );
   const openPayload = useMemo(
@@ -145,9 +138,7 @@ export default function SettingsLiveEvents() {
               />
             </div>
           ) : filtered.length === 0 ? (
-            <div className="px-2 py-6 text-sm text-fg-muted">
-              No events match these filters.
-            </div>
+            <div className="px-2 py-6 text-sm text-fg-muted">No events match these filters.</div>
           ) : (
             filtered.map((row) => (
               <LiveEventRow
@@ -209,9 +200,7 @@ function LiveEventRow({
       >
         {debugCategoryLabel(category)}
       </span>
-      <span className="min-w-0 truncate font-mono text-xs text-fg-2">
-        {eventName}
-      </span>
+      <span className="min-w-0 truncate font-mono text-xs text-fg-2">{eventName}</span>
       <span className="min-w-0 truncate font-mono text-xs">
         <Link
           to={`/runs/${runId}`}
@@ -221,9 +210,7 @@ function LiveEventRow({
           {runId}
         </Link>
       </span>
-      <span className="min-w-0 truncate font-mono text-xs text-fg-muted">
-        {stage ?? ""}
-      </span>
+      <span className="min-w-0 truncate font-mono text-xs text-fg-muted">{stage ?? ""}</span>
       <Tooltip label={formatAbsoluteTs(row.ts)}>
         <span className="font-mono text-xs tabular-nums text-fg-muted">
           {formatAbsoluteTs(row.ts)}

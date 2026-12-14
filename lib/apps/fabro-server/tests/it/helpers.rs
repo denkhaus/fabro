@@ -27,7 +27,6 @@ pub(crate) const MINIMAL_DOT: &str = r#"digraph Test {
 }"#;
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
-pub(crate) const POLL_ATTEMPTS: usize = 500;
 
 /// Wall-clock budget for convergence polls (work#2028). An attempt-count
 /// budget shrinks exactly when it is needed most: under the full-parallel

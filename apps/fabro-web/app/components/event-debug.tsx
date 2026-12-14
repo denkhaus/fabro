@@ -1,10 +1,5 @@
 import { useMemo, useState } from "react";
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from "@headlessui/react";
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from "@headlessui/react";
 import { XMarkIcon } from "@heroicons/react/24/outline";
 import {
   CheckIcon,
@@ -69,9 +64,7 @@ export function DebugEventRow({
       >
         {debugCategoryLabel(category)}
       </span>
-      <span className="min-w-0 truncate font-mono text-xs text-fg-2">
-        {eventName}
-      </span>
+      <span className="min-w-0 truncate font-mono text-xs text-fg-2">{eventName}</span>
       <Tooltip label={formatAbsoluteTs(event.ts)}>
         <span className="font-mono text-xs tabular-nums text-fg-muted">
           {formatElapsed(event.ts, runStart)}
@@ -141,11 +134,7 @@ export function DebugEventDetailsPanel({
   onClose: () => void;
 }) {
   return (
-    <DetailsPanel
-      title={event?.event ?? ""}
-      isOpen={event != null}
-      onClose={onClose}
-    >
+    <DetailsPanel title={event?.event ?? ""} isOpen={event != null} onClose={onClose}>
       {event ? <DebugEventDetails event={event} /> : null}
     </DetailsPanel>
   );
@@ -273,11 +262,7 @@ const BAR_SELECTED_HEIGHT = 28;
 const BAR_WIDTH = 4;
 const STRIP_MAX_MARKERS = 600;
 
-function sampleStripItems<T>(
-  items: T[],
-  maxItems: number,
-  keep: (item: T) => boolean,
-): T[] {
+function sampleStripItems<T>(items: T[], maxItems: number, keep: (item: T) => boolean): T[] {
   if (items.length <= maxItems) return items;
 
   const indices = new Set<number>();
@@ -335,31 +320,21 @@ export function DebugDnaStrip({
     }
     if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
     const startCandidate = runStart ? Date.parse(runStart) : Number.NaN;
-    const start = Number.isFinite(startCandidate)
-      ? Math.min(startCandidate, min)
-      : min;
+    const start = Number.isFinite(startCandidate) ? Math.min(startCandidate, min) : min;
     const duration = Math.max(1, max - start);
     return { start, duration };
   }, [events, runStart]);
 
   if (!range) {
     return (
-      <div
-        className="rounded-md bg-overlay"
-        style={{ height: STRIP_HEIGHT }}
-        aria-hidden="true"
-      />
+      <div className="rounded-md bg-overlay" style={{ height: STRIP_HEIGHT }} aria-hidden="true" />
     );
   }
 
-  const hoveredEvent =
-    hover != null ? visibleEventBySeq.get(hover.seq) ?? null : null;
+  const hoveredEvent = hover != null ? (visibleEventBySeq.get(hover.seq) ?? null) : null;
 
   return (
-    <div
-      className="relative rounded-md bg-overlay px-1.5"
-      style={{ height: STRIP_HEIGHT }}
-    >
+    <div className="relative rounded-md bg-overlay px-1.5" style={{ height: STRIP_HEIGHT }}>
       <div className="relative h-full">
         {visibleEvents.map((event) => {
           const ms = Date.parse(event.ts);
@@ -395,9 +370,7 @@ export function DebugDnaStrip({
                   rect: e.currentTarget.getBoundingClientRect(),
                 })
               }
-              onMouseLeave={() =>
-                setHover((cur) => (cur?.seq === event.seq ? null : cur))
-              }
+              onMouseLeave={() => setHover((cur) => (cur?.seq === event.seq ? null : cur))}
               onClick={() => onSelect(event.seq)}
               className="absolute -translate-x-1/2 cursor-pointer rounded-[1.5px] border-0 p-0 transition-all duration-100 ease-out"
               style={{
@@ -475,9 +448,7 @@ const MIN_DURATION_PX = 3;
 
 export function threadSelectionId(selection: ThreadDnaSelection): number {
   const turnIndex =
-    selection.kind === "single"
-      ? selection.turnIndex
-      : selection.childTurnIndices[0];
+    selection.kind === "single" ? selection.turnIndex : selection.childTurnIndices[0];
   return turnIndex * 2 + (selection.kind === "group" ? 1 : 0);
 }
 
@@ -523,20 +494,16 @@ export function ThreadDnaStrip({
   selection: ThreadDnaSelection | null;
   onSelect: (s: ThreadDnaSelection) => void;
 }) {
-  const [hover, setHover] = useState<{ id: number; rect: DOMRect } | null>(
-    null,
-  );
+  const [hover, setHover] = useState<{ id: number; rect: DOMRect } | null>(null);
   const visibleItems = useMemo(
-    () => sampleStripItems(items, STRIP_MAX_MARKERS, (item) =>
-      threadSelectionsEqual(item.selection, selection)
-    ),
+    () =>
+      sampleStripItems(items, STRIP_MAX_MARKERS, (item) =>
+        threadSelectionsEqual(item.selection, selection),
+      ),
     [items, selection],
   );
   const visibleItemById = useMemo(
-    () =>
-      new Map(
-        visibleItems.map((item) => [threadSelectionId(item.selection), item]),
-      ),
+    () => new Map(visibleItems.map((item) => [threadSelectionId(item.selection), item])),
     [visibleItems],
   );
 
@@ -551,18 +518,11 @@ export function ThreadDnaStrip({
 
   if (items.length === 0) {
     return (
-      <div
-        className="rounded-md bg-overlay"
-        style={{ height: STRIP_HEIGHT }}
-        aria-hidden="true"
-      />
+      <div className="rounded-md bg-overlay" style={{ height: STRIP_HEIGHT }} aria-hidden="true" />
     );
   }
 
-  const hoveredItem =
-    hover != null
-      ? visibleItemById.get(hover.id) ?? null
-      : null;
+  const hoveredItem = hover != null ? (visibleItemById.get(hover.id) ?? null) : null;
 
   return (
     <div
@@ -586,9 +546,7 @@ export function ThreadDnaStrip({
                 bottom: 0,
                 background: baseColor,
                 opacity: 1,
-                boxShadow: isSelected
-                  ? "0 0 0 1px rgba(255,255,255,0.55)"
-                  : "none",
+                boxShadow: isSelected ? "0 0 0 1px rgba(255,255,255,0.55)" : "none",
               }
             : {
                 left: `${leftPct}%`,
@@ -597,9 +555,7 @@ export function ThreadDnaStrip({
                 bottom: 0,
                 background: baseColor,
                 opacity: isSelected || isHovered ? 1 : 0.9,
-                boxShadow: isSelected
-                  ? "0 0 0 1px rgba(255,255,255,0.55)"
-                  : "none",
+                boxShadow: isSelected ? "0 0 0 1px rgba(255,255,255,0.55)" : "none",
               };
 
           return (
@@ -614,9 +570,7 @@ export function ThreadDnaStrip({
                   rect: e.currentTarget.getBoundingClientRect(),
                 })
               }
-              onMouseLeave={() =>
-                setHover((cur) => (cur?.id === id ? null : cur))
-              }
+              onMouseLeave={() => setHover((cur) => (cur?.id === id ? null : cur))}
               onClick={() => onSelect(item.selection)}
               className="absolute cursor-pointer rounded-[2px] border-0 p-0 transition-all duration-100 ease-out"
               style={style}
@@ -631,16 +585,9 @@ export function ThreadDnaStrip({
   );
 }
 
-function ThreadDnaPopover({
-  item,
-  anchorRect,
-}: {
-  item: ThreadDnaItem;
-  anchorRect: DOMRect;
-}) {
+function ThreadDnaPopover({ item, anchorRect }: { item: ThreadDnaItem; anchorRect: DOMRect }) {
   const elapsed = formatThreadElapsed(item.startMs);
-  const duration =
-    item.durationMs > 0 ? formatThreadDuration(item.durationMs) : "instant";
+  const duration = item.durationMs > 0 ? formatThreadDuration(item.durationMs) : "instant";
   return (
     <FloatingTooltip rect={anchorRect} placement="top">
       {`${THREAD_CATEGORY_LABEL[item.category]} · ${item.label} · ${elapsed} · ${duration}`}

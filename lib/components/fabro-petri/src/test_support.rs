@@ -17,7 +17,6 @@ use fabro_store::{
     PlatformRecord, PlatformRecordKind, RunProjection, StagePosition, StoredPlatformRecord,
 };
 use fabro_types::{BlobHash, RunId};
-use fabro_util::error::collect_chain;
 use fabro_util::sync;
 use petri_execution::events::{self, RunEvent};
 use petri_execution::{Access, CoordinatorEvent, RunKey, RunStore as _};
@@ -155,7 +154,7 @@ pub async fn rebuild(
         Ok(logs) => events::replay_run(&*logs)
             .await
             .inspect_err(|error| {
-                warn!(error = %collect_chain(error).join(": "), "rebuild: the run does not replay");
+                warn!(error = ?error, "rebuild: the run does not replay");
             })
             .unwrap_or_default(),
         Err(StoreError::NotFound { .. }) => Vec::new(),

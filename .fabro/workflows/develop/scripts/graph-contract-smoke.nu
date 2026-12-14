@@ -65,10 +65,13 @@
 #      stays the empty fs_write capability denial; the reviewer prompt
 #      names the pull doors and no longer re-teaches the read-only
 #      recital (ADR-0051 deletion contract — the graph attributes are
-#      the mechanical owner). The planner and implementer KEEP
-#      x.fs_hide=".agents/**" as the DELIVERY exclusion: the checkpoint
-#      quarantines those paths from the commit and names them as
-#      deferrals — the loop's bookkeeping is never the line's delivery.
+#      the mechanical owner). work#1648: the DELIVERY exclusion is
+#      GRAPH-LEVEL — one x.delivery_exclude=".agents/**" on the graph
+#      block that every stage checkpoint honors by default, overridable
+#      per node; the per-node x.fs_hide enumeration retired (it drifted
+#      by construction). The checkpoint quarantines those paths from the
+#      commit and names them as deferrals — the loop's bookkeeping is
+#      never the line's delivery.
 #   11. The condensed tester gate (denkhaus/work#1772): the tester node
 #      runs the gate with --condensed — the engine caps stage output
 #      (petri OUTPUT_CAP front-drop, the line caps,
@@ -165,17 +168,22 @@ def main [] {
     # 3. retired nodes stay retired (comment-STRIPPED lines only — the
     # rationale comments name them by design)
     let code = ($lines | each {|l| ($l | split row '//' | first)})
-    # 10a. ADR-0051 delivery exclusion: EVERY committing stage carries
-    # x.fs_hide=".agents/**" — planner, implementer, tester, evidence,
-    # reporter. A checkpoint with an inert scope would carry a file a
-    # prior stage quarantined: the committing node's scope is the gate
-    # (work#1624's probe-09 drive proved the hole live — the
-    # unrestricted exit stage re-committed the quarantined file). The
-    # REVIEWER carries no hide: its empty fs_write quarantines every
-    # write anyway.
-    let hiding_nodes = ($code | where {|l| ($l | str contains 'x.fs_hide')})
-    if ($hiding_nodes | length) != 6 {
-        fail $"the develop graph must carry exactly six delivery-exclusion hides — planner, implementer, tester, evidence, reporter, ts_client_regen on .agents/**: ($hiding_nodes | to json -r)"
+    # 10a. work#1648: the delivery exclusion is GRAPH-LEVEL — exactly
+    # ONE x.delivery_exclude=".agents/**" on the graph block, honored by
+    # every stage checkpoint by default (envelope-declaring or not), so
+    # a new committing stage cannot re-open the hole work#1624's
+    # probe-09 drive proved live (the unrestricted exit stage
+    # re-committed a quarantined file). The per-node x.fs_hide
+    # enumeration is GONE: it drifted by construction. The REVIEWER
+    # stays exclusion-clean on the write side through its empty
+    # fs_write.
+    let delivery_attr = ($code | where {|l| ($l | str trim | str trim -r -c ',') == 'x.delivery_exclude=".agents/**"'})
+    if ($delivery_attr | length) != 1 {
+        fail $"the develop graph must carry exactly ONE graph-level delivery exclusion — x.delivery_exclude on the graph block set to .agents/** (work#1648): ($delivery_attr | to json -r)"
+    }
+    let node_hides = ($code | where {|l| ($l | str contains 'x.fs_hide')})
+    if ($node_hides | length) != 0 {
+        fail $"per-node x.fs_hide carries the retired delivery-exclusion enumeration (work#1648) — the graph-level x.delivery_exclude is the one owner: ($node_hides | to json -r)"
     }
     for node in ["tracker_guard" "claim_check" "gatebounce"] {
         if ($code | any {|l| ($l | str contains $node)}) {
@@ -442,9 +450,9 @@ def main [] {
     if not ($regen_block | any {|l| ($l | str trim | str trim -r -c ',') == 'script="nu .fabro/workflows/develop/scripts/ts-client-regen.nu"'}) {
         fail 'ts_client_regen must run ts-client-regen.nu — the diff-scoped regen script (work#1758)'
     }
-    if not ($regen_block | any {|l| ($l | str trim | str trim -r -c ',') == 'x.fs_hide=".agents/**"'}) {
-        fail 'ts_client_regen missing the .agents delivery exclusion — its checkpoint carries the regenerated client (the ADR-0051 committing-stage contract)'
-    }
+    # work#1648: the regen node's delivery exclusion rides the
+    # graph-level x.delivery_exclude (pinned above) — no per-node
+    # attribute to check here anymore.
     let regen_exits = ($lines | where {|l| ($l | str contains 'ts_client_regen -> reporter')})
     if (($regen_exits | length) != 1) {
         fail $"ts_client_regen must have exactly ONE edge to reporter, found ($regen_exits | length) — the regen stage never reds, the reporter follows unconditionally (work#1758)"
@@ -475,5 +483,5 @@ def main [] {
         fail 'planner prompt names no release tool — the candidate-iteration release-and-ask-again loop is unexecutable without fabro_work_release'
     }
 
-    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim through the platform (work#1620, the prose rule stays deleted), the failed-planner route ends red through its hop (work#1865), the no-code-change laps park through their hops (work#1994), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the six committing stages keep the .agents delivery exclusion (work#1624, ADR-0051), the tester runs the condensed gate (work#1772), the Approved verdict hops through the diff-scoped TS-client regen before the reporter (work#1758)'
+    print 'graph-contract-smoke: OK — planner ungated+tool-claiming, preflight report-only on the granted item, retired nodes absent, placement guard wired, the reporter records facts through the channel, no close authority, failed exits release their claim through the platform (work#1620, the prose rule stays deleted), the failed-planner route ends red through its hop (work#1865), the no-code-change laps park through their hops (work#1994), the pull reviewer grants fabro_run_diffs+fabro_blob with no reviewer hide and the write denial intact, the graph-level x.delivery_exclude owns the .agents delivery exclusion for every stage checkpoint (work#1648, work#1624, ADR-0051; the per-node enumeration retired), the tester runs the condensed gate (work#1772), the Approved verdict hops through the diff-scoped TS-client regen before the reporter (work#1758)'
 }

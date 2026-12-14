@@ -110,7 +110,7 @@ function McpServersPanel({ servers }: { servers: McpServer[] }) {
       if (cause instanceof ApiError && cause.status === 409) {
         await mutate(queryKeys.mcpServers.list());
         toast.push({
-          tone:    "error",
+          tone: "error",
           message: "This MCP server changed before it could be deleted. Refresh and try again.",
         });
       } else {
@@ -131,9 +131,7 @@ function McpServersPanel({ servers }: { servers: McpServer[] }) {
     <>
       <Panel title="MCP servers">
         {servers.length === 0 ? (
-          <div className="px-4 py-6 text-sm text-fg-muted">
-            No MCP servers defined yet.
-          </div>
+          <div className="px-4 py-6 text-sm text-fg-muted">No MCP servers defined yet.</div>
         ) : (
           servers.map((server) => (
             <McpServerRow
@@ -150,8 +148,8 @@ function McpServersPanel({ servers }: { servers: McpServer[] }) {
         title="Delete MCP server"
         description={
           <>
-            Delete <span className="font-mono text-fg-2">{pendingDelete?.id}</span>? Workflows
-            that enable this server will fail until it is recreated.
+            Delete <span className="font-mono text-fg-2">{pendingDelete?.id}</span>? Workflows that
+            enable this server will fail until it is recreated.
           </>
         }
         confirmLabel="Delete"
@@ -186,7 +184,9 @@ function McpServerRow({
           <Badge>{server.transport.type}</Badge>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs/5 text-fg-3">
-          <span className="truncate font-mono" title={server.id}>{server.id}</span>
+          <span className="truncate font-mono" title={server.id}>
+            {server.id}
+          </span>
           {server.description ? <span className="truncate">{server.description}</span> : null}
         </div>
       </div>
@@ -206,7 +206,9 @@ function transportSummary(server: McpServer): string | null {
       return server.transport.url;
     case "sandbox": {
       const command = server.transport.command.join(" ");
-      return command ? `${command} · port ${server.transport.port}` : `port ${server.transport.port}`;
+      return command
+        ? `${command} · port ${server.transport.port}`
+        : `port ${server.transport.port}`;
     }
   }
 }

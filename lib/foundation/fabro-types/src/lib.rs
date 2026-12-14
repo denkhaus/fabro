@@ -68,6 +68,9 @@ pub mod usage_rollup;
 pub mod variable;
 pub mod verdict_grammar;
 pub mod work_item;
+pub mod work_priority;
+
+pub use work_priority::WorkPriority;
 pub mod workflow_path;
 pub mod workflow_version;
 pub mod workflow_version_id;
@@ -155,9 +158,10 @@ pub use run_intent::{
 };
 pub use run_projection::{
     CURRENT_SEED_ID_CONTEXT_KEY, CheckpointRecord, ForkOrigin, ObservationCategory, ObservationRef,
-    OrchestrationField, OrchestrationVerdict, PendingInterviewRecord, RunArtifact, RunProjection,
-    StageContextWindow, StageContextWindowUnavailableReason, StageInferenceProjection,
-    StageModelUsage, StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
+    OrchestrationField, OrchestrationVerdict, PendingInterviewRecord, RunArtifact,
+    RunOrchestrationVerdict, RunProjection, StageContextWindow,
+    StageContextWindowUnavailableReason, StageInferenceProjection, StageModelUsage,
+    StageObservation, StageProjection, StageToolBatchProjection, first_event_seq,
 };
 pub use run_sandbox::{
     RUN_FILE_READ_MAX_BYTES, RunSandbox, RunSandboxFailure, RunSandboxInstance, RunSandboxKind,
@@ -187,7 +191,9 @@ pub use session::{
     AskFabroCapability, RunSessionMetadata, SessionDetail, SessionId, SessionStatus,
     SessionSummary, SessionTurn, SetSessionCapabilityRequest, TurnId,
 };
-pub use session_event::{SessionEvent, SessionEventBody};
+pub use session_event::{
+    SessionEvent, SessionEventBody, SessionToolDoor, SessionToolDoorCallProps,
+};
 pub use session_transcript::{
     SessionTranscript, SessionTranscriptBudget, SessionTranscriptMessage, SessionTranscriptRole,
     SessionTranscriptToolCalls,

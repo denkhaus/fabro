@@ -11,6 +11,12 @@
 #   2. the stat map — one +adds/-dels line per changed file since the
 #      run base, tagged seed/churn: the completeness checklist the
 #      reviewer pulls against (the fabro-b798 contract, pull-shaped);
+#   2b. the mode-change list — `git diff --summary` mode-change lines
+#      for tracked files whose executable bit flipped since the run
+#      base (work#2128: the harness edit tool resets 100755 -> 100644
+#      on executable loop-asset scripts and the blob patch carries NO
+#      mode line, so this record is the only mechanical surface the
+#      regression can surface on);
 #   3. the classification — the seed-work file list (review scope,
 #      source before docs) and the loop-churn counts;
 #   4. the anomaly list — loop paths changed alongside seed work that
@@ -564,6 +570,33 @@ def stat-map-section [seed_rows: list, churn_rows: list]: nothing -> string {
     $head + ($seed_lines | append $churn_lines | str join "\n") + "\n"
 }
 
+# work#2128: mode-change rows since the run base — `git diff --summary`
+# emits one " mode change <old> => <new> <path>" line per tracked file
+# whose mode flipped. This is the ONLY surface that names a 100755 ->
+# 100644 reset of an executable loop-asset script (the harness edit
+# tool's known mode reset, work#1932's review-side effect): numstat
+# shows no delta and no blob patch carries a mode line. Fail-open like
+# every read here: a failed summary read classifies no mode changes
+# (never a stage failure).
+def mode-change-rows [base: string]: nothing -> list<record<old: string, new: string, path: string>> {
+    let out = (do { git diff --summary $base } | complete)
+    if $out.exit_code != 0 { return [] }
+    ($out.stdout | parse --regex '(?m)^ mode change (?P<old>\d+) => (?P<new>\d+) (?P<path>.+)$')
+}
+
+# work#2128: the mode-change record — one line per mode flip, the
+# `git diff --summary` form, right under the stat map. Pure: rows in,
+# text out. No diff text rides here (ADR-0051): a summary mode line is
+# metadata, not patch content.
+def mode-change-section [rows: list]: nothing -> string {
+    let head = "\n== mode changes: git diff --summary mode-change lines since run base \(a tracked executable script whose mode flipped shows HERE — the blob patch carries NO mode line, work#2128; re-apply the exec bit before merging\) ==\n"
+    if ($rows | is-empty) {
+        return ($head + "(no mode changes since run base)\n")
+    }
+    let lines = ($rows | each {|r| $"($r.path) mode ($r.old) => ($r.new)" } | str join "\n")
+    $head + $lines + "\n"
+}
+
 def seed-work-files-section [seed_rows: list]: nothing -> string {
     let head = "\n== seed work: changed files (review scope — pull each file's patch) ==\n"
     if ($seed_rows | is-empty) {
@@ -688,6 +721,7 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     # last are the least load-bearing (the worktree state).
     let integrity = (integrity-section $base.short $seed_desc $diff_desc $seed_rows $churn_rows $wt.label)
     let stat_map = (stat-map-section $seed_rows $churn_rows)
+    let mode_sec = (mode-change-section (mode-change-rows $base.base))
     let files = (seed-work-files-section $seed_rows)
     let churn = (loop-churn-section $churn_rows)
     # Mixed records (seed work AND loop churn) get an anomaly list
@@ -700,6 +734,7 @@ def main [--lane: string = "product", --work-item]: nothing -> nothing {
     print ($no_base_note | str trim -r -c "\n")
     print $integrity
     print-chunked $stat_map
+    print $mode_sec
     print $files
     print $churn
     if ($anomaly | is-not-empty) { print $anomaly }

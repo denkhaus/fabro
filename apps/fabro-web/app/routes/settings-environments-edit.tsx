@@ -15,11 +15,7 @@ import {
   type EnvironmentFormValues,
 } from "../components/environment-form";
 import { Panel, PanelSkeleton } from "../components/settings-panel";
-import {
-  ErrorMessage,
-  PRIMARY_BUTTON_CLASS,
-  SECONDARY_BUTTON_CLASS,
-} from "../components/ui";
+import { ErrorMessage, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from "../components/ui";
 import { useToast } from "../components/toast";
 
 export function meta() {

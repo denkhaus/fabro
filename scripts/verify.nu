@@ -36,7 +36,8 @@
 #                 work#1356 break slipped through one run late.
 #                 Plus the fabro-web lane (work#1304): when the diff touches
 #                 apps/fabro-web/** or lib/packages/** (the bun workspace
-#                 members), the web surface runs typecheck + tests. Its
+#                 members), the web surface runs format:check + typecheck +
+#                 tests (work#1992 added the biome format check). Its
 #                 cold-start arm (work#1336) installs web deps first when
 #                 node_modules is absent — a fresh checkout's first `bun
 #                 test` used to die on a missing module until a manual
@@ -76,7 +77,8 @@ source lib/verification_commons.nu
 const PINNED_TOOLCHAIN = "nightly-2026-04-14"
 
 # fabro-web lane (work#1304 + work#1336): a diff touching apps/fabro-web/**
-# or lib/packages/** gets the web surface's typecheck + tests, the Rust
+# or lib/packages/** gets the web surface's format:check (work#1992) +
+# typecheck + tests, the Rust
 # lanes' tier shape. The repo root is the bun workspace ROOT (root
 # bun.lock, bunfig.toml pins the isolated linker, Bun >= 1.3) — the
 # cold-start install runs there; app scripts resolve through
@@ -347,8 +349,9 @@ def nextest-names-tier [crate: string, names: list<string>, label: string] {
 }
 
 # The TS lane itself (work#1304): cold-start install when node_modules is
-# absent, then typecheck and the package test script (`bun run test` =
-# `bun test --parallel`). First red exits — the Rust lanes' FAIL shape
+# absent, then the format check (work#1992), typecheck and the package test
+# script (`bun run test` = `bun test --parallel`). First red exits — the Rust
+# lanes' FAIL shape
 # (captured-output tail, tier label, exit 1), never a `return`. The red
 # paths classify through the inherited-red probe (work#1771); the
 # install arm does NOT — it reads node_modules/registry state, not the
@@ -366,6 +369,14 @@ def stage-web [base: string] {
         }
         print $"verify: PASS bun-install fabro-web \(install took ($dur)\)"
     }
+    print $"== bun run format:check — ($WEB_DIR) =="
+    let res = (do { ^bun run --cwd $WEB_DIR format:check } | complete)
+    if $res.exit_code != 0 {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print "verify: FAIL format:check fabro-web"
+        red-verdict-exit $base 'format:check' $WEB_DIR ["bun" "run" "--cwd" $WEB_DIR "format:check"] ($res.stdout + $res.stderr)
+    }
+    print $"verify: PASS format:check fabro-web"
     print $"== bun run typecheck — ($WEB_DIR) =="
     let res = (do { ^bun run --cwd $WEB_DIR typecheck } | complete)
     if $res.exit_code != 0 {

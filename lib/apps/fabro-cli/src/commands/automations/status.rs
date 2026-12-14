@@ -136,9 +136,11 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
 /// The drift flag renderer (denkhaus/work#1459): the QUIET-CAUSE
 /// CLASSIFICATION is the server-side door's verdict on each schedule
 /// trigger (`quiet_cause`) — this renderer only phrases the trigger's own
-/// facts per arm. A `held` line (provider window closed) and an `idle`
-/// line (fresh skip record) are their own states, never `fire drift` (a
-/// held or idle line never counts toward the scheduler-wedge signature);
+/// facts per arm. A `held` line (provider window closed), an `idle`
+/// line (fresh skip record) and a `held_by_lap` line (a non-terminal
+/// lap holds the slots, work#2064) are their own states, never `fire
+/// drift` (a held or idle line never counts toward the
+/// scheduler-wedge signature);
 /// `drift`/`drift_lag` lines render as fire drift, with the
 /// attempted-and-failed detail taken from the runs. Breaker counts and
 /// `last_error` render additively from their own fields.
@@ -159,6 +161,14 @@ fn drift_flags(automation: &types::Automation, runs: &[Run], now: DateTime<Utc>)
             Some(QuietCause::Idle) => {
                 if let Some(idle) = idle_flag(schedule) {
                     flags.push(idle);
+                }
+            }
+            // Held by a non-terminal lap (denkhaus/work#2064): the slots
+            // fold into the coalesced catch-up holdover (work#1435) — a
+            // known cause, never drift; the skip record names the run.
+            Some(QuietCause::HeldByLap) => {
+                if let Some(held) = overlap_held_flag(schedule) {
+                    flags.push(held);
                 }
             }
             // Fire drift: `drift` attempts are failing inside the window,
@@ -282,6 +292,24 @@ fn idle_flag(schedule: &ScheduleTrigger) -> Option<String> {
         "idle: schedule {} skipped at {}, worklist empty",
         schedule.expression,
         skip.at.to_rfc3339(),
+    ))
+}
+
+/// The `held_by_lap` state (denkhaus/work#2064): a non-terminal lap of
+/// the gear holds this schedule's slots — the boundaries fold into the
+/// coalesced catch-up holdover (work#1435), and the overlap-held skip
+/// record names the holding run. Deliberately NOT prefixed `fire drift`
+/// (a held line never counts toward the scheduler-wedge signature).
+/// Rendered when the door's verdict is `held_by_lap`; the record rides
+/// the trigger.
+fn overlap_held_flag(schedule: &ScheduleTrigger) -> Option<String> {
+    let skip: &ScheduleSkipState = schedule.skip.as_ref()?;
+    let held_by = skip.held_by_run.as_deref().unwrap_or("<unnamed lap>");
+    Some(format!(
+        "held by lap: schedule {} slots held at {} by run {} (overlap holdover, one catch-up owed)",
+        schedule.expression,
+        skip.at.to_rfc3339(),
+        held_by,
     ))
 }
 
@@ -727,6 +755,70 @@ mod tests {
         assert!(
             wedge_warning(&[row.clone(), row]).is_none(),
             "idle rows never raise the wedge alarm"
+        );
+    }
+
+    /// denkhaus/work#2064: a `held_by_lap` verdict renders the
+    /// overlap-held flag from the skip record — naming the holding run,
+    /// its own flag, never `fire drift` — and held rows never raise the
+    /// wedge alarm.
+    #[test]
+    fn a_fresh_overlap_held_record_renders_the_holding_lap_not_drift() {
+        let automation = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "quiet_cause": "held_by_lap",
+                "skip": {
+                    "at": (test_now() - chrono::Duration::minutes(15)).to_rfc3339(),
+                    "reason": "overlap_held",
+                    "held_by_run": "01M9R6PEPB32W1R5GDE9H8HGNX"
+                }
+            }),
+        );
+        let runs = vec![run_json(
+            "2026-11-27T13:00:00Z",
+            &serde_json::json!({ "kind": "succeeded", "reason": "completed" }),
+        )];
+
+        let flags = drift_flags(&automation, &runs, test_now());
+
+        assert_eq!(flags.len(), 1, "exactly the held-by-lap flag: {flags:?}");
+        assert!(
+            flags[0].starts_with("held by lap: schedule */15 * * * * slots held at"),
+            "the flag names the schedule and the hold: {flags:?}"
+        );
+        assert!(
+            flags[0].contains("by run 01M9R6PEPB32W1R5GDE9H8HGNX"),
+            "the flag names the holding lap: {flags:?}"
+        );
+        assert!(
+            flags[0].contains("one catch-up owed"),
+            "the flag states the work#1435 fire contract: {flags:?}"
+        );
+        assert!(
+            !flags[0].starts_with("fire drift"),
+            "a held line is not drift: {flags:?}"
+        );
+        let row = StatusRow {
+            id:           automation.id.to_string(),
+            schedule:     "*/15 * * * *".to_string(),
+            enabled:      true,
+            last_success: last_success(&runs),
+            flags:        flags.clone(),
+            fire_drift:   flags.iter().any(|flag| flag.starts_with("fire drift")),
+            health:       Vec::new(),
+        };
+        assert!(!row.fire_drift);
+        assert!(
+            wedge_warning(&[row.clone(), row]).is_none(),
+            "held-by-lap rows never raise the wedge alarm"
         );
     }
 

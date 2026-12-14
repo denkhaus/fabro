@@ -8,7 +8,6 @@ use async_zip::{Compression, ZipEntryBuilder};
 use axum::http::{HeaderMap, HeaderValue};
 use fabro_store::{ArtifactStore, BlobStore, Error as StoreError};
 use fabro_types::{BlobHash, RunProjection};
-use fabro_util::error::collect_chain;
 use futures_util::SinkExt as _;
 use futures_util::io::AsyncWriteExt as _;
 use tokio::io::{AsyncWrite, BufWriter};
@@ -412,7 +411,7 @@ fn artifact_archive_body(
             // that the archive failed. The 200 went out long ago.
             warn!(
                 %run_id,
-                error = %collect_chain(&error).join(": "),
+                error = ?error,
                 "artifact archive stream failed"
             );
             let _ = error_sender

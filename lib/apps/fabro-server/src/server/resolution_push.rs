@@ -376,7 +376,7 @@ fn forge_read_failure(op: &str, err: fabro_work::ForgePullRequestError) -> ApiEr
         ),
         fabro_work::ForgePullRequestError::Conflict(detail)
         | fabro_work::ForgePullRequestError::Failed(detail) => {
-            warn!(error = %detail, op, "the session resolve door's forge read failed");
+            warn!(error = ?detail, op, "the session resolve door's forge read failed");
             ApiError::with_code(
                 StatusCode::BAD_GATEWAY,
                 format!("The forge read failed ({op}): {detail}"),
@@ -447,7 +447,7 @@ async fn land_resolution_for(
     let push_outcome = land_resolution(&https_origin, &token, branch, &full_sha, &bundle).await;
     if let Err(error) = fs::remove_dir_all(&bundle.scratch_dir).await {
         warn!(
-            error = %display_for_log(&error, &SecretRedactor),
+            error = ?display_for_log(&error, &SecretRedactor),
             writer_run_id = %writer,
             "could not remove the resolution scratch repository"
         );
@@ -991,8 +991,8 @@ async fn remote_branch_head(
 }
 
 /// A host-side failure that is the door's transport, not a refusal.
-fn transport_error(op: &str, err: &impl std::fmt::Display) -> ApiError {
-    tracing::error!(op, error = %err, "resolution push transport failed");
+fn transport_error(op: &str, err: &(impl std::fmt::Display + std::fmt::Debug)) -> ApiError {
+    tracing::error!(op, error = ?err, "resolution push transport failed");
     ApiError::with_code(
         StatusCode::BAD_GATEWAY,
         format!("The resolution push failed: {op}."),

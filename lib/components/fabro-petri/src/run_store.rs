@@ -310,7 +310,7 @@ impl Shared {
                 warn!(
                     run_id = %key,
                     owner = %owner,
-                    error = %error,
+                    error = ?error,
                     "Petri run lease not released at drop; release it from outside"
                 );
             }

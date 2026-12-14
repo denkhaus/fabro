@@ -27,6 +27,7 @@ use fabro_static::EnvVars;
 use fabro_test::{
     TwinScenario, TwinScenarios, TwinToolCall, expect_reqwest_json, test_context, twin_openai,
 };
+use fabro_types::RunStatusKind;
 use serde_json::json;
 
 use super::petri::{
@@ -296,7 +297,7 @@ async fn a_retained_container_whose_workspace_drifted_is_reset_on_restart() {
         "--auto-approve",
     ]);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     server.wait_until_held(&run_id, "record", "one");
     let container = container_of(&run_id).expect("the run's container exists");
@@ -341,7 +342,7 @@ async fn a_lost_container_is_replaced_and_its_workspace_restored_from_the_snapsh
         "--auto-approve",
     ]);
 
-    wait_for_status(&server, &run_id, &["running"]).await;
+    wait_for_status(&server, &run_id, &[RunStatusKind::Running]).await;
     let worker = wait_for_worker(&run_id);
     server.wait_until_held(&run_id, "record", "one");
     let container = container_of(&run_id).expect("the run's container exists");

@@ -61,10 +61,13 @@ function renderFeed(
   currentFeed = { observations, total } as GlobalObservationList;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-  const router = createMemoryRouter([
-    { path: "/observations", element: <ObservationsFeedView /> },
-    { path: "/runs/:id/observations", element: <div>run observations</div> },
-  ], { initialEntries: [initialEntry] });
+  const router = createMemoryRouter(
+    [
+      { path: "/observations", element: <ObservationsFeedView /> },
+      { path: "/runs/:id/observations", element: <div>run observations</div> },
+    ],
+    { initialEntries: [initialEntry] },
+  );
 
   let renderer: TestRenderer.ReactTestRenderer | undefined;
   TestRenderer.act(() => {
@@ -93,7 +96,9 @@ function textFromNode(node: ReturnType<TestRenderer.ReactTestRenderer["toJSON"]>
 /// Collects every anchor in the rendered tree with its className, title,
 /// href and text — the work-item link pins read their state color off
 /// it, the stage-column pin reads its deep link off it.
-function workItemAnchors(node: unknown): Array<{ className?: string; title?: string; href?: string; text: string }> {
+function workItemAnchors(
+  node: unknown,
+): Array<{ className?: string; title?: string; href?: string; text: string }> {
   const found: Array<{ className?: string; title?: string; href?: string; text: string }> = [];
   function walk(node: unknown): void {
     if (!node || typeof node !== "object") return;
@@ -122,12 +127,14 @@ function workItemAnchors(node: unknown): Array<{ className?: string; title?: str
   return found;
 }
 
-function anchorFor(renderer: TestRenderer.ReactTestRenderer, key: string): { className?: string; title?: string; href?: string; text: string } {
+function anchorFor(
+  renderer: TestRenderer.ReactTestRenderer,
+  key: string,
+): { className?: string; title?: string; href?: string; text: string } {
   const anchor = workItemAnchors(renderer.toJSON()).find((a) => a.text === key);
   expect(anchor).toBeDefined();
   return anchor!;
 }
-
 
 /// Finds a rendered button node by aria-label, or by its rendered text
 /// when no label is given — the remove-action pins click through the
@@ -180,17 +187,22 @@ describe("ObservationsFeedView", () => {
   // painpoint and note, and a deferred row's badge carries the ice
   // tone (badges.ts CATEGORY_STYLES).
   test("the type filter offers deferred and the badge carries its style", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1DABCDEFGH",
-        seq: 1,
-        category: "deferred",
-        state: "untriaged",
-        text: "deferred: bump the toolchain image after the release",
-        recorded_at: "2026-12-11T10:38:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=21"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1DABCDEFGH",
+            seq: 1,
+            category: "deferred",
+            state: "untriaged",
+            text: "deferred: bump the toolchain image after the release",
+            recorded_at: "2026-12-11T10:38:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=21",
+      ),
+    );
     const json = renderer.toJSON();
     const text = textFromNode(json);
     expect(text).toContain("deferred: bump the toolchain image after the release");
@@ -202,17 +214,22 @@ describe("ObservationsFeedView", () => {
   // denkhaus/work#1235, decision 7: the feed NEVER abbreviates run ids
   // (the old slice to 13 characters is gone).
   test("renders the full run id, never the 13-character slice", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1DABCDEFGH",
-        seq: 1,
-        category: "painpoint",
-        state: "untriaged",
-        text: "something hurt",
-        recorded_at: "2026-12-11T11:38:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=1"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1DABCDEFGH",
+            seq: 1,
+            category: "painpoint",
+            state: "untriaged",
+            text: "something hurt",
+            recorded_at: "2026-12-11T11:38:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=1",
+      ),
+    );
     const json = renderer.toJSON();
     const text = textFromNode(json);
     expect(text).toContain("01M6SGVZ4V1DABCDEFGH");
@@ -225,17 +242,22 @@ describe("ObservationsFeedView", () => {
   // board shows the parked state honestly (filing blocked) and the
   // record returns to the untriaged feed after the park TTL.
   test("renders a filing_blocked park in the amber family", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 2,
-        category: "painpoint",
-        state: "filing_blocked",
-        text: "filing rate-limited; parks for the TTL",
-        recorded_at: "2026-12-11T11:38:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=1"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 2,
+            category: "painpoint",
+            state: "filing_blocked",
+            text: "filing rate-limited; parks for the TTL",
+            recorded_at: "2026-12-11T11:38:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=1",
+      ),
+    );
     const text = textFromNode(renderer.toJSON());
     expect(text).toContain("filing blocked");
     expect(JSON.stringify(renderer.toJSON())).toContain("border-amber/40");
@@ -246,17 +268,22 @@ describe("ObservationsFeedView", () => {
   // review decision, and the filings made before it stay visible
   // beside the state.
   test("renders an archived record in the muted family and offers the filter", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 3,
-        category: "painpoint",
-        state: "archived",
-        text: "the operator took this run out of circulation",
-        recorded_at: "2026-12-11T11:38:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=22"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 3,
+            category: "painpoint",
+            state: "archived",
+            text: "the operator took this run out of circulation",
+            recorded_at: "2026-12-11T11:38:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=22",
+      ),
+    );
     const json = renderer.toJSON();
     const text = textFromNode(json);
     expect(text).toContain("archived");
@@ -269,26 +296,32 @@ describe("ObservationsFeedView", () => {
   // never the page-window estimate — a short first page over a 25-record
   // feed renders 25 items and 3 pages (the estimate showed 2 items).
   test("renders the served exact total, not a page-window estimate", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 1,
-        category: "note",
-        state: "untriaged",
-        text: "one of many",
-        recorded_at: "2026-12-11T11:38:44Z",
-        linked_work_items: [],
-      },
-      {
-        run_id: "01M6SGVZ4V1E",
-        seq: 1,
-        category: "painpoint",
-        state: "untriaged",
-        text: "another of many",
-        recorded_at: "2026-12-11T11:39:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=4", 25));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 1,
+            category: "note",
+            state: "untriaged",
+            text: "one of many",
+            recorded_at: "2026-12-11T11:38:44Z",
+            linked_work_items: [],
+          },
+          {
+            run_id: "01M6SGVZ4V1E",
+            seq: 1,
+            category: "painpoint",
+            state: "untriaged",
+            text: "another of many",
+            recorded_at: "2026-12-11T11:39:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=4",
+        25,
+      ),
+    );
     const text = textFromNode(renderer.toJSON());
     expect(text).toMatch(/25\s+item/);
     // The requested page 4 clamps to the last page of the 25-record feed.
@@ -299,17 +332,22 @@ describe("ObservationsFeedView", () => {
   // datetimes, never relative.
   test("renders absolute datetimes with seconds", async () => {
     const before = Date.now();
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 1,
-        category: "note",
-        state: "filed",
-        text: "a note",
-        recorded_at: new Date("2026-12-11T10:38:44Z").toISOString(),
-        linked_work_items: [],
-      },
-    ], "/observations?page=2"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 1,
+            category: "note",
+            state: "filed",
+            text: "a note",
+            recorded_at: new Date("2026-12-11T10:38:44Z").toISOString(),
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=2",
+      ),
+    );
     const text = textFromNode(renderer.toJSON());
     // The rendered datetime is local time assembled from explicit parts;
     // assert the SHAPE (dd.dd.dddd dd:dd:dd), not the zone offset.
@@ -321,19 +359,28 @@ describe("ObservationsFeedView", () => {
   // denkhaus/work#1235, decision 3: linked items anchor to the
   // server-resolved tracker URL.
   test("linked work items anchor to the server-resolved tracker URL", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 2,
-        category: "painpoint",
-        state: "filed",
-        text: "filed an item",
-        recorded_at: "2026-12-11T10:38:44Z",
-        linked_work_items: [
-          { item_key: "denkhaus/work#12", item_state: "open", item_url: "https://tracker.example/issues/12" },
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 2,
+            category: "painpoint",
+            state: "filed",
+            text: "filed an item",
+            recorded_at: "2026-12-11T10:38:44Z",
+            linked_work_items: [
+              {
+                item_key: "denkhaus/work#12",
+                item_state: "open",
+                item_url: "https://tracker.example/issues/12",
+              },
+            ],
+          },
         ],
-      },
-    ], "/observations?page=3"));
+        "/observations?page=3",
+      ),
+    );
     const json = renderer.toJSON();
     const text = textFromNode(json);
     expect(text).toContain("denkhaus/work#12");
@@ -346,28 +393,33 @@ describe("ObservationsFeedView", () => {
   // `/runs/:id/stages/:stageId` target the timeline rows already use.
   // A positionless record renders no stage link.
   test("the stage column links to the recording stage in the run detail view", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 4,
-        stage: "planner@1",
-        category: "painpoint",
-        state: "untriaged",
-        text: "a positioned painpoint",
-        recorded_at: "2026-12-11T10:38:44Z",
-        linked_work_items: [],
-      },
-      {
-        run_id: "01M6SGVZ4V1E",
-        seq: 5,
-        stage: null,
-        category: "note",
-        state: "untriaged",
-        text: "a positionless note",
-        recorded_at: "2026-12-11T10:39:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=17"));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 4,
+            stage: "planner@1",
+            category: "painpoint",
+            state: "untriaged",
+            text: "a positioned painpoint",
+            recorded_at: "2026-12-11T10:38:44Z",
+            linked_work_items: [],
+          },
+          {
+            run_id: "01M6SGVZ4V1E",
+            seq: 5,
+            stage: null,
+            category: "note",
+            state: "untriaged",
+            text: "a positionless note",
+            recorded_at: "2026-12-11T10:39:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=17",
+      ),
+    );
     const anchors = workItemAnchors(renderer.toJSON());
     const stageAnchor = anchors.find((a) => a.text === "planner@1");
     expect(stageAnchor).toBeDefined();
@@ -418,7 +470,9 @@ describe("ObservationsFeedView work-item link state colors", () => {
   }
 
   test("open colors the link amber", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink("open")], "/observations?page=11"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink("open")], "/observations?page=11"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-amber");
     expect(anchor.className).not.toContain("text-teal-500");
@@ -426,14 +480,18 @@ describe("ObservationsFeedView work-item link state colors", () => {
   });
 
   test("in_progress keeps the active teal", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink("in_progress")], "/observations?page=12"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink("in_progress")], "/observations?page=12"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-teal-500");
     expect(anchor.title).toBeUndefined();
   });
 
   test("merged colors the link the violet stand-in accent", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink("merged")], "/observations?page=13"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink("merged")], "/observations?page=13"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-mint");
     expect(anchor.className).not.toContain("text-teal-500");
@@ -441,7 +499,9 @@ describe("ObservationsFeedView work-item link state colors", () => {
   });
 
   test("closed settles the link to the muted foreground", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink("closed")], "/observations?page=14"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink("closed")], "/observations?page=14"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-fg-muted");
     expect(anchor.className).not.toContain("text-teal-500");
@@ -449,7 +509,9 @@ describe("ObservationsFeedView work-item link state colors", () => {
   });
 
   test("a stale null state underlines dotted and names the degradation", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink(null, true)], "/observations?page=15"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink(null, true)], "/observations?page=15"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-fg-3");
     expect(anchor.className).toContain("decoration-dotted");
@@ -458,7 +520,9 @@ describe("ObservationsFeedView work-item link state colors", () => {
   });
 
   test("a null state without staleness stays plain — no false color, no underline", async () => {
-    const renderer = await flushRows(renderFeed([observationWithLink(null)], "/observations?page=16"));
+    const renderer = await flushRows(
+      renderFeed([observationWithLink(null)], "/observations?page=16"),
+    );
     const anchor = anchorFor(renderer, "denkhaus/work#21");
     expect(anchor.className).toContain("text-fg-3");
     expect(anchor.className).not.toContain("decoration-dotted");
@@ -498,8 +562,7 @@ describe("ObservationsFeedView triage decision drawer (work#2031)", () => {
   function dataRows(renderer: TestRenderer.ReactTestRenderer) {
     return renderer.root.findAll(
       (node) =>
-        node.type === "tr" &&
-        typeof (node.props as { onClick?: unknown }).onClick === "function",
+        node.type === "tr" && typeof (node.props as { onClick?: unknown }).onClick === "function",
     );
   }
 
@@ -586,7 +649,14 @@ describe("ObservationsFeedView decision bar (work#2057)", () => {
   test("a decided row carries the orange left-edge bar", async () => {
     const renderer = await flushRows(
       renderFeed(
-        [rowWithTriage({ decision: "no_filing", reason: "own noise", decided_at: "2026-12-07T09:05:00Z", by_run: "01JTRIAGER000000000000000" })],
+        [
+          rowWithTriage({
+            decision: "no_filing",
+            reason: "own noise",
+            decided_at: "2026-12-07T09:05:00Z",
+            by_run: "01JTRIAGER000000000000000",
+          }),
+        ],
         "/observations?page=34",
       ),
     );
@@ -604,7 +674,10 @@ describe("ObservationsFeedView decision bar (work#2057)", () => {
 
   test("a row without a decision carries no orange — the equal transparent border keeps the columns aligned", async () => {
     const renderer = await flushRows(
-      renderFeed([rowWithTriage({ decision: null, reason: null, decided_at: null, by_run: null })], "/observations?page=35"),
+      renderFeed(
+        [rowWithTriage({ decision: null, reason: null, decided_at: null, by_run: null })],
+        "/observations?page=35",
+      ),
     );
     const rows = renderer.root.findAll(
       (node) =>
@@ -623,26 +696,32 @@ describe("ObservationsFeedView decision bar (work#2057)", () => {
   /// fires on the dialog's confirm alone, carries the row's (run id,
   /// seq) identity, and the row disappears once the feed revalidates.
   test("the remove action deletes a record only after the confirmation", async () => {
-    const renderer = await flushRows(renderFeed([
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 2,
-        category: "note",
-        state: "none",
-        text: "noise to clear",
-        recorded_at: "2026-12-11T10:38:44Z",
-        linked_work_items: [],
-      },
-      {
-        run_id: "01M6SGVZ4V1D",
-        seq: 3,
-        category: "painpoint",
-        state: "untriaged",
-        text: "signal to keep",
-        recorded_at: "2026-12-11T10:39:44Z",
-        linked_work_items: [],
-      },
-    ], "/observations?page=41", 2));
+    const renderer = await flushRows(
+      renderFeed(
+        [
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 2,
+            category: "note",
+            state: "none",
+            text: "noise to clear",
+            recorded_at: "2026-12-11T10:38:44Z",
+            linked_work_items: [],
+          },
+          {
+            run_id: "01M6SGVZ4V1D",
+            seq: 3,
+            category: "painpoint",
+            state: "untriaged",
+            text: "signal to keep",
+            recorded_at: "2026-12-11T10:39:44Z",
+            linked_work_items: [],
+          },
+        ],
+        "/observations?page=41",
+        2,
+      ),
+    );
 
     // The trash icon is the row's remove control, labeled by the
     // record's identity.
@@ -700,4 +779,3 @@ describe("ObservationsFeedView decision bar (work#2057)", () => {
     expect(text).toContain("signal to keep");
   });
 });
-

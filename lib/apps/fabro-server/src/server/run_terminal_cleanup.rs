@@ -118,7 +118,7 @@ async fn cleanup_run_sandbox(state: &AppState, run_id: RunId) {
         Err(error) => {
             warn!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "could not read the run for its terminal cleanup; skipped"
             );
             return;
@@ -166,7 +166,7 @@ async fn cleanup_run_sandbox(state: &AppState, run_id: RunId) {
         Err(error) => {
             warn!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "terminal cleanup skipped: the run's sandbox is not reachable"
             );
             return;
@@ -200,7 +200,7 @@ async fn cleanup_run_sandbox(state: &AppState, run_id: RunId) {
         Err(error) => {
             warn!(
                 run_id = %run_id,
-                error = %error,
+                error = ?error,
                 "terminal cleanup exec failed; the run's terminal status is unchanged"
             );
         }

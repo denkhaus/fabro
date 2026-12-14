@@ -7,9 +7,8 @@ import { ToastProvider } from "../components/toast";
 import { setupReactTestEnv } from "../lib/test-utils";
 
 let currentAutomations: any[] = [];
-const replaceAutomationMock = mock(
-  (_id: string, _revision: string, _body: unknown) =>
-    Promise.resolve({ data: {} }),
+const replaceAutomationMock = mock((_id: string, _revision: string, _body: unknown) =>
+  Promise.resolve({ data: {} }),
 );
 const swrMutateMock = mock((_key: unknown) => Promise.resolve(undefined));
 let teardownReactEnv: (() => void) | undefined;
@@ -17,37 +16,28 @@ let teardownReactEnv: (() => void) | undefined;
 mock.module("@headlessui/react", () => ({
   Dialog: ({ open, children }: any) =>
     open ? createElement("div", { role: "dialog" }, children) : null,
-  DialogPanel: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  DialogTitle: ({ children, ...props }: any) =>
-    createElement("h2", props, children),
+  DialogPanel: ({ children, ...props }: any) => createElement("div", props, children),
+  DialogTitle: ({ children, ...props }: any) => createElement("h2", props, children),
   Switch: ({ checked, onChange, children, ...props }: any) =>
     createElement(
       "button",
       {
         ...props,
-        type:           "button",
-        role:           "switch",
+        type: "button",
+        role: "switch",
         "aria-checked": checked,
-        onClick:        () => onChange(!checked),
+        onClick: () => onChange(!checked),
       },
       children,
     ),
-  Listbox: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  ListboxButton: ({ children, ...props }: any) =>
-    createElement("button", props, children),
-  ListboxOptions: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  ListboxOption: ({ children, ...props }: any) =>
-    createElement("div", props, children),
+  Listbox: ({ children, ...props }: any) => createElement("div", props, children),
+  ListboxButton: ({ children, ...props }: any) => createElement("button", props, children),
+  ListboxOptions: ({ children, ...props }: any) => createElement("div", props, children),
+  ListboxOption: ({ children, ...props }: any) => createElement("div", props, children),
   Menu: ({ children }: any) => createElement("div", children),
-  MenuButton: ({ children, ...props }: any) =>
-    createElement("button", props, children),
-  MenuItems: ({ children, ...props }: any) =>
-    createElement("div", props, children),
-  MenuItem: ({ children, ...props }: any) =>
-    createElement("div", props, children),
+  MenuButton: ({ children, ...props }: any) => createElement("button", props, children),
+  MenuItems: ({ children, ...props }: any) => createElement("div", props, children),
+  MenuItem: ({ children, ...props }: any) => createElement("div", props, children),
 }));
 
 // Partial-mock: bun's mock.module is process-wide (restore does not
@@ -104,25 +94,25 @@ mock.restore();
 
 function makeAutomation(overrides: Record<string, unknown> = {}) {
   return {
-    id:             "loop-fabro",
-    revision:       "rev1",
-    name:           "Loop",
-    description:    null,
+    id: "loop-fabro",
+    revision: "rev1",
+    name: "Loop",
+    description: null,
     environment_id: "toolchain",
-    last_error:     null,
-    target:         {
-      kind:   "git",
-      repo:   "denkhaus/fabro",
+    last_error: null,
+    target: {
+      kind: "git",
+      repo: "denkhaus/fabro",
       branch: "denkhaus",
     },
-    workflow:       "loop",
-    on_overlap:     "skip",
-    triggers:       [
+    workflow: "loop",
+    on_overlap: "skip",
+    triggers: [
       { type: "api", id: "manual", enabled: true },
       {
-        type:       "schedule",
-        id:         "schedule",
-        enabled:    true,
+        type: "schedule",
+        id: "schedule",
+        enabled: true,
         expression: "0 */2 * * *",
       },
     ],
@@ -144,10 +134,7 @@ function textFromInstance(node: TestRenderer.ReactTestInstance): string {
     .join("");
 }
 
-function buttonByTitle(
-  root: TestRenderer.ReactTestRenderer,
-  title: string,
-) {
+function buttonByTitle(root: TestRenderer.ReactTestRenderer, title: string) {
   return buttonsOf(root).find((node) => node.props.title === title);
 }
 
@@ -164,11 +151,7 @@ async function renderRoute() {
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
     renderer = TestRenderer.create(
-      createElement(
-        ToastProvider,
-        null,
-        createElement(RouterProvider, { router }),
-      ),
+      createElement(ToastProvider, null, createElement(RouterProvider, { router })),
     );
   });
   return renderer;
@@ -187,11 +170,7 @@ async function renderDetail() {
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
     renderer = TestRenderer.create(
-      createElement(
-        ToastProvider,
-        null,
-        createElement(RouterProvider, { router }),
-      ),
+      createElement(ToastProvider, null, createElement(RouterProvider, { router })),
     );
   });
   return renderer;
@@ -231,16 +210,16 @@ describe("Automation breaker surface (fabro-3d97)", () => {
         triggers: [
           { type: "api", id: "manual", enabled: true },
           {
-            type:              "schedule",
-            id:                "schedule",
-            enabled:           false,
-            expression:        "0 */2 * * *",
+            type: "schedule",
+            id: "schedule",
+            enabled: false,
+            expression: "0 */2 * * *",
             breaker_threshold: 3,
-            breaker:           {
-              signature:         "api_transient|zai|rate_limited",
+            breaker: {
+              signature: "api_transient|zai|rate_limited",
               consecutive_count: 3,
-              last_run_id:       "01M4KMWYRQDJ54ZSS08NJNH74N",
-              paused_at:         "2026-10-11T05:04:33Z",
+              last_run_id: "01M4KMWYRQDJ54ZSS08NJNH74N",
+              paused_at: "2026-10-11T05:04:33Z",
             },
           },
         ],
@@ -250,7 +229,9 @@ describe("Automation breaker surface (fabro-3d97)", () => {
     swrMutateMock.mockClear();
 
     const renderer = await renderDetail();
-    expect(allText(renderer)).toContain("Breaker paused this schedule after 3 consecutive failures");
+    expect(allText(renderer)).toContain(
+      "Breaker paused this schedule after 3 consecutive failures",
+    );
 
     const reset = buttonsOf(renderer).find((node) =>
       textFromInstance(node).includes("Reset breaker"),
@@ -280,15 +261,15 @@ describe("Automation breaker surface (fabro-3d97)", () => {
       makeAutomation({
         triggers: [
           {
-            type:              "schedule",
-            id:                "schedule",
-            enabled:           true,
-            expression:        "0 */2 * * *",
+            type: "schedule",
+            id: "schedule",
+            enabled: true,
+            expression: "0 */2 * * *",
             breaker_threshold: 5,
-            breaker:           {
-              signature:         "api_transient|zai|rate_limited",
+            breaker: {
+              signature: "api_transient|zai|rate_limited",
               consecutive_count: 2,
-              last_run_id:       "01M4KMWYRQDJ54ZSS08NJNH74N",
+              last_run_id: "01M4KMWYRQDJ54ZSS08NJNH74N",
             },
           },
         ],
@@ -312,15 +293,15 @@ describe("Automations list breaker badge (fabro-3d97)", () => {
       makeAutomation({
         triggers: [
           {
-            type:       "schedule",
-            id:         "schedule",
-            enabled:    false,
+            type: "schedule",
+            id: "schedule",
+            enabled: false,
             expression: "0 */2 * * *",
-            breaker:    {
-              signature:         "api_transient|zai|rate_limited",
+            breaker: {
+              signature: "api_transient|zai|rate_limited",
               consecutive_count: 3,
-              last_run_id:       "01M4KMWYRQDJ54ZSS08NJNH74N",
-              paused_at:         "2026-10-11T05:04:33Z",
+              last_run_id: "01M4KMWYRQDJ54ZSS08NJNH74N",
+              paused_at: "2026-10-11T05:04:33Z",
             },
           },
         ],
@@ -381,12 +362,12 @@ describe("Automations schedule toggle (fabro-2093)", () => {
     currentAutomations = [
       makeAutomation({
         on_overlap: undefined,
-        triggers:   [
+        triggers: [
           { type: "api", id: "manual", enabled: true },
           {
-            type:       "schedule",
-            id:         "schedule",
-            enabled:    false,
+            type: "schedule",
+            id: "schedule",
+            enabled: false,
             expression: "0 */2 * * *",
           },
         ],

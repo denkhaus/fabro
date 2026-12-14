@@ -13,7 +13,7 @@ use tempfile::tempdir;
 use tower::ServiceExt;
 
 use crate::helpers::{
-    MINIMAL_DOT, POLL_ATTEMPTS, POLL_INTERVAL, TestAppSettings, api, checked_response,
+    CONVERGENCE_BUDGET, MINIMAL_DOT, POLL_INTERVAL, TestAppSettings, api, checked_response,
     minimal_intent_json, minimal_intent_json_with_dry_run, response_json, response_status,
     settings_from_toml, test_app_state_with_options, test_app_with_scheduler, test_settings,
     wait_for_run_status,
@@ -75,26 +75,34 @@ async fn start_run(app: &axum::Router, run_id: &str) {
     .await;
 }
 
+// The poll keys on the wall-clock CONVERGENCE_BUDGET (work#2028, and
+// work#2085 for this waiter): an attempt-count budget shrinks under the
+// full-parallel IT tier, where load stretches every iteration.
 async fn wait_for_question(app: &axum::Router, run_id: &str) -> serde_json::Value {
-    for _ in 0..POLL_ATTEMPTS {
-        let request = Request::builder()
-            .method("GET")
-            .uri(api(&format!("/runs/{run_id}/questions")))
-            .body(Body::empty())
-            .expect("questions request should build");
-        let response = app.clone().oneshot(request).await.unwrap();
-        let body = response_json(
-            response,
-            StatusCode::OK,
-            format!("GET /api/v1/runs/{run_id}/questions"),
-        )
-        .await;
-        if let Some(question) = body["data"].as_array().and_then(|items| items.first()) {
-            return question.clone();
+    tokio::time::timeout(CONVERGENCE_BUDGET, async {
+        loop {
+            let request = Request::builder()
+                .method("GET")
+                .uri(api(&format!("/runs/{run_id}/questions")))
+                .body(Body::empty())
+                .expect("questions request should build");
+            let response = app.clone().oneshot(request).await.unwrap();
+            let body = response_json(
+                response,
+                StatusCode::OK,
+                format!("GET /api/v1/runs/{run_id}/questions"),
+            )
+            .await;
+            if let Some(question) = body["data"].as_array().and_then(|items| items.first()) {
+                return question.clone();
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-    panic!("question should have appeared for {run_id}");
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("question should have appeared for {run_id} within {CONVERGENCE_BUDGET:?}")
+    })
 }
 
 async fn load_questions(app: &axum::Router, run_id: &str) -> serde_json::Value {

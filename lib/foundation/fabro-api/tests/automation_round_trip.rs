@@ -286,6 +286,27 @@ fn the_skip_record_round_trips_the_public_json_shape() {
     let encoded = serde_json::to_value(&skip).unwrap();
     assert_eq!(encoded, value);
 
+    // The overlap-held marker (denkhaus/work#2064): the same record
+    // shape, the `overlap_held` reason, and the holding lap's run id —
+    // the durable signal a non-terminal lap holds the line.
+    let held = json!({
+        "at": "2026-12-13T09:30:00Z",
+        "reason": "overlap_held",
+        "held_by_run": "01M9R6PEPB32W1R5GDE9H8HGNX"
+    });
+    let held_skip: ApiScheduleSkipState = serde_json::from_value(held.clone()).unwrap();
+    assert_eq!(
+        held_skip.reason,
+        fabro_automation::ScheduleSkipReason::OverlapHeld
+    );
+    assert_eq!(held_skip.reason.to_string(), "overlap_held");
+    assert_eq!(
+        held_skip.held_by_run.as_deref(),
+        Some("01M9R6PEPB32W1R5GDE9H8HGNX"),
+        "the marker names the holding lap on the wire"
+    );
+    assert_eq!(serde_json::to_value(&held_skip).unwrap(), held);
+
     // The record is optional on the schedule trigger and absent by default.
     let automation = |trigger: serde_json::Value| {
         json!({
@@ -337,6 +358,7 @@ fn the_quiet_cause_verdict_round_trips_the_public_json_shape() {
     for (wire, expected) in [
         ("disabled", fabro_automation::QuietCause::Disabled),
         ("held", fabro_automation::QuietCause::Held),
+        ("held_by_lap", fabro_automation::QuietCause::HeldByLap),
         ("breaker", fabro_automation::QuietCause::Breaker),
         ("last_error", fabro_automation::QuietCause::LastError),
         ("idle", fabro_automation::QuietCause::Idle),

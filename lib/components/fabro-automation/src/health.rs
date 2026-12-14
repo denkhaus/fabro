@@ -452,8 +452,27 @@ mod tests {
     fn a_fresh_skip_is_healthy() {
         let mut schedule = trigger(true);
         schedule.skip = Some(ScheduleSkipState {
-            at:     at(10),
-            reason: ScheduleSkipReason::WorklistEmpty,
+            at:          at(10),
+            reason:      ScheduleSkipReason::WorklistEmpty,
+            held_by_run: None,
+        });
+        assert_eq!(
+            ScheduleHealth::evaluate(&schedule, None, &facts(None)),
+            Some(ScheduleHealth::Healthy)
+        );
+    }
+
+    /// BENIGN: a fresh overlap-held skip (work#2064) is healthy — a lap
+    /// holds the line, the marker names it; health never re-alarms a
+    /// known hold. (In practice an in-flight lap short-circuits to
+    /// `in_flight` first; this pins the classify arm in isolation.)
+    #[test]
+    fn a_fresh_overlap_held_skip_is_healthy() {
+        let mut schedule = trigger(true);
+        schedule.skip = Some(ScheduleSkipState {
+            at:          at(10),
+            reason:      ScheduleSkipReason::OverlapHeld,
+            held_by_run: Some("01M9R6PEPB32W1R5GDE9H8HGNX".to_string()),
         });
         assert_eq!(
             ScheduleHealth::evaluate(&schedule, None, &facts(None)),

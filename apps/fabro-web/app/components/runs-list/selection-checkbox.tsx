@@ -5,11 +5,11 @@ export function SelectionCheckbox({
   onChange,
   ariaLabel,
 }: {
-  checked:        boolean;
+  checked: boolean;
   indeterminate?: boolean;
-  disabled?:      boolean;
-  onChange:       () => void;
-  ariaLabel:      string;
+  disabled?: boolean;
+  onChange: () => void;
+  ariaLabel: string;
 }) {
   return (
     <input
