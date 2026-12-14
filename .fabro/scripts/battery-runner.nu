@@ -258,6 +258,14 @@ const BATTERIES = [
     # no-op shapes) plus the toolchain image's CARGO_INCREMENTAL=0
     # reserve pin.
     '.fabro/scripts/build-headroom-fixtures.nu'
+    # Toolchain vendored-suite battery (denkhaus/work#2098): the
+    # petri-attractor-steps suite's run-sandbox runnability wiring —
+    # the sandbox-driver-host plugin built from the vendored snapshot
+    # and installed to /usr/local/bin, ripgrep as a direct pinned
+    # musl-static binary (mise shims cannot resolve inside
+    # plugin-scrubbed command environments), and AGENTS.md naming the
+    # invocation the wiring makes green.
+    '.fabro/scripts/toolchain-vendored-suite-fixtures.nu'
     # planner-preflight anchor battery (fabro-83df report-only
     # end-to-end case included; 0.5s measured 2026-09-19)
     '.fabro/scripts/planner-preflight-anchor-fixtures.nu'
