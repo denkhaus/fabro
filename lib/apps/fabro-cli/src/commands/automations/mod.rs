@@ -1,4 +1,5 @@
 mod breaker;
+mod delete;
 mod fire;
 mod list;
 mod pause;
@@ -33,6 +34,7 @@ pub(crate) async fn dispatch(ns: AutomationsNamespace, base_ctx: &CommandContext
         },
         AutomationsCommand::Fire(args) => fire::fire_command(&args, &ctx).await,
         AutomationsCommand::Status(args) => status::status_command(&args, &ctx).await,
+        AutomationsCommand::Delete(args) => delete::delete_command(&args, &ctx).await,
     }
 }
 
@@ -76,6 +78,12 @@ pub(super) fn automation_to_replace_request(
 
 pub(super) fn is_revision_conflict(err: &anyhow::Error) -> bool {
     api_failure_for(err).is_some_and(|failure| failure.status.as_u16() == 409)
+}
+
+/// Whether the server answered the request with a 404 (unknown id). The
+/// delete verb uses it to fall back from the id door to the name door.
+pub(super) fn is_not_found(err: &anyhow::Error) -> bool {
+    api_failure_for(err).is_some_and(|failure| failure.status.as_u16() == 404)
 }
 
 /// One optimistic-concurrency replace attempt cycle: `prepare` inspects the
