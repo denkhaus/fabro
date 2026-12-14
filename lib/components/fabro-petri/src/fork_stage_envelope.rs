@@ -14,6 +14,13 @@
 //! validation rules the legacy `fabro-validate` crate owned
 //! (fabro-1392).
 //!
+//! The graph-level `x.delivery_exclude` (denkhaus/work#1648) is the
+//! delivery exclusion EVERY stage checkpoint honors by default —
+//! envelope-declaring or not — overridable per node: one attribute in
+//! the graph block replaces the per-node `x.fs_hide` enumeration that
+//! drifted by construction (a new committing stage without attributes
+//! re-opened the work#1624 hole).
+//!
 //! The parser is deliberately in the shape of `fork_exit_kinds`: a
 //! light scan over the raw DOT text, tolerant of the fabro files'
 //! multi-line attribute blocks, never a full DOT grammar. It shares the
@@ -46,6 +53,11 @@ const DEFAULT_PREAMBLE_BUDGET_KB: u64 = 48;
 const ENFORCED_X: &[&str] = &[
     "x.fs_hide",
     "x.fs_write",
+    // The graph-level delivery exclusion (denkhaus/work#1648): one
+    // attribute every stage checkpoint honors by default, overridable
+    // per node. Settles the per-node `x.fs_hide` enumeration that
+    // drifted by construction on ADR-0051's delivery exclusion.
+    "x.delivery_exclude",
     "x.preamble_inline_max_kb",
     "x.preamble_budget_kb",
     "x.fabro_tools",
@@ -122,6 +134,10 @@ pub struct NodeEnvelope {
     /// `x.preamble_budget_kb` on the node, when set: the rendered
     /// preamble's byte ceiling, in place of the graph's.
     pub preamble_budget_kb: Option<u64>,
+    /// `x.delivery_exclude` on the node, when present: REPLACES the
+    /// graph-level delivery exclusion for this stage (denkhaus/work#1648)
+    /// — the override, not an addition. `Some([])` excludes nothing.
+    pub delivery_exclude: Option<Vec<String>>,
     /// `x.preamble_output_max_lines` on the node, when set: the per-stage
     /// output block's line ceiling in the preamble.
     pub preamble_output_max_lines: Option<u64>,
@@ -148,6 +164,13 @@ pub struct GraphEnvelope {
     pub preamble_budget_kb:     Option<u64>,
     /// `x.preamble_inline_max_kb` on the graph block, when set.
     pub preamble_inline_max_kb: Option<u64>,
+    /// `x.delivery_exclude` on the graph block (denkhaus/work#1648): the
+    /// delivery exclusion EVERY stage checkpoint honors by default —
+    /// including stages that declare no envelope at all, so one new
+    /// committing stage without per-node attributes cannot re-open the
+    /// hole work#1624's probe-09 drive proved live. A node's own
+    /// `x.delivery_exclude` replaces this list for that stage.
+    pub delivery_exclude:       Vec<String>,
 }
 
 /// One `x.*` attribute site the scan saw: the block's subject (a node
@@ -247,6 +270,7 @@ impl StageEnvelopes {
                 graph.preamble_budget_kb = fork_dot_edges::number(block, "x.preamble_budget_kb");
                 graph.preamble_inline_max_kb =
                     fork_dot_edges::number(block, "x.preamble_inline_max_kb");
+                graph.delivery_exclude = fork_dot_edges::list(block, "x.delivery_exclude");
             } else {
                 let envelope = NodeEnvelope {
                     fs_hide: fork_dot_edges::list(block, "x.fs_hide"),
@@ -272,6 +296,7 @@ impl StageEnvelopes {
                     ),
                     context_consume_keys: fork_dot_edges::list(block, "x.context_consume_keys"),
                     preamble_budget_kb: fork_dot_edges::number(block, "x.preamble_budget_kb"),
+                    delivery_exclude: fork_dot_edges::declared_list(block, "x.delivery_exclude"),
                     preamble_output_max_lines: fork_dot_edges::number(
                         block,
                         "x.preamble_output_max_lines",
@@ -293,6 +318,7 @@ impl StageEnvelopes {
                     || envelope.preamble_allow_keys.is_some()
                     || !envelope.context_consume_keys.is_empty()
                     || envelope.preamble_budget_kb.is_some()
+                    || envelope.delivery_exclude.is_some()
                     || envelope.preamble_output_max_lines.is_some()
                     || envelope.observations.is_some()
                     || envelope.batch_size.is_some()
@@ -338,21 +364,37 @@ impl StageEnvelopes {
             .or(self.graph.preamble_budget_kb)
     }
 
-    /// The node's compiled write scope, when the node declares envelope
-    /// attributes at all: `None` leaves the stage unrestricted, `Some`
-    /// compiles (and may fail on an invalid glob; the create-time lint
-    /// rejects those, so a failure here is fail-closed).
+    /// The node's compiled write scope, when anything restricts it: the
+    /// node's own envelope, or the graph-level delivery exclusion every
+    /// stage honors by default (denkhaus/work#1648). `None` (no node
+    /// envelope AND no graph-level exclusion) leaves the stage
+    /// unrestricted; `Some` compiles (and may fail on an invalid glob;
+    /// the create-time lint rejects those, so a failure here is
+    /// fail-closed).
     #[must_use]
     pub fn fs_scope(&self, node: &str) -> Option<Result<FsScope, FsScopeError>> {
-        let envelope = self.envelope(node)?;
-        let hide = envelope
-            .fs_hide
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let envelope = self.envelope(node);
+        // The effective delivery exclusion: the node's own list REPLACES
+        // the graph default; with neither, nothing excludes.
+        let delivery: Option<&[String]> =
+            match envelope.and_then(|env| env.delivery_exclude.as_ref()) {
+                Some(entries) => Some(entries),
+                None if !self.graph.delivery_exclude.is_empty() => {
+                    Some(self.graph.delivery_exclude.as_slice())
+                }
+                None => None,
+            };
+        if envelope.is_none() && delivery.is_none() {
+            return None;
+        }
+        let mut hide: Vec<&str> = envelope
+            .map(|env| env.fs_hide.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        if let Some(entries) = delivery {
+            hide.extend(entries.iter().map(String::as_str));
+        }
         let write = envelope
-            .fs_write
-            .as_ref()
+            .and_then(|env| env.fs_write.as_ref())
             .map(|entries| entries.iter().map(String::as_str).collect::<Vec<_>>());
         Some(FsScope::try_new(&hide, write.as_deref()))
     }
@@ -364,10 +406,29 @@ impl StageEnvelopes {
     pub fn lint(&self) -> Vec<StageEnvelopeLint> {
         let mut findings = Vec::new();
         self.lint_x_vocabulary(&mut findings);
+        for entry in &self.graph.delivery_exclude {
+            if let Err(error) = WorkspaceGlob::try_new(entry) {
+                findings.push(StageEnvelopeLint {
+                    severity: LintSeverity::Error,
+                    code:     "fork.fs_globs_valid",
+                    message:  format!(
+                        "the graph's x.delivery_exclude has an invalid glob '{entry}': {error}"
+                    ),
+                    node:     None,
+                });
+            }
+        }
         for (node, envelope) in &self.nodes {
+            // The effective delivery exclusion this stage honors: the
+            // node's own list, else the graph default (work#1648).
+            let delivery: &Vec<String> = envelope
+                .delivery_exclude
+                .as_ref()
+                .unwrap_or(&self.graph.delivery_exclude);
             for (attribute, entries) in [
                 ("fs_hide", &envelope.fs_hide),
                 ("fs_write", &envelope.fs_write.clone().unwrap_or_default()),
+                ("delivery_exclude", delivery),
             ] {
                 for entry in entries {
                     if let Err(error) = WorkspaceGlob::try_new(entry) {
@@ -383,14 +444,22 @@ impl StageEnvelopes {
                 }
             }
             if let Some(write) = &envelope.fs_write {
+                // The effective hide the overlap warning judges: the
+                // node's fs_hide plus the effective delivery exclusion.
+                let effective_hide: Vec<String> = envelope
+                    .fs_hide
+                    .iter()
+                    .chain(delivery.iter())
+                    .cloned()
+                    .collect();
                 for entry in write {
-                    if hide_covers(&envelope.fs_hide, entry) {
+                    if hide_covers(&effective_hide, entry) {
                         findings.push(StageEnvelopeLint {
                             severity: LintSeverity::Warning,
                             code:     "fork.fs_scope_consistency",
                             message:  format!(
-                                "node '{node}': fs_write entry '{entry}' sits under a fs_hide \
-                                 glob and is never writable"
+                                "node '{node}': fs_write entry '{entry}' sits under a fs_hide or \
+                                 delivery-exclusion glob and is never writable"
                             ),
                             node:     Some(node.clone()),
                         });
@@ -758,6 +827,129 @@ mod tests {
         let envelopes = StageEnvelopes::parse(WORKFLOW);
         assert!(envelopes.envelope("start").is_none());
         assert!(envelopes.fs_scope("start").is_none());
+    }
+
+    /// denkhaus/work#1648: the graph-level delivery exclusion covers
+    /// EVERY stage — including stages that declare no envelope at all,
+    /// which is exactly the drift class the per-node enumeration left
+    /// open (a new committing stage without attributes re-committed a
+    /// quarantined file, work#1624).
+    #[test]
+    fn graph_level_delivery_exclude_covers_envelopeless_nodes() {
+        let envelopes = StageEnvelopes::parse(
+            r#"digraph W {
+                graph [x.delivery_exclude=".agents/**"]
+                a [x.fs_write="lib/**"]
+                b [shape=box]
+                start -> a -> b -> exit
+            }"#,
+        );
+        for node in ["b", "nowhere_at_all"] {
+            let scope = envelopes
+                .fs_scope(node)
+                .unwrap_or_else(|| panic!("{node} is covered by the graph-level exclusion"))
+                .expect("globs compile");
+            assert!(
+                scope.check_write("", ".agents/mirror/x.md").is_err(),
+                "{node}: the excluded path is quarantined"
+            );
+            assert!(
+                scope.check_write("", "lib/src/main.rs").is_ok(),
+                "{node}: everything else stays writable"
+            );
+        }
+    }
+
+    /// A node's own `x.delivery_exclude` REPLACES the graph default —
+    /// the override, not an addition.
+    #[test]
+    fn a_node_delivery_exclude_replaces_the_graph_default() {
+        let envelopes = StageEnvelopes::parse(
+            r#"digraph W {
+                graph [x.delivery_exclude=".agents/**"]
+                a [x.delivery_exclude=".mulch/**"]
+            }"#,
+        );
+        let scope = envelopes
+            .fs_scope("a")
+            .expect("the node declares an envelope")
+            .expect("globs compile");
+        assert!(
+            scope.check_write("", ".mulch/record.json").is_err(),
+            "the node's own exclusion applies"
+        );
+        assert!(
+            scope.check_write("", ".agents/mirror/x.md").is_ok(),
+            "the graph default is replaced, not added"
+        );
+    }
+
+    /// The node's `x.fs_hide` still applies alongside the effective
+    /// delivery exclusion — the union the checkpoint honors.
+    #[test]
+    fn node_fs_hide_unions_with_the_effective_delivery_exclude() {
+        let envelopes = StageEnvelopes::parse(
+            r#"digraph W {
+                graph [x.delivery_exclude=".agents/**"]
+                a [x.fs_hide=".seeds/**"]
+            }"#,
+        );
+        let scope = envelopes
+            .fs_scope("a")
+            .expect("the node declares an envelope")
+            .expect("globs compile");
+        assert!(scope.check_write("", ".seeds/next.md").is_err());
+        assert!(scope.check_write("", ".agents/mirror/x.md").is_err());
+        assert!(scope.check_write("", "lib/src/main.rs").is_ok());
+    }
+
+    /// `x.delivery_exclude` is a known attribute on both the graph and
+    /// node blocks, and an invalid graph-level glob refuses at create.
+    #[test]
+    fn delivery_exclude_globs_are_linted_at_both_levels() {
+        let valid = StageEnvelopes::parse(
+            r#"digraph W { graph [x.delivery_exclude=".agents/**"] a [x.delivery_exclude=".mulch/**"] }"#,
+        );
+        assert!(
+            valid
+                .lint()
+                .iter()
+                .all(|finding| finding.code != "fork.x_attribute_known"
+                    && finding.code != "fork.fs_globs_valid"),
+            "both levels are in the vocabulary: {:?}",
+            valid.lint()
+        );
+        let invalid =
+            StageEnvelopes::parse(r#"digraph W { graph [x.delivery_exclude="../escape"] }"#);
+        let refusal = invalid
+            .lint()
+            .into_iter()
+            .find(|finding| finding.code == "fork.fs_globs_valid")
+            .expect("an invalid graph-level glob refuses at create");
+        assert!(matches!(refusal.severity, LintSeverity::Error));
+        assert!(refusal.message.contains("x.delivery_exclude"));
+    }
+
+    /// A fs_write entry under the effective delivery exclusion warns as
+    /// never writable — the graph default included, so the warning
+    /// cannot be dodged by writing to the excluded root from a node
+    /// that never named it.
+    #[test]
+    fn a_write_under_the_graph_default_exclusion_warns() {
+        let envelopes = StageEnvelopes::parse(
+            r#"digraph W {
+                graph [x.delivery_exclude=".agents/**"]
+                a [x.fs_write=".agents/own/**"]
+            }"#,
+        );
+        let findings = envelopes.lint();
+        assert!(
+            findings
+                .iter()
+                .any(|lint| lint.code == "fork.fs_scope_consistency"
+                    && lint.node.as_deref() == Some("a")),
+            "the overlap warning covers the graph default: {findings:?}"
+        );
     }
 
     #[test]

@@ -418,15 +418,16 @@ def check-workspace-compiles [condensed: bool] {
 source ../.fabro/scripts/lib/spec_paths.nu
 
 # Pure: one path against the product-lane deny-list — EXACTLY develop's
-# implementer fs_hide set (.agents/**, ADR-0049: loop assets are product
-# surfaces now). `.mulch/**` is deliberately NOT denied: develop's implementer
+# graph-level delivery exclusion (.agents/**, work#1648; ADR-0049: loop
+# assets are product surfaces now). `.mulch/**` is deliberately NOT
+# denied: develop's implementer
 # has a mandatory lesson-capture contract (`mulch record` writes the
 # git-tracked expertise files) — refusing it would false-red every
 # lesson-recording product run (fabro-70b5 spec review).
 def product-denied? [p: string]: nothing -> bool {
     # ADR-0049: loop assets are product surfaces — the only denied path
     # is the .agents/ mirror (owned by `just sync-style-guide`; the
-    # implementer's fs_hide list is the same single entry).
+    # graph-level delivery exclusion denies the same single entry).
     $p | str starts-with ".agents/"
 }
 

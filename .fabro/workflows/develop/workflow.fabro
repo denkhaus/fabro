@@ -25,6 +25,15 @@ digraph Develop {
         // was fixed by claim-base diffing, the raise keeps the whole
         // per-seed capture readable without a blob round-trip.
         x.preamble_budget_kb=48,
+        // work#1648: the GRAPH-LEVEL delivery exclusion — one attribute
+        // every stage checkpoint honors by default (ADR-0051's delivery
+        // exclusion, previously the per-node x.fs_hide enumeration on
+        // every committing stage). The checkpoint quarantines these
+        // paths from the commit and names them as deferrals; a node
+        // replaces the default with its own x.delivery_exclude. The
+        // loop's bookkeeping surface (.agents, owned by
+        // `just sync-style-guide`) is never the line's delivery.
+        x.delivery_exclude=".agents/**",
         // Deterministic cycle guards (fabro-45d0, petri rework in
         // fabro-96c6): the engine's own node generations count loop
         // visits — every back-edge re-entry increments
@@ -171,12 +180,8 @@ digraph Develop {
         x.context_consume_keys="review_verdict,review_feedback,implementation_summary",
         // ADR-0032 phase 3: the tracker left the fs envelope entirely —
         // the claim is the fabro_work_next tool grant (engine-mediated,
-        // server-side mutex). ADR-0051: fs_hide is the DELIVERY
-        // exclusion, not a run kill — the checkpoint quarantines these
-        // paths from the commit and names them as deferrals in the
-        // stage outcome. The loop's bookkeeping surface is the
-        // session's/retro's to deliver, never the line's.
-        x.fs_hide=".agents/**",
+        // server-side mutex). The delivery exclusion rides the
+        // graph-level x.delivery_exclude (work#1648).
         // fabro-900e (envelope write side): the planner's context_updates
         // contract is stable — declare it so the preamble_allow_keys lint
         // (fabro-e47c) can prove producers, and drift (an undocumented new
@@ -302,13 +307,11 @@ digraph Develop {
         x.preamble_allow_keys="current_seed_id,current_seed_title,current_seed_brief,review_feedback,output.preflight",
         // fabro-1dae + ADR-0051: fs_write stays UNSET (an explicit list
         // would pin writes to the list alone and deny the PRODUCT
-        // writes — the implementer's whole job). fs_hide is the
-        // DELIVERY exclusion, not a run kill (ADR-0051): the checkpoint
-        // quarantines these paths from the commit and names them as
-        // deferrals in the stage outcome. The loop's bookkeeping
-        // surface is the session's/retro's to deliver, never the
-        // line's; reads go through the documented shell bypass.
-        x.fs_hide=".agents/**",
+        // writes — the implementer's whole job). The delivery exclusion
+        // rides the graph-level x.delivery_exclude (work#1648): the
+        // checkpoint quarantines those paths from the commit and names
+        // them as deferrals in the stage outcome; reads go through the
+        // documented shell bypass.
                 // fabro-900e: stable context_updates contract (see planner).
         // lesson_capture (run 01M1EGK6J8): the
         // implementer prompt REQUIRES the mx-id-or-skip answer as data —
@@ -334,13 +337,10 @@ digraph Develop {
         // output. The default full output stays available by running
         // the gate by hand.
         script="just qualitygate --condensed",
-        // The delivery exclusion (ADR-0051, narrowed fs_hide): the
-        // gate's checkpoint commits the worktree state — without the
-        // exclusion it would carry a file a prior stage quarantined
-        // (the gate is the committing node's scope). The .agents
-        // surface is the session's/retro's to deliver, never the
-        // line's.
-        x.fs_hide=".agents/**",
+        // Delivery exclusion: graph-level x.delivery_exclude (work#1648)
+        // — the gate's checkpoint commits the worktree state and must
+        // not carry a file a prior stage quarantined (the gate is the
+        // committing node's scope).
         // 20m: the touched-crates gate
         // measures ~15m worst-case COLD in the run container (build 8m46s
         // + clippy + nextest at 8 CPU; scripts/gate-measure-8cpu.log).
@@ -368,10 +368,9 @@ digraph Develop {
     evidence [
         label="Evidence",
         shape=parallelogram,
-        // The delivery exclusion (ADR-0051, narrowed fs_hide): the
-        // metadata checkpoint commits the worktree state — a file a
-        // prior stage quarantined must not ride it.
-        x.fs_hide=".agents/**",
+        // Delivery exclusion: graph-level x.delivery_exclude (work#1648)
+        // — the metadata checkpoint commits the worktree state; a file
+        // a prior stage quarantined must not ride it.
         // ADR-0032 phase 3, fork 7: stdin is the granted-item packet
         // (current_item_json, planner-forwarded from its tool result) —
         // the metadata stage resolves the item and diff base for
@@ -529,10 +528,9 @@ digraph Develop {
     reporter [
         label="Reporter",
         shape=parallelogram,
-        // The delivery exclusion (ADR-0051, narrowed fs_hide): the
-        // facts checkpoint commits the worktree state — a file a prior
-        // stage quarantined must not ride it.
-        x.fs_hide=".agents/**",
+        // Delivery exclusion: graph-level x.delivery_exclude (work#1648)
+        // — the facts checkpoint commits the worktree state; a file a
+        // prior stage quarantined must not ride it.
         script="nu .fabro/workflows/develop/scripts/reporter.nu --work-item",
         stdin_source="current_item_json",
         timeout="3m",
@@ -560,11 +558,10 @@ digraph Develop {
         label="TS client regen (diff-scoped)",
         shape=parallelogram,
         script="nu .fabro/workflows/develop/scripts/ts-client-regen.nu",
-        // The delivery exclusion (ADR-0051, narrowed fs_hide): the regen
-        // leaves generated files in the worktree and THIS stage's
-        // checkpoint carries them — the exclusion keeps a file a prior
-        // stage quarantined out of that commit.
-        x.fs_hide=".agents/**",
+        // Delivery exclusion: graph-level x.delivery_exclude (work#1648)
+        // — the regen leaves generated files in the worktree and THIS
+        // stage's checkpoint carries them; the exclusion keeps a file a
+        // prior stage quarantined out of that commit.
         // java startup + openapi-generator + tsc on a cold cache; 5m
         // stays far from the graph's 63m stall watchdog.
         timeout="5m",

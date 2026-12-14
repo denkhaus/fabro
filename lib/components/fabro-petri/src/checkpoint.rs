@@ -551,6 +551,12 @@ impl RunWorkspaces {
     /// (fabro-aa5f): a path here is a path the checkpoint is about to make
     /// durable — or, since ADR-0051, to quarantine.
     pub async fn staged_paths(&self, site: &Site) -> Result<Vec<String>, CheckpointError> {
+        // A commit first ensures the repository exists — the scan must
+        // see the same. The FIRST checkpoint of a run can scan a
+        // workspace whose repository no commit initialized yet: the
+        // graph-level delivery exclusion (work#1648) runs the scan on
+        // every node, shape-only nodes that never ran a script included.
+        self.ensure_repository(site).await?;
         self.stage(site, &[]).await?;
         let base = self
             .head(site)
