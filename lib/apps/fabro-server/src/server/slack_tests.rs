@@ -59,6 +59,8 @@ fn slack_app_state_with_settings_and_secret_sources(
         automation_breaker_notifier_override: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override: None,
+        #[cfg(any(test, feature = "test-support"))]
+        run_publish_scan_interval_override: None,
     })
     .expect("slack test app state should build")
 }
@@ -228,6 +230,8 @@ fn slack_service_respects_disabled_server_config_even_with_vault_tokens() {
         automation_breaker_notifier_override: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override: None,
+        #[cfg(any(test, feature = "test-support"))]
+        run_publish_scan_interval_override: None,
     })
     .expect("slack disabled test app state should build");
 

@@ -18,13 +18,24 @@
 //! escalation runs INSIDE the reconciler pass, so the pass-age verdict
 //! covers it; there is no second escalation liveness.
 //!
-//! The watched loop cannot watch itself: the check runs in its own
-//! tiny spawn ([`spawn_flow_plane_watchdog`]) at the reconciler's own
-//! cadence, reading only the in-process pass clock and the declared
-//! thresholds — an independent vantage, the same split as the
-//! scheduler's health pass. The notification reuses the automation
-//! health notifier path (the work#1931 wiring), so both facilities
-//! post through one Slack channel and one episode-latch discipline.
+//! The run-publish lane rides the same facility beside it
+//! (denkhaus/work#2313): its scan pass stamps a second clock, and the
+//! verdict adds the OWED-PUBLISH read — a succeeded run inside the
+//! backlog lookback whose `run.branch_published` record is missing past
+//! the settle window alarms even when the scan clock is alive (the
+//! scan-runs-but-nothing-settles wedge class). The incident that asked
+//! for this surface was silent for hours: zero records, zero log
+//! lines, the lane dead since deploy.
+//!
+//! The watched loops cannot watch themselves: the checks run in their
+//! own tiny spawn ([`spawn_line_health_watchdog`]) at the watched
+//! loops' own cadence, reading only the in-process pass clocks, the
+//! owed-publish store read and the declared thresholds — an
+//! independent vantage, the same split as the scheduler's health pass.
+//! The notification reuses the automation health notifier path (the
+//! work#1931 wiring), so both facilities post through one Slack
+//! channel and one episode-latch discipline; the component field
+//! names the lane.
 //!
 //! **Metrics.** The four ADR-0061 landing-gate numbers (decision 7),
 //! computed server-side on request from the existing tables — run
@@ -41,7 +52,8 @@ use anyhow::Context as _;
 use chrono::{DateTime, Duration, Utc};
 use fabro_api::types::{
     FlowPlaneHealth as ApiFlowPlaneHealth, FlowPlaneHealthState, LineMetrics as ApiLineMetrics,
-    LineMetricsMergeLatencyP50P95Hours,
+    LineMetricsMergeLatencyP50P95Hours, PublishLaneHealth as ApiPublishLaneHealth,
+    PublishLaneHealthState,
 };
 use fabro_store::platform_records::{
     PlatformRecord, PlatformRecordKind, PlatformRecordStore, StoredPlatformRecord,
@@ -53,6 +65,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::warn;
 
 use super::AppState;
+use super::run_publish::{PUBLISH_BACKLOG_LOOKBACK, PUBLISH_SCAN_INTERVAL};
 use super::work_reconciler::{PASS_INTERVAL, RECONCILER_BOOT_DELAY};
 
 /// The default stall window as a multiple of the reconciler's pass
@@ -95,16 +108,17 @@ pub(crate) fn effective_grace(
 }
 
 /// The server loop's pass clock: when this process booted and when the
-/// reconciler last completed a pass. The reconciler stamps
-/// completions; the verdict and the read door evaluate it. No stored
-/// state — a restart resets the clock into grace.
+/// loop last completed a pass. The loop stamps completions; the verdict
+/// and the read door evaluate it. No stored state — a restart resets the
+/// clock into grace. One clock per watched loop: the reconciler's and
+/// the run-publish lane's scan ride one struct each.
 #[derive(Debug)]
-pub(crate) struct ReconcilerPassClock {
+pub(crate) struct PassClock {
     booted_at: DateTime<Utc>,
     last_pass: Mutex<Option<DateTime<Utc>>>,
 }
 
-impl ReconcilerPassClock {
+impl PassClock {
     #[must_use]
     pub(crate) fn new(booted_at: DateTime<Utc>) -> Self {
         Self {
@@ -113,7 +127,7 @@ impl ReconcilerPassClock {
         }
     }
 
-    /// Stamp one completed reconciler pass.
+    /// Stamp one completed pass.
     pub(crate) fn record_pass(&self, at: DateTime<Utc>) {
         *self
             .last_pass
@@ -121,8 +135,14 @@ impl ReconcilerPassClock {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
     }
 
+    /// The publish lane's stamp site: the scan closure's alias of the
+    /// same completion event.
+    pub(crate) fn record_scan(&self, at: DateTime<Utc>) {
+        self.record_pass(at);
+    }
+
     #[must_use]
-    fn last_pass(&self) -> Option<DateTime<Utc>> {
+    pub(crate) fn last_pass(&self) -> Option<DateTime<Utc>> {
         *self
             .last_pass
             .lock()
@@ -169,7 +189,7 @@ impl FlowPlaneHealth {
 /// grace window decides.
 #[must_use]
 pub(crate) fn evaluate(
-    clock: &ReconcilerPassClock,
+    clock: &PassClock,
     settings: &ServerFlowPlaneSettings,
     now: DateTime<Utc>,
 ) -> FlowPlaneHealth {
@@ -206,6 +226,49 @@ pub(crate) struct FlowPlaneAlarmNotice {
 /// watched loop keys its own latch beside this one.
 const WATCHED_COMPONENT: &str = "work_reconciler";
 
+/// The run-publish lane's component name (denkhaus/work#2313).
+pub(crate) const PUBLISH_COMPONENT: &str = "run_publish";
+
+/// The publish lane's stall window as a multiple of its scan interval:
+/// ten missed scans (5 minutes at the 30 s interval) tolerate a slow
+/// boot and a retrying worker while still alarming a dead lane minutes
+/// after deploy — the same multiple-vocabulary as the reconciler's
+/// `stall_passes`, derived from [`PUBLISH_SCAN_INTERVAL`], never a
+/// prose constant.
+pub(crate) const PUBLISH_STALL_SCANS: u32 = 10;
+
+/// How long an owed publish may sit unsettled before the lane alarms
+/// even though its scan clock is alive: four scans — a healthy lane
+/// settles a candidate within one scan (enqueue → dispatch → record),
+/// retries and the in-place transient window included. The wedged class
+/// the incident showed (scan alive, nothing settles) trips here.
+pub(crate) const PUBLISH_SETTLE_SCANS: u32 = 4;
+
+/// The publish lane's stall window: [`PUBLISH_STALL_SCANS`] × the scan
+/// interval.
+#[must_use]
+pub(crate) fn publish_stall_window() -> Duration {
+    Duration::from_std(PUBLISH_SCAN_INTERVAL * PUBLISH_STALL_SCANS)
+        .expect("the stall window fits a chrono duration")
+}
+
+/// The settle window an owed publish gets: [`PUBLISH_SETTLE_SCANS`] ×
+/// the scan interval.
+#[must_use]
+pub(crate) fn publish_settle_window() -> Duration {
+    Duration::from_std(PUBLISH_SCAN_INTERVAL * PUBLISH_SETTLE_SCANS)
+        .expect("the settle window fits a chrono duration")
+}
+
+/// The publish lane's fresh-startup grace: one stall window from boot —
+/// the scan fires immediately at spawn, so a slow FIRST scan is the
+/// only legitimate young-lane shape (the reconciler facility's
+/// derivation, without its boot delay).
+#[must_use]
+pub(crate) fn publish_in_grace(booted_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now - booted_at <= publish_stall_window()
+}
+
 /// Episode-latched flow-plane evaluation: one alarm per component per
 /// episode — the latch re-arms when the verdict leaves the alarm (a
 /// fresh pass), exactly the automation facility's discipline.
@@ -218,9 +281,12 @@ impl FlowPlaneWatchdog {
     /// Pure decision step. Returns the trip notice only on the
     /// transition INTO the alarm (a latch flip has no other arm to
     /// flip into today, but the transition test keeps the shape if a
-    /// second alarm arm arrives).
+    /// second alarm arm arrives). `component` names the watched lane —
+    /// the reconciler's server loop and the publish lane share the
+    /// latch discipline, each with its own watchdog instance.
     fn check(
         &mut self,
+        component: &'static str,
         verdict: FlowPlaneHealth,
         stall_window_minutes: i64,
         last_pass_at: Option<DateTime<Utc>>,
@@ -235,7 +301,7 @@ impl FlowPlaneWatchdog {
         }
         self.latched = Some(verdict);
         Some(FlowPlaneAlarmNotice {
-            component: WATCHED_COMPONENT,
+            component,
             state: verdict,
             last_pass_at,
             stall_window_minutes,
@@ -258,7 +324,13 @@ pub(crate) async fn check_flow_plane_health(
     let stall_window_minutes = effective_stall_window(&settings).num_minutes();
     let verdict = evaluate(&state.flow_plane_clock, &settings, now);
     let last_pass_at = state.flow_plane_clock.last_pass();
-    let notice = watchdog.check(verdict, stall_window_minutes, last_pass_at, now);
+    let notice = watchdog.check(
+        WATCHED_COMPONENT,
+        verdict,
+        stall_window_minutes,
+        last_pass_at,
+        now,
+    );
     if let Some(notice) = notice.as_ref() {
         warn!(
             component = notice.component,
@@ -276,15 +348,141 @@ pub(crate) async fn check_flow_plane_health(
     notice
 }
 
-/// The flow-plane watchdog loop: an independent vantage over the
-/// reconciler's pass clock, ticking at the watched loop's own cadence
-/// (the pass interval) so a wedge alarms within one window plus one
-/// tick. The check reads only in-process state and the notifier, so
+/// One publish lane's owed-publish facts at a read instant: the
+/// candidates the scan would offer (succeeded runs inside the backlog
+/// lookback with no `run.branch_published` record) beside the oldest
+/// candidate's completion age — the settle-age the alarm reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwedPublishFacts {
+    pub candidates: usize,
+    pub oldest_age: Option<Duration>,
+}
+
+/// Read the lane's owed-publish facts off the same query the scan
+/// offers from: `completed_after` is the moving backlog lookback (a run
+/// finished before it is deliberately left unpublished — never an
+/// alarm). Bounded by the scan's own limit.
+pub(crate) async fn read_owed_publish(
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> anyhow::Result<OwedPublishFacts> {
+    let cutoff_ms =
+        (now - Duration::from_std(PUBLISH_BACKLOG_LOOKBACK).unwrap_or_default()).timestamp_millis();
+    let candidates = state
+        .stores
+        .run_summaries
+        .list_run_publish_candidates(cutoff_ms, super::run_publish::PUBLISH_SCAN_LIMIT)
+        .await
+        .context("owed publish candidates read failed")?;
+    let now_ms = now.timestamp_millis();
+    let oldest_age = candidates
+        .iter()
+        .map(|(_, completed_at_ms)| now_ms - completed_at_ms)
+        .max()
+        .map(|age_ms| Duration::milliseconds(age_ms));
+    Ok(OwedPublishFacts {
+        candidates: candidates.len(),
+        oldest_age,
+    })
+}
+
+/// Evaluate the publish lane's verdict over its scan clock and the
+/// owed-publish read (denkhaus/work#2313). Priority: a dead scan clock
+/// past the stall window is the wedge itself; a fresh boot is grace;
+/// once the lane had its chance (a scan completed, or grace is over), an
+/// owed candidate past the settle window is the silent no-settle class
+/// (scan alive, nothing lands — or the lane never spawned at all, the
+/// deployed-build incident); anything else is healthy. No exempt arm:
+/// the lane always runs.
+#[must_use]
+pub(crate) fn evaluate_publish_lane(
+    clock: &PassClock,
+    owed: &OwedPublishFacts,
+    now: DateTime<Utc>,
+) -> FlowPlaneHealth {
+    let stall_window = publish_stall_window();
+    let had_chance = clock.last_pass().is_some() || !publish_in_grace(clock.booted_at(), now);
+    if let Some(last_scan) = clock.last_pass() {
+        if now - last_scan > stall_window {
+            return FlowPlaneHealth::Stalled;
+        }
+    } else if !publish_in_grace(clock.booted_at(), now) {
+        return FlowPlaneHealth::Stalled;
+    }
+    if had_chance {
+        if let Some(oldest_age) = owed.oldest_age {
+            if oldest_age > publish_settle_window() {
+                return FlowPlaneHealth::Stalled;
+            }
+        }
+    }
+    if clock.last_pass().is_none() {
+        return FlowPlaneHealth::Grace;
+    }
+    FlowPlaneHealth::Healthy
+}
+
+/// Drive one publish-lane health evaluation against the live clock and
+/// the owed-publish read: the pure decision step, one WARN event plus
+/// one aggregated notification per episode. Returns the trip so tests
+/// can assert it without scraping log output.
+pub(crate) async fn check_publish_lane_health(
+    state: &AppState,
+    watchdog: &mut FlowPlaneWatchdog,
+    now: DateTime<Utc>,
+) -> Option<FlowPlaneAlarmNotice> {
+    let owed = match read_owed_publish(state, now).await {
+        Ok(owed) => owed,
+        Err(error) => {
+            warn!(
+                error = ?error,
+                "publish lane health: the owed-publish read failed"
+            );
+            return None;
+        }
+    };
+    let stall_window_minutes = publish_stall_window().num_minutes();
+    let verdict = evaluate_publish_lane(&state.publish_lane_clock, &owed, now);
+    let last_scan_at = state.publish_lane_clock.last_pass();
+    let notice = watchdog.check(
+        PUBLISH_COMPONENT,
+        verdict,
+        stall_window_minutes,
+        last_scan_at,
+        now,
+    );
+    if let Some(notice) = notice.as_ref() {
+        warn!(
+            component = notice.component,
+            state = %notice.state,
+            stall_window_minutes = notice.stall_window_minutes,
+            last_scan_at = ?notice.last_pass_at,
+            scan_age_minutes = ?notice.pass_age_minutes,
+            owed_candidates = owed.candidates,
+            oldest_owed_age_minutes = owed.oldest_age.map(|age| age.num_minutes()),
+            "Publish lane alarm: succeeded runs with owed branch publishes \
+             are not settling (denkhaus/work#2313 — no auto-repair, \
+             needs-user per ADR-0019)"
+        );
+        if let Some(notifier) = state.automation_health_notifier.as_ref() {
+            notifier.notify_flow_plane_alarm(notice).await;
+        }
+    }
+    notice
+}
+
+/// The line-health watchdog loop: an independent vantage over the
+/// watched loops' pass clocks (the reconciler's server loop and the
+/// publish lane's scan, denkhaus/work#2170 + denkhaus/work#2313),
+/// ticking at the reconciler's own cadence — the publish scan interval
+/// is the same 30 s — so a wedge alarms within one window plus one
+/// tick. Each check reads only in-process clocks and store reads, so
 /// the loop needs no bound of its own beyond the notify.
-pub(crate) fn spawn_flow_plane_watchdog(state: Arc<AppState>) -> JoinHandle<()> {
+pub(crate) fn spawn_line_health_watchdog(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let shutdown = state.shutdown_token();
-        let mut watchdog = FlowPlaneWatchdog::default();
+        let mut flow_plane_watchdog = FlowPlaneWatchdog::default();
+        let mut publish_watchdog = FlowPlaneWatchdog::default();
         let mut ticker = interval(PASS_INTERVAL.to_std().expect("pass interval is valid"));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -295,7 +493,8 @@ pub(crate) fn spawn_flow_plane_watchdog(state: Arc<AppState>) -> JoinHandle<()> 
             if state.is_shutting_down() {
                 return;
             }
-            check_flow_plane_health(&state, &mut watchdog, Utc::now()).await;
+            check_flow_plane_health(&state, &mut flow_plane_watchdog, Utc::now()).await;
+            check_publish_lane_health(&state, &mut publish_watchdog, Utc::now()).await;
         }
     })
 }
@@ -305,7 +504,7 @@ pub(crate) fn spawn_flow_plane_watchdog(state: Arc<AppState>) -> JoinHandle<()> 
 /// to read the verdict against.
 #[must_use]
 pub(crate) fn flow_plane_view(
-    clock: &ReconcilerPassClock,
+    clock: &PassClock,
     settings: &ServerFlowPlaneSettings,
     now: DateTime<Utc>,
 ) -> ApiFlowPlaneHealth {
@@ -325,6 +524,46 @@ pub(crate) fn flow_plane_view(
         last_pass_at,
         pass_age_seconds: last_pass_at.map(|at| (now - at).num_seconds()),
     }
+}
+
+/// The publish lane's read-door view (denkhaus/work#2313): the verdict
+/// beside the lane's windows, the `run.branch_published` records the
+/// trailing 24 h window recorded (the flow metric — a dead lane shows
+/// as zero records long before a human looks at a queue), and the
+/// owed-publish facts the verdict read.
+pub(crate) async fn publish_lane_view(
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> anyhow::Result<ApiPublishLaneHealth> {
+    let owed = read_owed_publish(state, now).await?;
+    let verdict = evaluate_publish_lane(&state.publish_lane_clock, &owed, now);
+    let state_arm = match verdict {
+        FlowPlaneHealth::Grace => PublishLaneHealthState::Grace,
+        FlowPlaneHealth::Healthy => PublishLaneHealthState::Healthy,
+        FlowPlaneHealth::Stalled => PublishLaneHealthState::Stalled,
+    };
+    let window_start = now - METRICS_WINDOW;
+    let records_24h = records_in_window(
+        &state.stores.run_summaries.platform_records(),
+        PlatformRecordKind::RunBranchPublished,
+        window_start,
+        |_| true,
+    )
+    .await?
+    .len();
+    let stall_window = publish_stall_window();
+    let last_scan_at = state.publish_lane_clock.last_pass();
+    Ok(ApiPublishLaneHealth {
+        component: PUBLISH_COMPONENT.to_string(),
+        state: state_arm,
+        stall_window_seconds: stall_window.num_seconds(),
+        settle_window_seconds: publish_settle_window().num_seconds(),
+        last_scan_at,
+        scan_age_seconds: last_scan_at.map(|at| (now - at).num_seconds()),
+        records_24h: i64::try_from(records_24h).unwrap_or(i64::MAX),
+        owed_candidates: i64::try_from(owed.candidates).unwrap_or(i64::MAX),
+        oldest_owed_age_seconds: owed.oldest_age.map(|age| age.num_seconds()),
+    })
 }
 
 /// The landing-gate metrics over the trailing [`METRICS_WINDOW`],
@@ -521,8 +760,8 @@ mod tests {
     use fabro_types::settings::server::ServerFlowPlaneSettings;
 
     use super::{
-        DEFAULT_STALL_PASSES, FlowPlaneHealth, FlowPlaneWatchdog, ReconcilerPassClock,
-        effective_grace, effective_stall_window, evaluate,
+        DEFAULT_STALL_PASSES, FlowPlaneHealth, FlowPlaneWatchdog, PassClock, effective_grace,
+        effective_stall_window, evaluate,
     };
     use crate::server::work_reconciler::{PASS_INTERVAL, RECONCILER_BOOT_DELAY};
 
@@ -534,8 +773,8 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 12, 12, 9, 15, 0).unwrap()
     }
 
-    fn clock_booted(minutes_ago: i64) -> ReconcilerPassClock {
-        ReconcilerPassClock::new(now() - Duration::minutes(minutes_ago))
+    fn clock_booted(minutes_ago: i64) -> PassClock {
+        PassClock::new(now() - Duration::minutes(minutes_ago))
     }
 
     fn settings() -> ServerFlowPlaneSettings {
@@ -585,13 +824,13 @@ mod tests {
         assert_eq!(evaluate(&young, &settings(), now()), FlowPlaneHealth::Grace);
 
         // At the boundary the grace still holds (at-or-inside).
-        let at_boundary = ReconcilerPassClock::new(now() - grace);
+        let at_boundary = PassClock::new(now() - grace);
         assert_eq!(
             evaluate(&at_boundary, &settings(), now()),
             FlowPlaneHealth::Grace
         );
 
-        let past = ReconcilerPassClock::new(now() - grace - Duration::seconds(1));
+        let past = PassClock::new(now() - grace - Duration::seconds(1));
         assert_eq!(
             evaluate(&past, &settings(), now()),
             FlowPlaneHealth::Stalled,
@@ -676,6 +915,7 @@ mod tests {
         let mut watchdog = FlowPlaneWatchdog::default();
         let stall_window_minutes = stall_window.num_minutes();
         let first = watchdog.check(
+            super::WATCHED_COMPONENT,
             evaluate(&clock, &settings(), now),
             stall_window_minutes,
             last_pass,
@@ -687,6 +927,7 @@ mod tests {
         assert!(
             watchdog
                 .check(
+                    super::WATCHED_COMPONENT,
                     evaluate(&clock, &settings(), now),
                     stall_window_minutes,
                     last_pass,
@@ -702,6 +943,7 @@ mod tests {
         assert!(
             watchdog
                 .check(
+                    super::WATCHED_COMPONENT,
                     evaluate(&clock, &settings(), now),
                     stall_window_minutes,
                     fresh,
@@ -712,6 +954,7 @@ mod tests {
         );
         let wedged_again = now + stall_window + Duration::seconds(1);
         let second = watchdog.check(
+            super::WATCHED_COMPONENT,
             evaluate(&clock, &settings(), wedged_again),
             stall_window_minutes,
             fresh,
@@ -748,8 +991,279 @@ mod tests {
         let state = crate::test_support::TestAppStateBuilder::new()
             .env_lookup(|_| None)
             .build();
-        let handle = super::spawn_flow_plane_watchdog(Arc::clone(&state));
+        let handle = super::spawn_line_health_watchdog(Arc::clone(&state));
         state.shutdown_token().cancel();
         let _ = handle.await;
+    }
+
+    // ── The publish lane's liveness (denkhaus/work#2313) ──────────
+
+    /// The windows derive from the scan interval, never prose copies.
+    #[test]
+    fn the_publish_lane_windows_derive_from_the_scan_interval() {
+        let interval_secs = super::PUBLISH_SCAN_INTERVAL.as_secs().cast_signed();
+        assert_eq!(
+            super::publish_stall_window().num_seconds(),
+            interval_secs * i64::from(super::PUBLISH_STALL_SCANS)
+        );
+        assert_eq!(
+            super::publish_settle_window().num_seconds(),
+            interval_secs * i64::from(super::PUBLISH_SETTLE_SCANS)
+        );
+    }
+
+    /// A fresh boot (no scan yet, inside the grace window) is grace —
+    /// the boot itself must never read as a stall.
+    #[test]
+    fn a_fresh_publish_lane_boot_is_grace() {
+        let clock = PassClock::new(now());
+        let owed = super::OwedPublishFacts {
+            candidates: 0,
+            oldest_age: None,
+        };
+        assert_eq!(
+            super::evaluate_publish_lane(&clock, &owed, now()),
+            FlowPlaneHealth::Grace
+        );
+    }
+
+    /// BENIGN: a fresh scan with nothing owed is healthy. ALARM arms:
+    /// the scan clock frozen past the stall window (the dead lane), and
+    /// a live clock with an owed candidate past its settle window (the
+    /// scan-runs-but-nothing-settles wedge).
+    #[test]
+    fn the_publish_lane_verdict_names_the_wedge_arms() {
+        let settle_window = super::publish_settle_window();
+        let stall_window = super::publish_stall_window();
+
+        // Healthy: the scan ran, the settle window is clean.
+        let alive = PassClock::new(now() - Duration::hours(1));
+        alive.record_scan(now() - super::PUBLISH_SCAN_INTERVAL);
+        let owed_none = super::OwedPublishFacts {
+            candidates: 0,
+            oldest_age: None,
+        };
+        assert_eq!(
+            super::evaluate_publish_lane(&alive, &owed_none, now()),
+            FlowPlaneHealth::Healthy
+        );
+
+        // ALARM arm 1: no scan within the stall window — the dead lane.
+        let dead = PassClock::new(now() - Duration::hours(1));
+        dead.record_scan(now() - stall_window - Duration::seconds(1));
+        assert_eq!(
+            super::evaluate_publish_lane(&dead, &owed_none, now()),
+            FlowPlaneHealth::Stalled,
+            "a lane that stopped scanning is the wedge"
+        );
+
+        // ALARM arm 2: the scan is alive but an owed candidate sits
+        // past its settle window — the silent no-settle class.
+        let owed_old = super::OwedPublishFacts {
+            candidates: 1,
+            oldest_age: Some(settle_window + Duration::seconds(1)),
+        };
+        assert_eq!(
+            super::evaluate_publish_lane(&alive, &owed_old, now()),
+            FlowPlaneHealth::Stalled,
+            "scan alive, nothing settles — the incident's signature"
+        );
+
+        // At the boundary the owed candidate is still tolerated
+        // (at-or-inside), and an empty debt never alarms.
+        let owed_boundary = super::OwedPublishFacts {
+            candidates: 1,
+            oldest_age: Some(settle_window),
+        };
+        assert_eq!(
+            super::evaluate_publish_lane(&alive, &owed_boundary, now()),
+            FlowPlaneHealth::Healthy
+        );
+    }
+
+    /// Grace covers the boot: a lane with no scan yet and old owed debt
+    /// (a restart adopting a backlog) reads grace, not stalled — until
+    /// grace ends, when the never-spawned class alarms.
+    #[test]
+    fn grace_shields_the_owed_read_until_the_lane_had_its_chance() {
+        let owed_old = super::OwedPublishFacts {
+            candidates: 1,
+            oldest_age: Some(Duration::minutes(90)),
+        };
+        let young = PassClock::new(now() - Duration::seconds(10));
+        assert_eq!(
+            super::evaluate_publish_lane(&young, &owed_old, now()),
+            FlowPlaneHealth::Grace,
+            "the boot has not had its chance to scan yet"
+        );
+        let past_grace =
+            PassClock::new(now() - super::publish_stall_window() - Duration::seconds(1));
+        assert_eq!(
+            super::evaluate_publish_lane(&past_grace, &owed_old, now()),
+            FlowPlaneHealth::Stalled,
+            "grace over with still no scan and debt on the books — alarm"
+        );
+    }
+
+    /// Seed one succeeded repository run into the test store, its view
+    /// committed exactly as the projector commits it.
+    async fn seed_publish_candidate(
+        state: &crate::server::AppState,
+        run_id: fabro_types::RunId,
+        completed_at: chrono::DateTime<Utc>,
+    ) {
+        use fabro_types::{
+            Conclusion, RunDiff, RunStatus, RunTiming, StageOutcome, SuccessReason,
+            test_support as types_support,
+        };
+
+        let mut spec = types_support::test_run_spec();
+        spec.settings.run.run_branch.push = false;
+        spec.git = Some(fabro_types::GitContext {
+            origin_url: "https://github.com/acme/widgets.git".to_string(),
+            branch:     "main".to_string(),
+            sha:        None,
+            dirty:      fabro_types::DirtyStatus::Clean,
+        });
+        let mut projection =
+            fabro_types::RunProjection::new(format!("run-{run_id}"), spec, completed_at);
+        projection.status = RunStatus::Succeeded {
+            reason: SuccessReason::Completed,
+        };
+        projection.conclusion = Some(Conclusion {
+            timestamp:            completed_at,
+            status:               StageOutcome::Succeeded,
+            timing:               RunTiming::wall_only(1_000),
+            failure:              None,
+            final_git_commit_sha: Some("abc123".to_string()),
+            stages:               Vec::new(),
+            usage:                None,
+            total_retries:        0,
+            diff:                 RunDiff {
+                patch:   Some("diff --git a/x b/x".to_string()),
+                summary: None,
+            },
+        });
+        let pool = state.stores.run_summaries.pool();
+        let mut tx = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut tx,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("run row seed");
+        let projection_json = serde_json::to_string(&projection).expect("projection json");
+        sqlx::query(
+            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
+             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
+             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
+        )
+        .bind(run_id.to_string())
+        .bind(projection_json)
+        .execute(&mut *tx)
+        .await
+        .expect("projection row seed");
+        tx.commit().await.expect("seed commit");
+    }
+
+    /// THE SIGNAL (denkhaus/work#2313 arm 3): a live scan clock with an
+    /// owed succeeded run past its settle window trips the alarm — the
+    /// stopped-worker class — and the notice names the lane. A clean
+    /// store reports green (no trip).
+    #[tokio::test]
+    async fn a_stopped_publish_worker_trips_the_owed_alarm() {
+        let state = crate::test_support::TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .build();
+        let run_id = fabro_types::RunId::new();
+        let completed_at = now() - super::publish_settle_window() - Duration::minutes(5);
+        seed_publish_candidate(&state, run_id, completed_at).await;
+
+        // The lane had its chance: a scan completed recently, yet the
+        // candidate sits unsettled past the settle window.
+        state.publish_lane_clock.record_scan(now());
+
+        let mut watchdog = FlowPlaneWatchdog::default();
+        let trip = super::check_publish_lane_health(&state, &mut watchdog, now()).await;
+        let trip = trip.expect("the stopped worker trips the signal");
+        assert_eq!(trip.component, super::PUBLISH_COMPONENT);
+        assert_eq!(trip.state, FlowPlaneHealth::Stalled);
+
+        // One alarm per episode: the next check stays silent.
+        assert!(
+            super::check_publish_lane_health(&state, &mut watchdog, now())
+                .await
+                .is_none(),
+            "one alarm per episode"
+        );
+    }
+
+    /// The green arm (the control): a live lane with nothing owed
+    /// reports no trip.
+    #[tokio::test]
+    async fn a_healthy_publish_lane_reports_green() {
+        let state = crate::test_support::TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .build();
+        state.publish_lane_clock.record_scan(now());
+        let mut watchdog = FlowPlaneWatchdog::default();
+        assert!(
+            super::check_publish_lane_health(&state, &mut watchdog, now())
+                .await
+                .is_none(),
+            "nothing owed, the scan alive — no alarm"
+        );
+    }
+
+    /// The read-door view carries the verdict, the 24 h record flow and
+    /// the owed facts: a settled run counts in records_24h, an owed run
+    /// shows in the candidates with its age.
+    #[tokio::test]
+    async fn the_publish_lane_view_reports_flow_and_owed() {
+        let state = crate::test_support::TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .build();
+        let owed_id = fabro_types::RunId::new();
+        seed_publish_candidate(&state, owed_id, now()).await;
+        // A second run settles with a skipped outcome record: the flow
+        // metric counts it.
+        let settled_id = fabro_types::RunId::new();
+        seed_publish_candidate(&state, settled_id, now()).await;
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &settled_id,
+                &fabro_store::platform_records::PlatformRecord::RunBranchPublished(
+                    fabro_store::platform_records::RunBranchPublishedRecord {
+                        run_branch: "fabro/run/01TEST".to_string(),
+                        head_sha:   "abc123".to_string(),
+                        outcome:
+                            fabro_store::platform_records::RunBranchPublishOutcome::Skipped {
+                                reason: "run_branch_push_disabled".to_string(),
+                            },
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("the settled run's outcome record stores");
+
+        state.publish_lane_clock.record_scan(now());
+        let view = super::publish_lane_view(&state, now())
+            .await
+            .expect("the view reads");
+        assert_eq!(view.component, super::PUBLISH_COMPONENT);
+        assert_eq!(
+            view.state,
+            fabro_api::types::PublishLaneHealthState::Healthy,
+            "the owed candidate is young — inside the settle window"
+        );
+        assert_eq!(view.records_24h, 1);
+        assert_eq!(view.owed_candidates, 1);
+        assert!(view.oldest_owed_age_seconds.is_some());
+        assert!(view.last_scan_at.is_some());
     }
 }
