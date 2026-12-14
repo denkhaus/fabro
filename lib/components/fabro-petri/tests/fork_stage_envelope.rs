@@ -413,6 +413,52 @@ async fn a_write_inside_fs_write_commits() {
     assert!(!harness.records.records(&harness.run_id).is_empty());
 }
 
+/// denkhaus/work#1648: the GRAPH-LEVEL delivery exclusion quarantines a
+/// path a stage with NO envelope attributes wrote — exactly the drift
+/// hole the per-node `x.fs_hide` enumeration left open (a new
+/// committing stage without attributes re-committed a quarantined file,
+/// work#1624). Fork-only presence pin: the graph attribute's checkpoint
+/// enforcement must survive upstream merges.
+#[tokio::test]
+async fn a_graph_level_delivery_exclude_quarantines_envelopeless_stages() {
+    if !host_plugin_ready() {
+        return;
+    }
+    let harness = Harness::new();
+    let workflow = "digraph Envelope {\n  graph [goal=\"Check the envelope\", default_max_retries=0, x.delivery_exclude=\".agents/**\"]\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  work [shape=parallelogram, script=\"mkdir -p .agents && echo mirror > .agents/x.md && echo keep > keep.txt\"]\n  start -> work -> exit\n}\n".to_string();
+    let outcome = harness.run(&workflow).await;
+    assert_eq!(
+        outcome.status,
+        RunStatus::Success,
+        "a quarantined delivery does not fail the run: {outcome:?}"
+    );
+    let workspace = harness.workspace().await;
+    let repository = harness.workspaces().snapshot_repository(&workspace);
+    let sha = harness.checkpoint_sha_of("work").await;
+    let tree = git(&repository, &["ls-tree", "-r", "--name-only", &sha]).await;
+    assert!(
+        tree.lines().any(|path| path == "keep.txt"),
+        "the in-scope work is committed: {tree}"
+    );
+    assert!(
+        !tree.lines().any(|path| path == ".agents/x.md"),
+        "the graph-level exclusion keeps the mirror out of the commit: {tree}"
+    );
+    let notice = harness
+        .records
+        .records(&harness.run_id)
+        .into_iter()
+        .find_map(|stored| match stored.record {
+            PlatformRecord::RunNotice(record) => (record.code == QUARANTINE_CODE).then_some(record),
+            _ => None,
+        })
+        .expect("the quarantine is named in a run notice");
+    assert!(
+        notice.message.contains(".agents/x.md"),
+        "the excluded path is named: {notice:?}"
+    );
+}
+
 /// An interviewer for a run that asks nothing, with its expiry observer.
 fn no_questions() -> (
     Arc<dyn petri_execution::Interviewer>,
