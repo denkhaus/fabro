@@ -351,17 +351,23 @@ pub(crate) async fn check_flow_plane_health(
 /// One publish lane's owed-publish facts at a read instant: the
 /// candidates the scan would offer (succeeded runs inside the backlog
 /// lookback with no `run.branch_published` record) beside the oldest
-/// candidate's completion age — the settle-age the alarm reads.
+/// candidate's completion age — the settle-age the alarm reads — and
+/// whether the settle check's index seek disagrees with the record table
+/// itself (denkhaus/work#2313).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OwedPublishFacts {
-    pub candidates: usize,
-    pub oldest_age: Option<Duration>,
+    pub candidates:              usize,
+    pub oldest_age:              Option<Duration>,
+    pub settle_index_divergence: bool,
 }
 
 /// Read the lane's owed-publish facts off the same query the scan
 /// offers from: `completed_after` is the moving backlog lookback (a run
 /// finished before it is deliberately left unpublished — never an
-/// alarm). Bounded by the scan's own limit.
+/// alarm). Bounded by the scan's own limit. The settle-index divergence
+/// rides along: a seek path that answers from a torn index
+/// phantom-settles runs while every other read surface stays truthful,
+/// and the verdict must not call that healthy.
 pub(crate) async fn read_owed_publish(
     state: &AppState,
     now: DateTime<Utc>,
@@ -374,6 +380,13 @@ pub(crate) async fn read_owed_publish(
         .list_run_publish_candidates(cutoff_ms, super::run_publish::PUBLISH_SCAN_LIMIT)
         .await
         .context("owed publish candidates read failed")?;
+    let divergence = state
+        .stores
+        .run_summaries
+        .platform_records()
+        .settle_index_divergence()
+        .await
+        .context("settle index divergence read failed")?;
     let now_ms = now.timestamp_millis();
     let oldest_age = candidates
         .iter()
@@ -383,6 +396,7 @@ pub(crate) async fn read_owed_publish(
     Ok(OwedPublishFacts {
         candidates: candidates.len(),
         oldest_age,
+        settle_index_divergence: divergence.is_some(),
     })
 }
 
@@ -407,6 +421,14 @@ pub(crate) fn evaluate_publish_lane(
             return FlowPlaneHealth::Stalled;
         }
     } else if !publish_in_grace(clock.booted_at(), now) {
+        return FlowPlaneHealth::Stalled;
+    }
+    // A settle read the table contradicts is the incident's silent
+    // signature (denkhaus/work#2313): the scan ticks, nothing appears
+    // owed, and the debt grows unseen. Grace does not shield it — the
+    // boot heal repairs the index before the supervisors spawn, so a
+    // divergence that survives into the lane's read is a live fault.
+    if owed.settle_index_divergence {
         return FlowPlaneHealth::Stalled;
     }
     if had_chance {
@@ -464,6 +486,15 @@ pub(crate) async fn check_publish_lane_health(
              are not settling (denkhaus/work#2313 — no auto-repair, \
              needs-user per ADR-0019)"
         );
+        if owed.settle_index_divergence {
+            warn!(
+                "Publish lane settle check: the platform_records index seek \
+                 disagrees with the record table itself — runs are settled by \
+                 reads the rows do not support. The boot heal REINDEXes the \
+                 table; until the next restart the lane holds its work \
+                 (denkhaus/work#2313)"
+            );
+        }
         if let Some(notifier) = state.automation_health_notifier.as_ref() {
             notifier.notify_flow_plane_alarm(notice).await;
         }
@@ -1018,8 +1049,9 @@ mod tests {
     fn a_fresh_publish_lane_boot_is_grace() {
         let clock = PassClock::new(now());
         let owed = super::OwedPublishFacts {
-            candidates: 0,
-            oldest_age: None,
+            candidates:              0,
+            oldest_age:              None,
+            settle_index_divergence: false,
         };
         assert_eq!(
             super::evaluate_publish_lane(&clock, &owed, now()),
@@ -1040,8 +1072,9 @@ mod tests {
         let alive = PassClock::new(now() - Duration::hours(1));
         alive.record_scan(now() - super::PUBLISH_SCAN_INTERVAL);
         let owed_none = super::OwedPublishFacts {
-            candidates: 0,
-            oldest_age: None,
+            candidates:              0,
+            oldest_age:              None,
+            settle_index_divergence: false,
         };
         assert_eq!(
             super::evaluate_publish_lane(&alive, &owed_none, now()),
@@ -1060,8 +1093,9 @@ mod tests {
         // ALARM arm 2: the scan is alive but an owed candidate sits
         // past its settle window — the silent no-settle class.
         let owed_old = super::OwedPublishFacts {
-            candidates: 1,
-            oldest_age: Some(settle_window + Duration::seconds(1)),
+            candidates:              1,
+            oldest_age:              Some(settle_window + Duration::seconds(1)),
+            settle_index_divergence: false,
         };
         assert_eq!(
             super::evaluate_publish_lane(&alive, &owed_old, now()),
@@ -1072,12 +1106,42 @@ mod tests {
         // At the boundary the owed candidate is still tolerated
         // (at-or-inside), and an empty debt never alarms.
         let owed_boundary = super::OwedPublishFacts {
-            candidates: 1,
-            oldest_age: Some(settle_window),
+            candidates:              1,
+            oldest_age:              Some(settle_window),
+            settle_index_divergence: false,
         };
         assert_eq!(
             super::evaluate_publish_lane(&alive, &owed_boundary, now()),
             FlowPlaneHealth::Healthy
+        );
+    }
+
+    /// A settle read the record table contradicts is the wedge itself
+    /// (denkhaus/work#2313): the scan ticks, nothing appears owed, and the
+    /// debt grows unseen behind phantom settles. The verdict stalls — grace
+    /// does not shield it, because the boot heal repairs the index before
+    /// the lane's first scan.
+    #[test]
+    fn a_diverging_settle_index_stalls_the_lane_over_grace() {
+        let diverged = super::OwedPublishFacts {
+            candidates:              0,
+            oldest_age:              None,
+            settle_index_divergence: true,
+        };
+
+        let alive = PassClock::new(now() - Duration::hours(1));
+        alive.record_scan(now() - super::PUBLISH_SCAN_INTERVAL);
+        assert_eq!(
+            super::evaluate_publish_lane(&alive, &diverged, now()),
+            FlowPlaneHealth::Stalled,
+            "a live scan over phantom settles is not healthy"
+        );
+
+        let young = PassClock::new(now() - Duration::seconds(10));
+        assert_eq!(
+            super::evaluate_publish_lane(&young, &diverged, now()),
+            FlowPlaneHealth::Stalled,
+            "grace never shields a settle read the table contradicts"
         );
     }
 
@@ -1087,8 +1151,9 @@ mod tests {
     #[test]
     fn grace_shields_the_owed_read_until_the_lane_had_its_chance() {
         let owed_old = super::OwedPublishFacts {
-            candidates: 1,
-            oldest_age: Some(Duration::minutes(90)),
+            candidates:              1,
+            oldest_age:              Some(Duration::minutes(90)),
+            settle_index_divergence: false,
         };
         let young = PassClock::new(now() - Duration::seconds(10));
         assert_eq!(

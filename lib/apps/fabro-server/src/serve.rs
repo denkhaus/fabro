@@ -793,6 +793,44 @@ where
             "Reconciled stale in-flight runs on startup"
         );
     }
+    // The publish settle check reads `platform_records` through its
+    // secondary index; a storage fault at a container recreate tore that
+    // index and every seek phantom-settled the runs appended after it —
+    // the scan ticked, the lane reported healthy, and no candidate was
+    // ever offered (denkhaus/work#2313). The heal reads the same
+    // predicate through the index and through the table itself: a
+    // divergence is the tear's signature, and the REINDEX rebuilds the
+    // index from the rows so the lane's first scan reads truthful
+    // settles. Runs before the supervisors spawn, so nothing reads the
+    // settle path in between.
+    match state
+        .stores
+        .run_summaries
+        .platform_records()
+        .heal_settle_index()
+        .await
+    {
+        Ok(report) => {
+            if let Some(found) = report.found.as_ref() {
+                error!(
+                    seek_matched = found.seek_matched,
+                    scan_matched = found.scan_matched,
+                    reindexed = report.reindexed,
+                    still_diverged = report.remains.is_some(),
+                    "Publish settle index diverged from the platform records \
+                     table; REINDEX rebuilt the table's indexes — the publish \
+                     lane's settle reads were untrustworthy (denkhaus/work#2313)"
+                );
+            }
+        }
+        Err(err) => {
+            warn!(
+                error = ?err,
+                "Publish settle index divergence read failed; the lane's \
+                 settle checks stay on the possibly-torn index"
+            );
+        }
+    }
     state
         .petri_projector
         .startup_pass()

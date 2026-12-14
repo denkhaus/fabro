@@ -576,6 +576,35 @@ pub struct SessionCapabilityRecord {
     pub actor:      Option<String>,
 }
 
+/// The publish settle check's two read paths disagreed (denkhaus/work#2313):
+/// the per-run index seek and the table scan count different runs as
+/// holding a `run.branch_published` record. On a healthy database the
+/// counts are equal by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleIndexDivergence {
+    /// Runs the index seek claims carry a `run.branch_published` record —
+    /// the count the settle check effectively reads.
+    pub seek_matched: i64,
+    /// Runs the table scan proves carry one — the count the rows
+    /// themselves support.
+    pub scan_matched: i64,
+}
+
+/// One [`PlatformRecordStore::heal_settle_index`] pass: what the detector
+/// found, whether a REINDEX ran, and what the seek path answers after the
+/// (optional) repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettleIndexHealReport {
+    /// The divergence the heal read before repairing, if any.
+    pub found:     Option<SettleIndexDivergence>,
+    /// Whether a REINDEX ran (it only runs on a detected divergence).
+    pub reindexed: bool,
+    /// The divergence after the (optional) repair: `None` is the healthy
+    /// answer; `Some` after a REINDEX means the fault runs deeper than the
+    /// secondary index and needs the operator's `PRAGMA quick_check`.
+    pub remains:   Option<SettleIndexDivergence>,
+}
+
 /// One automation fire that created this run (denkhaus/work#2224): the
 /// run-stream audit of the fire, so fire attribution survives log
 /// rotation. The record's run is the run the fire created; the payload
@@ -1330,6 +1359,80 @@ impl PlatformRecordStore {
             .fetch_all(&self.pool)
             .await?;
         rows.iter().map(decode_row).collect()
+    }
+
+    /// Whether the publish settle check's index seek disagrees with the
+    /// record table itself (denkhaus/work#2313). The settle check asks
+    /// "does this run carry a `run.branch_published` record?" through the
+    /// `platform_records_by_kind` secondary index; every other read
+    /// surface (the projector fold, the feed, the observations) reaches
+    /// the same rows through the primary key or a scan. A storage fault
+    /// that tears the secondary index therefore leaves every other door
+    /// truthful while the seek path phantom-settles runs — the scan ran,
+    /// the lane reported healthy, and no candidate was ever offered.
+    /// `None` is the healthy answer: the seek-shaped count and the
+    /// scan-shaped count agree. `Some` carries both counts.
+    pub async fn settle_index_divergence(&self) -> Result<Option<SettleIndexDivergence>> {
+        // Seek-shaped: the exact formulation the settle check reads
+        // through, one equality on `run_id` plus one on `kind` — the
+        // shape the secondary index answers.
+        let seek_matched: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE EXISTS ( \
+               SELECT 1 FROM platform_records AS published \
+               WHERE published.run_id = runs.id \
+                 AND published.kind = 'run.branch_published')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        // Scan-shaped: the predicate answered from the table itself, so
+        // a torn index cannot lie here.
+        let scan_matched: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE runs.id IN ( \
+               SELECT run_id FROM platform_records \
+               WHERE kind = 'run.branch_published')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(
+            (seek_matched != scan_matched).then_some(SettleIndexDivergence {
+                seek_matched,
+                scan_matched,
+            }),
+        )
+    }
+
+    /// Rebuild every index on the platform records table (the secondary
+    /// `platform_records_by_kind` beside the primary-key autoindex): the
+    /// repair arm of [`Self::settle_index_divergence`]. A REINDEX
+    /// re-derives the B-trees from the table rows, so a torn index heals
+    /// without moving a single record. Boot-time: the publish supervisor
+    /// spawns only after this ran, so the lane's first scan reads
+    /// truthful settles.
+    pub async fn reindex_settle_index(&self) -> Result<()> {
+        sqlx::query("REINDEX platform_records")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Detect a diverged settle index and repair it in one step: read the
+    /// divergence, and when the seek path disagrees with the table, REINDEX
+    /// and re-read. The report carries both readings so the caller logs the
+    /// fault with its numbers.
+    pub async fn heal_settle_index(&self) -> Result<SettleIndexHealReport> {
+        let found = self.settle_index_divergence().await?;
+        let mut reindexed = false;
+        let mut remains = found;
+        if found.is_some() {
+            self.reindex_settle_index().await?;
+            reindexed = true;
+            remains = self.settle_index_divergence().await?;
+        }
+        Ok(SettleIndexHealReport {
+            found,
+            reindexed,
+            remains,
+        })
     }
 
     /// Several runs' records of one kind in one read, ordered by run then
@@ -3407,5 +3510,63 @@ mod tests {
             .expect("the merge verdict exists");
         assert_eq!(latest.verdict, Verdict::Verified, "the latest merge record");
         assert_eq!(latest.by_run, Some(writer), "the record names its writer");
+    }
+
+    /// The publish settle check's two read paths agree on healthy records
+    /// (denkhaus/work#2313): a settled run, a run with only foreign records
+    /// and an unpublished run count identically through the index seek and
+    /// through the table scan, so the divergence read answers `None` and the
+    /// heal is a no-op. This pins the healthy baseline the production
+    /// incident violated: the seek path phantom-settled runs whose records
+    /// the scan path could not see.
+    #[tokio::test]
+    async fn the_settle_index_reads_agree_on_healthy_records() {
+        let store = store();
+        let settled = fixtures::RUN_1;
+        let foreign = fixtures::RUN_2;
+        let owed = fixtures::RUN_3;
+        for run in [settled, foreign, owed] {
+            seed_runs_row_with_summary(&store, &run, r#"{"id":"x"}"#).await;
+        }
+        store
+            .append(
+                &settled,
+                &PlatformRecord::RunBranchPublished(RunBranchPublishedRecord {
+                    run_branch: "fabro/run/healthy".to_string(),
+                    head_sha:   "abc123".to_string(),
+                    outcome:    RunBranchPublishOutcome::Published,
+                }),
+                None,
+            )
+            .await
+            .expect("the publish outcome stores");
+        store
+            .append(
+                &foreign,
+                &PlatformRecord::RunTitle(RunTitleRecord {
+                    title: "not a publish outcome".to_string(),
+                }),
+                None,
+            )
+            .await
+            .expect("the foreign record stores");
+
+        let divergence = store
+            .settle_index_divergence()
+            .await
+            .expect("the divergence read");
+        assert_eq!(divergence, None, "healthy records read identically");
+
+        let heal = store.heal_settle_index().await.expect("the heal read");
+        assert_eq!(heal.found, None, "nothing to heal");
+        assert!(!heal.reindexed, "a healthy table is never reindexed");
+        assert_eq!(heal.remains, None);
+
+        // The repair statement itself executes on a healthy table: the
+        // boot heal's REINDEX arm must never be the first time it runs.
+        store
+            .reindex_settle_index()
+            .await
+            .expect("the reindex runs on healthy records");
     }
 }
