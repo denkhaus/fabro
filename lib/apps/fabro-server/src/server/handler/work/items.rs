@@ -19,7 +19,7 @@ use fabro_api::types::{
     WorkItemUpdateRequest,
 };
 use fabro_store::platform_records::{PlatformRecord, WorkLandedRecord};
-use fabro_types::{RunId, SortDirection};
+use fabro_types::{RunId, SortDirection, WorkPriority};
 use fabro_work::{
     AddEdgeOutcome, MaterializedTracker, TrackerProvider, WorkClaim, WorkItem, WorkItemDraft,
     WorkItemFilter, WorkItemSort, WorkItemStateFilter, WorkProject,
@@ -44,16 +44,6 @@ const FILING_MISSING_MANDATORY_LABELS_CODE: &str = "filing_missing_mandatory_lab
 /// The type-label vocabulary the mandate accepts (work#2026).
 const MANDATORY_TYPE_VALUES: [&str; 4] = ["task", "bug", "feature", "epic"];
 
-/// True when the label is one of `prio:p0`-`prio:p4` — exactly one
-/// digit 0-4 after the family prefix, so `prio:p12` or `prio:px` does
-/// not satisfy the mandate.
-fn is_priority_label(label: &str) -> bool {
-    match label.strip_prefix("prio:p") {
-        Some(rest) => matches!(rest, "0" | "1" | "2" | "3" | "4"),
-        None => false,
-    }
-}
-
 /// True when the label is one of `type:task|bug|feature|epic`.
 fn is_type_label(label: &str) -> bool {
     match label.strip_prefix("type:") {
@@ -70,7 +60,10 @@ fn is_type_label(label: &str) -> bool {
 /// in one round.
 fn validate_mandatory_filing_labels(labels: &[String]) -> Result<(), ApiError> {
     let mut missing: Vec<&'static str> = Vec::new();
-    if !labels.iter().any(|label| is_priority_label(label)) {
+    if !labels
+        .iter()
+        .any(|label| WorkPriority::is_family_label(label))
+    {
         missing.push("prio");
     }
     if !labels.iter().any(|label| is_type_label(label)) {
@@ -119,12 +112,15 @@ pub(in crate::server::handler) async fn list_work_items(
     // The priority filter is an enum, not a free string (work#1669):
     // the value rides the `prio:<priority>` tracker label, so a
     // comma-bearing free-form value would inject labels into the forge
-    // query. Refuse everything outside the canonical p0-p3 names — the
-    // spec's enum and this gate are the same list.
+    // query. The family gate and the refusal's name list format from
+    // `WorkPriority` (work#2234) — the spec's enum and this gate are
+    // the same list, p0-p4: the read side carries the full family, the
+    // same set the write doors accept.
     if let Some(priority) = params.priority.as_deref() {
-        if !matches!(priority, "p0" | "p1" | "p2" | "p3") {
+        if priority.parse::<WorkPriority>().is_err() {
             return Err(ApiError::bad_request(format!(
-                "unknown priority '{priority}' (p0 | p1 | p2 | p3)"
+                "unknown priority '{priority}' ({})",
+                WorkPriority::names_spelled_alternatives()
             )));
         }
     }
@@ -910,18 +906,19 @@ pub(in crate::server::handler) async fn priority_work_item(
     let project = resolve_project(&state, &auth.0, &project_id).await?;
     // The 0-4 range the create door enforces: refuse outside it before
     // the tracker is touched, so the `prio:pN` label family stays
-    // well-formed (a `prio:p12` would rank nowhere in the queues).
-    if !(0..=4).contains(&request.priority) {
+    // well-formed (a `prio:p12` would rank nowhere in the queues). The
+    // range is `WorkPriority`'s family (work#2234) — one owner.
+    let Some(priority) =
+        WorkPriority::from_index(u8::try_from(request.priority).unwrap_or(u8::MAX))
+    else {
         return Err(ApiError::bad_request(format!(
             "priority must be 0-4 (0 is the highest), got {}",
             request.priority
         )));
-    }
+    };
     let tracker = tracker_for(&state, &project).await?;
-    let priority = u8::try_from(request.priority)
-        .expect("the range gate above refused every priority outside 0-4");
     let item = tracker
-        .set_priority(&project, &request.item_key, priority)
+        .set_priority(&project, &request.item_key, priority.index())
         .await
         .map_err(tracker_failed)?;
     Ok(Json(api_item(item)).into_response())

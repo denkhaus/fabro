@@ -68,6 +68,9 @@ pub mod usage_rollup;
 pub mod variable;
 pub mod verdict_grammar;
 pub mod work_item;
+pub mod work_priority;
+
+pub use work_priority::WorkPriority;
 pub mod workflow_path;
 pub mod workflow_version;
 pub mod workflow_version_id;
