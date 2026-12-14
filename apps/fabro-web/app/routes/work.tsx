@@ -3,9 +3,9 @@ import { useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 import { workItemsApi } from "../lib/api-client";
+import { ListWorkItemsPriorityEnum } from "@qltysh/fabro-api-client";
 import type {
   ListWorkItemsDirectionEnum,
-  ListWorkItemsPriorityEnum,
   ListWorkItemsSortEnum,
   ListWorkItemsStateEnum,
   Run,
@@ -259,12 +259,13 @@ const COLUMNS: Array<DataTableColumn<WorkItemRow>> = [
   },
 ];
 
-const PRIORITY_OPTIONS = [
-  { value: "p0", label: "p0" },
-  { value: "p1", label: "p1" },
-  { value: "p2", label: "p2" },
-  { value: "p3", label: "p3" },
-];
+// The select's options format from the generated client enum
+// (work#2234): the spec's priority family is the one owner — a
+// hand-written literal list here is the drift the item removed.
+const PRIORITY_OPTIONS = Object.values(ListWorkItemsPriorityEnum).map((value) => ({
+  value,
+  label: value,
+}));
 
 const STATUS_OPTIONS = [
   { value: "open", label: "open" },
@@ -316,7 +317,8 @@ export default function WorkItemsView() {
           // The priority filter rides the prio: label prefix server-side
           // (denkhaus/work#1665) — the same label mechanism as the lane
           // and raw label filters. The spec enum (work#1669) types the
-          // client parameter; the select's options are exactly p0-p3.
+          // client parameter; the select's options are exactly p0-p4
+          // (work#2234 — the read side carries the full family).
           filters.priority ? (filters.priority as ListWorkItemsPriorityEnum) : undefined,
           column as ListWorkItemsSortEnum | undefined,
           direction as ListWorkItemsDirectionEnum | undefined,

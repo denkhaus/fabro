@@ -8594,17 +8594,19 @@ paths:
           in: query
           required: false
           description: >-
-            Priority name (canonical values `p0`-`p3`); filters by the
+            Priority name (canonical values `p0`-`p4`); filters by the
             `prio:<priority>` tracker label in addition to the project
             (and lane) labels, in both list and search modes — the same
             label mechanism the tracker's lane and raw-label filters ride
             (denkhaus/work#1665). The value is an enum: a free-form
             string never builds a `prio:` label (a comma-bearing value
             would inject labels into the tracker query — work#1669); the
-            server refuses values outside the enum.
+            server refuses values outside the enum. The read side
+            carries the full p0-p4 family, the same set the write
+            doors accept (work#2234).
           schema:
             type: string
-            enum: [p0, p1, p2, p3]
+            enum: [p0, p1, p2, p3, p4]
         - name: sort
           in: query
           required: false
