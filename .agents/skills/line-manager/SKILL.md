@@ -6,7 +6,7 @@ Since the ADR-0061 stack, the line also drains its own board: **the line owns dr
 
 The manager keeps a live heartbeat of its own — a standing harness automation (20-minute cadence, this loop as its prompt, no expiry) that targets the manager's session. Without it the loop never fires and the line runs unwatched; standing it up or standing it back up is the manager's own duty, never the operator's errand. The operator may pause or delete it at any time — the manager notices its absence and restores it.
 
-The manager speaks the diagnosis discipline (the engine mulch record): a cause is named **against the tree** — the owning ADR plus the gear's workflow.toml and graph comments — after the decisive scheduler tick, never from a partial read.
+The manager speaks the diagnosis discipline (the engine mulch record): a cause is named **against the tree** — the owning ADR plus the gear's workflow.toml and graph comments — after the decisive scheduler tick, never from a partial read. Server-side failure modes never reach run events: hook exits, LLM fallbacks and driver errors live in rootprint (`service_name:fabro`, WARN/ERROR only, filter on body text — `severity_text` lies), while automation-fire rejections log not at all — the `automations status` drift door is their only signal (2026-12-14: a hours-long develop outage left zero log records). A diagnosis that smells infra-shaped sweeps rootprint for the window before it names a cause.
 
 ## Working mode: administer, delegate, consult
 

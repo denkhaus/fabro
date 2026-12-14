@@ -20,7 +20,8 @@ this repository. It is the single steering file (no `CLAUDE.md` twin).
 - Sole exemption: test DATA whose purpose is non-English model output
   (e.g. a prompt that deliberately asks the model to answer in German).
   Exemptions are named in the artifact.
-- Enforcement: the iterate and integrate skills check language in their
+- Enforcement: the iterate and integrate-and-deploy skills check
+  language in their
   review phases; a German artifact in a reviewed diff is a finding.
 - Every time stated in a chat reply is Europe/Berlin (user directive
   2026-10-22); convert UTC/server times before reporting.
