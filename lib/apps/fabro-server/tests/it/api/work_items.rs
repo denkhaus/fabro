@@ -1841,6 +1841,113 @@ mod next_item {
         );
     }
 
+    /// The decision half of create-with-refs (denkhaus/work#2204): a
+    /// worker filing through the create door writes its OWN audit block
+    /// beside the link — `by_run` names the filing run, `decision` is
+    /// `filed`, the reason names the item, and the clock is set: parity
+    /// with a link_existing record's decision block.
+    #[tokio::test]
+    async fn a_worker_filing_with_observation_refs_writes_its_filed_decision_block() {
+        use fabro_server::test_support::{
+            TestAppStateBuilder, build_test_router, create_test_run_with_target, test_store_bundle,
+        };
+
+        let tracker = FakeTracker::with_items(vec![]);
+        let (store, artifact_store) = test_store_bundle();
+        let state = TestAppStateBuilder::new()
+            .store_bundle(Arc::clone(&store), artifact_store)
+            .work_tracker(Arc::clone(&tracker) as Arc<dyn TrackerProvider>)
+            .build();
+        let app = build_test_router(state.clone());
+        put_project(&app).await;
+
+        // The filing run owns the record it files (a triager files a
+        // painpoint it read on another run; the worker's own record is
+        // the minimal fixture of the same shape).
+        let worker = create_test_run_with_target(&state, "denkhaus/fabro", "denkhaus").await;
+        store
+            .run_summary_store()
+            .platform_records()
+            .append(
+                &worker,
+                &fabro_store::platform_records::PlatformRecord::ObservationRecorded(
+                    fabro_store::platform_records::ObservationRecordedRecord {
+                        category:  fabro_types::ObservationCategory::Painpoint,
+                        text:      "worker-filed painpoint".to_owned(),
+                        execution: 1,
+                        firing:    1,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("observation record seed");
+        let token = state.test_issue_worker_token_with_run_tools(&worker);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(api("/projects/fabro/work-items"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "title": "Worker filed decision item",
+                            "body": "the finding, the run it came from, what closes it",
+                            "labels": ["prio:p2", "type:bug"],
+                            "observations": [{"runId": worker.to_string(), "seq": 1}],
+                        }))
+                        .expect("fixture serializes"),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let body = response_json(response, StatusCode::CREATED, "worker create with refs").await;
+
+        // The decision row rode the create beside the link: the source
+        // record carries the full audit block.
+        let work = fabro_work::WorkStore::new(fabro_server::test_support::test_app_db_pool(&state));
+        let decisions = work
+            .decisions_for_run(&worker)
+            .await
+            .expect("decisions read");
+        assert_eq!(decisions.len(), 1, "one decision per referenced record");
+        let decision = &decisions[0];
+        assert_eq!(decision.seq, 1, "the decision keys on the record's seq");
+        assert_eq!(decision.decision, "filed", "the filing decision value");
+        assert_eq!(
+            decision.by_run,
+            Some(worker),
+            "the filing run is the deciding run: {decision:?}"
+        );
+        assert_eq!(
+            decision.reason,
+            format!(
+                "filed as {}",
+                body["itemKey"]
+                    .as_str()
+                    .expect("the create echoes its item key")
+            ),
+            "the reason names the filed item: {decision:?}"
+        );
+        let age_seconds = (chrono::Utc::now() - decision.decided_at).num_seconds();
+        assert!(
+            (0..300).contains(&age_seconds),
+            "the decision's clock is set to the filing moment: {decision:?}"
+        );
+        let links = work
+            .linked_observations_for_runs(&[worker])
+            .await
+            .expect("links read");
+        assert_eq!(
+            links.len(),
+            1,
+            "the link row landed beside the decision: {links:?}"
+        );
+    }
+
     /// Stamp the bench-origin label onto a run's committed projection
     /// (the fixture form of the workbench's create-time label). The view
     /// tables live on the run summary store's own database — the pool the
