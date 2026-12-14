@@ -7,7 +7,9 @@ use anyhow::Context as _;
 use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderValue, header};
+use chrono::Utc;
 use fabro_redact::SecretRedactor;
+use fabro_types::session_event::{SessionEventBody, SessionToolDoor, SessionToolDoorCallProps};
 use fabro_types::{RunSandboxInstance, SandboxProviderKind};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -19,6 +21,7 @@ use sandbox_driver::{
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::io::ReaderStream;
 
+use super::super::ask_fabro_runtime::append_run_session_event;
 use super::super::{
     ApiError, AppState, Bytes, HeaderMap, IntoResponse, Json, NamedTempFile, Path,
     PreviewUrlRequest, PreviewUrlResponse, Query, RequiredUser, Response, Router, RunId,
@@ -27,7 +30,7 @@ use super::super::{
     State, StatusCode, VncPreviewResponse, fs, get, octet_stream_response, parse_run_id_path, post,
     reject_if_archived,
 };
-use crate::principal_middleware::RequireRunSelfReader;
+use crate::principal_middleware::{RequireRunSelfReader, WorkerMintedSession};
 use crate::run_files_fallback;
 use crate::run_files_security::{SUPERVISOR_READ_MAX_BYTES, is_sensitive};
 use crate::sandbox_access::{self, ProviderAccess};
@@ -906,6 +909,72 @@ fn streamed_file_response(temp: NamedTempFile) -> Response {
     response
 }
 
+/// Record a worker principal's direct tool-file door call (work#1699,
+/// option (b)): the door-side session-event audit. Fires only when the
+/// calling worker token carries its mint-time session claim — a
+/// sessionless token (the run's launch token, the run channel) has no
+/// session to key the record to, and a user principal's door call is a
+/// user-UI action whose audit stays in the tracing logs. The event is
+/// appended BEFORE the door's own work, keyed to the session's own run
+/// anchor (a runless supervisor session never claims the run it read),
+/// with the accessed run and the requested path in the properties. A
+/// store failure refuses the call: the audit precedes the read, so a
+/// read that cannot be audited does not happen.
+async fn record_tool_door_call(
+    state: &Arc<AppState>,
+    worker_session: &WorkerMintedSession,
+    run_id: &RunId,
+    door: SessionToolDoor,
+    path: Option<String>,
+) -> Result<(), Response> {
+    let Some(session_id) = worker_session.0 else {
+        return Ok(());
+    };
+    let anchor = state
+        .stores
+        .session_events
+        .owner(session_id)
+        .await
+        .map_err(|err| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("resolving the session's run anchor failed: {err:?}"),
+            )
+            .into_response()
+        })?;
+    let Some(anchor) = anchor else {
+        // A signed token naming no recorded session: nothing to key the
+        // audit to. Our mints only name live sessions, so this is drift,
+        // not policy — the call itself is unaffected.
+        tracing::warn!(
+            target: "sandbox_doors",
+            session_id = %session_id,
+            "worker token named an unrecorded session; door-call audit skipped"
+        );
+        return Ok(());
+    };
+    append_run_session_event(
+        state,
+        anchor,
+        session_id,
+        SessionEventBody::ToolDoorCall(SessionToolDoorCallProps {
+            run_id: *run_id,
+            door,
+            path,
+        }),
+        Utc::now(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("recording the door-call audit event failed: {err:?}"),
+        )
+        .into_response()
+    })
+}
+
 /// The tool-listing door (ADR-0046 phase 2, work#1680):
 /// `GET /api/v1/runs/{id}/sandbox/tool-files` — the named run's
 /// directory entries for `fabro_run_files`. The actor is the run-self
@@ -914,19 +983,31 @@ fn streamed_file_response(temp: NamedTempFile) -> Response {
 /// the sandbox through the same inspection reconnect the sandbox tab
 /// uses, and sensitive-path entries are dropped from the listing.
 ///
-/// Audit posture (work#1699): a call made THROUGH the supervisor
-/// tools carries the tool-call session events (work#1680's audit);
-/// a call made DIRECTLY against this door — plain HTTP by a
-/// supervisor-capable principal, typically the UI — emits no session
-/// event by accepted decision. Direct door calls are user-UI actions
-/// and their audit lives in the tracing logs; door-side session
-/// events would require the mint-time session-id claim work#1680
-/// deliberately skipped.
+/// Audit posture (work#1699, operator decision 2026-12-14 — option (b),
+/// superseding the (a)-posture doc comments PR #977 landed): a call made
+/// THROUGH the supervisor tools carries the tool-call session events
+/// (work#1680's audit), and a call made DIRECTLY against this door by a
+/// WORKER principal appends the door-side `run.session.tool_door.call`
+/// event to the session its token was minted for (the mint-time
+/// session-id claim). A user principal's direct call stays a user-UI
+/// action whose audit lives in the tracing logs.
 async fn list_sandbox_tool_files(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
     Query(params): Query<SandboxToolFilesParams>,
+    worker_session: WorkerMintedSession,
 ) -> Response {
+    if let Err(response) = record_tool_door_call(
+        &state,
+        &worker_session,
+        &id,
+        SessionToolDoor::ToolFiles,
+        params.path.clone(),
+    )
+    .await
+    {
+        return response;
+    }
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,
@@ -980,19 +1061,31 @@ async fn list_sandbox_tool_files(
 /// operator download door (`/sandbox/file`) is deliberately unbounded
 /// (work#2039) — an explicit human download transfers the whole file.
 ///
-/// Audit posture (work#1699): a call made THROUGH the supervisor
-/// tools carries the tool-call session events (work#1680's audit);
-/// a call made DIRECTLY against this door — plain HTTP by a
-/// supervisor-capable principal, typically the UI — emits no session
-/// event by accepted decision. Direct door calls are user-UI actions
-/// and their audit lives in the tracing logs; door-side session
-/// events would require the mint-time session-id claim work#1680
-/// deliberately skipped.
+/// Audit posture (work#1699, operator decision 2026-12-14 — option (b),
+/// superseding the (a)-posture doc comments PR #977 landed): a call made
+/// THROUGH the supervisor tools carries the tool-call session events
+/// (work#1680's audit), and a call made DIRECTLY against this door by a
+/// WORKER principal appends the door-side `run.session.tool_door.call`
+/// event to the session its token was minted for (the mint-time
+/// session-id claim). A user principal's direct call stays a user-UI
+/// action whose audit lives in the tracing logs.
 async fn get_sandbox_tool_file(
     RequireRunSelfReader(id): RequireRunSelfReader,
     State(state): State<Arc<AppState>>,
     Query(params): Query<SandboxFileParams>,
+    worker_session: WorkerMintedSession,
 ) -> Response {
+    if let Err(response) = record_tool_door_call(
+        &state,
+        &worker_session,
+        &id,
+        SessionToolDoor::ToolFile,
+        Some(params.path.clone()),
+    )
+    .await
+    {
+        return response;
+    }
     let (record, sandbox, _inspection, _gate) =
         match reconnect_run_sandbox_for_inspection(&state, &id).await {
             Ok(result) => result,

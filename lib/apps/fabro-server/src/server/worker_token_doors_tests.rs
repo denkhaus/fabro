@@ -1,8 +1,9 @@
 //! Split from the former `server/tests.rs` monolith (denkhaus/work#1520).
 use axum::body::Body;
 use axum::http::{Method, Request, header};
+use chrono::Utc;
 use fabro_store::platform_records::{CheckpointRecord, PlatformRecord};
-use fabro_types::{BlobHash, RunId};
+use fabro_types::{BlobHash, RunId, SessionId};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -546,6 +547,133 @@ async fn tool_file_doors_carry_the_run_self_read_scope() {
             "the cross-run refusal names the supervisor requirement on {path}: {body}"
         );
     }
+}
+
+/// The door-call audit (work#1699, option (b)): a direct tool-file door
+/// call by a worker principal whose token carries the mint-time session
+/// claim leaves a `run.session.tool_door.call` event on the session it
+/// was minted for — visible through the session event list, keyed to
+/// the session's own (runless) anchor with the accessed run in the
+/// properties, recorded even when the door itself answers the
+/// no-sandbox 404. A sessionless worker token and a user principal
+/// append nothing: their door calls stay audit-free by decision.
+#[tokio::test]
+async fn worker_tool_file_door_calls_leave_session_events() {
+    let (state, app) = jwt_auth_app();
+    let user_jwt = issue_test_user_jwt();
+    let run_id = create_run_with_bearer(&app, &user_jwt).await;
+
+    // A runless supervisor session (work#1677): the shape a full-access
+    // ask session's backend presents when it reads another run's doors.
+    let session_id = SessionId::new();
+    state
+        .stores
+        .session_events
+        .append(
+            None,
+            session_id,
+            fabro_types::SessionEventBody::Created(
+                fabro_types::session_event::SessionCreatedProps {
+                    title:      Some("Ask Fabro".to_string()),
+                    model:      None,
+                    provider:   None,
+                    capability: fabro_types::AskFabroCapability::FullAccess,
+                },
+            ),
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+
+    let supervisor = issue_test_supervisor_worker_token_for_session(&RunId::new(), &session_id);
+    let sessionless = issue_test_supervisor_worker_token();
+
+    for (door, suffix, expected_path) in [
+        (
+            "tool_files",
+            "/sandbox/tool-files?path=/workspace",
+            "/workspace",
+        ),
+        (
+            "tool_file",
+            "/sandbox/tool-file?path=/workspace/README.md",
+            "/workspace/README.md",
+        ),
+    ] {
+        // The worker call with the session claim: the door answers the
+        // no-sandbox 404, and the audit event is recorded regardless.
+        let response = get(&app, &format!("/runs/{run_id}{suffix}"), &supervisor).await;
+        response_json!(response, StatusCode::NOT_FOUND).await;
+
+        // A sessionless worker token and a user call append nothing.
+        let response = get(&app, &format!("/runs/{run_id}{suffix}"), &sessionless).await;
+        response_json!(response, StatusCode::NOT_FOUND).await;
+        let response = get(&app, &format!("/runs/{run_id}{suffix}"), &user_jwt).await;
+        response_json!(response, StatusCode::NOT_FOUND).await;
+
+        let events = state
+            .stores
+            .session_events
+            .list_from(session_id, 1, 100)
+            .await
+            .unwrap();
+        let expected_door: fabro_types::SessionToolDoor = door.parse().unwrap();
+        let door_call = events
+            .iter()
+            .find(|event| {
+                matches!(
+                    &event.body,
+                    fabro_types::SessionEventBody::ToolDoorCall(props)
+                        if props.door == expected_door
+                )
+            })
+            .unwrap_or_else(|| panic!("the {door} call leaves its audit event: {events:?}"));
+        assert_eq!(
+            door_call.body,
+            fabro_types::SessionEventBody::ToolDoorCall(fabro_types::SessionToolDoorCallProps {
+                run_id,
+                door: door.parse().unwrap(),
+                path: Some(expected_path.to_string()),
+            }),
+            "the door-call event names the accessed run, the door, and the path: {door_call:?}"
+        );
+        assert!(
+            door_call.run_id.is_none(),
+            "the event is keyed to the session's runless anchor, not the read run: {door_call:?}"
+        );
+    }
+
+    // The sessionless worker and the user principal appended no audit
+    // events: exactly the two worker calls are recorded.
+    let events = state
+        .stores
+        .session_events
+        .list_from(session_id, 1, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_name() == "run.session.tool_door.call")
+            .count(),
+        2
+    );
+
+    // Visible through the session event list door (the user's read).
+    let response = get(&app, &format!("/sessions/{session_id}/events"), &user_jwt).await;
+    let body = response_json!(response, StatusCode::OK).await;
+    let listed: Vec<&serde_json::Value> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"].as_str() == Some("run.session.tool_door.call"))
+        .collect();
+    assert_eq!(listed.len(), 2, "the list door serves the audit events");
+    assert!(
+        listed.iter().all(|event| event["run_id"].is_null()
+            && event["properties"]["run_id"].as_str() == Some(&run_id.to_string())),
+        "each listed event carries the session's null anchor and the accessed run: {listed:?}"
+    );
 }
 
 /// The blob door keeps the access it had before this change

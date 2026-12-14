@@ -46,7 +46,7 @@ use tracing::warn;
 use super::AppState;
 use super::handler::fork_ask_docs;
 use crate::sandbox_access;
-use crate::worker_token::{WorkerScopeSet, issue_worker_token_with_scopes};
+use crate::worker_token::{WorkerScopeSet, issue_worker_token_for_session};
 
 /// The channel a turn's session events stream over to the SSE response.
 pub(crate) type SessionSseSender = mpsc::Sender<Result<Event, Infallible>>;
@@ -435,10 +435,14 @@ pub(crate) async fn build_session_agent(
     // tools require the agent:run_tools capability on worker tokens, and
     // the server's auth middleware remains a backstop for direct HTTP.
     let token_run_id = run_id.unwrap_or_default();
-    let worker_token = issue_worker_token_with_scopes(
+    // The mint-time session-id claim (work#1699): the token names the
+    // session it was minted for, so a direct tool-file door call by this
+    // principal appends its audit event to the session.
+    let worker_token = issue_worker_token_for_session(
         state.worker_token_keys(),
         &token_run_id,
         grant.worker_scopes(),
+        session.record.id,
     )
     .map_err(|err| {
         AskFabroBuildError::Agent(anyhow::Error::new(err).context("failed to sign worker token"))

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
-use fabro_types::RunId;
+use fabro_types::{RunId, SessionId};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use tracing::warn;
@@ -80,12 +80,19 @@ impl WorkerTokenKeys {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct WorkerTokenClaims {
-    pub(crate) iss:    String,
-    pub(crate) iat:    u64,
-    pub(crate) exp:    u64,
-    pub(crate) run_id: String,
-    pub(crate) scope:  String,
-    pub(crate) jti:    String,
+    pub(crate) iss:        String,
+    pub(crate) iat:        u64,
+    pub(crate) exp:        u64,
+    pub(crate) run_id:     String,
+    pub(crate) scope:      String,
+    pub(crate) jti:        String,
+    /// The session the token was minted for (work#1699): the mint-time
+    /// claim work#1680 skipped, now carried by the ask session's backend
+    /// token so a direct door call can append its audit event to the
+    /// session the token belongs to. Absent on every other mint — a
+    /// sessionless token audits nothing door-side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,27 +153,54 @@ impl WorkerScopeSet {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DecodedWorkerToken {
-    pub(crate) run_id: RunId,
-    pub(crate) scopes: WorkerScopeSet,
+    pub(crate) run_id:     RunId,
+    pub(crate) scopes:     WorkerScopeSet,
+    /// The session the token was minted for (work#1699), when it carries
+    /// the claim.
+    pub(crate) session_id: Option<SessionId>,
 }
 
+/// Mint a worker token for `run_id` with `scopes`, carrying no session
+/// claim — every launch-site mint.
 pub(crate) fn issue_worker_token_with_scopes(
     keys: &WorkerTokenKeys,
     run_id: &RunId,
     scopes: WorkerScopeSet,
 ) -> Result<String, ApiError> {
+    issue_worker_token(keys, run_id, scopes, None)
+}
+
+/// Mint a worker token bound to the session it is minted for
+/// (work#1699): the mint-time session-id claim the door-side audit
+/// reads back.
+pub(crate) fn issue_worker_token_for_session(
+    keys: &WorkerTokenKeys,
+    run_id: &RunId,
+    scopes: WorkerScopeSet,
+    session_id: SessionId,
+) -> Result<String, ApiError> {
+    issue_worker_token(keys, run_id, scopes, Some(session_id))
+}
+
+fn issue_worker_token(
+    keys: &WorkerTokenKeys,
+    run_id: &RunId,
+    scopes: WorkerScopeSet,
+    session_id: Option<SessionId>,
+) -> Result<String, ApiError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
     let claims = WorkerTokenClaims {
-        iss:    WORKER_TOKEN_ISSUER.to_string(),
-        iat:    now,
-        exp:    now + WORKER_TOKEN_TTL_SECS,
-        run_id: run_id.to_string(),
-        scope:  scopes.claim(),
-        jti:    Uuid::new_v4().simple().to_string(),
+        iss:        WORKER_TOKEN_ISSUER.to_string(),
+        iat:        now,
+        exp:        now + WORKER_TOKEN_TTL_SECS,
+        run_id:     run_id.to_string(),
+        scope:      scopes.claim(),
+        jti:        Uuid::new_v4().simple().to_string(),
+        session_id: session_id.map(|session| session.to_string()),
     };
     jsonwebtoken::encode(&worker_token_header(), &claims, &keys.encoding).map_err(|err| {
         ApiError::new(
@@ -207,7 +241,16 @@ pub(crate) fn decode_worker_token(
         .run_id
         .parse()
         .map_err(|_| JwtError::AccessTokenInvalid)?;
-    Ok(DecodedWorkerToken { run_id, scopes })
+    let session_id = claims
+        .session_id
+        .map(|session| session.parse())
+        .transpose()
+        .map_err(|_| JwtError::AccessTokenInvalid)?;
+    Ok(DecodedWorkerToken {
+        run_id,
+        scopes,
+        session_id,
+    })
 }
 
 fn parse_worker_scopes(scope: &str) -> Result<WorkerScopeSet, ()> {
@@ -300,12 +343,13 @@ mod tests {
         scope: &str,
     ) -> String {
         let claims = WorkerTokenClaims {
-            iss:    WORKER_TOKEN_ISSUER.to_string(),
-            iat:    1,
-            exp:    u64::MAX / 2,
-            run_id: run_id.to_string(),
-            scope:  scope.to_string(),
-            jti:    Uuid::new_v4().simple().to_string(),
+            iss:        WORKER_TOKEN_ISSUER.to_string(),
+            iat:        1,
+            exp:        u64::MAX / 2,
+            run_id:     run_id.to_string(),
+            scope:      scope.to_string(),
+            jti:        Uuid::new_v4().simple().to_string(),
+            session_id: None,
         };
         jsonwebtoken::encode(&worker_token_header(), &claims, &keys.encoding)
             .expect("test token should encode")
@@ -313,12 +357,13 @@ mod tests {
 
     fn expired_worker_token(keys: &WorkerTokenKeys, run_id: &fabro_types::RunId) -> String {
         let claims = WorkerTokenClaims {
-            iss:    WORKER_TOKEN_ISSUER.to_string(),
-            iat:    1,
-            exp:    2,
-            run_id: run_id.to_string(),
-            scope:  WORKER_TOKEN_SCOPE.to_string(),
-            jti:    Uuid::new_v4().simple().to_string(),
+            iss:        WORKER_TOKEN_ISSUER.to_string(),
+            iat:        1,
+            exp:        2,
+            run_id:     run_id.to_string(),
+            scope:      WORKER_TOKEN_SCOPE.to_string(),
+            jti:        Uuid::new_v4().simple().to_string(),
+            session_id: None,
         };
         jsonwebtoken::encode(&worker_token_header(), &claims, &keys.encoding)
             .expect("expired test token should encode")
@@ -357,12 +402,13 @@ mod tests {
             .expect("worker token should decode");
 
         assert_eq!(decoded.claims, WorkerTokenClaims {
-            iss:    WORKER_TOKEN_ISSUER.to_string(),
-            iat:    decoded.claims.iat,
-            exp:    decoded.claims.exp,
-            run_id: run_id.to_string(),
-            scope:  WORKER_TOKEN_SCOPE.to_string(),
-            jti:    decoded.claims.jti.clone(),
+            iss:        WORKER_TOKEN_ISSUER.to_string(),
+            iat:        decoded.claims.iat,
+            exp:        decoded.claims.exp,
+            run_id:     run_id.to_string(),
+            scope:      WORKER_TOKEN_SCOPE.to_string(),
+            jti:        decoded.claims.jti.clone(),
+            session_id: None,
         });
         assert_eq!(decoded.header.alg, Algorithm::HS256);
         assert_eq!(decoded.header.kid.as_deref(), Some(WORKER_TOKEN_KID));
@@ -466,6 +512,32 @@ mod tests {
         assert_eq!(decoded.run_id, run_id);
         assert!(decoded.scopes.has_agent_run_tools());
         assert!(decoded.scopes.has_supervisor());
+    }
+
+    /// work#1699: the mint-time session-id claim round-trips — a token
+    /// minted for a session decodes back naming it, and a sessionless
+    /// mint (every launch-site token) decodes with no claim.
+    #[test]
+    fn decode_worker_token_round_trips_the_session_claim() {
+        let run_id = run_id();
+        let session_id = fabro_types::SessionId::new();
+        let keys = keys(TEST_SECRET);
+        let token = crate::worker_token::issue_worker_token_for_session(
+            &keys,
+            &run_id,
+            WorkerScopeSet::run_worker_supervisor(),
+            session_id,
+        )
+        .expect("worker token should issue");
+
+        let decoded = decode_worker_token(&token, &keys).unwrap();
+        assert_eq!(decoded.session_id, Some(session_id));
+
+        let sessionless =
+            issue_worker_token_with_scopes(&keys, &run_id, WorkerScopeSet::run_worker())
+                .expect("worker token should issue");
+        let decoded = decode_worker_token(&sessionless, &keys).unwrap();
+        assert_eq!(decoded.session_id, None);
     }
 
     #[test]

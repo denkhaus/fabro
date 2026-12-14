@@ -2710,7 +2710,7 @@ mod resolve_self_tests {
 
     /// The request's auth slot for a worker token carrying `scopes`.
     fn worker_auth_slot(scopes: WorkerScopeSet) -> RequestAuth {
-        let context = RequestAuthContext::authenticated_worker(RunId::new(), scopes);
+        let context = RequestAuthContext::authenticated_worker(RunId::new(), scopes, None);
         RequestAuth(AuthContextSlot(Arc::new(std::sync::Mutex::new(context))))
     }
 
