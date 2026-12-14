@@ -1407,8 +1407,10 @@ async fn resolve_parked_run(
 /// supersedes the earlier item. A run that never claimed merges
 /// unstamped, and a claim-read failure merges unstamped too (a dedupe
 /// marker must never strand a merge) — both are the door's normal
-/// unstamped path, only the read failure is logged.
-async fn squash_commit_stamp(
+/// unstamped path, only the read failure is logged. Shared by the
+/// run-scoped merge door (denkhaus/work#2162), which stamps its squash
+/// merges through the same read.
+pub(super) async fn squash_commit_stamp(
     state: &Arc<AppState>,
     target: &RunId,
     pr_number: u64,
