@@ -180,6 +180,32 @@ describe("platform records", () => {
       ["pull_request.closed", null],
     ]);
   });
+
+  test("the automation fire record names its source and caller", () => {
+    // denkhaus/work#2224: the stream's fire attribution row.
+    const fired: RunStreamItem = {
+      ...parallel.stream[0],
+      stream_seq: 92,
+      kind: "platform",
+      item: {
+        seq: 92,
+        recorded_at: 0,
+        record: {
+          kind: "automation.fired",
+          automation_id: "develop",
+          trigger_id: "schedule",
+          fire_source: "scheduled",
+          due_at: "2026-12-14T05:00:00Z",
+          caller_kind: "system",
+          caller_subject: "engine",
+        },
+      },
+    };
+    const records = platformRecordsOf([fired]);
+    expect(records.map((record) => [record.kind, record.detail])).toEqual([
+      ["automation.fired", "scheduled, fired by engine"],
+    ]);
+  });
 });
 
 describe("stage renderers", () => {

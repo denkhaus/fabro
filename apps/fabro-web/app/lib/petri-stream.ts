@@ -437,6 +437,14 @@ export function platformRecordsOf(stream: PetriStream): PlatformRecordEntry[] {
       case "run.branch":
         detail = getString(rec, "run_branch") ?? null;
         break;
+      // Fire attribution on the stream (denkhaus/work#2224): the source
+      // and the caller of the automation fire that created this run.
+      case "automation.fired": {
+        const source = getString(rec, "fire_source") ?? "?";
+        const caller = getString(rec, "caller_subject") ?? "?";
+        detail = `${source}, fired by ${caller}`;
+        break;
+      }
       // The terminal PR outcome settles on the run's pull request link
       // (denkhaus/work#1173): the record carries no payload of its own —
       // the row's kind (and the panel's state colour) is the outcome.

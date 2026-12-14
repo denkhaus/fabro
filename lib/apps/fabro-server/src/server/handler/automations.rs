@@ -15,7 +15,7 @@ use fabro_types::{AutomationRef, RunId, RunStatus};
 use fabro_util::error as error_util;
 use serde::Serialize;
 
-use super::super::automation_fire::{AutomationFireRecord, AutomationFireSource};
+use super::super::automation_fire::{AutomationFireRecord, AutomationFireSource, emit_and_record};
 use super::super::{
     ApiError, AppState, IntoResponse, Json, PaginationParams, Path, RequiredUser, Response, Router,
     State, StatusCode, clamp_page_limit, clamp_page_offset, get,
@@ -302,16 +302,18 @@ async fn create_automation_run(
         // logs the CALLER — subject, source, automation id — as one
         // structured record, so an off-slot fire names its actor in one
         // log query instead of hiding behind a run that only carries an
-        // automation ref.
-        AutomationFireRecord {
+        // automation ref. The same facts land on the run's stream as an
+        // `automation.fired` platform record (denkhaus/work#2224), so
+        // the attribution survives log rotation.
+        emit_and_record(state.as_ref(), &AutomationFireRecord {
             automation_id: &automation.id,
             trigger_id:    &api_trigger.id,
             run_id:        &run_id,
             source:        AutomationFireSource::Api,
             due_at:        None,
             caller:        &actor,
-        }
-        .emit();
+        })
+        .await;
         if let Err(err) = lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await {
             tracing::warn!(
                 %run_id,

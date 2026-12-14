@@ -6,12 +6,20 @@
 //! fired"), so one query over the server log answers the incident
 //! question — an off-slot fire names its actor — instead of leaving the
 //! caller invisible behind a run that only carries an automation ref.
+//!
+//! The same fire also lands an `automation.fired` PLATFORM record on the
+//! created run's stream (denkhaus/work#2224): the log line dies with log
+//! rotation, the stream record survives retention, so fire attribution
+//! stays answerable long after the log is gone.
 
 use chrono::{DateTime, Utc};
 use fabro_automation::{AutomationId, AutomationTriggerId};
+use fabro_store::platform_records::{AutomationFiredRecord, PlatformRecord};
 use fabro_types::{Principal, RunId};
 use strum::{Display, EnumIter};
-use tracing::info;
+use tracing::{info, warn};
+
+use super::AppState;
 
 /// The path that fired the run. The wire form is the `fire_source` log
 /// field (`api`, `scheduled`, `catch_up`, `line_recovery`).
@@ -80,6 +88,40 @@ impl AutomationFireRecord<'_> {
                 "Automation run fired"
             );
         }
+    }
+
+    /// The fire as a platform record payload: the log field contract
+    /// (source, caller, automation, trigger, due slot) on the run's own
+    /// stream (denkhaus/work#2224). The record's run is the run the
+    /// fire created.
+    pub(crate) fn record(&self) -> AutomationFiredRecord {
+        AutomationFiredRecord {
+            automation_id:  self.automation_id.to_string(),
+            trigger_id:     self.trigger_id.to_string(),
+            fire_source:    self.source.to_string(),
+            due_at:         self.due_at,
+            caller_kind:    self.caller.kind().to_string(),
+            caller_subject: self.caller.display(),
+        }
+    }
+}
+
+/// Emit the fire's log record AND append its platform record to the
+/// fired run's stream (denkhaus/work#2224): the log line serves the
+/// incident query, the stream record survives retention. An append
+/// failure is logged, never propagated — the fire already succeeded
+/// (the run exists); observability must not turn a green fire red.
+pub(crate) async fn emit_and_record(state: &AppState, fire: &AutomationFireRecord<'_>) {
+    fire.emit();
+    let run_id = *fire.run_id;
+    let record = PlatformRecord::AutomationFired(fire.record());
+    if let Err(err) = super::run_records::append(state, run_id, record).await {
+        warn!(
+            run_id = %run_id,
+            automation_id = %fire.automation_id,
+            error = ?err,
+            "Failed to append the automation.fired platform record for the fired run"
+        );
     }
 }
 
@@ -233,5 +275,35 @@ mod tests {
         };
         assert_eq!(worker.kind(), "worker");
         assert_eq!(worker.display(), worker_run_id.to_string());
+    }
+
+    /// The stream record mirrors the log record's field contract
+    /// (denkhaus/work#2224): the one-query answer over the stream
+    /// names source, caller, automation and trigger exactly as the
+    /// log line does.
+    #[test]
+    fn the_platform_record_mirrors_the_log_field_contract() {
+        let automation_id = fabro_automation::AutomationId::new("develop").unwrap();
+        let trigger_id = fabro_automation::AutomationTriggerId::new("schedule").unwrap();
+        let run_id = fabro_types::RunId::new();
+        let caller = fabro_types::Principal::System {
+            system_kind: SystemActorKind::Engine,
+        };
+        let due_at = Utc::now();
+        let record = AutomationFireRecord {
+            automation_id: &automation_id,
+            trigger_id:    &trigger_id,
+            run_id:        &run_id,
+            source:        AutomationFireSource::CatchUp,
+            due_at:        Some(due_at),
+            caller:        &caller,
+        }
+        .record();
+        assert_eq!(record.automation_id, "develop");
+        assert_eq!(record.trigger_id, "schedule");
+        assert_eq!(record.fire_source, "catch_up");
+        assert_eq!(record.due_at, Some(due_at));
+        assert_eq!(record.caller_kind, caller.kind());
+        assert_eq!(record.caller_subject, caller.display());
     }
 }
