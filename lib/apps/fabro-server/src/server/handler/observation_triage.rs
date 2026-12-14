@@ -22,7 +22,7 @@ use fabro_api::types::{
 };
 use fabro_store::platform_records::ObservationState;
 use fabro_types::RunId;
-use fabro_work::ObservationDecision;
+use fabro_work::{ClaimState, ObservationDecision};
 use futures_util::future::join_all;
 
 use super::super::AppState;
@@ -328,56 +328,57 @@ impl<'a> LinkedItemResolver<'a> {
 /// the tracked work's observed state — never by which surface renders
 /// it.
 ///
-/// The claim ledger names the (project, item) pair each run's
-/// `current_work_item` key belongs to (one page-batched read, never per
-/// row); the per-request resolver then resolves each DISTINCT pair once
-/// (work#1362). Fail-open by design: a failed ledger read or a failed
-/// tracker read never loses the list — the affected rows keep the field
-/// absent (a tracker failure inside the resolver marks `state_stale`,
-/// the #1364 degradation contract) and the loss is logged.
+/// The claim ledger names the (project, item) pair each run worked —
+/// read through the association door (work#2233), the ONE run → item
+/// policy: the ledger's latest claim, live or terminal, never the row
+/// copy the projection fold clears at `WorkLanded`/`WorkReleased`
+/// (work#1128 — the row-copy join left a landed run's board tile
+/// undecorated while its deletion blocker still named the item). A
+/// landed claim RESTORES the item the fold cleared; a live claim
+/// refreshes the copy to the ledger's item when a stale copy drifted;
+/// a released claim re-enters nothing — the released association keeps
+/// the claimed-seed neutral fallback (work#2058: the released claim's
+/// state is not the tile's to color). The per-request resolver resolves
+/// each DISTINCT pair once (work#1362). Fail-open by design: a failed
+/// ledger read or a failed tracker read never loses the list — the
+/// affected rows keep the field absent (a tracker failure inside the
+/// resolver marks `state_stale`, the #1364 degradation contract) and
+/// the loss is logged.
 pub(in crate::server) async fn decorate_current_work_item_states(
     state: &AppState,
     runs: &mut [fabro_types::Run],
 ) {
-    let claimed_ids = runs
-        .iter()
-        .filter(|run| run.current_work_item.is_some())
-        .map(|run| run.id)
-        .collect::<Vec<_>>();
-    if claimed_ids.is_empty() {
-        return;
-    }
-    let claims = match state.work_store().latest_claims_of_runs(&claimed_ids).await {
-        Ok(claims) => claims,
+    let run_ids = runs.iter().map(|run| run.id).collect::<Vec<_>>();
+    let associations = match state.work_store().run_item_associations(&run_ids).await {
+        Ok(associations) => associations,
         Err(error) => {
             tracing::warn!(
                 error = ?error,
-                runs = claimed_ids.len(),
+                runs = run_ids.len(),
                 "run list claim read failed; serving the page without work-item states"
             );
             return;
         }
     };
-    let claim_by_run = claims
-        .into_iter()
-        .map(|claim| (claim.run_id, claim))
-        .collect::<HashMap<_, _>>();
     let mut resolver = LinkedItemResolver::new(state);
     for run in runs.iter_mut() {
-        // The ledger row must name the SAME item the projection carries:
-        // a run whose claim history moved past its `current_work_item`
-        // (released then re-claimed elsewhere) keeps the honest absent
-        // field rather than a foreign item's state.
-        let Some(item_key) = run.current_work_item.clone() else {
+        let Some(association) = associations.get(&run.id) else {
+            // Never claimed: nothing to resolve through.
             continue;
         };
-        let Some(claim) = claim_by_run.get(&run.id) else {
-            continue;
-        };
-        if claim.item_key != item_key {
+        if association.claim_state == ClaimState::Released {
+            // A released claim re-enters nothing (work#2058): the
+            // neutral claimed-seed fallback owns the released
+            // association — this surface does not color it.
             continue;
         }
-        let resolution = resolver.resolve(&claim.project_id, &item_key).await;
+        // A LIVE claim refreshes a drifted copy to the ledger's item;
+        // a LANDED claim restores the item the fold cleared. Either
+        // way the ledger's item is the decoration's key.
+        run.current_work_item = Some(association.item_key.clone());
+        let resolution = resolver
+            .resolve(&association.project_id, &association.item_key)
+            .await;
         let current = match resolution {
             LinkedItemResolution::Resolved(item) => fabro_types::RunCurrentWorkItemState {
                 state:       Some(match item.state {
@@ -1080,19 +1081,25 @@ mod run_state_decoration_tests {
         }
     }
 
-    /// Grant a claim for `run_id` on the fixture item, so the ledger
+    /// Grant a claim for `run_id` on the given item, so the ledger
     /// names the (project, item) pair the decoration resolves through.
-    async fn grant_claim(state: &AppState, run_id: &fabro_types::RunId) {
+    /// Returns the claim id for lifecycle fixtures (land, release).
+    async fn grant_claim(state: &AppState, run_id: &fabro_types::RunId, item_key: &str) -> String {
         let store = fabro_work::WorkStore::new(state.db_pool.clone());
-        store
+        match store
             .grant(&fabro_work::GrantRequest {
                 project_id: "fabro".to_string(),
-                item_key:   "denkhaus/work#12".to_string(),
+                item_key:   item_key.to_string(),
                 run_id:     *run_id,
                 lane:       "develop".to_string(),
             })
             .await
-            .expect("claim grants");
+            .expect("claim grants")
+        {
+            fabro_work::GrantOutcome::Granted(claim)
+            | fabro_work::GrantOutcome::AlreadyHeld(claim) => claim.claim_id,
+            fabro_work::GrantOutcome::Conflict(_) => panic!("the fixture item must be free"),
+        }
     }
 
     #[tokio::test]
@@ -1103,7 +1110,7 @@ mod run_state_decoration_tests {
         })
         .await;
         let run = run_with(Some("denkhaus/work#12"));
-        grant_claim(&state, &run.id).await;
+        grant_claim(&state, &run.id, "denkhaus/work#12").await;
         let mut runs = [run];
 
         decorate_current_work_item_states(&state, &mut runs).await;
@@ -1130,7 +1137,7 @@ mod run_state_decoration_tests {
         })
         .await;
         let run = run_with(Some("denkhaus/work#12"));
-        grant_claim(&state, &run.id).await;
+        grant_claim(&state, &run.id, "denkhaus/work#12").await;
         let mut runs = [run];
 
         decorate_current_work_item_states(&state, &mut runs).await;
@@ -1144,7 +1151,7 @@ mod run_state_decoration_tests {
     }
 
     #[tokio::test]
-    async fn runs_without_a_claim_or_with_a_mismatched_ledger_row_stay_undecorated() {
+    async fn runs_without_a_claim_stay_undecorated_and_the_ledger_outranks_a_stale_row_copy() {
         let state = state_with(RunStateScriptedTracker {
             state:     "open",
             get_fails: false,
@@ -1152,13 +1159,9 @@ mod run_state_decoration_tests {
         .await;
         // No claim at all: nothing to resolve through.
         let unclaimed = run_with(Some("denkhaus/work#12"));
-        // A claim on a DIFFERENT item than the projection carries: the
-        // state would be a foreign item's — keep the honest absent field.
-        let mismatched = run_with(Some("denkhaus/work#13"));
-        grant_claim(&state, &mismatched.id).await;
-        // No current work item: nothing to color.
+        // No current work item and no claim: nothing to color.
         let itemless = run_with(None);
-        let mut runs = [unclaimed, mismatched, itemless];
+        let mut runs = [unclaimed, itemless];
 
         decorate_current_work_item_states(&state, &mut runs).await;
 
@@ -1168,5 +1171,105 @@ mod run_state_decoration_tests {
                 "no false state for a run the ledger does not name"
             );
         }
+    }
+
+    /// work#2233: the row-copy join died — a LIVE claim whose item
+    /// drifted from the row's stale copy re-anchors the decoration to
+    /// the LEDGER's item (the association door's one policy), never
+    /// the projection's stale echo.
+    #[tokio::test]
+    async fn a_live_claim_outranks_a_stale_row_copy() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: false,
+        })
+        .await;
+        // The row copy names item 13, the ledger's live claim names 12:
+        // the ledger wins, the stale copy is refreshed.
+        let drifted = run_with(Some("denkhaus/work#13"));
+        grant_claim(&state, &drifted.id, "denkhaus/work#12").await;
+        let mut runs = [drifted];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        assert_eq!(
+            runs[0].current_work_item.as_deref(),
+            Some("denkhaus/work#12"),
+            "the ledger's item is the decoration's key, not the stale copy"
+        );
+        let current = runs[0].current_work_item_state.as_ref().expect("decorated");
+        assert!(matches!(
+            current.state,
+            Some(fabro_types::RunCurrentWorkItemLiveState::InProgress)
+        ));
+    }
+
+    /// work#2233's board half: a LANDED claim restores the item the
+    /// projection fold cleared at `WorkLanded` (work#1128) — the tile
+    /// keeps its decoration while the deletion blocker still names the
+    /// same association (pinned together in the deletion tests).
+    #[tokio::test]
+    async fn a_landed_claims_association_restores_the_cleared_row_copy() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: false,
+        })
+        .await;
+        let run = run_with(None);
+        let claim_id = grant_claim(&state, &run.id, "denkhaus/work#12").await;
+        fabro_work::WorkStore::new(state.db_pool.clone())
+            .land(&claim_id, None)
+            .await
+            .expect("claim lands");
+        let mut runs = [run];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        assert_eq!(
+            runs[0].current_work_item.as_deref(),
+            Some("denkhaus/work#12"),
+            "the landed claim restores the item the fold cleared"
+        );
+        let current = runs[0].current_work_item_state.as_ref().expect("decorated");
+        // The item is open and the claim is landed (not live): open.
+        assert!(matches!(
+            current.state,
+            Some(fabro_types::RunCurrentWorkItemLiveState::Open)
+        ));
+        assert!(!current.state_stale);
+        assert_eq!(
+            current.url.as_deref(),
+            Some("https://tracker.example/denkhaus/work/issues/12")
+        );
+    }
+
+    /// work#2058's server half: a RELEASED claim does not re-enter the
+    /// decoration — the claimed-seed neutral fallback owns the released
+    /// association, and this surface never colors it.
+    #[tokio::test]
+    async fn a_released_claims_association_stays_off_the_decoration() {
+        let state = state_with(RunStateScriptedTracker {
+            state:     "open",
+            get_fails: false,
+        })
+        .await;
+        let run = run_with(None);
+        let claim_id = grant_claim(&state, &run.id, "denkhaus/work#12").await;
+        fabro_work::WorkStore::new(state.db_pool.clone())
+            .release(&claim_id, "run terminal")
+            .await
+            .expect("claim releases");
+        let mut runs = [run];
+
+        decorate_current_work_item_states(&state, &mut runs).await;
+
+        assert_eq!(
+            runs[0].current_work_item, None,
+            "the released association does not restore the copy"
+        );
+        assert!(
+            runs[0].current_work_item_state.is_none(),
+            "the released claim's state is not this surface's to color"
+        );
     }
 }

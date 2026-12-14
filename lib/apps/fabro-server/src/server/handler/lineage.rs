@@ -274,11 +274,16 @@ async fn source_item_thread(state: &AppState, id: &RunId) -> Option<ItemThread> 
             lane:       claim.lane,
         });
     }
-    let latest = store.latest_claims_of_runs(&[*id]).await.ok()?;
-    latest.into_iter().next().map(|claim| ItemThread {
-        project_id: claim.project_id,
-        item_key:   claim.item_key,
-        lane:       claim.lane,
+    let association = store
+        .run_item_associations(&[*id])
+        .await
+        .ok()?
+        .get(id)
+        .cloned()?;
+    Some(ItemThread {
+        project_id: association.project_id,
+        item_key:   association.item_key,
+        lane:       association.lane,
     })
 }
 

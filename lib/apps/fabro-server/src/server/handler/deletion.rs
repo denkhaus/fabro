@@ -495,20 +495,21 @@ pub(in crate::server) async fn deletion_facts_of(
     // dead for every landed run. The state reads the materialized view,
     // the linked items' own rule: an item is known closed only when the
     // view says so, so a view row never seen counts open — the
-    // conservative side for a delete.
-    let latest_claim = state
+    // conservative side for a delete. Read through the association
+    // door (work#2233): one run → item policy for every surface.
+    let association = state
         .work_store()
-        .latest_claims_of_runs(std::slice::from_ref(run_id))
+        .run_item_associations(std::slice::from_ref(run_id))
         .await
-        .map_err(|err| read_failed(run_id, "run claims", &err))?
-        .into_iter()
-        .next();
+        .map_err(|err| read_failed(run_id, "run item associations", &err))?
+        .get(run_id)
+        .cloned();
     let mut open_current_work_item = false;
-    if let Some(claim) = latest_claim.as_ref() {
+    if let Some(association) = association.as_ref() {
         let view = state
             .stores
             .work_item_views
-            .get(&claim.project_id, &claim.item_key)
+            .get(&association.project_id, &association.item_key)
             .await
             .map_err(|err| read_failed(run_id, "materialized item view", &err))?;
         if linked_state_stale(
@@ -1033,13 +1034,14 @@ pub(in crate::server) async fn page_deletion(
     // set — each run's own association is its ledger's LATEST claim,
     // live or terminal: the claim names the project and item, and the
     // fold's row copy (`current_work_item`, cleared at WorkLanded,
-    // work#1128) is no input at all.
+    // work#1128) is no input at all. Read through the association
+    // door (work#2233): one run → item policy for every surface.
     let current_threads: HashMap<RunId, (String, String)> = state
         .work_store()
-        .latest_claims_of_runs(&run_ids)
+        .run_item_associations(&run_ids)
         .await?
         .into_iter()
-        .map(|claim| (claim.run_id, (claim.project_id, claim.item_key)))
+        .map(|(run_id, association)| (run_id, (association.project_id, association.item_key)))
         .collect();
     let mut distinct: Vec<(String, String)> = links
         .iter()
