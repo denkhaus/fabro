@@ -295,7 +295,7 @@ RUN set -eux; \
 # to the seeds pin (2026-09-22) breaks cargo-insta's locked rustix. The
 # release pipeline builds the musl binaries with zero runtime deps, so
 # the download is version-pinned and checksum-verified instead.
-ARG SEEDS_VERSION=0.14.0
+ARG SEEDS_VERSION=0.15.0
 ARG SEEDS_SHA256_X86_64=bf6dcb9787f3cc06e666e0c798840dc092f85bcd7b56cc0a2f49d02451711df6
 ARG SEEDS_SHA256_AARCH64=5526a6e7cf6768ab6829a888c089726234dc68f91c45c8569e6fcb11c768e9e7
 RUN set -eux; \
