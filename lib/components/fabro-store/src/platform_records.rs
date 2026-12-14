@@ -1572,14 +1572,17 @@ impl PlatformRecordStore {
 
     /// Remove ONE observation record by its append-only `(run_id, seq)`
     /// identity (denkhaus/work#1550): the record row and its
-    /// MATERIALIZED triage state row go together, so no read surface
-    /// serves a state for a record that no longer exists. The answer
-    /// says whether a record was there: `false` is the caller's 404.
-    /// Work-store rows keyed to the identity (links, decisions) are
+    /// MATERIALIZED triage state row go together IN ONE TRANSACTION
+    /// (denkhaus/work#2203 — a failure between two separate deletes
+    /// could leave a state keyed to a removed record), so no read
+    /// surface serves a state for a record that no longer exists. The
+    /// answer says whether a record was there: `false` is the caller's
+    /// 404. Work-store rows keyed to the identity (links, decisions) are
     /// left behind as inert rows — the same state a link written for a
     /// not-yet-appended seq sits in; they never re-materialize because
     /// the re-derive hook only runs from write doors on a live record.
     pub async fn remove_observation(&self, run_id: &RunId, seq: u64) -> Result<bool> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let removed = sqlx::query(
             "DELETE FROM platform_records \
              WHERE run_id = ? AND seq = ? AND kind = ?",
@@ -1587,7 +1590,7 @@ impl PlatformRecordStore {
         .bind(run_id.to_string())
         .bind(column(seq))
         .bind(PlatformRecordKind::ObservationRecorded.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?
         .rows_affected()
             > 0;
@@ -1595,9 +1598,10 @@ impl PlatformRecordStore {
             sqlx::query("DELETE FROM observation_triage_state WHERE run_id = ? AND seq = ?")
                 .bind(run_id.to_string())
                 .bind(column(seq))
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?;
         }
+        transaction.commit().await?;
         Ok(removed)
     }
 
