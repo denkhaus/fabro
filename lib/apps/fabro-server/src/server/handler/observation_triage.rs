@@ -17,9 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
-use fabro_api::types::{
-    GlobalObservationState, ObservationTriageDecision, ObservationWorkItemLinkItemState,
-};
+use fabro_api::types::{ObservationTriageDecision, ObservationWorkItemLinkItemState};
 use fabro_store::platform_records::ObservationState;
 use fabro_types::RunId;
 use fabro_work::ObservationDecision;
@@ -114,21 +112,6 @@ pub(super) fn derive_triage(
         return ObservationState::Filed;
     }
     ObservationState::Closed
-}
-
-/// The wire state for a derived one (the API type stays the generated
-/// enum — no parallel DTO, no bridge beyond this match).
-pub(super) fn wire_state(state: ObservationState) -> GlobalObservationState {
-    match state {
-        ObservationState::None => GlobalObservationState::None,
-        ObservationState::Untriaged => GlobalObservationState::Untriaged,
-        ObservationState::Filed => GlobalObservationState::Filed,
-        ObservationState::InProgress => GlobalObservationState::InProgress,
-        ObservationState::Closed => GlobalObservationState::Closed,
-        ObservationState::Reviewed => GlobalObservationState::Reviewed,
-        ObservationState::FilingBlocked => GlobalObservationState::FilingBlocked,
-        ObservationState::Archived => GlobalObservationState::Archived,
-    }
 }
 
 /// The wire triage block (ADR-0044's read side, work#2031): the

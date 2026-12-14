@@ -11909,27 +11909,37 @@ components:
             merger owns the run — the merge verdict is settled, the
             closable verdict is not.
         acceptance:
-          type: ["string", "null"]
-          enum:
-            - no_claim_open_item
-            - no_claim_closed_item
-            - waiting_for_merge_verdict
-            - merge_refused
-            - waiting_for_closable
-            - verified_awaiting_close
-            - closable_landed
-            - closed_unlanded
-            - landed_closed
-          description: |
-            The acceptance fold of the entry's claimed work item
-            (denkhaus/work#1555): the derived, never-stored reader for
-            the done-state across tracker state, claim ledger, run
-            verdicts and PR projection. Null when the run never
-            claimed a work item. Both production failure classes are
-            named states: `closed_unlanded` (item closed while no
-            claim ever landed — the closed-with-unlanded-halves class,
-            work#1463) and `closable_landed` (integrated, item not
-            closed — the landed-but-open class when nothing closes it).
+          oneOf:
+            - $ref: "#/components/schemas/RunQueueEntryAcceptance"
+            - type: "null"
+          description: >-
+            The acceptance fold of the entry's claimed work item —
+            null when the run never claimed one.
+
+    RunQueueEntryAcceptance:
+      description: >-
+        The acceptance fold of a queue entry's claimed work item
+        (denkhaus/work#1555): the derived, never-stored reader for
+        the done-state across tracker state, claim ledger, run
+        verdicts and PR projection. The API reuses the canonical
+        fabro-work enum (the with_replacement seam, work#2127): the
+        wire spellings are the enum's snake_case variants. Both
+        production failure classes are named states:
+        `closed_unlanded` (item closed while no claim ever landed —
+        the closed-with-unlanded-halves class, work#1463) and
+        `closable_landed` (integrated, item not closed — the
+        landed-but-open class when nothing closes it).
+      type: string
+      enum:
+        - no_claim_open_item
+        - no_claim_closed_item
+        - waiting_for_merge_verdict
+        - merge_refused
+        - waiting_for_closable
+        - verified_awaiting_close
+        - closable_landed
+        - closed_unlanded
+        - landed_closed
 
     RunQueueList:
       description: The adjudication queue with work-item decoration.
