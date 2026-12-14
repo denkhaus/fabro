@@ -682,6 +682,16 @@ fn main() {
             "fabro_types::OrchestrationVerdict",
             &[],
         ),
+        // The queue's verdict columns (denkhaus/work#2235): the ONE wire
+        // fold of an orchestration verdict onto a queue column — the
+        // queried-field echo and both field-named columns share the
+        // schema and this type, so adding a verdict variant is one
+        // schema edit plus the single exhaustive From impl.
+        (
+            "RunOrchestrationVerdict",
+            "fabro_types::RunOrchestrationVerdict",
+            &[],
+        ),
         ("OrchestrationField", "fabro_types::OrchestrationField", &[]),
         (
             "RunObservationCategory",
