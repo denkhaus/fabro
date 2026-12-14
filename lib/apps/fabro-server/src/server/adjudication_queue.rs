@@ -44,6 +44,60 @@ use fabro_work::{AcceptanceState, RunItemAssociation};
 
 use super::{AppState, acceptance};
 
+/// The absent-means-pending verdict fold (denkhaus/work#2214): ONE
+/// definition serves every wire mapping of an orchestration verdict —
+/// the queried-field echo and the two field-named verdict columns
+/// differ only in the generated wire enum they target, and a From impl
+/// cannot bridge three distinct generated types. A new
+/// OrchestrationVerdict variant compiles through every mapping with
+/// ZERO edits while the catch-all pending arm is the right answer for
+/// it (a brand-new verdict means no wire vocabulary for it yet, so
+/// absent-means-pending covers it), and ONE edit to this body the day
+/// it earns a distinct wire variant — never three synchronized
+/// matches again.
+macro_rules! wire_verdict_fold {
+    ($(#[$meta:meta])* $name:ident, $source:ident, $wire:ty) => {
+        $(#[$meta])*
+        fn $name(verdict: Option<&$source>) -> $wire {
+            match verdict {
+                Some($source::Parked) => <$wire>::Parked,
+                Some($source::Enabled) => <$wire>::Enabled,
+                Some($source::Refused) => <$wire>::Refused,
+                Some($source::Verified) => <$wire>::Verified,
+                // Absent — and any verdict the fold does not name —
+                // reads as pending: no orchestration record for the
+                // field yet (ADR-0039: pending is the absence of a
+                // verdict, never a variant of it).
+                _ => <$wire>::Pending,
+            }
+        }
+    };
+}
+
+wire_verdict_fold!(
+    /// The queried-field echo (denkhaus/work#1616): the
+    /// absent-means-pending fold on the field the query asked about.
+    wire_queried_verdict,
+    OrchestrationVerdict,
+    RunQueueEntryVerdict
+);
+
+wire_verdict_fold!(
+    /// The MERGE field's verdict column (denkhaus/work#1616): the
+    /// absent-means-pending fold on the merge field's own map.
+    wire_merge_verdict,
+    OrchestrationVerdict,
+    RunQueueEntryMergeVerdict
+);
+
+wire_verdict_fold!(
+    /// The CLOSABLE field's verdict column (denkhaus/work#1616): the
+    /// absent-means-pending fold on the closable field's own map.
+    wire_closable_verdict,
+    OrchestrationVerdict,
+    RunQueueEntryClosableVerdict
+);
+
 /// One parsed queue read — the typed shape the shared grammar
 /// (`fabro_types::queue_grammar`) produces and this module consumes.
 #[derive(Debug, Clone)]
@@ -165,13 +219,7 @@ pub(crate) async fn queue(
     let data = state.decorate_run_summaries(runs).await;
     let mut entries = Vec::with_capacity(data.len());
     for run in data {
-        let verdict = match verdicts.get(&run.id) {
-            Some(OrchestrationVerdict::Parked) => RunQueueEntryVerdict::Parked,
-            Some(OrchestrationVerdict::Enabled) => RunQueueEntryVerdict::Enabled,
-            Some(OrchestrationVerdict::Refused) => RunQueueEntryVerdict::Refused,
-            Some(OrchestrationVerdict::Verified) => RunQueueEntryVerdict::Verified,
-            _ => RunQueueEntryVerdict::Pending,
-        };
+        let verdict = wire_queried_verdict(verdicts.get(&run.id));
         // The field-named verdict columns (denkhaus/work#1616): the
         // ambiguous queried-field echo above kept a reader from telling
         // the merge verdict from the closable verdict — the 2026-11-22
@@ -209,32 +257,6 @@ pub(crate) async fn queue(
         });
     }
     Ok(QueuePage { entries, has_more })
-}
-
-/// The MERGE field's verdict column (denkhaus/work#1616): the same
-/// absent-means-pending fold the queried-field echo applies, on the
-/// merge field's own map.
-fn wire_merge_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryMergeVerdict {
-    match verdict {
-        Some(OrchestrationVerdict::Parked) => RunQueueEntryMergeVerdict::Parked,
-        Some(OrchestrationVerdict::Enabled) => RunQueueEntryMergeVerdict::Enabled,
-        Some(OrchestrationVerdict::Refused) => RunQueueEntryMergeVerdict::Refused,
-        Some(OrchestrationVerdict::Verified) => RunQueueEntryMergeVerdict::Verified,
-        _ => RunQueueEntryMergeVerdict::Pending,
-    }
-}
-
-/// The CLOSABLE field's verdict column (denkhaus/work#1616): the same
-/// absent-means-pending fold the queried-field echo applies, on the
-/// closable field's own map.
-fn wire_closable_verdict(verdict: Option<&OrchestrationVerdict>) -> RunQueueEntryClosableVerdict {
-    match verdict {
-        Some(OrchestrationVerdict::Parked) => RunQueueEntryClosableVerdict::Parked,
-        Some(OrchestrationVerdict::Enabled) => RunQueueEntryClosableVerdict::Enabled,
-        Some(OrchestrationVerdict::Refused) => RunQueueEntryClosableVerdict::Refused,
-        Some(OrchestrationVerdict::Verified) => RunQueueEntryClosableVerdict::Verified,
-        _ => RunQueueEntryClosableVerdict::Pending,
-    }
 }
 
 /// How many pool re-admission candidates one walk inspects
@@ -491,6 +513,88 @@ impl ItemFoldMemo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-definition pin (denkhaus/work#2214, the close-when
+    /// criterion): the fold's source and target enums are macro
+    /// parameters, so a verdict enum carrying a variant
+    /// OrchestrationVerdict does NOT carry yet folds through the SAME
+    /// body with zero edits — the catch-all arm answers pending, which
+    /// is exactly what a brand-new variant means before any gear
+    /// writes it — and a fresh wire target needs one macro call, never
+    /// a fourth hand-written match. Before the collapse this shape
+    /// forced three synchronized matches to gain a variant; now the
+    /// macro instantiation below COMPILES, proving the criterion.
+    #[test]
+    fn a_new_verdict_variant_compiles_through_one_fold_definition() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum VerdictWithNewVariant {
+            Parked,
+            Enabled,
+            Refused,
+            Verified,
+            Superseded,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum WireVerdict {
+            Parked,
+            Enabled,
+            Refused,
+            Verified,
+            Pending,
+        }
+
+        wire_verdict_fold!(fold_new_verdict, VerdictWithNewVariant, WireVerdict);
+
+        // The named verdicts fold through unchanged...
+        for (verdict, expected) in [
+            (VerdictWithNewVariant::Parked, WireVerdict::Parked),
+            (VerdictWithNewVariant::Enabled, WireVerdict::Enabled),
+            (VerdictWithNewVariant::Refused, WireVerdict::Refused),
+            (VerdictWithNewVariant::Verified, WireVerdict::Verified),
+        ] {
+            assert_eq!(fold_new_verdict(Some(&verdict)), expected);
+        }
+        // ...the NEW variant — the drift risk that used to demand three
+        // synchronized edits — compiles and folds to pending without
+        // touching the macro body, and so does the absent case.
+        assert_eq!(
+            fold_new_verdict(Some(&VerdictWithNewVariant::Superseded)),
+            WireVerdict::Pending
+        );
+        assert_eq!(fold_new_verdict(None), WireVerdict::Pending);
+    }
+
+    /// The lockstep pin (denkhaus/work#2214): for every verdict
+    /// OrchestrationVerdict carries — plus the absent case — the three
+    /// production folds (the queried-field echo and the two
+    /// field-named columns) agree on the wire variant, so the three
+    /// instantiations of the one definition can never drift apart.
+    #[test]
+    fn the_three_wire_folds_agree_on_every_verdict() {
+        for input in [
+            None,
+            Some(OrchestrationVerdict::Parked),
+            Some(OrchestrationVerdict::Enabled),
+            Some(OrchestrationVerdict::Refused),
+            Some(OrchestrationVerdict::Verified),
+        ] {
+            let expected = match input {
+                None => "Pending".to_string(),
+                Some(verdict) => format!("{verdict:?}"),
+            };
+            for folded in [
+                format!("{:?}", wire_queried_verdict(input.as_ref())),
+                format!("{:?}", wire_merge_verdict(input.as_ref())),
+                format!("{:?}", wire_closable_verdict(input.as_ref())),
+            ] {
+                assert_eq!(
+                    folded, expected,
+                    "every wire fold maps {input:?} to the same variant"
+                );
+            }
+        }
+    }
 
     /// The fold-once invariant (denkhaus/work#2125): the memo resolves
     /// each `(project, item)` at most ONCE no matter how many consumers
