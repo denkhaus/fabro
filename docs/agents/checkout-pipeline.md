@@ -90,11 +90,15 @@ has no release yet ("cut the release for this tip"). The sandbox CLI is
 therefore the latest RELEASED fabro — deliberately the same binary the
 operator uses, version-checked against the checkout. A trunk tip whose
 verbs are newer than the release rides the released surface until the
-next cut; `FABRO_VERSION_TAG` pins an exact tag (rollback/emergency,
-and the server-version lockstep door for the engine-side threading
-follow-up — the build-arg is part of the fetch layer's cache key, so a
-changed tag refreshes the pin on deploy while the dep cooks stay
-cached).
+next cut; `FABRO_VERSION_TAG` pins an exact tag (rollback/emergency
+escape hatch only). The server-version lockstep on deploys is the
+release-pin digest arm (work#2092, no build arg and no engine-side
+threading): the release-pin stage ADDs the GitHub API's
+`releases/latest` document, trims it to the `tag_name` line, and the
+fetch layer's `COPY --from` keys on the trimmed file — a deployed new
+release busts exactly the fetch layer and the layers after it while
+the dep cooks stay cached, so the sandbox CLI lands in lockstep with
+the deployed server by construction.
 
 Two consequences, both contract:
 
