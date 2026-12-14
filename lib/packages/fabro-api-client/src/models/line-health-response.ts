@@ -19,15 +19,11 @@ import type { FlowPlaneHealth } from './flow-plane-health';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { LineMetrics } from './line-metrics';
-// May contain unused imports in some cases
-// @ts-ignore
-import type { PublishLaneHealth } from './publish-lane-health';
 
 /**
- * The line-health surface: the flow plane\'s liveness verdict, the run-publish lane\'s liveness verdict and the landing-gate metrics. The metrics read NEW flow only — a swept backlog never moves them.
+ * The line-health surface: the flow plane\'s liveness verdict and the landing-gate metrics. The metrics read NEW flow only — a swept backlog never moves them.
  */
 export interface LineHealthResponse {
     'flow_plane': FlowPlaneHealth;
-    'publish_lane'?: PublishLaneHealth;
     'metrics': LineMetrics;
 }

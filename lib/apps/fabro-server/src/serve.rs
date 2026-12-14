@@ -783,8 +783,6 @@ where
         automation_breaker_notifier_override: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override: None,
-        #[cfg(any(test, feature = "test-support"))]
-        run_publish_scan_interval_override: None,
     })?;
     let reconciled = reconcile_incomplete_runs_on_startup(&state).await?;
     if reconciled > 0 {
@@ -805,11 +803,10 @@ where
     spawn_run_publish_supervisor(Arc::clone(&state));
     spawn_run_terminal_cleanup_supervisor(Arc::clone(&state));
     let work_reconciler = server::work_reconciler::spawn(Arc::clone(&state));
-    // The line-health watchdog (denkhaus/work#2170, denkhaus/work#2313):
-    // an independent vantage over the watched loops' pass clocks (the
-    // work reconciler's server loop and the run-publish lane's scan) —
-    // the watched loops cannot watch themselves.
-    let line_health_watchdog = server::line_health::spawn_line_health_watchdog(Arc::clone(&state));
+    // The flow plane's watchdog (denkhaus/work#2170): an independent
+    // vantage over the reconciler's pass clock — the watched loop
+    // cannot watch itself.
+    let flow_plane_watchdog = server::line_health::spawn_flow_plane_watchdog(Arc::clone(&state));
     spawn_run_retention_supervisor(Arc::clone(&state));
     spawn_env_build_reaper(Arc::clone(&state));
     spawn_run_stall_watchdog(Arc::clone(&state));
@@ -985,7 +982,7 @@ where
         cleanup_handle.abort();
         pull_request_creation_supervisor.abort();
         work_reconciler.abort();
-        line_health_watchdog.abort();
+        flow_plane_watchdog.abort();
     }
     if let Err(join_err) = pull_request_creation_supervisor.await {
         if !join_err.is_cancelled() {

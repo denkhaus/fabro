@@ -752,24 +752,21 @@ impl RunSummaryStore {
         .collect()
     }
 
-    /// The runs whose branch publish is still owed (fabro-ac40) beside
-    /// each run's completion instant: runs that finished successfully
-    /// against a repository and carry no `run.branch_published` record
-    /// yet. Any outcome record — published, skipped, failed — settles the
-    /// debt, so the set stays bounded by unfinished publishes;
-    /// `completed_after_ms` bounds the backlog a server adopts at boot
-    /// (runs that finished before the cutoff are left alone). The
-    /// completion instant is the liveness signal's settle age
-    /// (denkhaus/work#2313): the same query answers the scan and the
-    /// owed-publish alarm, one source of truth.
-    pub async fn list_run_publish_candidates(
+    /// Run ids whose branch publish is still owed (fabro-ac40): runs that
+    /// finished successfully against a repository and carry no
+    /// `run.branch_published` record yet. Any outcome record — published,
+    /// skipped, failed — settles the debt, so the set stays bounded by
+    /// unfinished publishes; `completed_after_ms` bounds the backlog a
+    /// server adopts at boot (runs that finished before the cutoff are
+    /// left alone).
+    pub async fn list_run_publish_candidate_run_ids(
         &self,
         completed_after_ms: i64,
         limit: u32,
-    ) -> Result<Vec<(RunId, i64)>> {
+    ) -> Result<Vec<RunId>> {
         let limit = i64::from(limit);
-        sqlx::query(
-            "SELECT runs.id, runs.completed_at_ms FROM runs \
+        sqlx::query_scalar::<_, String>(
+            "SELECT runs.id FROM runs \
              WHERE runs.status = 'succeeded' \
                AND runs.completed_at_ms IS NOT NULL \
                AND runs.completed_at_ms >= ? \
@@ -787,11 +784,7 @@ impl RunSummaryStore {
         .fetch_all(&self.pool)
         .await?
         .into_iter()
-        .map(|row| {
-            let id: String = row.try_get(0)?;
-            let completed_at_ms: i64 = row.try_get(1)?;
-            Ok((parse_stored_run_id(id)?, completed_at_ms))
-        })
+        .map(parse_stored_run_id)
         .collect()
     }
 
@@ -3438,10 +3431,11 @@ mod tests {
         )
         .await;
 
-        let candidates = store.list_run_publish_candidates(cutoff, 16).await.unwrap();
-        // The owed run's completion instant rides beside its id: the
-        // liveness signal's settle age (denkhaus/work#2313).
-        assert_eq!(candidates, vec![(owed_id, cutoff)]);
+        let candidates = store
+            .list_run_publish_candidate_run_ids(cutoff, 16)
+            .await
+            .unwrap();
+        assert_eq!(candidates, vec![owed_id]);
     }
 
     /// The stranded set (denkhaus/work#1952): succeeded runs whose latest

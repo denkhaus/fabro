@@ -759,18 +759,7 @@ pub struct AppState {
     /// The reconciler's pass clock (denkhaus/work#2170): when this
     /// process booted and when the reconciler last completed a pass.
     /// The flow-plane watchdog and the line-health door evaluate it.
-    pub(crate) flow_plane_clock: line_health::PassClock,
-    /// The run-publish lane's scan clock (denkhaus/work#2313): when
-    /// this process booted and when the publish supervisor last
-    /// completed a scan pass. The line-health watchdog and the
-    /// line-health door evaluate it beside the owed-publish read, so a
-    /// silently dead publish lane alarms minutes after deploy.
-    pub(crate) publish_lane_clock: line_health::PassClock,
-    /// The publish lane's scan interval a test shortens so the loop
-    /// test settles within seconds. Production takes the module
-    /// constant ([`run_publish::PUBLISH_SCAN_INTERVAL`]).
-    #[cfg(any(test, feature = "test-support"))]
-    run_publish_scan_interval_override: Option<std::time::Duration>,
+    pub(crate) flow_plane_clock: line_health::ReconcilerPassClock,
     /// The publish sweep's per-run breaker bookkeeping
     /// (denkhaus/work#1952): each stranded run's consecutive failed
     /// re-drives and its next allowed re-drive (the parked cadence).
@@ -1133,10 +1122,6 @@ pub(crate) struct AppStateConfig {
     /// when `work_tracker_override` is set.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) work_tracker_override_materialized: bool,
-    /// The publish lane's scan interval a test shortens (denkhaus/work#2313
-    /// loop test); production takes the module constant.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) run_publish_scan_interval_override: Option<std::time::Duration>,
 }
 
 #[derive(Clone)]
@@ -2639,8 +2624,6 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_breaker_notifier_override,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override,
-        #[cfg(any(test, feature = "test-support"))]
-        run_publish_scan_interval_override,
     } = config;
 
     let store_pool = db_pool.clone();
@@ -2832,15 +2815,12 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         work_tracker_override,
         #[cfg(any(test, feature = "test-support"))]
         work_tracker_override_materialized,
-        #[cfg(any(test, feature = "test-support"))]
-        run_publish_scan_interval_override,
         worker_tokens,
         started_at: Instant::now(),
         resource_sampler: resource_sampler::ResourceSampler::new(),
         last_reap_pass: std::sync::RwLock::new(None),
         work_label_gc: work_reconciler::LabelGcSchedule::default(),
-        flow_plane_clock: line_health::PassClock::new(chrono::Utc::now()),
-        publish_lane_clock: line_health::PassClock::new(chrono::Utc::now()),
+        flow_plane_clock: line_health::ReconcilerPassClock::new(chrono::Utc::now()),
         run_publish_sweep: run_publish::PublishSweepSchedule::default(),
         max_concurrent_runs,
         worker_control_bus,

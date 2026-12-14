@@ -121,11 +121,6 @@ pub struct TestAppStateBuilder {
     /// behavior.
     work_tracker_materialized:    bool,
     github_api_base_url:          Option<String>,
-    /// The publish lane's scan interval a test shortens
-    /// (denkhaus/work#2313 loop test); `None` takes the production
-    /// constant.
-    #[cfg(any(test, feature = "test-support"))]
-    run_publish_scan_interval:    Option<std::time::Duration>,
     #[cfg(test)]
     worker_runtime:               Option<Arc<dyn WorkerRuntime>>,
 }
@@ -133,33 +128,31 @@ pub struct TestAppStateBuilder {
 impl Default for TestAppStateBuilder {
     fn default() -> Self {
         Self {
-            server_settings: default_test_server_settings(),
-            manifest_run_defaults: RunLayer::default(),
-            max_concurrent_runs: 5,
-            execute_in_process: false,
-            sandbox_inventory: None,
-            store_bundle: None,
-            vault_path: None,
-            vault_entries: Vec::new(),
-            server_env_path: None,
-            active_config_path: None,
-            server_secret_env: HashMap::new(),
+            server_settings:              default_test_server_settings(),
+            manifest_run_defaults:        RunLayer::default(),
+            max_concurrent_runs:          5,
+            execute_in_process:           false,
+            sandbox_inventory:            None,
+            store_bundle:                 None,
+            vault_path:                   None,
+            vault_entries:                Vec::new(),
+            server_env_path:              None,
+            active_config_path:           None,
+            server_secret_env:            HashMap::new(),
             default_environment_provider: Some(SandboxProviderKind::DOCKER),
-            env_lookup: default_env_lookup(),
-            llm_overlay: LlmLayer::default(),
-            work_overlay: WorkLayer::default(),
-            work_projects: Vec::new(),
-            automation_materializer: None,
+            env_lookup:                   default_env_lookup(),
+            llm_overlay:                  LlmLayer::default(),
+            work_overlay:                 WorkLayer::default(),
+            work_projects:                Vec::new(),
+            automation_materializer:      None,
             automation_definition_reader: None,
-            automation_breaker_notifier: None,
-            automation_health_notifier: None,
-            work_tracker: None,
-            work_tracker_materialized: false,
-            github_api_base_url: None,
-            #[cfg(any(test, feature = "test-support"))]
-            run_publish_scan_interval: None,
+            automation_breaker_notifier:  None,
+            automation_health_notifier:   None,
+            work_tracker:                 None,
+            work_tracker_materialized:    false,
+            github_api_base_url:          None,
             #[cfg(test)]
-            worker_runtime: None,
+            worker_runtime:               None,
         }
     }
 }
@@ -230,14 +223,6 @@ impl TestAppStateBuilder {
 
     pub fn automation_materializer(mut self, materializer: TestAutomationRunMaterializer) -> Self {
         self.automation_materializer = Some(materializer);
-        self
-    }
-
-    /// Shorten the publish lane's scan interval so the loop test
-    /// (denkhaus/work#2313) settles a planted run within seconds.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn run_publish_scan_interval(mut self, interval: std::time::Duration) -> Self {
-        self.run_publish_scan_interval = Some(interval);
         self
     }
 
@@ -444,8 +429,6 @@ impl TestAppStateBuilder {
             work_tracker_override_materialized: self.work_tracker_materialized,
             automation_breaker_notifier_override: self.automation_breaker_notifier,
             automation_health_notifier_override: self.automation_health_notifier,
-            #[cfg(any(test, feature = "test-support"))]
-            run_publish_scan_interval_override: self.run_publish_scan_interval,
         })
     }
 }
@@ -2092,8 +2075,6 @@ pub fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
         automation_breaker_notifier_override: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override: None,
-        #[cfg(any(test, feature = "test-support"))]
-        run_publish_scan_interval_override: None,
     };
     build_app_state(config).expect("test app state should build")
 }

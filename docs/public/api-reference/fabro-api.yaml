@@ -22743,90 +22743,15 @@ components:
     LineHealthResponse:
       description: >-
         The line-health surface: the flow plane's
-        liveness verdict, the run-publish lane's liveness verdict and
-        the landing-gate metrics. The metrics read NEW flow only — a
-        swept backlog never moves them.
+        liveness verdict and the landing-gate metrics. The metrics read
+        NEW flow only — a swept backlog never moves them.
       type: object
       required: [flow_plane, metrics]
       properties:
         flow_plane:
           $ref: "#/components/schemas/FlowPlaneHealth"
-        publish_lane:
-          $ref: "#/components/schemas/PublishLaneHealth"
         metrics:
           $ref: "#/components/schemas/LineMetrics"
-
-    PublishLaneHealth:
-      description: >-
-        The run-publish lane's liveness verdict in the same alarm
-        vocabulary as the flow plane (denkhaus/work#2313). The lane's
-        scan pass stamps a pass clock, and the verdict adds the
-        owed-publish read: a succeeded run inside the backlog lookback
-        whose `run.branch_published` record is missing past the settle
-        window alarms even when the scan clock is alive — the
-        scan-runs-but-nothing-settles wedge class that once killed the
-        lane silently. `records_24h` is the lane's flow metric: a dead
-        lane shows as zero records long before a human looks at a
-        queue.
-      type: object
-      required:
-        [component, state, stall_window_seconds, settle_window_seconds, records_24h, owed_candidates]
-      properties:
-        component:
-          type: string
-          description: The watched lane. Exactly `run_publish`.
-        state:
-          type: string
-          enum: [healthy, grace, stalled]
-          description: >-
-            `healthy` — a scan completed within the stall window and no
-            owed candidate is past its settle window; `grace` — fresh
-            startup, no scan yet, inside the grace window (one stall
-            window from boot); `stalled` — ALARM: no scan within the
-            stall window, or an owed candidate past its settle window.
-        stall_window_seconds:
-          type: integer
-          format: int64
-          description: >-
-            The effective stall window: the stall scans (10) times the
-            publish scan interval (30 s).
-        settle_window_seconds:
-          type: integer
-          format: int64
-          description: >-
-            How long an owed publish may sit unsettled before the lane
-            alarms (four scans times the scan interval). A healthy lane
-            settles a candidate within one scan.
-        last_scan_at:
-          type: ["string", "null"]
-          format: date-time
-          description: When the publish supervisor last completed a scan pass; null before the first pass.
-        scan_age_seconds:
-          type: ["integer", "null"]
-          format: int64
-          description: The last scan's age in seconds; null before the first pass.
-        records_24h:
-          type: integer
-          format: int64
-          description: >-
-            The `run.branch_published` records the trailing 24 h window
-            recorded — published, skipped and failed outcomes alike.
-            Every outcome settles a run's publish debt, so a healthy
-            line with flow shows a nonzero count and a dead lane decays
-            to zero.
-        owed_candidates:
-          type: integer
-          format: int64
-          description: >-
-            The succeeded runs inside the backlog lookback with no
-            publish outcome record — the set the scan would offer.
-        oldest_owed_age_seconds:
-          type: ["integer", "null"]
-          format: int64
-          description: >-
-            The oldest owed candidate's completion age in seconds; null
-            when nothing is owed. Past the settle window this is the
-            alarm's evidence.
 
     FlowPlaneHealth:
       description: >-

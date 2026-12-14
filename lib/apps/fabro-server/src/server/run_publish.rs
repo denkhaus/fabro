@@ -58,13 +58,13 @@ use super::fork_bounded_work_supervisor::{
 use super::{AppState, run_records};
 
 /// How often the scan re-reads the store for publish candidates.
-pub(crate) const PUBLISH_SCAN_INTERVAL: Duration = Duration::from_secs(30);
+const PUBLISH_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// How far back a booting server adopts finished runs: a run that
 /// completed within this window before startup is still published, older
 /// backlogs are deliberately left alone (fabro-ac40 landed with them).
-pub(crate) const PUBLISH_BACKLOG_LOOKBACK: Duration = Duration::from_hours(2);
+const PUBLISH_BACKLOG_LOOKBACK: Duration = Duration::from_hours(2);
 /// How many runs one scan hands to workers at most.
-pub(crate) const PUBLISH_SCAN_LIMIT: u32 = 128;
+const PUBLISH_SCAN_LIMIT: u32 = 128;
 /// Publishes waiting for a worker at most; the store scan re-offers what
 /// does not fit.
 pub(crate) const PUBLISH_QUEUE_CAPACITY: usize = MAX_CONCURRENT_PUBLISHES * 8;
@@ -113,23 +113,6 @@ fn push_permissions() -> serde_json::Value {
 impl AppState {
     pub(super) fn enqueue_run_publish(&self, run_id: RunId) -> bool {
         self.run_publish_work.enqueue(run_id, Utc::now())
-    }
-
-    /// The lane's scan interval: a test-support build honors the
-    /// injected override (the loop test settles within seconds,
-    /// denkhaus/work#2313); production always takes the constant.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn run_publish_scan_interval_or_default(&self) -> Duration {
-        self.run_publish_scan_interval_override
-            .unwrap_or(PUBLISH_SCAN_INTERVAL)
-    }
-
-    /// The production twin: no override field exists outside test
-    /// builds, so the constant is the whole answer.
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) fn run_publish_scan_interval_or_default(&self) -> Duration {
-        let _ = self;
-        PUBLISH_SCAN_INTERVAL
     }
 }
 
@@ -1135,13 +1118,8 @@ async fn publish_pr_model(state: &AppState, run_state: &RunProjection) -> Option
 }
 
 /// The scan: candidates are succeeded repository runs without an
-/// outcome record, finished after the cutoff, each candidate carrying its
-/// completion instant (the liveness signal's settle age,
-/// denkhaus/work#2313). The AppState queue deduplicates, so a signal that
-/// raced a scan cannot double-enqueue. A candidate the queue refuses is
-/// counted and named in one warn per pass — a lane that cannot accept its
-/// own work must not be silent (the dead-dispatch signature the
-/// publish-lane incident showed).
+/// outcome record, finished after the cutoff. The AppState queue
+/// deduplicates, so a signal that raced a scan cannot double-enqueue.
 async fn recover_publish_candidates(
     state: &AppState,
     cutoff_ms: i64,
@@ -1151,31 +1129,17 @@ async fn recover_publish_candidates(
     let candidates = state
         .stores
         .run_summaries
-        .list_run_publish_candidates(cutoff_ms, PUBLISH_SCAN_LIMIT)
+        .list_run_publish_candidate_run_ids(cutoff_ms, PUBLISH_SCAN_LIMIT)
         .await?;
     let mut enqueued = 0;
-    let mut refused = 0;
-    for (run_id, _completed_at_ms) in candidates {
+    for run_id in candidates {
         if !can_dispatch(&run_id, active, failures) {
             continue;
         }
         if !state.enqueue_run_publish(run_id) {
-            refused += 1;
-            continue;
+            break;
         }
         enqueued += 1;
-    }
-    if refused > 0 {
-        // Degraded, not dead: the queue is full, so dispatch is wedged
-        // or the candidate set outran the bound. The workers keep
-        // draining, the scan re-offers — but the wedge must be visible
-        // in the production log (denkhaus/work#2313).
-        warn!(
-            refused,
-            enqueued,
-            "Run publish scan: the queue refused candidates; \
-             dispatch is wedged or the candidate set outran the bound"
-        );
     }
     if enqueued > 0 {
         tracing::debug!(enqueued, "Recovered run branch publish candidates");
@@ -1201,15 +1165,6 @@ fn boot_cutoff_ms(started_at: chrono::DateTime<chrono::Utc>) -> i64 {
 }
 
 pub(crate) fn spawn_run_publish_supervisor(state: Arc<AppState>) -> JoinHandle<()> {
-    // The boot announcement is the deploy check (denkhaus/work#2313):
-    // a production boot whose log never carries this line lost the
-    // publish lane before it started — visible minutes after deploy,
-    // not hours later through the queue.
-    info!(
-        scan_interval_secs = state.run_publish_scan_interval_or_default().as_secs(),
-        backlog_lookback_hours = (PUBLISH_BACKLOG_LOOKBACK.as_secs() / 3_600),
-        "Run branch publish supervisor started"
-    );
     // The projector signals after every committed pass; a run that
     // finishes while the server lives is published without waiting for
     // the scan. The forwarder keeps the supervisor loop itself free of
@@ -1222,12 +1177,7 @@ pub(crate) fn spawn_run_publish_supervisor(state: Arc<AppState>) -> JoinHandle<(
         move |active: &HashMap<task::Id, RunId>, failures: &HashMap<RunId, u32>| {
             let state = Arc::clone(&scan_state);
             Box::pin(async move {
-                let result = recover_publish_candidates(&state, cutoff_ms, active, failures).await;
-                // The liveness stamp (denkhaus/work#2313): every
-                // completed pass — failed ones included, a failing scan
-                // is a live loop — feeds the line-health verdict.
-                state.publish_lane_clock.record_scan(Utc::now());
-                result
+                recover_publish_candidates(&state, cutoff_ms, active, failures).await
             })
         },
     );
@@ -1239,15 +1189,14 @@ pub(crate) fn spawn_run_publish_supervisor(state: Arc<AppState>) -> JoinHandle<(
                 .instrument(info_span!("run_publish", run_id = %run_id)),
         )
     });
-    let scan_interval = state.run_publish_scan_interval_or_default();
     tokio::spawn(
         async move {
             run_bounded_work_supervisor(
                 state.shutdown_token(),
                 &state.run_publish_work,
                 BoundedWorkConfig {
-                    concurrency: MAX_CONCURRENT_PUBLISHES,
-                    scan_interval,
+                    concurrency:   MAX_CONCURRENT_PUBLISHES,
+                    scan_interval: PUBLISH_SCAN_INTERVAL,
                 },
                 "run_publish",
                 scan,
@@ -1698,188 +1647,5 @@ mod tests {
             PublishDecision::Skip { reason } => assert_eq!(reason, "empty_diff"),
             other => panic!("expected a skip, got {other:?}"),
         }
-    }
-
-    /// A seeded succeeded repository run whose projection the worker
-    /// reads back: `push` disabled so the loop settles the run as a
-    /// Skipped record with no git and no credentials — the loop test
-    /// (denkhaus/work#2313 arm 2) exercises scan → enqueue → dispatch →
-    /// worker → record, not the push machinery (its own tests cover
-    /// that).
-    fn owed_run_projection(
-        run_id: RunId,
-        push: bool,
-        completed_at: chrono::DateTime<Utc>,
-    ) -> RunProjection {
-        let mut spec = types_support::test_run_spec();
-        spec.settings.run.run_branch.push = push;
-        spec.git = Some(fabro_types::GitContext {
-            origin_url: "https://github.com/acme/widgets.git".to_string(),
-            branch:     "main".to_string(),
-            sha:        None,
-            dirty:      fabro_types::DirtyStatus::Clean,
-        });
-        let mut projection = RunProjection::new(format!("run-{run_id}"), spec, completed_at);
-        projection.status = fabro_types::RunStatus::Succeeded {
-            reason: fabro_types::SuccessReason::Completed,
-        };
-        projection.start = Some(fabro_types::StartRecord {
-            start_time: completed_at - chrono::Duration::minutes(5),
-            run_branch: Some("fabro/run/01TEST".to_string()),
-            base_sha:   Some("base".to_string()),
-        });
-        projection.conclusion = Some(fabro_types::Conclusion {
-            timestamp:            completed_at,
-            status:               fabro_types::StageOutcome::Succeeded,
-            timing:               fabro_types::RunTiming::wall_only(1_000),
-            failure:              None,
-            final_git_commit_sha: Some("abc123".to_string()),
-            stages:               Vec::new(),
-            usage:                None,
-            total_retries:        0,
-            diff:                 fabro_types::RunDiff {
-                patch:   Some("diff --git a/x b/x".to_string()),
-                summary: None,
-            },
-        });
-        projection
-    }
-
-    /// Seed one run's committed view: the `runs` row (the scan's
-    /// candidate query) AND the `petri_projection` row (the worker's
-    /// precheck and decision read) in one transaction, the same shape
-    /// the projector commits.
-    async fn seed_committed_run(state: &AppState, projection: &RunProjection, run_id: &RunId) {
-        let pool = state.stores.run_summaries.pool();
-        let mut tx = pool.begin().await.expect("seed tx");
-        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
-            &mut tx, run_id, projection,
-        )
-        .await
-        .expect("run row seed");
-        let projection_json = serde_json::to_string(projection).expect("projection json");
-        sqlx::query(
-            "INSERT INTO petri_projection (run_id, projection_json, fold_json, \
-             positions_json, stream_seq, updated_at_ms) VALUES (?, ?, '{}', '{}', 0, 0) \
-             ON CONFLICT(run_id) DO UPDATE SET projection_json = excluded.projection_json",
-        )
-        .bind(run_id.to_string())
-        .bind(projection_json)
-        .execute(&mut *tx)
-        .await
-        .expect("projection row seed");
-        tx.commit().await.expect("seed commit");
-    }
-
-    /// THE LOOP (denkhaus/work#2313 arm 2): the supervisor spawned over
-    /// the test app state scans the store, dispatches a planted owed
-    /// run and settles it with a `run.branch_published` record — the
-    /// scan→record path that hid the production incident, now through
-    /// the loop, not direct function calls. The scan interval is
-    /// injected (100 ms) so the test settles in seconds; the record's
-    /// skip reason pins the decision the worker made.
-    #[tokio::test]
-    async fn the_supervisor_loop_settles_a_planted_owed_run() {
-        use std::time::Duration;
-
-        let state = crate::test_support::TestAppStateBuilder::new()
-            .env_lookup(|_| None)
-            .run_publish_scan_interval(Duration::from_millis(100))
-            .build();
-        let run_id = RunId::new();
-        let projection = owed_run_projection(run_id, false, chrono::Utc::now());
-        seed_committed_run(&state, &projection, &run_id).await;
-
-        let supervisor = spawn_run_publish_supervisor(Arc::clone(&state));
-
-        // The scan settles the run within a few injected intervals; the
-        // poll bound is two orders of magnitude above that.
-        let record = time::timeout(Duration::from_secs(10), async {
-            loop {
-                let records = state
-                    .stores
-                    .run_summaries
-                    .platform_records()
-                    .read_kind(&run_id, PlatformRecordKind::RunBranchPublished)
-                    .await
-                    .expect("publish records read");
-                if let Some(stored) = records.first() {
-                    break stored.clone();
-                }
-                time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the loop settles the run inside the poll bound");
-
-        let PlatformRecord::RunBranchPublished(published) = &record.record else {
-            panic!(
-                "expected a run.branch_published record, got {:?}",
-                record.record
-            );
-        };
-        let RunBranchPublishOutcome::Skipped { reason } = &published.outcome else {
-            panic!("expected the skip outcome, got {:?}", published.outcome);
-        };
-        assert_eq!(reason.as_str(), "run_branch_push_disabled");
-        // Exactly one outcome: the debt is settled once, the scan does
-        // not re-offer a settled run.
-        let records = state
-            .stores
-            .run_summaries
-            .platform_records()
-            .read_kind(&run_id, PlatformRecordKind::RunBranchPublished)
-            .await
-            .expect("publish records read");
-        assert_eq!(records.len(), 1, "one outcome settles the debt");
-
-        // The scan stamped the lane's liveness clock: the watchdog's
-        // verdict reads a live lane.
-        assert!(
-            state.publish_lane_clock.last_pass().is_some(),
-            "the scan stamps the publish lane clock"
-        );
-
-        state.shutdown_token().cancel();
-        let _ = supervisor.await;
-    }
-
-    /// The loop leaves a NOT-owed run alone: a push-ENABLED green run
-    /// (whose push machinery this test cannot and does not drive) is
-    /// still a scan candidate — this pins the opposite edge, a failed
-    /// run, which the scan never offers and the loop never records.
-    #[tokio::test]
-    async fn the_supervisor_loop_ignores_a_failed_run() {
-        use std::time::Duration;
-
-        let state = crate::test_support::TestAppStateBuilder::new()
-            .env_lookup(|_| None)
-            .run_publish_scan_interval(Duration::from_millis(100))
-            .build();
-        let run_id = RunId::new();
-        let mut projection = owed_run_projection(run_id, false, chrono::Utc::now());
-        projection.status = fabro_types::RunStatus::Failed {
-            reason: fabro_types::FailureReason::WorkflowError,
-        };
-        projection.conclusion = None;
-        seed_committed_run(&state, &projection, &run_id).await;
-
-        let supervisor = spawn_run_publish_supervisor(Arc::clone(&state));
-        // Several injected scans plus margin: no record may appear.
-        time::sleep(Duration::from_millis(1_500)).await;
-        let records = state
-            .stores
-            .run_summaries
-            .platform_records()
-            .read_kind(&run_id, PlatformRecordKind::RunBranchPublished)
-            .await
-            .expect("publish records read");
-        assert!(
-            records.is_empty(),
-            "a failed run is never a candidate: {records:?}"
-        );
-
-        state.shutdown_token().cancel();
-        let _ = supervisor.await;
     }
 }

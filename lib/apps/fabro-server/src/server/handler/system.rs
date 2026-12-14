@@ -385,26 +385,11 @@ async fn get_system_line_health(
     let now = chrono::Utc::now();
     let settings = state.server_settings().server.flow_plane;
     let flow_plane = line_health::flow_plane_view(&state.flow_plane_clock, &settings, now);
-    // The publish lane's view (denkhaus/work#2313): the verdict, the
-    // 24 h record flow and the owed-publish facts, evaluated on
-    // request like the flow plane's half.
-    let publish_lane = match line_health::publish_lane_view(&state, now).await {
-        Ok(view) => Some(view),
-        Err(error) => {
-            tracing::error!(error = ?error, "publish lane health read failed");
-            return ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "publish lane health read failed",
-            )
-            .into_response();
-        }
-    };
     match line_health::line_metrics(&state, now).await {
         Ok(metrics) => (
             StatusCode::OK,
             Json(LineHealthResponse {
                 flow_plane,
-                publish_lane,
                 metrics,
             }),
         )

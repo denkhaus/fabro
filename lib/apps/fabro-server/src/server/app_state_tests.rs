@@ -52,8 +52,6 @@ methods = ["dev-token"]
         automation_breaker_notifier_override: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_health_notifier_override: None,
-        #[cfg(any(test, feature = "test-support"))]
-        run_publish_scan_interval_override: None,
     }) else {
         panic!("build_app_state should require SESSION_SECRET")
     };
