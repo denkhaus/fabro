@@ -34,7 +34,9 @@
 //!   them with the firing's finish.
 //! - `transition`: the platform checkpoint record, keyed on the Petri position
 //!   and the checkpoint's operation identity, with the stage's diff from its
-//!   parent commit (`diff_summary`, and the patch as a blob); then the stage's
+//!   baseline commit (`diff_summary`, and the patch as a blob): the parent,
+//!   widened to the run's last checkpoint when the work between them arrived as
+//!   commits the stage made itself (denkhaus/work#2119); then the stage's
 //!   artifacts: every file under `[run.artifacts] include` in the stage's
 //!   workspace goes to the blob table and gets an `artifact.collected` record,
 //!   unless the same file with the same content was already collected earlier
@@ -954,7 +956,7 @@ impl FabroHooks {
     }
 
     /// The checkpoint's platform record, once per operation identity, with
-    /// the stage's diff from the commit's parent.
+    /// the stage's diff from its baseline commit.
     async fn record(
         &self,
         context: &HookContext,
@@ -1025,10 +1027,19 @@ impl FabroHooks {
         Ok(())
     }
 
-    /// A stage's diff: its checkpoint commit against the commit's parent.
-    /// A root commit (the first snapshot of a workspace with no history)
-    /// has none. The patch goes to the blob table when the run has one and
-    /// the diff is not empty.
+    /// A stage's diff: its checkpoint commit against the baseline the
+    /// stage's work started from — the commit's parent, normally, since
+    /// checkpoint commits chain. But a stage may deliver its work as
+    /// commits of its own (a recovery lap re-applying a prior run's
+    /// patches, denkhaus/work#2119): then the parent is the stage's last
+    /// own commit, and a parent-based diff hides everything but the
+    /// stage's final touch. The baseline widens to the run's last
+    /// checkpoint in the same workspace when it sits below this commit,
+    /// so the checkpoint blob carries the whole since-base delta the
+    /// diff's readers page. A root commit (the first snapshot of a
+    /// workspace with no history) has no parent and no diff. The patch
+    /// goes to the blob table when the run has one and the diff is not
+    /// empty.
     async fn stage_diff(
         &self,
         workspace: &str,
@@ -1046,13 +1057,70 @@ impl FabroHooks {
         let Some(parent) = parent else {
             return Ok((None, None));
         };
+        let base = match self.diff_baseline(workspace, &parent, sha).await {
+            Ok(base) => base,
+            Err(error) => {
+                // The baseline is a view: a widening that cannot be
+                // verified falls back to the parent, never fails the
+                // record's diff.
+                warn!(
+                    run_id = %self.run_id,
+                    workspace,
+                    error = ?error,
+                    "the stage diff's baseline was not verified"
+                );
+                parent
+            }
+        };
         let diff = self
             .workspaces
-            .diff(workspace, Some(&parent), sha)
+            .diff(workspace, Some(&base), sha)
             .await
             .map_err(failed)?;
         let patch_blob = self.patch_blob(&diff).await?;
         Ok((Some(diff.summary), patch_blob))
+    }
+
+    /// The baseline a stage's diff is measured from: the checkpoint's
+    /// parent, widened to the run's last checkpoint in the same workspace
+    /// when that checkpoint is a strict ancestor of this commit — the
+    /// work in between arrived as commits the stage made itself, and the
+    /// parent is one of them (denkhaus/work#2119). A last checkpoint
+    /// that is not an ancestor (a workspace reset to an earlier
+    /// snapshot) keeps the parent.
+    async fn diff_baseline(
+        &self,
+        workspace: &str,
+        parent: &str,
+        sha: &str,
+    ) -> Result<String, HookError> {
+        let failed = |source| HookError::Diff {
+            what: "stage's baseline",
+            source,
+        };
+        let Some((last_workspace, last)) = self.checkpoints.last() else {
+            return Ok(parent.to_string());
+        };
+        if last_workspace != workspace || last == *sha || last == *parent {
+            return Ok(parent.to_string());
+        }
+        let spans = self
+            .workspaces
+            .is_ancestor(workspace, &last, sha)
+            .await
+            .map_err(failed)?;
+        if !spans {
+            return Ok(parent.to_string());
+        }
+        debug!(
+            run_id = %self.run_id,
+            workspace,
+            checkpoint = sha,
+            baseline = %last,
+            parent,
+            "the stage diff spans the since-base delta"
+        );
+        Ok(last)
     }
 
     /// The patch of a diff in the blob table, when the diff is not empty

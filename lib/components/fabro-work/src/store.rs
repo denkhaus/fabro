@@ -29,7 +29,8 @@ mod test_support;
 use chrono::{DateTime, Utc};
 pub use claims::{
     AWAITING_MERGE_ESCALATION_AFTER, ClaimState, DEFAULT_CLAIM_LABEL_PREFIX, GrantOutcome,
-    GrantRequest, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim, WorkClaimEvent,
+    GrantRequest, RunItemAssociation, TransferOutcome, TransferRefusal, TransferRequest, WorkClaim,
+    WorkClaimEvent,
 };
 pub use edges::{AddEdgeOutcome, WorkItemEdge};
 use fabro_types::RunId;

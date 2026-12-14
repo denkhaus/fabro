@@ -4,16 +4,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderValue, header};
 use fabro_redact::SecretRedactor;
 use fabro_types::{RunSandboxInstance, SandboxProviderKind};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use futures_util::stream::{StreamExt as _, unfold};
 use pebble_coding_agent::sandbox_driver::{display_for_log, resolve_path};
 use sandbox_driver::{
     ExecSpec, FileKind, Filesystem, ListeningPort, PtyOptions, PtySize, Sandbox, Services as _,
 };
 use tokio::sync::OwnedMutexGuard;
+use tokio_util::io::ReaderStream;
 
 use super::super::{
     ApiError, AppState, Bytes, HeaderMap, IntoResponse, Json, NamedTempFile, Path,
@@ -776,8 +780,11 @@ fn push_unique(values: &mut Vec<String>, value: String) {
 /// (`/sandbox/tool-file`), whose read cap exists because an agent reads
 /// autonomously, a download here is a human's explicit act, so the whole
 /// file transfers however large it is. The transfer lands in a server
-/// temp file before the response; that cost is accepted, not capped.
-/// The git fallback arm (`fallback_file`) carries the same policy.
+/// temp file and the response STREAMS from it (work#2097): the body is
+/// a `Body::from_stream` over the staged file, so server RAM stays flat
+/// however large the file is; only the temp-disk cost is accepted, not
+/// capped. The git fallback arm (`fallback_file`) carries the same
+/// policy.
 async fn get_sandbox_file(
     _auth: RequiredUser,
     State(state): State<Arc<AppState>>,
@@ -826,17 +833,13 @@ async fn get_sandbox_file(
         )
         .into_response();
     }
-    match fs::read(temp.path()).await {
-        Ok(bytes) => octet_stream_response(bytes.into()),
-        Err(err) => {
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
-        }
-    }
+    streamed_file_response(temp)
 }
 
 /// The git fallback's file read for the browser door: the same
 /// deliberately unbounded operator download (the work#2039 policy)
-/// over the fallback's worktree (denkhaus/work#1933).
+/// over the fallback's worktree (denkhaus/work#1933), streamed off the
+/// staging temp file like the live arm (work#2097).
 async fn fallback_file(
     fallback: &run_files_fallback::GitFallback,
     params: &SandboxFileParams,
@@ -862,12 +865,45 @@ async fn fallback_file(
         )
         .into_response();
     }
-    match fs::read(temp.path()).await {
-        Ok(bytes) => octet_stream_response(bytes.into()),
+    streamed_file_response(temp)
+}
+
+/// Build the download door's response as a STREAM over the staged temp
+/// file (work#2097): the sandbox (or git fallback) transfer already
+/// landed the bytes in the server temp file, and the response body
+/// streams them chunk-by-chunk via `Body::from_stream`/`ReaderStream`
+/// instead of `fs::read`-ing the whole file into RAM first — server
+/// memory stays flat however large the file is. The unbounded policy
+/// (work#2039) is unchanged: this is a transport fix, not a cap.
+///
+/// The temp file's last handle rides the body: it is deleted exactly
+/// when the response body finishes (or is abandoned), mirroring the
+/// snapshot export door's staging cleanup.
+fn streamed_file_response(temp: NamedTempFile) -> Response {
+    let reader = match temp.reopen() {
+        Ok(reader) => fs::File::from_std(reader),
         Err(err) => {
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                .into_response();
+        }
+    };
+    let length = temp.as_file().metadata().map(|m| m.len()).ok();
+    let cleanup = unfold(Some(temp), |temp| async move {
+        drop(temp);
+        None::<(Result<Bytes, std::io::Error>, Option<NamedTempFile>)>
+    });
+    let stream = ReaderStream::new(reader).chain(cleanup);
+    let mut response = Body::from_stream(stream).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Some(length) = length {
+        if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+            response.headers_mut().insert(header::CONTENT_LENGTH, value);
         }
     }
+    response
 }
 
 /// The tool-listing door (ADR-0046 phase 2, work#1680):
@@ -1990,6 +2026,62 @@ mod retrieve_sandbox_tests {
         assert_eq!(
             TOOL_LIST_MAX_DEPTH,
             usize::try_from(fabro_tool::RUN_FILES_MAX_DEPTH).expect("the tool bound fits usize")
+        );
+    }
+
+    /// work#2097 pin: the download door's response is a STREAMING body
+    /// over the staged temp file (shared by the live sandbox arm and
+    /// the git fallback arm), not a fully-buffered `Vec<u8>`. The pin
+    /// proves stream-ness two ways: the body's size hint carries no
+    /// exact bound (a buffered `Bytes` body would), and the staged temp
+    /// file is still on disk at response-build time (nothing read it
+    /// into memory yet). The streamed bytes must hash identical to the
+    /// staged file's content, and the staging file is deleted once the
+    /// body is consumed.
+    #[tokio::test]
+    async fn download_door_streams_the_staged_file_instead_of_buffering() {
+        use axum::body::HttpBody as _;
+        use sha2::{Digest as _, Sha256};
+        use tempfile::NamedTempFile;
+        use tokio::fs;
+
+        use super::streamed_file_response;
+
+        let content: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let temp = NamedTempFile::new().expect("staging temp file");
+        fs::write(temp.path(), &content)
+            .await
+            .expect("stage the file content");
+        let staged_path = temp.path().to_path_buf();
+        let expected_hash = Sha256::digest(&content);
+
+        let response = streamed_file_response(temp);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        assert_eq!(response.headers()["content-length"], "100000");
+
+        let body = response.into_body();
+        assert!(
+            body.size_hint().exact().is_none(),
+            "the body must be a stream without an exact size hint, not a \
+             fully-buffered Bytes body"
+        );
+        assert!(
+            staged_path.exists(),
+            "the staged file must still be on disk at response-build time"
+        );
+
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("collect the streamed body");
+        assert_eq!(bytes.as_ref(), content.as_slice());
+        assert_eq!(Sha256::digest(bytes.as_ref()), expected_hash);
+        assert!(
+            !staged_path.exists(),
+            "the staging file is deleted once the body is consumed"
         );
     }
 }

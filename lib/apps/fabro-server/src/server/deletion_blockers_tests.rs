@@ -19,8 +19,9 @@ use tower::ServiceExt;
 use super::handler::deletion::{
     DeletionFacts, PullRequestFact, deletion_blockers_of, evaluate_deletion_blockers,
 };
+use super::handler::observation_triage::decorate_current_work_item_states;
 use super::*;
-use crate::test_support::test_app_state_with_isolated_storage;
+use crate::test_support::{TestAppStateBuilder, test_app_state_with_isolated_storage};
 
 const PROJECT: &str = "fabro";
 const ITEM: &str = "denkhaus/work#1";
@@ -1110,6 +1111,165 @@ async fn the_same_run_becomes_deletable_once_the_item_closes() {
             .expect("the gatherer reads the run"),
         Vec::new(),
         "the run becomes deletable once its item closes"
+    );
+}
+
+/// The pinning tracker for the work#2233 both-surfaces test: answers
+/// ONE open item for the fixture key, so the board decoration resolves
+/// a live state through it.
+struct OpenItemTracker;
+
+#[async_trait::async_trait]
+impl fabro_work::TrackerProvider for OpenItemTracker {
+    async fn list(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _filter: fabro_work::WorkItemFilter,
+    ) -> anyhow::Result<Vec<fabro_work::WorkItem>> {
+        Ok(Vec::new())
+    }
+
+    async fn get(
+        &self,
+        _project: &fabro_work::WorkProject,
+        item_key: &str,
+    ) -> anyhow::Result<Option<fabro_work::WorkItem>> {
+        Ok((item_key == ITEM).then(|| fabro_work::WorkItem {
+            item_key:   item_key.to_owned(),
+            title:      "Both-surfaces fixture item".to_owned(),
+            body:       String::new(),
+            state:      "open".to_owned(),
+            labels:     Vec::new(),
+            priority:   2,
+            url:        format!("https://tracker.example/{ITEM}"),
+            updated_at: None,
+            created_at: None,
+            closed_at:  None,
+        }))
+    }
+
+    async fn create(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _draft: fabro_work::WorkItemDraft,
+    ) -> anyhow::Result<fabro_work::WorkItem> {
+        anyhow::bail!("not needed")
+    }
+
+    async fn update(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _item_key: &str,
+        _title: Option<&str>,
+        _body: Option<&str>,
+    ) -> anyhow::Result<fabro_work::WorkItem> {
+        anyhow::bail!("not needed")
+    }
+
+    async fn close(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _item_key: &str,
+        _reason: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("not needed")
+    }
+
+    async fn comment(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _item_key: &str,
+        _body: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("not needed")
+    }
+
+    async fn project_claim(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _item_key: &str,
+        _run_id: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn clear_claim(
+        &self,
+        _project: &fabro_work::WorkProject,
+        _item_key: &str,
+        _run_id: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// work#2233's both-surfaces pin: ONE landed run — the fold cleared its
+/// row's `current_work_item` (work#1128), the shape production writes
+/// for EVERY landed run — keeps its board decoration (the ledger
+/// association restores the item and resolves its live state) while the
+/// delete door still refuses with `open_current_work_item` over the
+/// SAME association. Two surfaces, one answer: the association door's
+/// row-copy-vs-ledger policy, stated once, consumed by both.
+#[tokio::test]
+async fn a_landed_run_keeps_its_board_decoration_while_its_deletion_blocker_names_the_item() {
+    let state = TestAppStateBuilder::new()
+        .work_tracker(Arc::new(OpenItemTracker) as Arc<dyn fabro_work::TrackerProvider>)
+        .build();
+    seed_project(&state).await;
+    seed_open_item(&state, ITEM).await;
+    let run_id = seed_run(&state, |_| {}).await;
+    let claim_id = seed_landed_claim(&state, &run_id, ITEM).await;
+    seed_work_claimed_record(&state, &run_id, &claim_id, ITEM).await;
+    seed_work_landed_record(&state, &run_id, &claim_id, ITEM).await;
+    re_derive_run_row_through_the_fold(&state, &run_id).await;
+    let run = state
+        .stores
+        .run_summaries
+        .get(&run_id, Utc::now())
+        .await
+        .expect("run row read")
+        .expect("run row exists");
+    // Fixture self-check: the fold's output row carries NO
+    // `current_work_item` — the ledger's claim is the only association
+    // left.
+    assert_eq!(
+        run.current_work_item, None,
+        "the fold cleared the row copy at WorkLanded"
+    );
+
+    // The board surface: the decoration restores the association.
+    let mut page = [run];
+    decorate_current_work_item_states(&state, &mut page).await;
+    assert_eq!(
+        page[0].current_work_item.as_deref(),
+        Some(ITEM),
+        "the landed claim restores the item the fold cleared"
+    );
+    let current = page[0]
+        .current_work_item_state
+        .as_ref()
+        .expect("the landed run keeps its board decoration");
+    // The item is open and the claim is landed (not live): open.
+    assert!(matches!(
+        current.state,
+        Some(fabro_types::RunCurrentWorkItemLiveState::Open)
+    ));
+    assert!(!current.state_stale);
+    assert_eq!(
+        current.url.as_deref(),
+        Some("https://tracker.example/denkhaus/work#1")
+    );
+
+    // The deletion surface: the same association still names the item
+    // and blocks the delete.
+    assert_eq!(
+        deletion_blockers_of(&state, &run_id)
+            .await
+            .expect("the gatherer reads the run"),
+        vec![DeletionBlockerDetail::of(
+            DeletionBlocker::OpenCurrentWorkItem
+        )],
+        "the blocker still names the item the landed claim associates"
     );
 }
 
