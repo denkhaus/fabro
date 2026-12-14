@@ -293,10 +293,14 @@ async fn pool_readmission(
         )
         .await
         .context("listing terminal runs with an open pull request")?;
+    // `None` filters nothing (work#2117): the read's store query applies
+    // no workflow filter for an unscoped read, and the Rust-side filter
+    // must match that no-filter shape — not silently keep only runs
+    // whose slug is None.
     let candidates: Vec<_> = candidates
         .data
         .into_iter()
-        .filter(|run| run.workflow.slug.as_deref() == workflow)
+        .filter(|run| workflow.is_none_or(|slug| run.workflow.slug.as_deref() == Some(slug)))
         .collect();
     if candidates.is_empty() {
         return Ok(Vec::new());
@@ -723,14 +727,14 @@ mod tests {
     /// fabro-store `run_summary_store.rs`); together the two pins close
     /// clause 2's worklists.
     ///
-    /// Found while pinning, left for a follow-up item: the walk's
-    /// candidate filter compares `run.workflow.slug.as_deref() ==
-    /// workflow` — an UNFILTERED read (`workflow = None`) keeps only
-    /// slug-less runs, so the pool arm silently admits nothing there.
-    /// No declared worklist reads the pool arm unfiltered (every
-    /// production caller scopes the workflow), so this is not a clause-2
-    /// hole — but the walk's own doc names no workflow carve-out, and
-    /// the plain unfiltered merge sweep under-serves pool candidates.
+    /// Found while pinning, fixed as work#2117: the walk's candidate
+    /// filter used to compare `run.workflow.slug.as_deref() ==
+    /// workflow`, so an UNFILTERED read (`workflow = None`) kept only
+    /// slug-less runs — a semantic mismatch with the store SQL, which
+    /// applies no workflow filter for `None`. The filter now skips
+    /// itself for `None` (the no-filter call shape); the pin
+    /// `the_pool_readmission_walk_admits_slug_carrying_runs_unfiltered`
+    /// proves it end to end.
     /// Residual gap, documented as work#2167's fix direction item 2
     /// (unlanded): the walk's candidate listing reads the SUMMARY PR
     /// copy — a stale summary hides a pool candidate the petri fold
@@ -798,6 +802,81 @@ mod tests {
             "the pool arm re-admits the refused PR-carrying run: the settled \
              refusal must not strand a terminal run's open pull request \
              outside every worklist (work#2168 clause 2); got {:?}",
+            page.entries
+                .iter()
+                .map(|entry| entry.run.id)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The no-filter call shape's pin (work#2117): the pool arm's
+    /// Rust-side workflow filter skips itself when workflow is None,
+    /// matching the store SQL's no-filter behavior — a slug-carrying
+    /// pool candidate is admitted on the unscoped read, where the old
+    /// equality comparison against the Option silently kept only runs
+    /// whose slug was None.
+    #[tokio::test]
+    async fn the_pool_readmission_walk_admits_slug_carrying_runs_unfiltered() {
+        let (state, store) = state_with_project().await;
+        let run_id = fabro_types::RunId::new();
+        let granted = store
+            .grant(&fabro_work::GrantRequest {
+                project_id: "fabro".to_string(),
+                item_key: format!("denkhaus/work/{run_id}"),
+                run_id,
+                lane: "develop".to_string(),
+            })
+            .await
+            .expect("grant");
+        let fabro_work::GrantOutcome::Granted(claim) = granted else {
+            panic!("the grant wins");
+        };
+        store
+            .release(&claim.claim_id, "run failed pre-verdict")
+            .await
+            .expect("release");
+        // The seeded run's workflow slug is Some("develop") — exactly
+        // the shape the old filter dropped on the unscoped read.
+        seed_terminal_pr_run(&state, run_id).await;
+        state
+            .stores
+            .run_summaries
+            .platform_records()
+            .append(
+                &run_id,
+                &fabro_store::platform_records::PlatformRecord::RunOrchestration(
+                    fabro_store::platform_records::RunOrchestrationRecord {
+                        field:   fabro_types::OrchestrationField::Merge,
+                        verdict: fabro_types::OrchestrationVerdict::Refused,
+                        by_run:  None,
+                    },
+                ),
+                None,
+            )
+            .await
+            .expect("verdict seed");
+
+        // The merge field's PLAIN sweep, UNSCOPED (workflow = None): the
+        // no-filter call shape whose Rust-side filter must match the
+        // store SQL's no-filter behavior.
+        let page = queue(
+            &state,
+            &AdjudicationQueueQuery {
+                field:       OrchestrationField::Merge,
+                workflow:    None,
+                verdict:     None,
+                requirement: None,
+            },
+            10,
+        )
+        .await
+        .expect("the queue reads");
+
+        assert!(
+            page.entries.iter().any(|entry| entry.run.id == run_id),
+            "the pool arm admits the slug-carrying run on the unscoped \
+             read (work#2117): the Rust-side filter must skip itself for \
+             workflow = None like the store SQL does; got {:?}",
             page.entries
                 .iter()
                 .map(|entry| entry.run.id)
