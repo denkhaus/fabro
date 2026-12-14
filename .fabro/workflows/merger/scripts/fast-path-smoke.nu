@@ -14,7 +14,11 @@
 # SKIPPED in this drive (cargo check has no place in a unit smoke: the
 # --smoke flag short-circuits before the tree work, and the smoke
 # helper's transport arms are pinned by the fixture's conflicted run
-# instead). No live server: the shim fakes every door; the argv grammar
+# instead) — EXCEPT the path-adaptive shape arm (denkhaus/work#1944):
+# its red-first and green drives run the REAL smoke-merged-tree
+# against a fixture git repo (real fetch/checkout/diff/restore, a
+# PATH-shimmed fake cargo standing in for the toolchain). No live
+# server: the shim fakes every door; the argv grammar
 # against the REAL parser is pinned below (the closeout-smoke
 # precedent).
 
@@ -345,6 +349,156 @@ for close_key in ["closed" "close_deferred" "close_skipped"] {
 }
 rm -f $empty_arm_state
 
+# --- The path-adaptive shape arm (denkhaus/work#1944, the #804
+# window): the red-first drive. A fixture line — a bare origin plus a
+# work checkout whose remote-tracking ref is rewound to the pre-merge
+# base (the engine sandbox's shape: the SERVER merges, the sandbox
+# never pushed) — integrates a loop-asset change (a workflow.fabro
+# edit, NO snapshot update). A fake cargo on PATH answers the
+# workspace check green and the fabro-dot suite red (the stale-snap
+# stand-in): the smoke must go red, NAME the shape pin, and park the
+# run (closable:parked). The green arm integrates a non-loop-asset
+# change: the shape suite is never invoked and the run enables.
+# git plumbing is REAL (fetch, merged-tip checkout, diff base,
+# restore); only cargo is faked — the real suite's sensitivity is
+# proven by the shape pin itself (the checked_in_workflows insta
+# snapshot in fabro-dot).
+let shape_run = "01SHAPERUN000000000000000A"
+let fake_bin = (mktemp -d -t merger-fake-cargo.XXXXXX)
+let fake_cargo = ($fake_bin | path join 'cargo')
+# The fake cargo (sh, so the merger's cargo argvs arrive verbatim as
+# "$*"): logs every invocation, answers the workspace check green and
+# the fabro-dot shape suite red — the stale-snap stand-in.
+([
+    '#!/bin/sh'
+    'echo "$*" >> "$FAKE_CARGO_LOG"'
+    'if [ "$*" = "nextest run -p fabro-dot" ]; then'
+    '  echo "fake nextest red: the checked-in shape snapshot is stale (the #804 stand-in)" >&2'
+    '  exit 1'
+    'fi'
+] | str join (char nl)) | save -f $fake_cargo
+chmod +x $fake_cargo
+
+# One fixture: a bare line origin + a stale work checkout with the
+# change (change_path/change_text) merged into the line. Returns the
+# work repo path; the caller drives fast-path.nu from inside it.
+def build-shape-fixture [name: string, change_path: string, change_text: string]: nothing -> string {
+    let fx = (mktemp -d -t $"merger-shape-($name).XXXXXX")
+    let bare = ($fx | path join 'origin.git')
+    let work = ($fx | path join 'work')
+    git init --bare -q -b denkhaus $bare
+    git init -q -b main $work
+    git -C $work config user.email smoke@localhost
+    git -C $work config user.name merger-smoke
+    git -C $work remote add origin $bare
+    "base" | save -f ($work | path join 'README.md')
+    git -C $work add README.md
+    git -C $work commit -qm "base"
+    let base_sha = (git -C $work rev-parse HEAD)
+    git -C $work checkout -q -b change
+    mkdir ($work | path join ($change_path | path dirname))
+    $change_text | save -f ($work | path join $change_path)
+    git -C $work add -- $change_path
+    git -C $work commit -qm "the merged change"
+    git -C $work push -q origin change:denkhaus
+    git -C $work checkout -q main
+    # The stale remote-tracking ref: the engine sandbox never pushed
+    # the merge itself — rewind origin/denkhaus to the pre-merge base
+    # so the smoke's diff base is the PRE-merge line.
+    git -C $work update-ref refs/remotes/origin/denkhaus $base_sha
+    $work
+}
+
+def shape-drive-state [path: string]: nothing -> nothing {
+    write-shim-state $path {
+        items: [],
+        claims: [],
+        nextKey: 9101,
+        log: [],
+        runs: [
+            {runId: "01SHAPERUN000000000000000A", workflowSlug: "develop", status: "succeeded", title: "the loop-asset landing", pullRequest: {owner: "denkhaus", repo: "fabro", number: 901}, claimedItem: null, project: null}
+        ],
+        marks: [
+            {runId: "01SHAPERUN000000000000000A", field: "merge", verdict: "enabled", byRun: "01PREVPASS0000000000000000"}
+        ],
+        observations: [],
+        radius: {},
+        merges: [],
+        pullRequests: [],
+        sessionMerges: [],
+    }
+}
+
+# Drive fast-path.nu for real (no --smoke) from inside the fixture
+# work repo, with the fake cargo first on PATH and its invocation log
+# named by FAKE_CARGO_LOG. Returns the complete-wrapped drive record.
+# (PATH is set by direct scoped mutation — nu's with-env does not
+# apply a PATH record to externals.)
+def drive-shape [work: string, state: string, fake_bin: string]: nothing -> any {
+    let here = $env.PWD
+    let path_before = $env.PATH
+    let cargo_log = ($work | path join 'cargo-invocations.log')
+    touch $cargo_log
+    cd $work
+    $env.PATH = ($env.PATH | prepend $fake_bin)
+    $env.FAKE_CARGO_LOG = $cargo_log
+    let record = (drive ($SCRIPTS_DIR | path join "fast-path.nu") $state [] $MERGER_RUN)
+    $env.PATH = $path_before
+    cd $here
+    $record
+}
+
+# The RED arm: a workflow.fabro shape change without its snapshot —
+# the smoke parks the run and names the shape pin.
+let red_work = (build-shape-fixture 'red' '.fabro/workflows/merger/workflow.fabro' 'digraph merger { start -> exit }')
+let red_state = (mktemp -t merger-fast-path.XXXXXX.json)
+shape-drive-state $red_state
+let red = (drive-shape $red_work $red_state $fake_bin)
+if $red.exit_code != 0 {
+    fail $"the red-smoke sweep must complete \(a red smoke parks, it does not fail the stage\): ($red.stderr | str substring 0..300)"
+}
+let red_after = (open --raw $red_state | from json)
+if ($shape_run not-in ($red_after | get -o merges | default [] | get -o runId | default [])) {
+    fail $"the red-arm run must merge through the door before the smoke: ($red_after | get -o merges | default [] | to json -r)"
+}
+let red_marks = ($red_after.marks | where {|m| $m.field == "closable" and $m.runId == $shape_run and $m.verdict == "parked" and $m.byRun == $MERGER_RUN})
+if ($red_marks | length) != 1 {
+    fail $"a red shape smoke must park the run as closable:parked \(work#1944\): ($red_after.marks | to json -r)"
+}
+if not ($red.stderr | str contains 'fabro-dot shape pin') {
+    fail $"the red shape smoke must NAME the shape pin in its output \(work#1944\): ($red.stderr | str substring 0..300)"
+}
+let red_log = (open --raw ($red_work | path join 'cargo-invocations.log'))
+if not ($red_log | str contains 'nextest run -p fabro-dot') {
+    fail $"a merged loop-asset diff must select the fabro-dot shape suite \(work#1944\): ($red_log | str substring 0..300)"
+}
+let red_integration = (try { $red.stdout | lines | compact | where {|l| $l | str starts-with '{'} | last | from json } catch { null })
+if ($shape_run not-in ($red_integration.context_updates."output.integration".smoke_parked | default [])) {
+    fail $"the integration record's smoke_parked must carry the red-smoke run \(work#1944\): ($red_integration | to json -r)"
+}
+rm -rf $red_state ($red_work | path dirname)
+
+# The GREEN arm: a non-loop-asset merged change — the shape suite is
+# never invoked and the run enables.
+let green_work = (build-shape-fixture 'green' 'docs/note.md' 'a non-loop-asset change')
+let green_state = (mktemp -t merger-fast-path.XXXXXX.json)
+shape-drive-state $green_state
+let green = (drive-shape $green_work $green_state $fake_bin)
+if $green.exit_code != 0 {
+    fail $"the green adaptive sweep must complete: ($green.stderr | str substring 0..300)"
+}
+let green_after = (open --raw $green_state | from json)
+let green_marks = ($green_after.marks | where {|m| $m.field == "closable" and $m.runId == $shape_run and $m.verdict == "enabled" and $m.byRun == $MERGER_RUN})
+if ($green_marks | length) != 1 {
+    fail $"a non-loop-asset merged diff must keep the smoke green and enable the run \(work#1944\): ($green_after.marks | to json -r)"
+}
+let green_log = (open --raw ($green_work | path join 'cargo-invocations.log'))
+if ($green_log | str contains 'nextest run -p fabro-dot') {
+    fail $"a non-loop-asset merged diff must NOT select the fabro-dot shape suite \(work#1944\): ($green_log | str substring 0..300)"
+}
+rm -rf $green_state ($green_work | path dirname)
+rm -rf $fake_bin
+
 # --- Negative arm: a missing FABRO_SERVER is refused loudly.
 refuses-missing-server ($SCRIPTS_DIR | path join "fast-path.nu") $state
 
@@ -398,9 +552,30 @@ expect-items "mentions #1453 and bare work#9" "" []
 expect-items "no convention here" "see denkhaus/work#9 (a bare link, no Work head)" []
 expect-items "worked on denkhaus/work#9 yesterday" "" []
 
+# --- The path-adaptive selection arms (denkhaus/work#1944): the pure
+# classifier the smoke's shape arm keys on — the SAME predicate
+# verify.nu's loop-asset arm uses, pinned on every selection edge:
+# workflow assets and run skills select, crate and root-script paths
+# do not (`.fabro/scripts/**` keeps its own battery discipline).
+use fast-path.nu loop-asset-diff?
+def expect-select [paths: list<string>, want: bool]: nothing -> nothing {
+    let got = (loop-asset-diff? $paths)
+    if $got != $want {
+        fail $"loop-asset-diff? gave ($got), wanted ($want): ($paths | to json -r)"
+    }
+}
+expect-select [".fabro/workflows/merger/workflow.fabro"] true
+expect-select [".fabro/skills/rust-style-guide/SKILL.md"] true
+expect-select [".fabro/workflows/merger/workflow.fabro" "lib/components/fabro-dot/src/lib.rs"] true
+expect-select ["lib/components/fabro-dot/src/lib.rs"] false
+expect-select ["scripts/verify.nu"] false
+expect-select [".fabro/scripts/lib/verification_commons.nu"] false
+expect-select ["README.md" "docs/note.md"] false
+expect-select [] false
+
 rm -f $state
 end-fail-gate
-print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880), session close chain closes the goal-named item at the merge (#1957), empty label arm completes the sweep with the close keys on every return shape (#2142)"
+print "merger-fast-path-smoke: ok — clean merge + enabled mark, conflict packet, malformed park, parked re-entry, filter, argv grammar, label-arm origin parse, session conflict packet (#802) + summary, resolve union rule in both procedures (#1880), session close chain closes the goal-named item at the merge (#1957), empty label arm completes the sweep with the close keys on every return shape (#2142), the path-adaptive shape arm parks a merged loop-asset diff without its snap update naming the shape pin and never selects the suite on a non-loop-asset diff (work#1944)"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.
