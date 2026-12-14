@@ -22,7 +22,12 @@ bun = "1.4.0"
 # Rust CLI (crates.io, repo denkhaus/mulch) replaced the npm
 # @os-eco/mulch-cli reference tool 2026-10-31 (work#1070, the
 # ADR-0023 self-hosting cutover; format-compatible with 0.10.7).
-"cargo:mulch" = "0.1.0"
+# 0.2.0 (crates.io 2026-12-14) is the release-line refresh after
+# sprint 68. NOTE: the toolchain image pin (MULCH_VERSION in
+# .fabro/Dockerfile.toolchain) STAYS at 0.1.0 until the mulch v0.2.0
+# GitHub release ships its tarballs — bump VERSION + SHA256 pins
+# together then (the seeds incident rule).
+"cargo:mulch" = "0.2.0"
 # The issue tracker CLI `seeds`, pinned LOCALLY via mise's cargo backend
 # (crates.io 0.9.0; the denkhaus Rust app replaced the npm
 # @os-eco/seeds-cli reference tool 2026-09-26 — no sd bin; the ubi
