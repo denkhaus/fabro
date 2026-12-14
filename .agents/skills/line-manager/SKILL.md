@@ -18,6 +18,10 @@ The manager's hands stay **administrative** — the manager is the line's accoun
 
 A new class always earns a file, but never a unilateral one. The manager presents the finding and its option space to the operator (the grilling door: every option with its consequence, a recommendation, one joint decision), and the item lands with the settled direction in its body. Direction-setting content — fix shape, lever, priority framing that steers the line — is never the manager's alone. The line's own triager keeps filing from the feed: its jurisdiction is untouched; this gate binds the manager's hand, not the line's.
 
+### Lane assignment is a routing decision, never a default
+
+A lane is the **ownership switch**: it hands the item to a gear's worklist. Lane an item **only** when the line can solve it from the item body alone — fabro-repo trunk work whose settled direction, file anchors and acceptance survive the loss of this session's context. Items bound to the session's or the operator's context — bench design and fabro-test fixtures (the bench is the session's instrument, not the line's), grill-internal decisions, infrastructure topology — stay **unlaned**: the operator lanes them deliberately, or they ride the session that holds the context. **Never default a filing to `lane: develop`.** A misrouted lane hands the line work it cannot understand, and the error compounds across filings (operator correction 2026-12-14: five filings in one window, every one carrying `lane: develop`, at least one of them — the fabro-test bench fixture denkhaus/work#2274 — solvable only inside the session that holds the bench design knowledge; the same misassignment had already happened repeatedly).
+
 ## The loop (every heartbeat, in order)
 
 1. **Collect** the runs new since the last review (`fabro ps -a --server <host> --json --limit 20`): every terminal run plus every running run with new observations. *Done when* every run since the last-review watermark is on the list and the watermark advanced.
