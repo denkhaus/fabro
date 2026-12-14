@@ -5,7 +5,7 @@
 //!
 //! The bundle is materialized and its exit status checked BEFORE the response
 //! headers go out (work#1430): a `git bundle create` failure answers 500 with
-//! the bundle's own stderr instead of a truncated 200. The complete bundle's
+//! a curated message instead of a truncated 200. The complete bundle's
 //! SHA256 and byte count then ride the response as integrity proof headers,
 //! so a transfer cut mid-flight fails the consumer's verification loudly
 //! instead of passing as a good export.
@@ -83,7 +83,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to read run snapshots directory: {error}"),
+                "Failed to read the run snapshots directory; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
@@ -121,7 +122,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to measure run snapshot repository: {error}"),
+                "Failed to measure the run snapshot repository; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
@@ -129,7 +131,7 @@ async fn get_run_snapshot(
 
     // Materialize the bundle into a staging file first: the response only
     // starts once `git bundle create` has succeeded, so a git failure answers
-    // 500 with the bundle's own stderr rather than a truncated 200.
+    // 500 with a curated message rather than a truncated 200.
     let staging = match tempfile::Builder::new()
         .prefix("fabro-snapshot-")
         .suffix(".bundle")
@@ -145,7 +147,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create staging file for the bundle: {error}"),
+                "Failed to create the bundle staging file; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
@@ -165,7 +168,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to prepare the bundle staging file: {error}"),
+                "Failed to prepare the bundle staging file; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
@@ -191,32 +195,34 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to start git bundle: {error}"),
+                "Failed to start git bundle; see the server log for the error chain.",
             )
             .into_response();
         }
     };
-    let mut stderr_bytes = Vec::new();
+    // Drain stderr to keep the pipe from blocking git; the raw output itself
+    // is discarded — it is prohibited material in both the log and the
+    // response body (work#2236, the logging strategy's prohibited fields).
+    let mut stderr_sink = Vec::new();
     if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_end(&mut stderr_bytes).await;
+        let _ = stderr.read_to_end(&mut stderr_sink).await;
     }
     match child.wait().await {
         Ok(status) if status.success() => {}
         Ok(status) => {
-            // The stderr detail rides the client-facing error response; the
-            // log row keeps the exit code only (raw git output stays out of
-            // tracing — the logging strategy's prohibited-fields table).
+            // The 500 body is curated (work#2236): no raw git stderr rides the
+            // public response. The log row keeps the exit code only (raw git
+            // output stays out of tracing — the logging strategy's
+            // prohibited-fields table).
             error!(
                 run_id = %id,
                 stage = "bundle-create",
                 exit_code = status.code(),
                 "run snapshot export failed: git bundle create exited non-zero"
             );
-            let stderr = String::from_utf8_lossy(&stderr_bytes);
-            let detail = stderr.trim();
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("git bundle create failed: {detail}"),
+                "git bundle create failed; see the server log for the exit status.",
             )
             .into_response();
         }
@@ -229,7 +235,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("git bundle create could not be reaped: {error}"),
+                "git bundle create could not be reaped; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
@@ -248,7 +255,7 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to hash the staged bundle: {error}"),
+                "Failed to hash the staged bundle; see the server log for the error chain.",
             )
             .into_response();
         }
@@ -265,7 +272,8 @@ async fn get_run_snapshot(
             );
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to reopen the staged bundle: {error}"),
+                "Failed to reopen the staged bundle; see the server log for the \
+                 error chain.",
             )
             .into_response();
         }
