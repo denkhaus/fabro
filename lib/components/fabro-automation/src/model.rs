@@ -245,6 +245,12 @@ pub fn validate_workflow_source(
         .map_err(|source| AutomationValidationError::InvalidWorkflowSource { source })
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the schedule trigger carries the read model's runtime facts (skip, breaker, \
+              provider window, quiet cause, health — each optional, each named), so the size \
+              difference to the leaf api trigger is the model, not a bloat smell"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AutomationTrigger {
@@ -308,16 +314,17 @@ pub struct ScheduleTrigger {
     /// for. Read-only through the API; input paths strip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_window:   Option<crate::ProviderWindowState>,
-    /// The newest slot the scheduler skipped because the workflow's
-    /// declared worklist was empty (denkhaus/work#1716). Runtime state,
-    /// not part of the revision: the scheduler refreshes or clears it at
-    /// every slot, the store re-attaches it on read, and input paths
-    /// strip it.
+    /// The newest slot the scheduler skipped, and why (denkhaus/work#1716
+    /// worklist-empty arm; the work#2064 overlap-held arm names the
+    /// non-terminal lap holding the line through `held_by_run`). Runtime
+    /// state, not part of the revision: the scheduler refreshes or clears
+    /// it at every slot, the store re-attaches it on read, and input
+    /// paths strip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip:              Option<crate::ScheduleSkipState>,
     /// Why this schedule's line is quiet (denkhaus/work#1459): the one
-    /// server-side quiet-cause verdict — held, breaker, last_error,
-    /// idle, drift, drift_lag, or disabled — computed by
+    /// server-side quiet-cause verdict — held, held_by_lap, breaker,
+    /// last_error, idle, drift, drift_lag, or disabled — computed by
     /// [`crate::QuietCause::stamp_automation`] where the run history
     /// meets the trigger facts. Read-only through the API; input paths
     /// strip it; the store never persists it.
@@ -357,6 +364,13 @@ pub enum ScheduleSkipReason {
     /// to run (ADR-0052: the workflow declares the condition, the engine
     /// never names one).
     WorklistEmpty,
+    /// The slot folded into the overlap holdover (work#1435): a
+    /// non-terminal lap of the automation's own gear held the line, so
+    /// the boundary could not start a run (denkhaus/work#2064). The
+    /// catch-up contract is unchanged — one coalesced fire when the gear
+    /// goes idle — this record only makes the hold durable and readable,
+    /// naming the holding lap through `held_by_run`.
+    OverlapHeld,
 }
 
 /// The newest slot a schedule trigger skipped (denkhaus/work#1716):
@@ -366,8 +380,16 @@ pub enum ScheduleSkipReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleSkipState {
-    pub at:     chrono::DateTime<chrono::Utc>,
-    pub reason: ScheduleSkipReason,
+    pub at:          chrono::DateTime<chrono::Utc>,
+    pub reason:      ScheduleSkipReason,
+    /// The run id of the non-terminal lap holding the line
+    /// (denkhaus/work#2064): present only on the `overlap_held` reason —
+    /// the durable marker names the holding lap so the read model says
+    /// WHICH run owes the catch-up. Absent for every other reason;
+    /// runtime state like the rest of the record, never accepted as
+    /// input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by_run: Option<String>,
 }
 
 /// The provider-window gate's per-trigger read model (fork, fabro-b869
@@ -834,8 +856,9 @@ mod tests {
             panic!("test trigger should be a schedule");
         };
         schedule.skip = Some(crate::ScheduleSkipState {
-            at:     chrono::Utc::now(),
-            reason: crate::ScheduleSkipReason::WorklistEmpty,
+            at:          chrono::Utc::now(),
+            reason:      crate::ScheduleSkipReason::WorklistEmpty,
+            held_by_run: None,
         });
         replacement.triggers = vec![AutomationTrigger::Schedule(schedule)];
 

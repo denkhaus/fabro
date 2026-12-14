@@ -182,8 +182,9 @@ async fn provider_window_facts_round_trip_and_a_replace_clears_them() {
 /// declared worklist was empty.
 fn skip_state(minutes_ago: i64) -> fabro_automation::ScheduleSkipState {
     fabro_automation::ScheduleSkipState {
-        at:     chrono::Utc::now() - chrono::Duration::minutes(minutes_ago),
-        reason: fabro_automation::ScheduleSkipReason::WorklistEmpty,
+        at:          chrono::Utc::now() - chrono::Duration::minutes(minutes_ago),
+        reason:      fabro_automation::ScheduleSkipReason::WorklistEmpty,
+        held_by_run: None,
     }
 }
 
@@ -246,6 +247,40 @@ async fn a_skip_record_reads_back_through_list_and_get() {
     assert_eq!(
         store.get(&automation.id).await.unwrap().unwrap().revision,
         automation.revision
+    );
+}
+
+/// denkhaus/work#2064: the overlap-held marker — a skip record whose
+/// reason is `overlap_held` and whose `held_by_run` names the
+/// non-terminal lap holding the line — persists and reads back through
+/// the same `apply_schedule_skip` door, so a held line is immediately
+/// visible in the read model instead of silent.
+#[tokio::test]
+async fn an_overlap_held_marker_names_the_holding_lap() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new(database.clone_pool());
+    let automation = store
+        .create(draft("skip-overlap-held", true))
+        .await
+        .unwrap();
+    let trigger_id = AutomationTriggerId::new("a-first").unwrap();
+
+    let held = fabro_automation::ScheduleSkipState {
+        at:          chrono::Utc::now(),
+        reason:      fabro_automation::ScheduleSkipReason::OverlapHeld,
+        held_by_run: Some("01M9R6PEPB32W1R5GDE9H8HGNX".to_string()),
+    };
+    store
+        .apply_schedule_skip(&automation.id, &trigger_id, Some(&held))
+        .await
+        .unwrap();
+
+    let read = schedule_trigger_of(&store, &automation.id, "a-first").await;
+    assert_eq!(read.skip.as_ref(), Some(&held));
+    assert_eq!(
+        read.skip.as_ref().unwrap().held_by_run.as_deref(),
+        Some("01M9R6PEPB32W1R5GDE9H8HGNX"),
+        "the durable marker names the holding lap"
     );
 }
 

@@ -56,6 +56,31 @@ struct DueScheduleTrigger {
     catch_up:   bool,
 }
 
+/// One boundary that folded into a holdover this tick (denkhaus/work
+/// #2064): the scheduler writes the durable overlap-held marker for it —
+/// a skip record naming the lap that holds the line. The FIRE contract
+/// is untouched (still one coalesced catch-up, work#1435); the marker is
+/// the signal that was missing: a held line used to write no run, no
+/// skip, and no `last_error`, so an orphaned non-terminal lap kept the
+/// line silent indefinitely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldScheduleBoundary {
+    automation_id: AutomationId,
+    trigger_id:    AutomationTriggerId,
+    /// The boundary that folded into the coalesced holdover.
+    due_at:        DateTime<Utc>,
+    /// The non-terminal run holding the line — the lap the marker names.
+    held_by:       RunId,
+}
+
+/// One planner tick's full outcome: the drains to fire and the
+/// boundaries that folded into a holdover (work#2064's marker surface).
+#[derive(Debug, Default)]
+struct TickOutcome {
+    due:  Vec<DueScheduleTrigger>,
+    held: Vec<HeldScheduleBoundary>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct AutomationSchedulePlanner {
     cursors: HashMap<ScheduleTriggerKey, ScheduleCursor>,
@@ -153,7 +178,9 @@ impl AutomationSchedulePlanner {
     /// due slot of a gear whose lap is still running cannot start, and
     /// letting the guard suppress it after this drain would silently eat
     /// the slot. Instead the boundary becomes the cursor's coalesced
-    /// holdover and the cursor moves on (work#1435). `skip` excludes keys
+    /// holdover and the cursor moves on (work#1435). Every folded
+    /// boundary is reported in `held` so the caller can write the
+    /// durable overlap-held marker (work#2064). `skip` excludes keys
     /// whose catch-up already fired this tick, so one tick never emits
     /// two fires for one trigger — the regular slot stays armed at its
     /// untouched `next_due_at` and is accounted on a later tick.
@@ -163,6 +190,7 @@ impl AutomationSchedulePlanner {
         active: &HashMap<AutomationId, RunId>,
         skip: &HashSet<ScheduleTriggerKey>,
         now: DateTime<Utc>,
+        held: &mut Vec<HeldScheduleBoundary>,
     ) -> Vec<DueScheduleTrigger> {
         let mut due_keys = self
             .cursors
@@ -192,11 +220,22 @@ impl AutomationSchedulePlanner {
             // work#1435: the lap overran this boundary. Keep the EARLIEST
             // suppressed boundary as the cursor's single coalesced
             // holdover (never N pending fires), move the cursor past
-            // `now`, and fire once when the gear goes idle.
-            if active.contains_key(&key.automation_id) {
+            // `now`, and fire once when the gear goes idle. work#2064:
+            // every folded boundary is REPORTED — the caller writes the
+            // durable overlap-held marker (one skip record, refreshed
+            // per boundary while the hold lasts), so a held line is
+            // never signalless. The marker is signal only: the catch-up
+            // count stays one, exactly as work#1435 pinned.
+            if let Some(held_by) = active.get(&key.automation_id) {
                 if cursor.holdover.is_none() {
                     cursor.holdover = Some(due_at);
                 }
+                held.push(HeldScheduleBoundary {
+                    automation_id: key.automation_id.clone(),
+                    trigger_id: key.trigger_id.clone(),
+                    due_at,
+                    held_by: *held_by,
+                });
                 let advance = advance_cursor(&cursor.expression, &mut cursor.next_due_at, now);
                 if let Err(err) = advance {
                     warn!(
@@ -236,7 +275,9 @@ impl AutomationSchedulePlanner {
 
     /// Reconcile cursors against the current automation set, resolve
     /// pending holdovers, then drain due triggers. Single entry point
-    /// used by the production loop and tests.
+    /// used by the production loop and tests. Returns the fires AND the
+    /// boundaries that folded into a holdover (work#2064 — the overlap
+    /// held marker's source).
     ///
     /// `active` is the caller's overlap snapshot for this tick (automation
     /// id -> its non-terminal run; see [`active_automation_runs`]). The
@@ -250,7 +291,7 @@ impl AutomationSchedulePlanner {
         automations: &[Automation],
         active: &HashMap<AutomationId, RunId>,
         now: DateTime<Utc>,
-    ) -> Vec<DueScheduleTrigger> {
+    ) -> TickOutcome {
         self.reconcile(automations, now);
 
         // Catch-up pass: a pending holdover of an idle automation fires
@@ -300,9 +341,13 @@ impl AutomationSchedulePlanner {
             }
         }
 
-        let mut due = self.take_due(automations, active, &resolved, now);
+        let mut held = Vec::new();
+        let mut due = self.take_due(automations, active, &resolved, now, &mut held);
         catch_ups.append(&mut due);
-        catch_ups
+        TickOutcome {
+            due: catch_ups,
+            held,
+        }
     }
 
     /// Put a coalesced slot back after its catch-up fire was withheld
@@ -758,7 +803,14 @@ async fn scheduler_tick(
     // on. The snapshot is pre-tick: a run that starts between this
     // read and the spawn is still caught by the in-fire guard.
     let active = active_automation_runs(state.as_ref(), &automations).await;
-    for due in planner.tick(&automations, &active, now) {
+    let plan = planner.tick(&automations, &active, now);
+    // work#2064: the durable overlap-held marker. Every boundary that
+    // folded into a holdover this tick becomes one skip record naming
+    // the holding lap — a held line is visible in the read model (skip
+    // record + quiet_cause `held_by_lap`) instead of silent. The write
+    // precedes the fires so the marker never trails the drain it names.
+    record_overlap_holds(state.as_ref(), &plan.held, now).await;
+    for due in plan.due {
         if due.catch_up {
             info!(
                 automation_id = %due.automation.id,
@@ -862,6 +914,44 @@ pub(crate) fn spawn_automation_scheduler(state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// Write the durable overlap-held marker (denkhaus/work#2064): one skip
+/// record per boundary that folded into a holdover, reason
+/// `overlap_held`, `held_by_run` naming the non-terminal lap holding the
+/// line. The record refreshes at every folded boundary, so it never ages
+/// out while the hold lasts; the next served slot overwrites it (the
+/// worklist-empty arm) or a fire clears it — exactly the skip record's
+/// existing lifecycle (work#1716). This is the settled work#1435
+/// contract change: the FIRE count stays one coalesced catch-up; only
+/// the recording is new.
+async fn record_overlap_holds(state: &AppState, held: &[HeldScheduleBoundary], now: DateTime<Utc>) {
+    for hold in held {
+        let record = fabro_automation::ScheduleSkipState {
+            at:          now,
+            reason:      fabro_automation::ScheduleSkipReason::OverlapHeld,
+            held_by_run: Some(hold.held_by.to_string()),
+        };
+        match state
+            .automation_store()
+            .apply_schedule_skip(&hold.automation_id, &hold.trigger_id, Some(&record))
+            .await
+        {
+            Ok(()) => info!(
+                automation_id = %hold.automation_id,
+                trigger_id = %hold.trigger_id,
+                held_by_run = %hold.held_by,
+                missed_slot = %hold.due_at,
+                "Schedule slot held by a non-terminal lap: overlap-held marker written (work#2064)"
+            ),
+            Err(err) => warn!(
+                automation_id = %hold.automation_id,
+                trigger_id = %hold.trigger_id,
+                error = ?err,
+                "Overlap-held marker write failed (work#2064)"
+            ),
+        }
+    }
 }
 
 /// The overlap snapshot the scheduler's holdover accounting reads
@@ -1267,7 +1357,12 @@ pub(crate) fn run_due_schedules_once<'a>(
             automations
         };
         let active = active_automation_runs(state.as_ref(), &automations).await;
-        for trigger in planner.tick(&automations, &active, now) {
+        let plan = planner.tick(&automations, &active, now);
+        // Mirror the production loop (work#2064): the folded boundaries
+        // become the durable overlap-held marker here too, so the
+        // harness and the loop cannot drift on the write.
+        record_overlap_holds(state.as_ref(), &plan.held, now).await;
+        for trigger in plan.due {
             let source = if trigger.catch_up {
                 AutomationFireSource::CatchUp
             } else {
@@ -2091,8 +2186,9 @@ pub(crate) mod tests {
             panic!("a schedule trigger");
         };
         trigger.skip = Some(ScheduleSkipState {
-            at:     skipped_at,
-            reason: ScheduleSkipReason::WorklistEmpty,
+            at:          skipped_at,
+            reason:      ScheduleSkipReason::WorklistEmpty,
+            held_by_run: None,
         });
 
         let newest = newest_activity_at(
@@ -2188,12 +2284,14 @@ pub(crate) mod tests {
             &HashMap::new(),
             &HashSet::new(),
             first_due_time(),
+            &mut Vec::new(),
         );
         let second_due = planner.take_due(
             std::slice::from_ref(&automation),
             &HashMap::new(),
             &HashSet::new(),
             first_due_time(),
+            &mut Vec::new(),
         );
 
         assert_eq!(due.len(), 1);
@@ -2259,6 +2357,7 @@ pub(crate) mod tests {
             &HashMap::new(),
             &HashSet::new(),
             dt("2026-05-29T00:04:00Z"),
+            &mut Vec::new(),
         );
 
         assert_eq!(due.len(), 1);
@@ -2295,7 +2394,9 @@ pub(crate) mod tests {
 
         // Slot 00:01 arrives while the lap runs: held over, not fired, and
         // the cursor moved on past the boundary.
-        let due = planner.tick(std::slice::from_ref(&automation), &active, first_due_time());
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &active, first_due_time())
+            .due;
         assert!(due.is_empty());
         let cursor = planner.cursors.values().next().unwrap();
         assert_eq!(cursor.holdover, Some(first_due_time()));
@@ -2303,17 +2404,21 @@ pub(crate) mod tests {
 
         // Slots 00:02 and 00:03 also overrun: they fold into the SAME
         // earliest holdover — one pending slot, not three.
-        let due = planner.tick(
-            std::slice::from_ref(&automation),
-            &active,
-            second_due_time(),
-        );
+        let due = planner
+            .tick(
+                std::slice::from_ref(&automation),
+                &active,
+                second_due_time(),
+            )
+            .due;
         assert!(due.is_empty());
         let cursor = planner.cursors.values().next().unwrap();
         assert_eq!(cursor.holdover, Some(first_due_time()));
         assert_eq!(cursor.next_due_at, due_minute(3));
 
-        let due = planner.tick(std::slice::from_ref(&automation), &active, due_minute(3));
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &active, due_minute(3))
+            .due;
         assert!(due.is_empty());
         let cursor = planner.cursors.values().next().unwrap();
         assert_eq!(cursor.holdover, Some(first_due_time()));
@@ -2323,7 +2428,9 @@ pub(crate) mod tests {
         // — for the earliest missed slot — while the regular 00:04 slot
         // stays armed (one fire per tick per trigger).
         let idle = HashMap::new();
-        let due = planner.tick(std::slice::from_ref(&automation), &idle, due_minute(4));
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &idle, due_minute(4))
+            .due;
         assert_eq!(due.len(), 1);
         assert!(due[0].catch_up);
         assert_eq!(due[0].due_at, first_due_time());
@@ -2333,10 +2440,137 @@ pub(crate) mod tests {
 
         // The next tick does not re-fire the catch-up: the armed regular
         // slot fires as itself.
-        let due = planner.tick(std::slice::from_ref(&automation), &idle, due_minute(5));
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &idle, due_minute(5))
+            .due;
         assert_eq!(due.len(), 1);
         assert!(!due[0].catch_up);
         assert_eq!(due[0].due_at, due_minute(4));
+    }
+
+    /// work#2064: every boundary that folds into the holdover is REPORTED
+    /// (the durable overlap-held marker's source) — naming the
+    /// non-terminal lap that holds the line. Later boundaries fold into
+    /// the SAME single holdover (the fire contract, work#1435) but each
+    /// still reports, so the marker refreshes at every held slot and
+    /// never ages out under a live lap.
+    #[test]
+    fn every_folded_boundary_reports_the_holding_lap() {
+        let automation = automation("gear", "Gear", vec![schedule_trigger(
+            "schedule",
+            "* * * * *",
+            true,
+        )]);
+        let mut planner = AutomationSchedulePlanner::default();
+        planner.reconcile(std::slice::from_ref(&automation), prime_time());
+        let holding_lap = RunId::new();
+        let active = HashMap::from([(automation.id.clone(), holding_lap)]);
+
+        // Slot 00:01 folds: one reported boundary, naming the lap.
+        let outcome = planner.tick(std::slice::from_ref(&automation), &active, first_due_time());
+        assert!(outcome.due.is_empty());
+        assert_eq!(outcome.held.len(), 1);
+        assert_eq!(outcome.held[0].automation_id, automation.id);
+        assert_eq!(
+            outcome.held[0].trigger_id,
+            AutomationTriggerId::new("schedule").unwrap()
+        );
+        assert_eq!(outcome.held[0].due_at, first_due_time());
+        assert_eq!(outcome.held[0].held_by, holding_lap);
+
+        // Slot 00:02 folds into the SAME holdover — one pending fire, but
+        // a SECOND reported boundary (the marker refreshes).
+        let outcome = planner.tick(
+            std::slice::from_ref(&automation),
+            &active,
+            second_due_time(),
+        );
+        assert!(outcome.due.is_empty());
+        assert_eq!(outcome.held.len(), 1);
+        assert_eq!(outcome.held[0].due_at, second_due_time());
+        assert_eq!(outcome.held[0].held_by, holding_lap);
+        assert_eq!(
+            planner.cursors.values().next().unwrap().holdover,
+            Some(first_due_time()),
+            "the catch-up fire count stays one (work#1435 pinned)"
+        );
+
+        // An idle tick reports nothing held: the lap terminalized, the
+        // catch-up FIRES instead — the marker source is silent exactly
+        // when the hold ends.
+        let outcome = planner.tick(
+            std::slice::from_ref(&automation),
+            &HashMap::new(),
+            due_minute(3),
+        );
+        assert!(!outcome.due.is_empty());
+        assert!(outcome.held.is_empty());
+    }
+
+    /// work#2064 end to end: the folded boundary becomes the DURABLE
+    /// overlap-held marker in the store — reason `overlap_held`,
+    /// `held_by_run` naming the holding lap — and the quiet-cause door
+    /// classifies the held line `held_by_lap` from that record, so the
+    /// read model answers "why is this line quiet" with the lap that
+    /// holds it instead of silence.
+    #[tokio::test]
+    async fn a_folded_boundary_writes_the_durable_overlap_held_marker() {
+        let state = TestAppStateBuilder::new()
+            .env_lookup(|_| None)
+            .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
+            .build();
+        let automation = create_automation(state.as_ref(), "held-gear", "HeldGear", vec![
+            schedule_trigger("schedule", "* * * * *", true),
+        ])
+        .await;
+        let holding_lap = RunId::new();
+        let now = Utc::now();
+
+        record_overlap_holds(
+            state.as_ref(),
+            &[HeldScheduleBoundary {
+                automation_id: automation.id.clone(),
+                trigger_id:    AutomationTriggerId::new("schedule").unwrap(),
+                due_at:        now,
+                held_by:       holding_lap,
+            }],
+            now,
+        )
+        .await;
+
+        let stored = state
+            .automation_store()
+            .list()
+            .await
+            .expect("automations list")
+            .into_iter()
+            .find(|stored| stored.id == automation.id)
+            .expect("the held gear exists");
+        let fabro_automation::AutomationTrigger::Schedule(schedule) = &stored.triggers[0] else {
+            panic!("the held gear carries a schedule trigger");
+        };
+        let record = schedule.skip.as_ref().expect("the marker is written");
+        assert_eq!(
+            record.reason,
+            fabro_automation::ScheduleSkipReason::OverlapHeld
+        );
+        assert_eq!(record.held_by_run, Some(holding_lap.to_string()));
+
+        // The door reads the marker: the held line's quiet cause names
+        // the hold, not a stall.
+        assert_eq!(
+            QuietCause::classify(
+                schedule,
+                None,
+                &QuietCauseFacts {
+                    now,
+                    last_success: None,
+                    newest_attempt: None,
+                },
+                &QuietCauseParams::default(),
+            ),
+            Some(QuietCause::HeldByLap)
+        );
     }
 
     /// work#1435 × work#1411 boundary: a pending holdover must not cross a
@@ -2356,7 +2590,9 @@ pub(crate) mod tests {
         // The 00:01 slot overruns; the holdover is pending when the gear
         // is paused at 00:01:10.
         let active = active_runs(&automation);
-        let due = planner.tick(std::slice::from_ref(&automation), &active, first_due_time());
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &active, first_due_time())
+            .due;
         assert!(due.is_empty());
         assert_eq!(
             planner.cursors.values().next().unwrap().holdover,
@@ -2375,11 +2611,13 @@ pub(crate) mod tests {
             std::slice::from_ref(&automation),
             dt("2026-05-29T00:03:10Z"),
         );
-        let due = planner.tick(
-            std::slice::from_ref(&automation),
-            &HashMap::new(),
-            dt("2026-05-29T00:04:00Z"),
-        );
+        let due = planner
+            .tick(
+                std::slice::from_ref(&automation),
+                &HashMap::new(),
+                dt("2026-05-29T00:04:00Z"),
+            )
+            .due;
         assert_eq!(due.len(), 1);
         assert!(!due[0].catch_up, "no catch-up across the pause boundary");
         assert_eq!(due[0].due_at, dt("2026-05-29T00:04:00Z"));
@@ -2403,17 +2641,23 @@ pub(crate) mod tests {
         // the catch-up fires — but the provider window hold withholds it,
         // so the loop re-arms the holdover.
         let active = active_runs(&automation);
-        let due = planner.tick(std::slice::from_ref(&automation), &active, first_due_time());
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &active, first_due_time())
+            .due;
         assert!(due.is_empty());
         let idle = HashMap::new();
-        let due = planner.tick(std::slice::from_ref(&automation), &idle, second_due_time());
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &idle, second_due_time())
+            .due;
         assert_eq!(due.len(), 1);
         assert!(due[0].catch_up);
         planner.rearm_holdover(&automation.id, &due[0].trigger_id, due[0].due_at);
 
         // Window reopens: the next tick emits the SAME catch-up once, and
         // the regular slot stays armed behind it.
-        let due = planner.tick(std::slice::from_ref(&automation), &idle, due_minute(3));
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &idle, due_minute(3))
+            .due;
         assert_eq!(due.len(), 1);
         assert!(due[0].catch_up);
         assert_eq!(due[0].due_at, first_due_time());
@@ -2422,7 +2666,9 @@ pub(crate) mod tests {
         assert_eq!(cursor.next_due_at, second_due_time());
 
         // No re-arm this time: the schedule resumes at the regular slot.
-        let due = planner.tick(std::slice::from_ref(&automation), &idle, due_minute(4));
+        let due = planner
+            .tick(std::slice::from_ref(&automation), &idle, due_minute(4))
+            .due;
         assert_eq!(due.len(), 1);
         assert!(!due[0].catch_up);
         assert_eq!(due[0].due_at, second_due_time());
@@ -2470,6 +2716,7 @@ pub(crate) mod tests {
             &HashMap::new(),
             &HashSet::new(),
             first_due_time(),
+            &mut Vec::new(),
         );
 
         assert_eq!(planner.cursors.len(), 2);

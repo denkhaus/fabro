@@ -164,8 +164,9 @@ pub(crate) async fn fire_condition(
         }
     };
     let record = skip.then(|| ScheduleSkipState {
-        at:     Utc::now(),
-        reason: ScheduleSkipReason::WorklistEmpty,
+        at:          Utc::now(),
+        reason:      ScheduleSkipReason::WorklistEmpty,
+        held_by_run: None,
     });
     if let Err(error) = state
         .automation_store()
