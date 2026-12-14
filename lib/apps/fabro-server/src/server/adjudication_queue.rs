@@ -34,8 +34,7 @@ use std::future::Future;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use fabro_api::types::{
-    RunQueueEntry, RunQueueEntryAcceptance, RunQueueEntryClosableVerdict,
-    RunQueueEntryMergeVerdict, RunQueueEntryVerdict,
+    RunQueueEntry, RunQueueEntryClosableVerdict, RunQueueEntryMergeVerdict, RunQueueEntryVerdict,
 };
 use fabro_store::{RunSummaryListQuery, RunSummarySort, RunSummaryVisibility};
 use fabro_types::{
@@ -194,7 +193,7 @@ pub(crate) async fn queue(
                 (
                     Some(association.item_key.clone()),
                     Some(association.project_id.clone()),
-                    Some(wire_acceptance(fold)),
+                    Some(fold),
                 )
             }
             None => (None, None, None),
@@ -486,23 +485,6 @@ impl ItemFoldMemo {
             acceptance::item_fold(state, &project_id, &item_key, verdicts).await
         })
         .await
-    }
-}
-
-/// The wire acceptance state for a derived one (denkhaus/work#1555):
-/// the API type stays the generated enum — no parallel DTO, the same
-/// posture as the observation feed's `wire_state`.
-fn wire_acceptance(state: AcceptanceState) -> RunQueueEntryAcceptance {
-    match state {
-        AcceptanceState::NoClaimOpenItem => RunQueueEntryAcceptance::NoClaimOpenItem,
-        AcceptanceState::NoClaimClosedItem => RunQueueEntryAcceptance::NoClaimClosedItem,
-        AcceptanceState::WaitingForMergeVerdict => RunQueueEntryAcceptance::WaitingForMergeVerdict,
-        AcceptanceState::MergeRefused => RunQueueEntryAcceptance::MergeRefused,
-        AcceptanceState::WaitingForClosable => RunQueueEntryAcceptance::WaitingForClosable,
-        AcceptanceState::VerifiedAwaitingClose => RunQueueEntryAcceptance::VerifiedAwaitingClose,
-        AcceptanceState::ClosableLanded => RunQueueEntryAcceptance::ClosableLanded,
-        AcceptanceState::ClosedUnlanded => RunQueueEntryAcceptance::ClosedUnlanded,
-        AcceptanceState::LandedClosed => RunQueueEntryAcceptance::LandedClosed,
     }
 }
 

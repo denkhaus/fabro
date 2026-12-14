@@ -453,6 +453,7 @@ export * from './run-push-resolution-request';
 export * from './run-push-resolution-response';
 export * from './run-question';
 export * from './run-queue-entry';
+export * from './run-queue-entry-acceptance';
 export * from './run-queue-list';
 export * from './run-reference';
 export * from './run-resolve-response';

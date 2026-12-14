@@ -1009,9 +1009,50 @@ async fn reconcile_run_publish(state: &AppState, report: &mut ReconcileReport) {
 /// re-verified here before any close (the create door records
 /// conservatively when it cannot read the projection), a row whose run
 /// turned out NOT to be bench-originated is dismissed without a close,
-/// and a run whose record is gone is swept as an orphan — the item
-/// stays open with nothing left to wait for. Idempotent and retried
+/// and a run whose record is confirmed gone is swept as an orphan — the
+/// item stays open with nothing left to wait for. A projection read
+/// FAILURE is not a missing record (denkhaus/work#2133): it holds the
+/// row for the next pass, like a tracker failure — only a confirmed
+/// absence sweeps. Idempotent and retried
 /// every pass: a tracker failure holds the row for the next one.
+/// One filed row's sweep disposition, decided off the run's projection
+/// read (denkhaus/work#2133): a read ERROR holds the row for the next
+/// pass — the create door's conservative record resolves only once the
+/// read answers — while a CONFIRMED-missing record (Ok(None)) is the
+/// orphan verdict that sweeps.
+#[derive(Debug, PartialEq, Eq)]
+enum BenchFiledDisposition {
+    /// A terminal bench run, a verifiably non-bench run, or a
+    /// confirmed-missing run record — the row sweeps.
+    Sweep,
+    /// A live bench run, or a projection read failure — the row waits
+    /// for the next pass.
+    Hold,
+}
+
+fn bench_filed_disposition(
+    projection_read: Result<Option<Arc<fabro_types::RunProjection>>, anyhow::Error>,
+) -> BenchFiledDisposition {
+    match projection_read {
+        Ok(Some(projection)) => match (
+            projection.status.is_terminal(),
+            projection
+                .spec
+                .labels
+                .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
+        ) {
+            (true, _) | (_, false) => BenchFiledDisposition::Sweep,
+            (false, true) => BenchFiledDisposition::Hold,
+        },
+        // No run record answers: the run is gone, the item is orphaned
+        // debris — sweep it now.
+        Ok(None) => BenchFiledDisposition::Sweep,
+        // A read failure is not a missing record: hold the row for the
+        // next pass, like the tracker-failure arms.
+        Err(_) => BenchFiledDisposition::Hold,
+    }
+}
+
 async fn sweep_bench_filed_items(
     state: &AppState,
     project: &fabro_work::WorkProject,
@@ -1038,25 +1079,20 @@ async fn sweep_bench_filed_items(
         // sweep, live bench runs wait, and a row whose run is verifiably
         // NOT bench-originated is dismissed — the conservative create
         // record resolved, never a production item closed.
-        let sweep_now = match super::run_records::projection(state, row.run_id)
-            .await
-            .ok()
-            .flatten()
-        {
-            Some(projection) => match (
-                projection.status.is_terminal(),
-                projection
-                    .spec
-                    .labels
-                    .contains_key(fabro_types::BENCH_ORIGIN_LABEL_KEY),
-            ) {
-                (true, _) | (_, false) => true,
-                (false, true) => false,
-            },
-            // No run record answers: the run is gone, the item is
-            // orphaned debris — sweep it now.
-            None => true,
-        };
+        // A projection read ERROR holds the row for the next pass
+        // (denkhaus/work#2133): the create door's conservative record
+        // resolves only once the read says so — only a CONFIRMED-missing
+        // record (Ok(None)) is the orphan verdict that sweeps.
+        let projection_read = super::run_records::projection(state, row.run_id).await;
+        if let Err(error) = &projection_read {
+            tracing::warn!(
+                item_key = %row.item_key,
+                run_id = %row.run_id,
+                error = ?error,
+                "work reconciler: bench filing projection read failed; held for the next pass"
+            );
+        }
+        let sweep_now = bench_filed_disposition(projection_read) == BenchFiledDisposition::Sweep;
         if !sweep_now {
             continue;
         }
@@ -1883,14 +1919,14 @@ mod tests {
         (state, store)
     }
 
-    /// Seed one run's committed projection (the reconciler's read side):
-    /// the status and labels are the inputs under test, nothing else.
-    async fn seed_run_row(
-        state: &AppState,
+    /// Build one run's projection in memory (status and labels are the
+    /// inputs under test, nothing else) — the shared source for the
+    /// DB-seeding helper and the direct disposition unit tests.
+    fn run_projection_with(
         run_id: fabro_types::RunId,
         status: fabro_types::RunStatus,
         labels: std::collections::HashMap<String, String>,
-    ) {
+    ) -> fabro_types::RunProjection {
         let mut projection = fabro_types::RunProjection::new(
             "bench run".to_string(),
             fabro_types::RunSpec {
@@ -1911,9 +1947,21 @@ mod tests {
                 fork_source_ref: None,
                 admission: fabro_types::PetriAdmission::default(),
             },
-            chrono::Utc::now(),
+            Utc::now(),
         );
         projection.status = status;
+        projection
+    }
+
+    /// Seed one run's committed projection (the reconciler's read side):
+    /// the status and labels are the inputs under test, nothing else.
+    async fn seed_run_row(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        status: fabro_types::RunStatus,
+        labels: std::collections::HashMap<String, String>,
+    ) {
+        let projection = run_projection_with(run_id, status, labels);
         let pool = state.stores.run_summaries.pool();
         let mut tx = pool.begin().await.expect("seed tx");
         fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
@@ -2582,6 +2630,10 @@ mod tests {
         let green = fabro_types::RunId::new();
         let live = fabro_types::RunId::new();
         let misrecorded = fabro_types::RunId::new();
+        // A filing whose run record is CONFIRMED gone (no seeded row):
+        // the orphan verdict still sweeps (denkhaus/work#2133 pin — a
+        // read error must not have narrowed this arm).
+        let gone = fabro_types::RunId::new();
         let bench_labels = || {
             std::collections::HashMap::from([(
                 fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
@@ -2623,15 +2675,18 @@ mod tests {
         )
         .await;
 
-        // The debris shapes: an open item of an aborted probe, and the
-        // item a GREEN probe closed itself — the sweep must not re-close.
+        // The debris shapes: an open item of an aborted probe, the item a
+        // GREEN probe closed itself (the sweep must not re-close), and
+        // an open item whose run record is gone (orphan debris).
         tracker.serve("denkhaus/work#2017", "open").await;
         tracker.serve("denkhaus/work#2013", "closed").await;
+        tracker.serve("denkhaus/work#2015", "open").await;
         for (item_key, run_id) in [
             ("denkhaus/work#2017", ended),
             ("denkhaus/work#2013", green),
             ("denkhaus/work#2016", live),
             ("denkhaus/work#2012", misrecorded),
+            ("denkhaus/work#2015", gone),
         ] {
             store
                 .record_run_filed_item("fabro", item_key, &run_id)
@@ -2643,10 +2698,14 @@ mod tests {
 
         assert_eq!(
             tracker.closed.lock().await.as_slice(),
-            &["denkhaus/work#2017".to_string()],
-            "only the aborted probe's open debris closed"
+            &[
+                "denkhaus/work#2017".to_string(),
+                "denkhaus/work#2015".to_string()
+            ],
+            "the aborted probe's open debris and the confirmed-orphan \
+             filing closed"
         );
-        assert_eq!(report.bench_items_closed, 1);
+        assert_eq!(report.bench_items_closed, 2);
         let unswept = store
             .unswept_run_filed_items("fabro")
             .await
@@ -2664,6 +2723,58 @@ mod tests {
         // The sweep is idempotent: a second pass closes nothing again.
         let report = run_pass(&state).await;
         assert_eq!(report.bench_items_closed, 0);
+    }
+
+    /// THE READ-ERROR HOLD (denkhaus/work#2133): the sweep's projection
+    /// read must distinguish a read FAILURE from a missing run record —
+    /// only a confirmed absence (Ok(None)) is the orphan verdict, an
+    /// injected `Err` holds the row for the next pass so a transient
+    /// store failure can never drive the sweep's irreversible close.
+    #[test]
+    fn bench_filed_disposition_separates_read_errors_from_missing_records() {
+        let bench_labels = || {
+            std::collections::HashMap::from([(
+                fabro_types::BENCH_ORIGIN_LABEL_KEY.to_string(),
+                "b-17".to_string(),
+            )])
+        };
+        let terminal = fabro_types::RunStatus::Failed {
+            reason: fabro_types::FailureReason::WorkflowError,
+        };
+        let live = fabro_types::RunStatus::Running;
+        let projection = |status, labels| {
+            Arc::new(run_projection_with(
+                fabro_types::RunId::new(),
+                status,
+                labels,
+            ))
+        };
+
+        assert_eq!(
+            bench_filed_disposition(Err(anyhow::anyhow!("transient projection read failure"))),
+            BenchFiledDisposition::Hold,
+            "a read error holds the row — never the irreversible close"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(None)),
+            BenchFiledDisposition::Sweep,
+            "a confirmed-missing record stays the orphan verdict"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(terminal, bench_labels())))),
+            BenchFiledDisposition::Sweep,
+            "a terminal bench run sweeps"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(live, bench_labels())))),
+            BenchFiledDisposition::Hold,
+            "a live bench run waits"
+        );
+        assert_eq!(
+            bench_filed_disposition(Ok(Some(projection(live, std::collections::HashMap::new())))),
+            BenchFiledDisposition::Sweep,
+            "a verifiably non-bench run is dismissed"
+        );
     }
 
     /// The boot-burst remedy (denkhaus/work#1607): the first pass waits

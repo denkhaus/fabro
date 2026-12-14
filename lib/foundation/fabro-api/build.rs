@@ -240,6 +240,20 @@ fn main() {
         // refusal's meta reuse — each blocker as its detail (code,
         // meaning, and open_linked_items' concrete items).
         ("DeletionBlocker", "fabro_types::DeletionBlockerDetail", &[]),
+        // The queue's acceptance fold (denkhaus/work#2127, work#1555): the
+        // wire enum IS fabro-work's AcceptanceState — replaced instead of
+        // generated, so a new state is a one-file change plus regen (no
+        // identity bridge in the server).
+        ("RunQueueEntryAcceptance", "fabro_work::AcceptanceState", &[
+        ]),
+        // The observation feed's state (denkhaus/work#2127): the wire enum
+        // IS fabro-store's ObservationState — replaced instead of
+        // generated, deleting the server's identity bridge.
+        (
+            "GlobalObservationState",
+            "fabro_store::platform_records::ObservationState",
+            &[],
+        ),
         ("RunApproval", "fabro_types::RunApproval", &[]),
         ("RunApprovalState", "fabro_types::RunApprovalState", &[]),
         ("RunRunnableSource", "fabro_types::RunRunnableSource", &[]),

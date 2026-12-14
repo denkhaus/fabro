@@ -20,6 +20,7 @@ use super::super::{
     PullRequestLink, RequireRunScoped, Response, Router, RunId, State, StatusCode, get, post,
     run_records, warn,
 };
+use super::orchestration;
 use crate::principal_middleware::RequiredRunManagementActor;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -808,16 +809,21 @@ async fn merge_run_pull_request(
         Err(err) => return err.into_response(),
     };
 
-    // No work-item stamp on this door: the run-scoped API merge has no
-    // claim context in scope — the merger door (orchestration) owns the
-    // stamp (denkhaus/work#2157).
+    // The run-scoped API merge stamps its squash commit exactly like the
+    // merger door does (denkhaus/work#2162, the #2157 failure mode): the
+    // claimed work item rides the durable Fabro-Work-Item / Fabro-Run
+    // trailers so key-anchored landedness checks resolve the merge
+    // mechanically. An unclaimed run (or a claim-read failure) merges
+    // unstamped — the helper's own normal path.
     match fabro_github::merge_pull_request(
         &github,
         &ctx.owner,
         &ctx.repo,
         ctx.number,
         body.method,
-        None,
+        orchestration::squash_commit_stamp(&state, &id, ctx.number)
+            .await
+            .as_deref(),
     )
     .await
     {

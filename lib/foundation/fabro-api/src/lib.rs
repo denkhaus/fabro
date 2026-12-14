@@ -46,6 +46,7 @@ pub mod types {
         ScheduleSkipState as AutomationScheduleSkipState,
     };
     pub use fabro_environment::Environment;
+    pub use fabro_store::platform_records::ObservationState as GlobalObservationState;
     pub use fabro_types::settings::run::{
         McpHttpProtocol, RunIntegrationsGithubSettings, RunIntegrationsSettings, RunModelControls,
         RunModelSettings,
@@ -102,6 +103,7 @@ pub mod types {
         TurnId, UpdateVariableRequest, UserPrincipal, Variable, VariableListResponse,
         WorkItemComment, WorkflowPath, WorkflowSettings, WorkflowVersion, WorkflowVersionId,
     };
+    pub use fabro_work::AcceptanceState as RunQueueEntryAcceptance;
     pub use lithos_llm::catalog::{ModelHandle, ProviderId};
     pub use lithos_llm::types::{
         ContentPart, Cost, CostSource, ErrorKind as LlmErrorKind, Message, ReasoningEffort,

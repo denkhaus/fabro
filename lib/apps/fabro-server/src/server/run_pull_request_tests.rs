@@ -217,3 +217,140 @@ async fn close_run_pull_request_returns_not_found_when_record_missing() {
 
     assert_eq!(body["errors"][0]["code"], "no_stored_record");
 }
+
+/// The work-item stamp on the run-scoped merge door (denkhaus/work#2162,
+/// the #2157 failure mode on the manual path): squash-merging a claimed
+/// run's linked PR through POST /runs/{id}/pull_request/merge sends a
+/// `commit_message` whose durable trailers name the item key and the run
+/// — key-anchored landedness checks resolve the merge mechanically.
+#[tokio::test]
+async fn merge_run_pull_request_of_a_claimed_run_carries_the_work_item_stamp() {
+    let github = httpmock::MockServer::start();
+    let (state, app, run_id) =
+        pr_test_app_with_minimal_run(Some("ghu_test"), Some(github.base_url())).await;
+
+    let link_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(api(&format!("/runs/{run_id}/pull_request")))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"html_url": "https://github.com/denkhaus/fabro/pull/777"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    response_json!(link_response, StatusCode::OK).await;
+
+    state
+        .work_store()
+        .upsert_project(&fabro_work::WorkProject {
+            project_id:               "fabro".to_string(),
+            display_name:             "Fabro".to_string(),
+            tracker_provider:         "github".to_string(),
+            tracker_repo:             "denkhaus/work".to_string(),
+            target_repo:              None,
+            project_label:            "project:fabro".to_string(),
+            lane_labels:              std::collections::BTreeMap::new(),
+            claim_label_prefix:       fabro_work::DEFAULT_CLAIM_LABEL_PREFIX.to_string(),
+            claim_comment_enabled:    false,
+            backpressure_open_pr_cap: 0,
+        })
+        .await
+        .expect("work project seed");
+    state
+        .work_store()
+        .grant(&fabro_work::GrantRequest {
+            project_id: "fabro".to_string(),
+            item_key:   "denkhaus/work#2162".to_string(),
+            run_id:     run_id.parse::<RunId>().expect("run id parses"),
+            lane:       "develop".to_string(),
+        })
+        .await
+        .expect("claim seed grants");
+
+    let merge_mock = github.mock(|when, then| {
+        when.method("PUT")
+            .path("/repos/denkhaus/fabro/pulls/777/merge")
+            .body_includes("Fabro-Work-Item: denkhaus/work#2162")
+            .body_includes(format!("Fabro-Run: {run_id}"));
+        then.status(200)
+            .json_body(json!({"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}));
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(api(&format!("/runs/{run_id}/pull_request/merge")))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "method": "squash" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_json!(response, StatusCode::OK).await;
+    assert_eq!(
+        body["method"], "squash",
+        "the merge response names the method"
+    );
+    assert_eq!(
+        merge_mock.calls(),
+        1,
+        "the merge request body carries the item key and run trailers"
+    );
+}
+
+/// The unstamped normal path: a run that never claimed a work item
+/// merges with no `commit_message` at all (denkhaus/work#2162).
+#[tokio::test]
+async fn merge_run_pull_request_of_an_unclaimed_run_merges_unstamped() {
+    let github = httpmock::MockServer::start();
+    let (_state, app, run_id) =
+        pr_test_app_with_minimal_run(Some("ghu_test"), Some(github.base_url())).await;
+
+    let link_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(api(&format!("/runs/{run_id}/pull_request")))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"html_url": "https://github.com/denkhaus/fabro/pull/778"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    response_json!(link_response, StatusCode::OK).await;
+
+    let merge_mock = github.mock(|when, then| {
+        when.method("PUT")
+            .path("/repos/denkhaus/fabro/pulls/778/merge")
+            .json_body(json!({"merge_method": "squash"}));
+        then.status(200)
+            .json_body(json!({"sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"}));
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(api(&format!("/runs/{run_id}/pull_request/merge")))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "method": "squash" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    response_json!(response, StatusCode::OK).await;
+    assert_eq!(
+        merge_mock.calls(),
+        1,
+        "an unclaimed run's squash merge sends no commit_message"
+    );
+}
