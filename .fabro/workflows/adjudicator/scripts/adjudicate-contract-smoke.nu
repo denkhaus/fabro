@@ -105,6 +105,10 @@ def contract-arms []: nothing -> list<any> {
             needle: 'starts with `landed-evidence:` followed by THE ITEM KEY',
             why: 'the in-lap landed-evidence note grammar — the second verified evidence source the dispose stage accepts beside the planner note (work#2213)'
         }
+        {
+            needle: 'starts with `fact=blob-review-evidence` followed by THE ITEM KEY',
+            why: 'the blob-diff review evidence note grammar — the landed-evidence spelling for a patch that exists only as checkpoint blobs (the PR-less verified class)'
+        }
     ]
 }
 

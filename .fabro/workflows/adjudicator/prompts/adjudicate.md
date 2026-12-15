@@ -143,8 +143,10 @@ For ONE run per response, in order:
    or verification-only run, a blocked run that claimed an item), the
    settle rule is: an already-landed packet — the planner evidence
    note present, or the lap's own landed-evidence note recorded from
-   the tree check (work#2213, the two evidence sources the dispose
-   stage accepts, detailed below) — the demand verified against the
+   the tree check, or the lap's blob-review-evidence note recorded
+   from the patch review through the blob pages (work#2213 and the
+   blob spelling, the evidence sources the dispose stage accepts,
+   detailed below) — the demand verified against the
    tree, proposes
    `merge=verified`, NOT `parked` — the fast path owns the initial
    park, and repeating it re-serves the packet every lap (work#2165).
@@ -167,12 +169,30 @@ For ONE run per response, in order:
      fix commit, the pull request, and the per-criterion outcomes —
      the dispose stage accepts the verified proposal on either source,
      and a proposal carrying neither is refused.
+    - **Verify per criterion, against the blob pages — the PR-less
+      blob-only shape.** Some runs carry their patch ONLY as checkpoint
+      blobs: no pull request exists and nothing landed on trunk, so
+      there is no commit and no PR to cite, and the checkout carries no
+      behavior to confirm. The patch itself is still reviewable: pull
+      the FULL patch through the run's blob pages (the run file reads),
+      and check EACH criterion against that diff. When the review
+      confirms the demand, record it as the landed-evidence note in its
+      blob spelling: a note with `fabro_observation_record` whose text
+      starts with `fact=blob-review-evidence` followed by THE ITEM KEY,
+      then the per-criterion outcomes against the patch and the
+      residual. That note is the landed-evidence class for the
+      blob-only shape — the dispose stage accepts the verified proposal
+      on it exactly as on the tree-check note — and a blob-only packet
+      without it can never reach a settling verdict (the packet cycle
+      this spelling exists to drain).
    - **On confirmation — propose `merge=verified`.** The recommendation
      carries the per-criterion tree evidence in its `tree_checks` (one
      entry per criterion: the criterion, the commit, the paths, the
      outcome) and cites the landed evidence among its criteria — the
-     planner's already-landed note, or your own landed-evidence note
-     when the packet carries no planner note (work#2213) — the dispose
+     planner's already-landed note, your own landed-evidence note when
+     the packet carries no planner note (work#2213), or your
+     blob-review evidence for the blob-only shape (the criterion's
+     source names the blob pages) — the dispose
      stage refuses a verified proposal without both. The
      mark itself is the dispose stage's: it writes the verdict, the
      claim HOLDS through the close, and the closing pass lands the
@@ -210,7 +230,7 @@ key must be the one quoted string, never a nested `output` object:
       "run": "<the target run id>",
       "verdict": "enabled | refused | parked | verified",
       "why": "<one sentence: the judged rationale>",
-      "criteria": [{"claim": "<what you checked>", "source": "<where: painpoint fact=..., radius item, comment, tree path, note>"}],
+      "criteria": [{"claim": "<what you checked>", "source": "<where: painpoint fact=..., radius item, comment, tree path, note, blob pages>"}],
       "tree_checks": ["<per criterion: criterion, commit, paths, outcome>"]
     },
     "journal": ["...one line per run judged..."]
@@ -228,7 +248,7 @@ key must be the one quoted string, never a nested `output` object:
   source} entry; `source: "packet"` names the packet summary alone and
   never carries a refusal (the dispose stage refuses the refusal).
 - `tree_checks` is REQUIRED for a `verified` proposal — the
-  per-criterion evidence your tree reads produced.
+  per-criterion evidence your tree reads or your blob-page review produced.
 - The dispose stage validates STRUCTURE and CONSISTENCY only: it never
   re-judges your content. A failed validation routes the packet to the
   operator disposition — that is the designed answer, never something
@@ -262,7 +282,8 @@ For this pass: a `note` carrying your recommendation evidence
 (`recommend: <run> <field>=<value> because …`) or the `parked-fork:`
 question, or — when the verified proposal rests on YOUR tree check
 instead of a planner note — the landed-evidence note naming the item
-key (work#2213). The record is how the next pass and the operator see what you
+key (work#2213), or — when the patch exists only as checkpoint blobs —
+the blob-review-evidence note naming the item key. The record is how the next pass and the operator see what you
 proposed; the verdict note the dispose stage records is the write's own
 rationale.
 

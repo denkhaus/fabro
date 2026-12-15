@@ -57,8 +57,12 @@
 #                                                  class: the planner
 #                                                  note OR the lap's
 #                                                  landed-evidence note
-#                                                  for the item,
-#                                                  work#2213)
+#                                                  for the item, OR the
+#                                                  lap's blob-review-
+#                                                  evidence note for
+#                                                  the item — the
+#                                                  work#2213 class plus
+#                                                  the blob spelling)
 #   verified-refuses-merged-pr          verified   the fold says landed
 #                                                  work exists through
 #                                                  the merge flow (the
@@ -162,8 +166,8 @@ const RULES = [
     {id: 'recommendation-present', applies: 'all', why: 'the proposal parses as a record naming a ULID-shaped target and a verdict'}
     {id: 'verdict-in-grammar', applies: 'all', why: 'the proposed verdict is one of the four verdicts the door writes'}
     {id: 'criteria-cited', applies: 'all', why: 'the proposal cites what it checked: non-empty criteria of claim+source records'}
-    {id: 'verified-requires-tree-checks', applies: 'verified', why: 'the already-landed tree evidence rides the proposal'}
-    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the landed-evidence class — the planner note on the target or the lap landed-evidence note for the item (work#2213)'}
+    {id: 'verified-requires-tree-checks', applies: 'verified', why: 'the per-criterion evidence rides the proposal (tree reads or the blob-diff review)'}
+    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the landed-evidence class — the planner note on the target, the lap landed-evidence note for the item (work#2213), or the lap blob-review-evidence note for the item'}
     {id: 'verified-refuses-merged-pr', applies: 'verified', why: 'the fold says landed work exists through the merge flow — no second vouch'}
     {id: 'refused-requires-review-evidence', applies: 'refused', why: 'the refusal names evidence beyond the packet summary and never reasons from the missing pull request'}
     {id: 'parked-requires-fork-note', applies: 'parked', why: 'the lap carries the parked-fork operator question before the park writes'}
@@ -257,9 +261,11 @@ def rule-fails [
             # work#2213: verified is the LANDED-EVIDENCE class — EITHER
             # the planner's already-landed note on the target
             # (work#1419/#1968) OR the lap's own landed-evidence note
-            # for the packet's item (the tree check's record). The
-            # work#2165 protection is untouched: both sources are
-            # recorded observations, never assertion, and the item
+            # for the packet's item (the tree check's record, or the
+            # blob-diff review note for a patch that exists ONLY as
+            # checkpoint blobs — no commit, no pull request). The
+            # work#2165 protection is untouched: every source is a
+            # recorded observation, never assertion, and the item
             # reference binds the evidence to THIS packet.
             if (has-already-landed-note $target_observations) {
                 return null
@@ -268,7 +274,7 @@ def rule-fails [
             if (has-in-lap-landed-evidence $own_observations $item) {
                 return null
             }
-            return 'the target carries no already-landed note and the lap records no landed evidence for the item — verified is the landed-evidence class only'
+            return 'the target carries no already-landed note and the lap records no landed or blob-review evidence for the item — verified is the landed-evidence class only'
         }
         'verified-refuses-merged-pr' => {
             let entry_or_null = ($entry | default null)
