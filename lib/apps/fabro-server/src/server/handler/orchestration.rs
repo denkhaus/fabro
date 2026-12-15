@@ -1021,7 +1021,12 @@ async fn mark_orchestration(
 /// door, the resolve push door, the triage manage door, and the
 /// work-item close door. An unreadable writer is an internal error, not
 /// a silent refusal: the token named a run the store cannot see.
-pub(in crate::server) async fn grants_for_writer(
+///
+/// `pub(crate)`: the auth extractors consult it too — the cross-run
+/// content-read guard (`require_granted_reader`,
+/// denkhaus/work#2326) checks the caller run's declared grant before
+/// the door answers.
+pub(crate) async fn grants_for_writer(
     state: &AppState,
     writer: &RunId,
 ) -> Result<RunGrantsSettings, ApiError> {

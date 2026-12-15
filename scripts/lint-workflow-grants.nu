@@ -5,9 +5,9 @@
 # The engine knows no workflow by name. What a workflow's runs may do at
 # the engine's doors is the workflow's own declaration: the
 # `[run.grants]` block of its workflow.toml (verdict_fields,
-# observation_triage, work_item_close, merge, resolve_push). A
-# declaration is a capability, so this script is the project's review
-# of it — the grant twin of lint-tool-grants.
+# observation_triage, work_item_close, merge, resolve_push, run_resolve,
+# run_content_read). A declaration is a capability, so this script is
+# the project's review of it — the grant twin of lint-tool-grants.
 #
 # Shape: for every .fabro/workflows/*/workflow.toml, read [run.grants]
 # and compare it with the ALLOWED table below. Findings:
@@ -45,6 +45,7 @@ const ALLOWED = [
         merge: true
         resolve_push: true
         run_resolve: false
+        run_content_read: false
     }
     {
         workflow: 'adjudicator'
@@ -63,6 +64,13 @@ const ALLOWED = [
         # closed-item guard lives in settle.nu, the shape guard at the
         # door.
         run_resolve: true
+        # work#2326: the adjudicate pass's fabro_run_diffs + fabro_blob
+        # review pulls a judged run's checkpoint patch through its blob
+        # pages — the PR-less blob-only shape's executable evidence
+        # path. Read-only by construction; the cross-run bounds (the
+        # record kinds and the byte cap) are the door's, not the
+        # workflow's.
+        run_content_read: true
     }
     {
         workflow: 'triager'
@@ -72,10 +80,11 @@ const ALLOWED = [
         merge: false
         resolve_push: false
         run_resolve: false
+        run_content_read: false
     }
 ]
 
-const BOOL_KEYS = [observation_triage, work_item_close, merge, resolve_push, run_resolve]
+const BOOL_KEYS = [observation_triage, work_item_close, merge, resolve_push, run_resolve, run_content_read]
 
 def main []: nothing -> nothing {
     let files = (glob '.fabro/workflows/*/workflow.toml')

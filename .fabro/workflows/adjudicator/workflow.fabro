@@ -126,7 +126,15 @@ digraph Adjudicator {
         // dispose stage validates and writes it, the claim HOLDS
         // through the close, and the closing pass lands the item on
         // the verified verdict.
-        x.fabro_tools="fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_observation_record",
+        // The blob-review pair (denkhaus/work#2326): fabro_run_diffs
+        // enumerates a judged run's checkpoint diffs (the blob
+        // references), fabro_blob pages the patch content — the
+        // executable path for the PR-less blob-only review class the
+        // prompt's blob-pages paragraph demands. Both reads are
+        // read-only and cross-run through the run's declared
+        // `run_content_read` grant; without them the instruction was
+        // unexecutable (run 01M9XQW5M2JP seq 22).
+        x.fabro_tools="fabro_run_queue,fabro_observation_list,fabro_work_radius,fabro_work_comments,fabro_work_create,fabro_work_show,fabro_work_list,fabro_observation_record,fabro_run_diffs,fabro_blob",
         x.observations="required"
     ]
 

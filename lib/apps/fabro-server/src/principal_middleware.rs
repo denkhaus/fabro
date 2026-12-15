@@ -16,6 +16,7 @@ use strum::IntoStaticStr;
 use crate::auth::{AuthErrorCode, JwtError, REFRESH_TOKEN_PREFIX};
 use crate::error::ApiError;
 use crate::jwt_auth::{self, AuthMode, ConfiguredAuth};
+use crate::server::handler::orchestration::grants_for_writer;
 use crate::server::{AppState, parse_blob_hash_path, parse_run_id_path, parse_stage_id_path};
 use crate::worker_token::{self, WORKER_TOKEN_KID, WorkerScopeSet};
 
@@ -71,10 +72,22 @@ pub(crate) struct RequireWorkerRunScoped(pub(crate) RunId);
 /// same capability the run tools themselves require — so a plain worker
 /// token (no run tools) cannot ask the run's operator anything.
 pub(crate) struct RequireRunToolsWorker(pub(crate) RunId);
-/// A worker read door into run content (the diff inventory's record,
-/// blob and timeline reads): the run's own worker, or a worker token
-/// carrying the supervisor capability (ADR-0046) reaching any run.
-pub(crate) struct RequireRunContentReader(pub(crate) RunId);
+/// The run-content read doors' actor with the declared grant
+/// (denkhaus/work#2326): the logged-in user, the run's own worker, a
+/// worker token carrying the supervisor capability (ADR-0046) reaching
+/// any run, and a worker token carrying the `agent:run_tools`
+/// capability whose own run declares `run_content_read` under
+/// `[run.grants]` (ADR-0052) — the workflow declares the cross-run
+/// content-read capability, this door enforces it, and the response
+/// stays under the supervisor read bounds (`CrossRunWorkerRead`). Every
+/// other cross-run worker is refused with the reason, so the refusal
+/// tells policy apart from run state. Serves the checkpoint-record,
+/// run.diff, checkpoint-timeline and blob-page doors behind
+/// `fabro_run_diffs` and `fabro_blob`.
+pub(crate) struct RequireRunGrantedReader(pub(crate) RunId);
+/// The blob-page variant of [`RequireRunGrantedReader`]: the same actor
+/// arms, with the blob hash parsed off the path segment.
+pub(crate) struct RequireRunGrantedBlob(pub(crate) RunId, pub(crate) BlobHash);
 /// The run-diff read doors' actor (work#1760): the logged-in user, the
 /// run's own worker (the run-self read scope — a reviewer stage reads
 /// its own run's diff inventory through the checkpoint timeline door
@@ -83,12 +96,15 @@ pub(crate) struct RequireRunContentReader(pub(crate) RunId);
 /// any run. A cross-run worker without the capability is refused with
 /// the reason, so the refusal tells policy apart from run state.
 pub(crate) struct RequireRunSelfReader(pub(crate) RunId);
-/// Marks a request whose actor is a worker token carrying the supervisor
-/// capability reading a run OTHER than its own (ADR-0046). The handler
-/// then applies the supervisor's bounds: the record kinds and blobs the
-/// diff inventory needs, and the per-response byte ceiling. Absent for a
-/// user and for a run's own worker, who keep their read as it was.
-pub(crate) struct CrossRunSupervisorRead;
+/// Marks a request whose actor is a worker token reading a run OTHER
+/// than its own (ADR-0046, widened by denkhaus/work#2326). The handler
+/// then applies the cross-run bounds: the record kinds and blobs the
+/// diff inventory needs, and the per-response byte ceiling. The guards
+/// admit only two cross-run worker classes — the supervisor capability
+/// and a run whose workflow declares `run_content_read` — so every
+/// cross-run worker read is bounded. Absent for a user and for a run's
+/// own worker, who keep their read as it was.
+pub(crate) struct CrossRunWorkerRead;
 /// A worker-scoped route with one more path segment after the run id, handed
 /// back as its text for the handler to parse.
 pub(crate) struct RequireWorkerRunSegment(pub(crate) RunId, pub(crate) String);
@@ -113,7 +129,6 @@ impl<S: Send + Sync> FromRequestParts<S> for WorkerMintedSession {
     }
 }
 pub(crate) struct RequireRunManagementTarget(pub(crate) RunId, pub(crate) Principal);
-pub(crate) struct RequireRunBlob(pub(crate) RunId, pub(crate) BlobHash);
 pub(crate) struct RequireRunStageScoped(pub(crate) RunId, pub(crate) String);
 pub(crate) struct RequireCommandLog(pub(crate) RunId, pub(crate) StageId);
 
@@ -404,7 +419,7 @@ impl FromRequestParts<Arc<AppState>> for RequireRunToolsWorker {
     }
 }
 
-impl FromRequestParts<Arc<AppState>> for RequireRunContentReader {
+impl FromRequestParts<Arc<AppState>> for RequireRunGrantedReader {
     type Rejection = Response;
 
     async fn from_request_parts(
@@ -415,9 +430,88 @@ impl FromRequestParts<Arc<AppState>> for RequireRunContentReader {
             .await
             .map_err(IntoResponse::into_response)?;
         let run_id = parse_run_id_path(&id)?;
-        require_worker_or_supervisor_for_run(&auth_slot_from_parts(parts), &run_id)
+        require_granted_reader(state, &auth_slot_from_parts(parts), &run_id)
+            .await
             .map_err(IntoResponse::into_response)?;
         Ok(Self(run_id))
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for RequireRunGrantedBlob {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let Path((id, blob_hash)): Path<(String, String)> = Path::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let run_id = parse_run_id_path(&id)?;
+        let blob_hash = parse_blob_hash_path(&blob_hash)?;
+        require_granted_reader(state, &auth_slot_from_parts(parts), &run_id)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(run_id, blob_hash))
+    }
+}
+
+/// The run-content read doors' actor check with the declared grant
+/// (denkhaus/work#2326), the shared guard behind
+/// [`RequireRunGrantedReader`] and [`RequireRunGrantedBlob`]: the
+/// logged-in user, the run's own worker, and a worker token carrying
+/// the supervisor capability (ADR-0046) pass as before. A cross-run
+/// worker token carrying the `agent:run_tools` capability — the run
+/// channel's stamp on every stage session — passes only when its OWN
+/// run declares `run_content_read = true` under `[run.grants]`
+/// (ADR-0052): the workflow declares the cross-run content-read
+/// capability, this door enforces it, and the response stays under the
+/// supervisor read bounds (`CrossRunWorkerRead` bounds every cross-run
+/// worker read). Every other cross-run worker keeps the teaching
+/// refusal, so the answer tells policy apart from run state.
+async fn require_granted_reader(
+    state: &Arc<AppState>,
+    slot: &AuthContextSlot,
+    route_run_id: &RunId,
+) -> Result<(), ApiError> {
+    // The context lock is a std Mutex: copy the decision inputs out and
+    // drop the guard before the grant read awaits.
+    let (principal, scopes) = {
+        let context = slot.0.lock().expect("auth context lock poisoned");
+        (context.principal.clone(), context.worker_scopes)
+    };
+    match principal {
+        Some(Principal::User(_)) => Ok(()),
+        Some(Principal::Worker { run_id }) if run_id == *route_run_id => Ok(()),
+        Some(Principal::Worker { .. }) if scopes.has_supervisor() => Ok(()),
+        // The declared-grant arm (denkhaus/work#2326): a stage session's
+        // worker reads another run's content only through its own
+        // workflow's declaration.
+        Some(Principal::Worker { run_id }) if scopes.has_agent_run_tools() => {
+            let grants = grants_for_writer(state, &run_id).await?;
+            if grants.run_content_read {
+                return Ok(());
+            }
+            Err(ApiError::forbidden_with_code(
+                format!(
+                    "Access denied: this worker token is bound to run {run_id} whose workflow \
+                     does not declare `run_content_read = true` under `[run.grants]`, so it \
+                     cannot read run {route_run_id}'s content."
+                ),
+                "run_content_read_grant_required",
+            ))
+        }
+        Some(Principal::Worker { run_id }) => Err(ApiError::forbidden_with_code(
+            format!(
+                "Access denied: this worker token is bound to run {run_id} and lacks the \
+                 supervisor capability, so it cannot read run {route_run_id}."
+            ),
+            "worker_run_scope_mismatch",
+        )),
+        None | Some(_) => {
+            let context = slot.0.lock().expect("auth context lock poisoned");
+            Err(auth_rejection(context.auth_status, context.auth_error_code))
+        }
     }
 }
 
@@ -444,7 +538,7 @@ impl FromRequestParts<Arc<AppState>> for RequireRunSelfReader {
     clippy::absolute_paths,
     reason = "importing OptionalFromRequestParts makes Path extraction ambiguous"
 )]
-impl axum::extract::OptionalFromRequestParts<Arc<AppState>> for CrossRunSupervisorRead {
+impl axum::extract::OptionalFromRequestParts<Arc<AppState>> for CrossRunWorkerRead {
     type Rejection = Infallible;
 
     async fn from_request_parts(
@@ -465,11 +559,12 @@ impl axum::extract::OptionalFromRequestParts<Arc<AppState>> for CrossRunSupervis
         let slot = auth_slot_from_parts(parts);
         let context = slot.0.lock().expect("auth context lock poisoned");
         Ok(match &context.principal {
-            Some(Principal::Worker { run_id })
-                if context.worker_scopes.has_supervisor() && *run_id != route_run_id =>
-            {
-                Some(Self)
-            }
+            // Every cross-run WORKER read is bounded (denkhaus/work#2326
+            // widened this from the supervisor-only marker): the
+            // guards admit only the supervisor capability and a run
+            // whose workflow declares `run_content_read`, so both
+            // classes pay the same per-response ceiling.
+            Some(Principal::Worker { run_id }) if *run_id != route_run_id => Some(Self),
             _ => None,
         })
     }
@@ -512,24 +607,6 @@ impl FromRequestParts<Arc<AppState>> for RequireRunManagementTarget {
         let actor = require_run_management_target(&auth_slot_from_parts(parts), &run_id)
             .map_err(IntoResponse::into_response)?;
         Ok(Self(run_id, actor))
-    }
-}
-
-impl FromRequestParts<Arc<AppState>> for RequireRunBlob {
-    type Rejection = Response;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &Arc<AppState>,
-    ) -> Result<Self, Self::Rejection> {
-        let Path((id, blob_hash)): Path<(String, String)> = Path::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let run_id = parse_run_id_path(&id)?;
-        let blob_hash = parse_blob_hash_path(&blob_hash)?;
-        require_worker_or_user_for_run(&auth_slot_from_parts(parts), &run_id)
-            .map_err(IntoResponse::into_response)?;
-        Ok(Self(run_id, blob_hash))
     }
 }
 
@@ -694,34 +771,6 @@ fn require_worker_for_run(slot: &AuthContextSlot, route_run_id: &RunId) -> Resul
             format!(
                 "Access denied: this worker token is bound to run {run_id} and cannot reach run \
                  {route_run_id}; reading another run needs the supervisor capability."
-            ),
-            "worker_run_scope_mismatch",
-        )),
-        Some(Principal::User(_)) => Err(ApiError::forbidden()),
-        None | Some(_) => Err(auth_rejection(context.auth_status, context.auth_error_code)),
-    }
-}
-
-/// The run-content read guard (ADR-0046, work#1680): the run's own
-/// worker passes, and so does a worker token carrying the supervisor
-/// capability — the cross-run read the supervisor mode grants. A worker
-/// token without it is refused with the reason, so the refusal tells
-/// policy apart from run state.
-fn require_worker_or_supervisor_for_run(
-    slot: &AuthContextSlot,
-    route_run_id: &RunId,
-) -> Result<(), ApiError> {
-    let context = slot.0.lock().expect("auth context lock poisoned");
-    match &context.principal {
-        Some(Principal::Worker { run_id })
-            if run_id == route_run_id || context.worker_scopes.has_supervisor() =>
-        {
-            Ok(())
-        }
-        Some(Principal::Worker { run_id }) => Err(ApiError::forbidden_with_code(
-            format!(
-                "Access denied: this worker token is bound to run {run_id} and lacks the \
-                 supervisor capability, so it cannot read run {route_run_id}."
             ),
             "worker_run_scope_mismatch",
         )),

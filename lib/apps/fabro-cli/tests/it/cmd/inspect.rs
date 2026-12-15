@@ -214,7 +214,8 @@ fn inspect_resolves_selector_via_server_endpoint() {
                 "work_item_close": false,
                 "merge": false,
                 "resolve_push": false,
-                "run_resolve": false
+                "run_resolve": false,
+                "run_content_read": false
               }
             },
             "schedule": {

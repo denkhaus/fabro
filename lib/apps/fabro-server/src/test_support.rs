@@ -478,6 +478,7 @@ pub fn test_grants_verdict_writer() -> RunGrantsSettings {
         merge:              false,
         resolve_push:       false,
         run_resolve:        false,
+        run_content_read:   false,
     }
 }
 
@@ -491,6 +492,7 @@ pub fn test_grants_integrator() -> RunGrantsSettings {
         merge:              true,
         resolve_push:       true,
         run_resolve:        false,
+        run_content_read:   false,
     }
 }
 

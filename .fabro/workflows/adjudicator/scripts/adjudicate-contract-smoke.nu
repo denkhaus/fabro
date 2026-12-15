@@ -109,6 +109,14 @@ def contract-arms []: nothing -> list<any> {
             needle: 'starts with `fact=blob-review-evidence` followed by THE ITEM KEY',
             why: 'the blob-diff review evidence note grammar — the landed-evidence spelling for a patch that exists only as checkpoint blobs (the PR-less verified class)'
         }
+        {
+            needle: "pull the FULL patch through the run's blob pages — `fabro_run_diffs`",
+            why: 'the blob-pages instruction names its discovery door — the executable path the grant admits (denkhaus/work#2326); without the tool the instruction was unexecutable (run 01M9XQW5M2JP)'
+        }
+        {
+            needle: "`fabro_blob` pages a reference's content by `offset` and `limit`",
+            why: 'the blob-pages instruction names the paging door — the patch content arrives as blob references and fabro_blob reads them (denkhaus/work#2326)'
+        }
     ]
 }
 

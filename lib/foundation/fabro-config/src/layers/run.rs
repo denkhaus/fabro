@@ -373,6 +373,11 @@ pub struct RunGrantsLayer {
     pub resolve_push:       Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_resolve:        Option<bool>,
+    /// The cross-run content-read capability (denkhaus/work#2326): the
+    /// workflow's runs may READ another run's diff inventory and blob
+    /// pages under the supervisor read bounds. Read-only by construction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_content_read:   Option<bool>,
 }
 
 /// Legacy `[run.meta_branch]` input, accepted and ignored on config load.

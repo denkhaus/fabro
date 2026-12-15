@@ -80,6 +80,14 @@ work_item_close = true
 # stay untouched, ADR-0057) lives in settle.nu; the door itself refuses
 # every non-park shape and every grantless caller.
 run_resolve = true
+# The cross-run content reads (denkhaus/work#2326): the adjudicate
+# pass's fabro_run_diffs + fabro_blob review pulls a judged run's
+# checkpoint patch through its blob pages — the PR-less blob-only
+# shape's executable evidence path. Read-only by construction (no write
+# door consults the grant) and every cross-run response stays under the
+# supervisor read bounds (the record-kind restriction and the byte cap
+# the tool client pages by Range).
+run_content_read = true
 
 [run.model]
 provider = "zai"

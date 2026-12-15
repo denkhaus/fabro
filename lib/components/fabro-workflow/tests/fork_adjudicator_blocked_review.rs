@@ -33,8 +33,9 @@ use std::sync::Arc;
 
 use fabro_tool::fabro_client::ClientBackend;
 use fabro_tool::{
-    FABRO_OBSERVATION_RECORD_TOOL_NAME, FABRO_RUN_MARK_TOOL_NAME, FABRO_WORK_CLOSE_TOOL_NAME,
-    FABRO_WORK_SHOW_TOOL_NAME, tool_definitions,
+    FABRO_BLOB_TOOL_NAME, FABRO_OBSERVATION_RECORD_TOOL_NAME, FABRO_RUN_DIFFS_TOOL_NAME,
+    FABRO_RUN_MARK_TOOL_NAME, FABRO_WORK_CLOSE_TOOL_NAME, FABRO_WORK_SHOW_TOOL_NAME,
+    tool_definitions,
 };
 use fabro_types::RunId;
 use fabro_workflow::run_tools::register_named_fabro_run_tools;
@@ -122,6 +123,19 @@ fn the_adjudicate_stage_holds_no_mark_grant() {
             .any(|tool| tool == FABRO_OBSERVATION_RECORD_TOOL_NAME),
         "the observation presence contract needs the recorder: {toolbox:?}"
     );
+    // The blob-review pair (denkhaus/work#2326): the PR-less blob-only
+    // review class is executable only with both doors' tools — the
+    // discovery (the diff inventory's blob references) and the paging
+    // (the patch content). Their absence made the prompt's
+    // blob-pages instruction unexecutable (run 01M9XQW5M2JP).
+    assert!(
+        toolbox.iter().any(|tool| tool == FABRO_RUN_DIFFS_TOOL_NAME),
+        "the blob-only review needs the diff inventory's discovery door: {toolbox:?}"
+    );
+    assert!(
+        toolbox.iter().any(|tool| tool == FABRO_BLOB_TOOL_NAME),
+        "the blob-only review needs the patch paging door: {toolbox:?}"
+    );
 }
 
 /// The run-level declaration keeps every grant the deterministic
@@ -141,6 +155,11 @@ fn the_declaration_keeps_the_deterministic_writers_grants() {
     assert!(
         WORKFLOW_TOML.contains("run_resolve = true"),
         "the settle sweep resolves settled parks through the run-level grant"
+    );
+    assert!(
+        WORKFLOW_TOML.contains("run_content_read = true"),
+        "the adjudicate pass reads a judged run's blob pages through the \
+         run-level cross-run content-read grant (denkhaus/work#2326)"
     );
 }
 

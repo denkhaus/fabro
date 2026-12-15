@@ -33,8 +33,8 @@ use fabro_types::BlobHash;
 use serde_json::{Map, Value, json};
 
 use super::super::{
-    ApiError, AppState, Bytes, CrossRunSupervisorRead, IntoResponse, Json, Query,
-    RequireRunContentReader, RequireWorkerRunScoped, RequireWorkerRunSegment, Response, Router,
+    ApiError, AppState, Bytes, CrossRunWorkerRead, IntoResponse, Json, Query,
+    RequireRunGrantedReader, RequireWorkerRunScoped, RequireWorkerRunSegment, Response, Router,
     RunId, State, StatusCode, octet_stream_response, run_records, settle_managed_run_at_finish,
     settle_managed_run_at_terminal_record,
 };
@@ -243,13 +243,14 @@ const SUPERVISOR_RECORD_KINDS: &[PlatformRecordKind] =
     &[PlatformRecordKind::Checkpoint, PlatformRecordKind::RunDiff];
 
 /// The run's platform records, of one kind when the query names it. The
-/// run's own worker reads as before. A supervisor token reading another
-/// run (work#1711) names one of [`SUPERVISOR_RECORD_KINDS`] and gets an
-/// answer within the supervisor read bound; the append below stays the
-/// run's own worker's.
+/// run's own worker reads as before. A cross-run worker token — a
+/// supervisor (work#1711) or a run whose workflow declares
+/// `run_content_read` (denkhaus/work#2326) — names one of
+/// [`SUPERVISOR_RECORD_KINDS`] and gets an answer within the cross-run
+/// read bound; the append below stays the run's own worker's.
 async fn list_platform_records(
-    RequireRunContentReader(id): RequireRunContentReader,
-    cross_run_supervisor: Option<CrossRunSupervisorRead>,
+    RequireRunGrantedReader(id): RequireRunGrantedReader,
+    cross_run_worker: Option<CrossRunWorkerRead>,
     State(state): State<Arc<AppState>>,
     Query(query): Query<KindQuery>,
 ) -> Response {
@@ -262,10 +263,10 @@ async fn list_platform_records(
         }
         None => None,
     };
-    if cross_run_supervisor.is_some()
+    if cross_run_worker.is_some()
         && !kind.is_some_and(|kind| SUPERVISOR_RECORD_KINDS.contains(&kind))
     {
-        return supervisor_record_kind_refusal(query.kind.as_deref()).into_response();
+        return cross_run_record_kind_refusal(query.kind.as_deref()).into_response();
     }
     let store = state.stores.run_summaries.platform_records();
     let records = match kind {
@@ -285,7 +286,7 @@ async fn list_platform_records(
         Err(err) => return err.into_response(),
     };
     let list = PetriPlatformRecordList { records };
-    if cross_run_supervisor.is_some() {
+    if cross_run_worker.is_some() {
         // The records door has no paging form, so an oversized inventory
         // is refused with its cause rather than cut or returned whole.
         let bytes = serde_json::to_vec(&list).unwrap_or_default();
@@ -294,7 +295,7 @@ async fn list_platform_records(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!(
                     "Refused: the {} record list of run {id} is {} bytes, over the \
-                     {}-byte supervisor read cap.",
+                     {}-byte cross-run read cap.",
                     query.kind.as_deref().unwrap_or_default(),
                     bytes.len(),
                     SUPERVISOR_READ_MAX_BYTES
@@ -313,12 +314,15 @@ async fn list_platform_records(
     Json(list).into_response()
 }
 
-/// The supervisor's refusal outside its record kinds: names what it may
-/// read, so the caller tells the restriction from run state.
-fn supervisor_record_kind_refusal(kind: Option<&str>) -> ApiError {
+/// The cross-run refusal outside the diff record kinds: names what a
+/// cross-run token may read, so the caller tells the restriction from
+/// run state. The two classes the guards admit — the supervisor
+/// capability (ADR-0046) and the caller run's declared `run_content_read`
+/// (denkhaus/work#2326) — read the same two kinds.
+fn cross_run_record_kind_refusal(kind: Option<&str>) -> ApiError {
     ApiError::forbidden_with_code(
         format!(
-            "Access denied: a supervisor token reads only the checkpoint and run.diff records \
+            "Access denied: a cross-run token reads only the checkpoint and run.diff records \
              of another run (the fabro_run_diffs inventory); kind {} is the run's own \
              worker's to read.",
             kind.unwrap_or("<the whole record list>")
