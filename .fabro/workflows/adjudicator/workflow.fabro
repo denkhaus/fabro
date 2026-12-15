@@ -272,11 +272,11 @@ digraph Adjudicator {
     // after its own six marks, and a healthy pipeline read as a
     // stranded one. This LLM-free stage classifies every packet run
     // from the queue doors (enabled / parked / refused / holes),
-    // records ONE authoritative observation, and routes: holes take
-    // the soft exit (the queue stays, the next pass re-enters —
-    // gap-safe), a settled sweep continues to the closing pass. The
-    // truth record the operator reads; the journal is prose, this is
-    // the record.
+    // records ONE authoritative observation, and routes: holes and a
+    // settled sweep both continue to the closing pass — the pass works
+    // its own settled worklist and ignores the holes (the queue keeps
+    // them for the next pass, gap-safe). The truth record the operator
+    // reads; the journal is prose, this is the record.
     reconcile [
         label="Reconcile: the sweep's truth record",
         shape=parallelogram,
@@ -334,13 +334,17 @@ digraph Adjudicator {
     // settle outcome exits softly — the queue stays, the next pass
     // re-enters (the anti-join is gap-safe).
     settle -> exit [x.kind="soft", label="Unrouted settle outcome (queue stays)"]
-    // The reconcile's two doors: a settled sweep continues to the
-    // closing pass; a hole (a packet run the pass left pending — a
-    // failed recommendation included) takes the SOFT exit — the queue
-    // stays, the next pass re-enters, the truth observation names the
-    // hole for the operator.
+    // The reconcile's doors both continue to the closing pass (the
+    // holes-through routing): a settled sweep lands the closes; a hole
+    // (a packet run the pass left pending — a failed recommendation
+    // included) routes THROUGH the closing pass too — the pass works
+    // its own settled worklist (the closable-enabled and verified
+    // entries) and ignores the holes. The holes stay the soft-exit
+    // truth AFTER the closing pass ran its worklist: the truth
+    // observation names the hole for the operator, the queue keeps it,
+    // the next pass re-enters (gap-safe).
     reconcile -> closing_pass [label="Reconciled", condition="preferred_label=\"Reconciled\""]
-    reconcile -> exit [x.kind="soft", label="Holes remain (queue stays, next pass re-enters)", condition="preferred_label=\"Holes remain\""]
+    reconcile -> closing_pass [label="Holes remain", condition="preferred_label=\"Holes remain\""]
     reconcile -> exit [x.kind="soft", label="Reconcile failed (queue stays, next pass re-enters)", condition="outcome=failed"]
     reconcile -> exit [x.kind="soft", label="Unrouted reconcile outcome"]
     // A policy fork proposes parked and CONTINUES through dispose and
@@ -363,7 +367,13 @@ digraph Adjudicator {
     fast_path -> exit [x.kind="soft", label="Fast path failed (queue stays, next pass re-enters)", condition="outcome=failed"]
 
     // The closing pass ends the pass: its refusals are retry semantics
-    // (radius open), never failures of the sweep.
+    // (radius open), never failures of the sweep. Under the
+    // holes-through routing this exit also ends a holes lap — the
+    // residual holes stay queued (the next pass re-enters); the
+    // reconcile's truth observation named them for the operator, and
+    // the output.closing deferral lists carry the residual state (the
+    // script's routing contract has the one "Closing pass done" label,
+    // so no exit here can name holes beyond that envelope).
     closing_pass -> exit [label="Closing pass done", condition="preferred_label=\"Closing pass done\""]
     closing_pass -> exit [x.kind="soft", label="Closing pass failed (settled queue stays, next pass re-enters)", condition="outcome=failed"]
     closing_pass -> exit [x.kind="soft", label="Unrouted closing outcome"]
