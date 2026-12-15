@@ -174,13 +174,16 @@ For ONE run per response, in order:
       blobs: no pull request exists and nothing landed on trunk, so
       there is no commit and no PR to cite, and the checkout carries no
       behavior to confirm. The patch itself is still reviewable: pull
-      the FULL patch through the run's blob pages (the run file reads),
-      and check EACH criterion against that diff. When the review
-      confirms the demand, record it as the landed-evidence note in its
-      blob spelling: a note with `fabro_observation_record` whose text
-      starts with `fact=blob-review-evidence` followed by THE ITEM KEY,
-      then the per-criterion outcomes against the patch and the
-      residual. That note is the landed-evidence class for the
+      the FULL patch through the run's blob pages — `fabro_run_diffs`
+      with the packet's run id enumerates the run's checkpoint diffs and
+      hands you their `blob://sha256/…` references, and `fabro_blob`
+      pages a reference's content by `offset` and `limit` until you have
+      read it whole — and check EACH criterion against that diff. When
+      the review confirms the demand, record it as the landed-evidence
+      note in its blob spelling: a note with `fabro_observation_record`
+      whose text starts with `fact=blob-review-evidence` followed by THE
+      ITEM KEY, then the per-criterion outcomes against the patch and
+      the residual. That note is the landed-evidence class for the
       blob-only shape — the dispose stage accepts the verified proposal
       on it exactly as on the tree-check note — and a blob-only packet
       without it can never reach a settling verdict (the packet cycle
@@ -266,7 +269,10 @@ reads a work item, `fabro_work_comments` reads the operator's answers
 on it (a parked run with a fresh operator comment is your signal to
 re-adjudicate it — the comment is the answer channel). `fabro_work_list`
 completes the item doors: the list for duplicate
-checks before you file the tranche demand. Verify before
+checks before you file the tranche demand. For the blob-only review
+class the diff pair joins the reads: `fabro_run_diffs` enumerates the
+judged run's checkpoint diffs (the entries carry the blob references)
+and `fabro_blob` pages their patch content. Verify before
 you propose; never recommend from the packet summary alone when a tool read
 could contradict it. One door reads from the PACKET first: a parked
 re-entry's `comments` field is the pre-fetched answer channel
