@@ -441,7 +441,7 @@ async fn supervisor_is_refused_outside_the_diff_records_with_a_reason() {
         let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
         assert_ne!(detail, "Access denied.", "no bare denial for {path}");
         assert!(
-            detail.contains("supervisor token reads only"),
+            detail.contains("cross-run token reads only"),
             "the refusal names the restriction for {path}: {detail}"
         );
     }
@@ -812,9 +812,12 @@ async fn the_runs_own_worker_keeps_its_unbounded_reads() {
     assert_eq!(body.len(), patch.len());
 }
 
-/// and the missing capability, not a bare "Access denied.".
+/// A run-tools worker whose run declares no grants is refused from the
+/// diff doors with the grant reason (denkhaus/work#2326), not a bare
+/// "Access denied.": the refusal names the missing `run_content_read`
+/// declaration and the run it is bound to.
 #[tokio::test]
-async fn worker_token_without_supervisor_scope_is_refused_from_the_diff_doors_with_a_reason() {
+async fn run_tools_worker_without_the_content_read_grant_is_refused_from_the_diff_doors() {
     let (_state, app) = jwt_auth_app();
     let user_jwt = issue_test_user_jwt();
     let target_run_id = create_run_with_bearer(&app, &user_jwt).await;
@@ -822,9 +825,13 @@ async fn worker_token_without_supervisor_scope_is_refused_from_the_diff_doors_wi
     let worker_token = issue_test_run_tools_worker_token(&origin_run_id);
     let blob_hash = BlobHash::new(b"patch");
 
+    // The granted class reads through the diff doors: the platform
+    // records and the checkpoint timeline (the fabro_run_diffs reads)
+    // and the artifacts blob door (the fabro_blob read). Without the
+    // declaration the refusal names the missing grant and the bound run.
     for path in [
         format!("/runs/{target_run_id}/petri/platform-records?kind=checkpoint"),
-        format!("/runs/{target_run_id}/petri/blobs/{blob_hash}"),
+        format!("/runs/{target_run_id}/blobs/{blob_hash}"),
         format!("/runs/{target_run_id}/timeline"),
     ] {
         let response = app
@@ -842,11 +849,199 @@ async fn worker_token_without_supervisor_scope_is_refused_from_the_diff_doors_wi
         let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
         assert!(
-            detail.contains("supervisor capability") && detail.contains(&origin_run_id.to_string()),
-            "the refusal names the cause for {path}: {detail}"
+            detail.contains("run_content_read") && detail.contains(&origin_run_id.to_string()),
+            "the refusal names the missing grant and the bound run for {path}: {detail}"
         );
         assert_ne!(detail, "Access denied.", "no bare denial for {path}");
     }
+
+    // The Petri store blob door is NOT the granted class's door: it
+    // stays the run's own worker's (the supervisor included), whatever
+    // the caller's workflow declares.
+    let petri_blob = get(
+        &app,
+        &format!("/runs/{target_run_id}/petri/blobs/{blob_hash}"),
+        &worker_token,
+    )
+    .await;
+    let body = response_json!(petri_blob, StatusCode::FORBIDDEN).await;
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("needs the supervisor capability"),
+        "the strict worker-store door keeps its own refusal: {detail}"
+    );
+}
+
+/// The declared-grant reader (denkhaus/work#2326): a run-tools worker of
+/// a run whose workflow declares `run_content_read = true` reads another
+/// run's diff inventory — the two record kinds, the patch blob, and the
+/// checkpoint timeline — the exact reads the adjudicate pass's
+/// `fabro_run_diffs` + `fabro_blob` review needs.
+#[tokio::test]
+async fn granted_run_tools_worker_reads_another_runs_diff_inventory() {
+    let (state, app) = jwt_auth_app();
+    let patch = b"diff --git a/a b/a\n+one\n";
+    state
+        .store_ref()
+        .blobs()
+        .write(patch)
+        .await
+        .expect("the patch blob stores");
+    let (run_id, _worker_token, _supervisor_token, patch_blob) =
+        run_with_checkpoint_patch(&app, patch).await;
+    let origin_run_id = RunId::new();
+    super::merge_door_tests::seed_run(
+        &state,
+        &origin_run_id,
+        "adjudicator",
+        fabro_types::settings::run::RunGrantsSettings {
+            run_content_read: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let reader_token = issue_test_run_tools_worker_token(&origin_run_id);
+
+    for kind in ["checkpoint", "run.diff"] {
+        let records = response_json!(
+            get(
+                &app,
+                &format!("/runs/{run_id}/petri/platform-records?kind={kind}"),
+                &reader_token,
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await;
+        let patches: Vec<&str> = records["records"]
+            .as_array()
+            .expect("a record list")
+            .iter()
+            .filter_map(|record| record["record"]["patch_blob"].as_str())
+            .collect();
+        if kind == "checkpoint" {
+            assert_eq!(patches, [patch_blob.to_string()], "kind {kind}");
+        } else {
+            assert!(
+                patches.is_empty(),
+                "no run-level diff was recorded: {patches:?}"
+            );
+        }
+    }
+
+    let body = response_bytes!(
+        get(
+            &app,
+            &format!("/runs/{run_id}/blobs/{patch_blob}"),
+            &reader_token
+        )
+        .await,
+        StatusCode::OK
+    )
+    .await;
+    assert_eq!(body, patch, "the granted reader pulls the patch blob");
+
+    let timeline = response_json!(
+        get(&app, &format!("/runs/{run_id}/timeline"), &reader_token).await,
+        StatusCode::OK
+    )
+    .await;
+    assert!(
+        timeline["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()),
+        "the granted reader reads the checkpoint timeline: {timeline}"
+    );
+}
+
+/// The grant buys the supervisor's bounds, not unlimited reads: an
+/// over-cap blob is refused with `supervisor_read_cap` and paged by
+/// `Range`, exactly the supervisor's treatment (work#1711) — the client's
+/// paging walk needs no change.
+#[tokio::test]
+async fn granted_blob_reads_are_bounded() {
+    let (state, app) = jwt_auth_app();
+    let patch = vec![b'a'; SUPERVISOR_READ_MAX_BYTES + 10];
+    state
+        .store_ref()
+        .blobs()
+        .write(&patch)
+        .await
+        .expect("the patch blob stores");
+    let (run_id, _worker_token, _supervisor_token, patch_blob) =
+        run_with_checkpoint_patch(&app, &patch).await;
+    let origin_run_id = RunId::new();
+    super::merge_door_tests::seed_run(
+        &state,
+        &origin_run_id,
+        "adjudicator",
+        fabro_types::settings::run::RunGrantsSettings {
+            run_content_read: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let reader_token = issue_test_run_tools_worker_token(&origin_run_id);
+    let path = format!("/runs/{run_id}/blobs/{patch_blob}");
+
+    let response = get(&app, &path, &reader_token).await;
+    let body = response_json!(response, StatusCode::PAYLOAD_TOO_LARGE).await;
+    assert_eq!(body["errors"][0]["code"], "supervisor_read_cap");
+
+    let last = SUPERVISOR_READ_MAX_BYTES;
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(api(&path))
+        .header(header::AUTHORIZATION, format!("Bearer {reader_token}"))
+        .header(header::RANGE, format!("bytes=0-{last}"))
+        .body(Body::empty())
+        .expect("the range request builds");
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the range request routes");
+    let page = response_bytes!(response, StatusCode::PARTIAL_CONTENT).await;
+    assert_eq!(page.len(), SUPERVISOR_READ_MAX_BYTES);
+    assert_eq!(page, patch[..SUPERVISOR_READ_MAX_BYTES]);
+}
+
+/// The grant stays narrow: a granted reader is still bound by the
+/// record-kind restriction — every kind beyond the diff inventory stays
+/// the run's own worker's.
+#[tokio::test]
+async fn granted_reader_is_refused_outside_the_diff_record_kinds() {
+    let (state, app) = jwt_auth_app();
+    let (run_id, _worker_token, _supervisor_token, _patch_blob) =
+        run_with_checkpoint_patch(&app, b"diff --git a/a b/a\n+one\n").await;
+    let origin_run_id = RunId::new();
+    super::merge_door_tests::seed_run(
+        &state,
+        &origin_run_id,
+        "adjudicator",
+        fabro_types::settings::run::RunGrantsSettings {
+            run_content_read: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let reader_token = issue_test_run_tools_worker_token(&origin_run_id);
+
+    let response = get(
+        &app,
+        &format!("/runs/{run_id}/petri/platform-records?kind=run.created"),
+        &reader_token,
+    )
+    .await;
+    let body = response_json!(response, StatusCode::FORBIDDEN).await;
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("cross-run token reads only"),
+        "the refusal names the record-kind restriction: {detail}"
+    );
 }
 
 #[tokio::test]

@@ -19,8 +19,8 @@ use tracing::warn;
 
 use super::super::{
     ApiError, AppState, ArtifactEntry, ArtifactKey, ArtifactListResponse, AsyncWriteExt, Body,
-    Bytes, CrossRunSupervisorRead, HashMap, IntoResponse, Json, NodeArtifact, Path, Query,
-    RequireRunBlob, RequireRunScoped, RequiredUser, Response, Router, RunArtifactEntry,
+    Bytes, CrossRunWorkerRead, HashMap, IntoResponse, Json, NodeArtifact, Path, Query,
+    RequireRunGrantedBlob, RequireRunScoped, RequiredUser, Response, Router, RunArtifactEntry,
     RunArtifactListResponse, RunId, StageArtifactEntry, State, StatusCode, WriteBlobResponse, get,
     header, octet_stream_response, parse_run_id_path, parse_stage_id_path, post,
     reject_if_archived, required_query_param, validate_relative_artifact_path,
@@ -71,8 +71,8 @@ async fn write_run_blob(
 }
 
 async fn read_run_blob(
-    RequireRunBlob(id, blob_hash): RequireRunBlob,
-    cross_run_supervisor: Option<CrossRunSupervisorRead>,
+    RequireRunGrantedBlob(id, blob_hash): RequireRunGrantedBlob,
+    cross_run_worker: Option<CrossRunWorkerRead>,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> Response {
@@ -89,8 +89,10 @@ async fn read_run_blob(
     };
     // The supervisor's read keeps the access it had (any blob of any run,
     // ADR-0046) and gains one bound (work#1711): never more than one
-    // bounded response. The run's own worker and users read as before.
-    if cross_run_supervisor.is_none() {
+    // bounded response. The granted reader (denkhaus/work#2326, the
+    // caller run's declared `run_content_read`) pays the same bound; the
+    // run's own worker and users read as before.
+    if cross_run_worker.is_none() {
         return octet_stream_response(bytes);
     }
     supervisor_bounded_blob(

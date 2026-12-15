@@ -41,7 +41,7 @@ use fabro_workflow::operations::{self, ForkTarget, ResolvedForkTarget, RunTimeli
 use tracing::{error, warn};
 
 use super::super::{
-    ApiError, AppState, RequireRunManagementTarget, RequireRunSelfReader, run_records,
+    ApiError, AppState, RequireRunGrantedReader, RequireRunManagementTarget, run_records,
 };
 use super::lifecycle::{
     ArchiveAction, clear_owner_park, queue_run, run_archive_operation, run_response,
@@ -78,10 +78,11 @@ struct ForkOutcome {
 
 /// The checkpoint timeline. A user reads it, the run's own worker reads
 /// it (work#1760's run-self read scope — `fabro_run_diffs` labels the
-/// run's diff inventory here from the reviewer seat), and so does the
-/// supervisor (ADR-0046).
+/// run's diff inventory here from the reviewer seat), the supervisor
+/// (ADR-0046), and — through the declared grant — a run whose workflow
+/// declares `run_content_read` (denkhaus/work#2326).
 async fn run_timeline(
-    RequireRunSelfReader(id): RequireRunSelfReader,
+    RequireRunGrantedReader(id): RequireRunGrantedReader,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     let projection = match run_records::require_projection(state.as_ref(), id).await {

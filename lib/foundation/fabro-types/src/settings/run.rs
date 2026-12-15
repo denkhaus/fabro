@@ -1115,6 +1115,17 @@ pub struct RunGrantsSettings {
     /// shape; the sweep-side guard (a closed work item) stays with the
     /// workflow's own scripts.
     pub run_resolve:        bool,
+    /// The runs may READ another run's content through the cross-run
+    /// read doors (denkhaus/work#2326): the diff inventory's two record
+    /// kinds (checkpoint, run.diff), the checkpoint timeline, and the
+    /// blob pages. READ-ONLY by construction — no write door consults
+    /// this grant — and every cross-run response stays under the
+    /// supervisor read bounds (ADR-0046, work#1711: the record-kind
+    /// restriction and the per-response byte cap a `Range` paging
+    /// client walks). The reviewer class this serves: an adjudicator's
+    /// judgment pass pulling a judged run's checkpoint patch through its
+    /// blob pages, the PR-less blob-only shape.
+    pub run_content_read:   bool,
 }
 
 impl RunGrantsSettings {

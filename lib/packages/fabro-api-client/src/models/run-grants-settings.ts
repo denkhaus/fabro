@@ -26,4 +26,12 @@ export interface RunGrantsSettings {
     'work_item_close': boolean;
     'merge': boolean;
     'resolve_push': boolean;
+    /**
+     * The runs may settle ANOTHER run\'s resumable park to the terminal verdict the run\'s own conclusion recorded (denkhaus/work#2081).
+     */
+    'run_resolve': boolean;
+    /**
+     * The runs may READ another run\'s content through the cross-run read doors (denkhaus/work#2326): the diff inventory\'s two record kinds (checkpoint, run.diff), the checkpoint timeline, and the blob pages, always under the supervisor read bounds. Read-only by construction: no write door consults it.
+     */
+    'run_content_read': boolean;
 }
