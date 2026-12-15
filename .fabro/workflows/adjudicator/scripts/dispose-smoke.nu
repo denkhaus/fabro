@@ -18,7 +18,10 @@
 #                                 OR the lap records the landed-evidence note
 #                                 for the item (work#2213) OR the lap records
 #                                 the blob-review-evidence note for the item
-#                                 (the PR-less blob-only class)
+#                                 (the PR-less blob-only class) OR the target
+#                                 carries the planner's verification-only note
+#                                 (work#2163 — the criteria-met record the
+#                                 blocked review judged)
 #   verified-refuses-merged-pr    the fold says landed work exists (merged PR)
 #   refused-requires-review-evidence the refusal names evidence beyond the packet
 #   parked-requires-fork-note     the lap's parked-fork note is present
@@ -358,6 +361,45 @@ write-shim-state $blobprose_state (base-state [
 ])
 let blobprose = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $blobprose_state [] $LAP_RUN (rec $RUN_BLOB "verified" (good-criteria) ["c1 PASS at src/lib.rs (blob diff)"]))
 assert-dispositioned "verified on blob-review prose without the head" $blobprose $blobprose_state $RUN_BLOB "verified-requires-landed-note"
+
+# --- Arm 10g (work#2163, the verification-only planner-evidence pass
+# path): the third planner-evidence source — the target carries the
+# planner's criteria-met note (the class the fast path parks), and the
+# blocked review's verified proposal with its tree checks marks. The
+# verification-only park reaches the verdict-authorized close instead
+# of bouncing to the operator disposition.
+const RUN_VERIFONLY = "01VER1FY0N000000000000000C"
+const VERIF_ONLY_PLANNER_NOTE = 'criteria met, no fix commit: denkhaus/work#31; per criterion: "the pins verify": PASS — test names grep green in the tree (landed in commit 1d26014b5); residual: none'
+let verifonly_state = (mktemp -t adjudicator-dispose-verifonly.XXXXXX.json)
+write-shim-state $verifonly_state (base-state [
+    {runId: $RUN_VERIFONLY, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $RUN_VERIFONLY 1 $VERIF_ONLY_PLANNER_NOTE)
+])
+let verifonly = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $verifonly_state [] $LAP_RUN (rec $RUN_VERIFONLY "verified" (good-criteria) ["c1 PASS at src/lib.rs (tree grep)"]))
+if $verifonly.exit_code != 0 {
+    fail $"the verification-only planner note must accept the verified verdict: ($verifonly.stderr | str substring 0..300)"
+}
+if ($verifonly.envelope | get -o preferred_next_label) != "Disposed, next" {
+    fail $"the verification-only accepted proposal routes to the settle filter: ($verifonly.envelope | get -o preferred_next_label)"
+}
+let verifonly_marks = ((open --raw $verifonly_state | from json) | get -o marks | default [] | where {|m| $m.runId == $RUN_VERIFONLY})
+if ($verifonly_marks | length) != 1 or ($verifonly_marks | get 0 | get verdict) != "verified" {
+    fail $"the verification-only note must accept the verified verdict: ($verifonly_marks | to json -r)"
+}
+
+# --- Arm 10h (the verification-only prefix discipline): prose that
+# merely mentions the criteria-met shape never satisfies the rule — the
+# deterministic head is the trigger, never a narration (the work#1419
+# discipline mirrored for the work#2163 spelling).
+let verifprose_state = (mktemp -t adjudicator-dispose-verifprose.XXXXXX.json)
+write-shim-state $verifprose_state (base-state [
+    {runId: $RUN_VERIFONLY, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $RUN_VERIFONLY 1 "the agent asked whether criteria met, no fix commit applies here — it does not, the demand is unmet")
+])
+let verifprose = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $verifprose_state [] $LAP_RUN (rec $RUN_VERIFONLY "verified" (good-criteria) ["c1 PASS at src/lib.rs (tree grep)"]))
+assert-dispositioned "verified on verification-only prose without the head" $verifprose $verifprose_state $RUN_VERIFONLY "verified-requires-landed-note"
 
 # --- Arm 11 (rule: verified-refuses-merged-pr): the fold says landed
 # work exists through the merge flow — a merged pull request owns the

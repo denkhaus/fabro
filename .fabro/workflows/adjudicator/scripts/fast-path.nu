@@ -90,6 +90,33 @@
 # or the operator dispositions it. The other parked shapes stay under
 # the work#1523 item-movement gate below.
 #
+# VERIFICATION-ONLY PARKS (work#2163, live specimens 2026-12-15: runs
+# 01M9VCHQ5YV49G656JPE90AA80 and 01M9V0H93CC74JZ0B5AX8EGYFW on
+# denkhaus/work#2095, 01M9VA8FJNZ9B1PXXD278CWTJQ and
+# 01M9V284XWS4P2CAZ7F38YBC0A on #1696): a develop run the planner
+# routed "Verification-only" (work#1994, two-branch-rule branch (b) —
+# the item's acceptance criteria are met by PRE-EXISTING tree state,
+# no referencing commit) concludes through the already_landed_park
+# node: blocked(parked), claim pinned, carrying the planner's evidence
+# note (`criteria met, no fix commit: <item key>; per criterion: ...
+# PASS ...`). The old shape ran this run through the trivial mass and
+# REFUSED it — the refusal released the claim (the work#1300 burn
+# again: #1696 and #2095 each re-claimed and re-parked), settled the
+# verdict, and left the run standing parked OUTSIDE every queue (the
+# plain merge anti-join hides a settled park, the closing worklists
+# read enabled/verified only, the settle sweeps guard on the item's
+# closed state). This class gives the shape the work#1419 treatment:
+# a verdict-less run carrying the note parks DIRECTLY, LLM-free, with
+# the matched note VERBATIM as the verdict rationale (the claim stays
+# pinned), and the parked re-entry is UNGATED like the already-landed
+# park — the note is EVIDENCE, never the verdict: whether each
+# criterion really holds in the tree is the agent pass's blocked
+# review (the packet carries the note in its context), whose
+# merge=verified proposal rides the existing chain to the close.
+# The note prefix is the only trigger (the work#1419 prefix
+# discipline); the fast path never verifies criteria itself and never
+# auto-closes from the note.
+#
 # FACT FAILURE DISCIPLINE (user decision 2026-11-01): a door call that
 # fails FAILS THE STAGE — exit non-zero, the engine retries; never
 # absorb a failed read or write.
@@ -98,6 +125,7 @@ use ../../../scripts/lib/fact_head.nu [parse-head, head-of]
 use ../../../scripts/lib/terminal_status.nu [is-human-needed-kind, is-finished-park]
 use ../../../scripts/lib/lap_transport.nu [
     routed-notes, has-already-landed-note, already-landed-note-of, packets-note
+    has-verification-only-note, verification-only-note-of
 ]
 use ../../../scripts/lib/work_channel.nu [
     server, cli, observation-list-argv, observation-record-argv, work-radius-argv, work-show-argv, work-comments-argv, read-queue-hard, mark-run-hard, emit-envelope, title-own-run
@@ -315,6 +343,7 @@ def main [--smoke]: nothing -> nothing {
     mut marked_refused = []
     mut parked_human = []
     mut parked_landed = []
+    mut parked_verification = []
     mut skipped_parked = []
     mut parked_waiting = []
     mut parked_sweep = []
@@ -343,10 +372,14 @@ def main [--smoke]: nothing -> nothing {
             # pass's blocked review verifies it against the tree and
             # settles it with merge=verified (the run then leaves the
             # queue, so the re-entry is bounded by the review itself).
-            # The gate cannot feed itself for every other park: the
+            # work#2163: the verification-only park joins that set —
+            # the planner's criteria-met note is EVIDENCE the blocked
+            # review judges, never a verdict the gate may starve. The
+            # gate cannot feed itself for every other park: the
             # operator's comment stays the mover.
             let landed = (has-already-landed-note $observations)
-            let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at)) and (not $landed)
+            let verification_only = (has-verification-only-note $observations)
+            let gated = (not ($work_item | is-empty)) and (not (item-moved-after-run $item_updated $completed_at)) and (not $landed) and (not $verification_only)
             # work#1953: the parked sweep surface — EVERY parked entry
             # the queue holds (gated AND re-entered alike) rides the
             # adjudication record with the claim's item/project for the
@@ -413,6 +446,23 @@ def main [--smoke]: nothing -> nothing {
             $parked_landed = ($parked_landed | append $run_id)
             continue
         }
+        if (has-verification-only-note $observations) {
+            # work#2163: the verification-only park (work#1994's route,
+            # the live 2026-12-15 shape) parks DIRECTLY, LLM-free — the
+            # planner's criteria-met note rides the park VERBATIM as
+            # the verdict rationale. The claim stays pinned (parked
+            # holds it; the old shape ran these runs into the
+            # trivial-mass refusal, which released the claim and left
+            # the park standing outside every queue). The park re-enters
+            # UNGATED next lap (the gate above) and the agent pass's
+            # blocked review verifies the note's per-criterion evidence
+            # against the tree — the note is evidence, never the
+            # verdict; the fast path never auto-closes from it.
+            let verification_note = (verification-only-note-of $observations | default '')
+            mark-run $run_id "parked" $verification_note
+            $parked_verification = ($parked_verification | append $run_id)
+            continue
+        }
         let painpoints = (distinct-painpoints $observations)
         let routed = (routed-notes $observations)
         if ($work_item | is-empty) and (not $has_pr) and ($routed | is-empty) {
@@ -473,8 +523,8 @@ def main [--smoke]: nothing -> nothing {
     # the board tile — the operator reads what THIS pass did without
     # opening the run, the parked classes named (work#1419: the park is
     # the attention signal). Advisory (work_channel::title-own-run).
-    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting; \(($skipped_zero_work | length)\) zero-work skipped($more)"
-    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_waiting | length)\) parked waiting \(work#1523\); \(($skipped_zero_work | length)\) zero-work skipped \(work#2171\); \(($parked_sweep | length)\) parked sweep entries \(work#1953\)"
+    title-own-run $CALLER $"Adjudicator: marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\); \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed + \(($parked_verification | length)\) verification-only parked; \(($parked_waiting | length)\) parked waiting; \(($skipped_zero_work | length)\) zero-work skipped($more)"
+    print $"($CALLER): marked \(($marked_enabled | length)\) enabled, \(($marked_refused | length)\) refused; \(($packets | length)\) packet\(s\) for the agent pass; \(($parked_human | length)\) human-needed + \(($parked_landed | length)\) already-landed parked; \(($parked_verification | length)\) verification-only parks \(work#2163\); \(($parked_waiting | length)\) parked waiting \(work#1523\); \(($skipped_zero_work | length)\) zero-work skipped \(work#2171\); \(($parked_sweep | length)\) parked sweep entries \(work#1953\)"
 
     # The packet-list contract (work#1615): the reconcile stage after
     # the agent pass classifies exactly THESE runs from the queue
@@ -498,6 +548,10 @@ def main [--smoke]: nothing -> nothing {
         marked_refused: $marked_refused,
         parked_human_needed: $parked_human,
         parked_already_landed: $parked_landed,
+        # work#2163: the verification-only parks (the criteria-met
+        # note) — parked LLM-free, re-entering ungated for the agent
+        # pass's blocked review.
+        parked_verification_only: $parked_verification,
         parked_reentered: $skipped_parked,
         parked_waiting: $parked_waiting,
         # work#1953: the stale-park sweep surface for the settle stage —

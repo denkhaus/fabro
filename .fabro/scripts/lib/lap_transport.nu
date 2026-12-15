@@ -69,6 +69,14 @@ const HEADS = {
     # The planner's already-landed evidence note (work#1419), a
     # prompt-mandated prefix: `already landed: <item key> — ...`
     already_landed: 'already landed:'
+    # The planner's verification-only evidence note (work#1994, the
+    # two-branch-rule branch (b)), a prompt-mandated prefix — the
+    # criteria-met-no-fix-commit token below: the item's acceptance
+    # criteria are met by PRE-EXISTING tree state and no referencing
+    # commit exists. The parked-run trigger beside the already-landed
+    # head (work#2163: the fast path refused these parks — the note
+    # prefix is the one deterministic surface they carry).
+    verification_only: 'criteria met, no fix commit:'
     # The adjudicate pass's recommendation note (work#2176, ADR-0061
     # decision 5): `recommend: <run> <field>=<value> because ...` — the
     # agent's evidence record for the proposal it handed the dispose
@@ -278,6 +286,31 @@ export def already-landed-note-of [observations: list<any>]: nothing -> any {
 # already-landed-note-of's verbatim capture.
 export def has-already-landed-note [observations: list<any>]: nothing -> bool {
     (already-landed-note-of $observations) != null
+}
+
+# The FIRST of the run's observations carrying the planner's
+# VERIFICATION-ONLY evidence note (work#1994, the two-branch-rule
+# branch (b)) — its text VERBATIM (the mandated prefix `criteria met,
+# no fix commit: <item key>; per criterion: <criterion>: PASS (<how
+# verified>), ...; residual: ...`, the develop planner prompt; the
+# matched text is returned untouched, case and whitespace as
+# recorded), null when no note matches. The prefix is the
+# deterministic trigger — prose that merely mentions the shape never
+# triggers (the work#1419 prefix discipline). This note is the parked
+# run's evidence surface (work#2163): its per-criterion PASS records
+# are what the blocked review verifies against the tree.
+export def verification-only-note-of [observations: list<any>]: nothing -> any {
+    let matches = ($observations
+        | where {|o| ($o.category? == 'note')}
+        | where {|o| ($o.text | str trim | str lowercase | str starts-with ($HEADS.verification_only | str lowercase))})
+    if ($matches | is-empty) { null } else { $matches | first | get text }
+}
+
+# Pure: whether the observations carry the planner's VERIFICATION-ONLY
+# evidence note — the parked trigger beside
+# verification-only-note-of's verbatim capture.
+export def has-verification-only-note [observations: list<any>]: nothing -> bool {
+    (verification-only-note-of $observations) != null
 }
 
 # Pure (work#2213): whether the LAP's own observations carry a
