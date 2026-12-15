@@ -553,6 +553,177 @@ if ($landed_packets.0.verdict | default '') != "parked" {
 }
 rm -f $landed_reentry_state
 
+# --- work#2163: the verification-only park. The live 2026-12-15 shape
+# (runs 01M9VCHQ5YV49G656JPE90AA80 and 01M9V0H93CC74JZ0B5AX8EGYFW on
+# denkhaus/work#2095, 01M9VA8FJNZ9B1PXXD278CWTJQ and
+# 01M9V284XWS4P2CAZ7F38YBC0A on #1696): a develop run the planner
+# routed "Verification-only" (work#1994 — the item's criteria are met
+# by pre-existing tree state, no referencing commit) stands
+# blocked(parked) carrying the criteria-met note, and the fast path's
+# trivial mass REFUSED it: the refusal released the pinned claim,
+# settled the verdict, and left the park standing outside every queue
+# (the plain merge anti-join hides a settled park; the closing
+# worklists read enabled/verified only; the settle sweeps guard on the
+# item's closed state). LAP 1 (verdict-less entries): the new arm
+# parks the note-carrying run LLM-free with the note VERBATIM as the
+# rationale — the claim stays pinned (no refused mark) — while the
+# prefix discipline keeps the prose-mention control trivial. LAP 2:
+# the park re-enters UNGATED (the work#1968 mirror — the note is
+# EVIDENCE for the agent pass's blocked review, never the verdict, and
+# a stale item must not starve it), while the policy-fork park WITHOUT
+# the evidence token stays gated. The chain then runs as pinned for
+# the already-landed shape: the blocked review's merge=verified
+# settles the park, the closing pass closes the item, the claim lands,
+# and the park resolves off the blocked column.
+const VERIF_ONLY_NOTE = 'criteria met, no fix commit: denkhaus/work#8; per criterion: "the vendor pins verify": PASS — test names grep green in the tree (landed in commit 1d26014b5); residual: none'
+const verif_fixture = {
+    items: [
+        {itemKey: "denkhaus/work#8", title: "The criteria-met item", body: "the item body", state: "open", labels: [], updatedAt: "2026-12-15T08:00:00Z"}
+        {itemKey: "denkhaus/work#9", title: "The prose-mention item", body: "the item body", state: "open", labels: []}
+        {itemKey: "denkhaus/work#10", title: "The policy fork", body: "the item body", state: "open", labels: [], updatedAt: "2026-12-15T08:00:00Z"}
+    ],
+    claims: [
+        {claimId: "c2163", itemKey: "denkhaus/work#8", runId: "01VERIFONLYPARK00000000", lane: "develop", state: "granted", projectId: "fabro"}
+    ],
+    nextKey: 9400, log: [],
+    runs: [
+        # LAP 1: the verdict-less finished park carrying the planner's
+        # verification-only evidence note — the exact production shape.
+        {runId: "01VERIFONLYPARK00000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the verification-only park", pullRequest: null, claimedItem: "denkhaus/work#8", project: "fabro", completedAt: "2026-12-15T09:00:00Z"}
+        # The CONTROL: the trivial shape whose note only MENTIONS the
+        # token mid-prose — the prefix is the trigger, the run stays
+        # trivial (enabled).
+        {runId: "01VERIFPROSE000000000000", workflowSlug: "develop", status: "succeeded", title: "the prose-mention control", pullRequest: {owner: "denkhaus", repo: "fabro", number: 801}, claimedItem: "denkhaus/work#9", project: "fabro"}
+        # The NEGATIVE re-entry arm: a parked policy fork WITHOUT the
+        # evidence token — gated (the item never moved), never detected
+        # by the new class.
+        {runId: "01POLICYFORKPARK00000000", workflowSlug: "develop", status: "blocked", blockedReason: "parked", title: "the gated policy fork", pullRequest: null, claimedItem: "denkhaus/work#10", project: "fabro", completedAt: "2026-12-15T09:00:00Z"}
+    ],
+    marks: [
+        {runId: "01POLICYFORKPARK00000000", field: "merge", verdict: "parked", byRun: "01PREVPASS0000000000000000"}
+    ],
+    observations: [
+        {runId: "01VERIFONLYPARK00000000", seq: 1, category: "note", text: $VERIF_ONLY_NOTE}
+        {runId: "01VERIFPROSE000000000000", seq: 1, category: "note", text: "the operator asked whether criteria met, no fix commit applies — it does not, the fix is missing"}
+        {runId: "01POLICYFORKPARK00000000", seq: 1, category: "note", text: "parked-fork: should the residual file as unfinished or exempt?"}
+    ],
+    radius: {}
+}
+let verif_state = (mktemp -t adjudicator-verif-only.XXXXXX.json)
+write-shim-state $verif_state $verif_fixture
+let vlap1 = (drive-envelope ($SCRIPTS_DIR | path join "fast-path.nu") $verif_state [] $ADJUDICATOR_RUN)
+if $vlap1.exit_code != 0 {
+    fail $"the verification-only lap 1 must exit 0: ($vlap1.stderr | str substring 0..300)"
+}
+let v1 = ($vlap1.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+if $v1 == null {
+    fail $"lap 1 must carry output.adjudication: ($vlap1.envelope | to json -r)"
+}
+# LAP 1 routing: the direct parks are marks, not packets — the lap
+# parks the evidence-carrying run, waits on the gated fork, enables
+# the control. The parked-only sweep label rides the one queued park.
+if ($vlap1.envelope | get -o preferred_next_label) != "Parks pending sweep" {
+    fail $"lap 1 routes the sweep label — no packet exists yet: ($vlap1.envelope | to json -r)"
+}
+if ($v1 | get -o packets | default [] | get -o run_id | default []) != [] {
+    fail $"lap 1 must packet nothing — the verification-only park parks directly: ($v1 | to json -r)"
+}
+if ($v1 | get -o parked_verification_only | default []) != ["01VERIFONLYPARK00000000"] {
+    fail $"lap 1 must name the verification-only park: ($v1 | to json -r)"
+}
+if ($v1 | get -o parked_waiting | default []) != ["01POLICYFORKPARK00000000"] {
+    fail $"the policy fork WITHOUT the evidence token stays gated — the new class must not catch it: ($v1 | to json -r)"
+}
+let v1_marks = ((open --raw $verif_state | from json | get -o marks | default []) | where {|m| $m.byRun == $ADJUDICATOR_RUN })
+if (($v1_marks | where {|m| $m.runId == "01VERIFONLYPARK00000000" and $m.verdict == "parked"}) | length) != 1 {
+    fail $"the verification-only park must park exactly once: ($v1_marks | to json -r)"
+}
+if (($v1_marks | where {|m| $m.verdict == "refused"}) | length) != 0 {
+    fail $"no refused mark may ride the class — the refusal releases the pinned claim \(the production burn\): ($v1_marks | to json -r)"
+}
+if (($v1_marks | where {|m| $m.runId == "01VERIFPROSE000000000000" and $m.verdict == "enabled"}) | length) != 1 {
+    fail $"the prose-mention control stays trivial \(enabled\) — the prefix is the trigger: ($v1_marks | to json -r)"
+}
+# The park carries the matched note VERBATIM as its rationale
+# (the work#1419 fold — the operator reads the exact evidence).
+let v1_log = (open --raw $verif_state | from json | get -o log | default [])
+let want_vrationale = ('verdict: 01VERIFONLYPARK00000000 merge=parked — ' + $VERIF_ONLY_NOTE)
+if ((($v1_log | where {|l| $l.flags?.category? == "note" and ($l.flags?.text? | default '') == $want_vrationale }) | length) != 1) {
+    fail $"lap 1 must record the verification-only note verbatim as exactly one verdict-rationale record \(wanted: ($want_vrationale)\)"
+}
+# LAP 2: the park re-enters UNGATED (the work#1968 mirror) — the item
+# never moved, the evidence re-entry rides the agent pass anyway.
+let vlap2 = (drive-envelope ($SCRIPTS_DIR | path join "fast-path.nu") $verif_state [] $ADJUDICATOR_RUN)
+if $vlap2.exit_code != 0 {
+    fail $"the verification-only lap 2 must exit 0: ($vlap2.stderr | str substring 0..300)"
+}
+if ($vlap2.envelope | get -o preferred_next_label) != "Runs pending adjudication" {
+    fail $"lap 2 must route the packet to the agent pass: ($vlap2.envelope | to json -r)"
+}
+let v2 = ($vlap2.envelope | get -o context_updates | default {} | get -o "output.adjudication" | default null)
+let v2_packets = ($v2 | get -o packets | default [])
+if (($v2_packets | get -o run_id | default []) != ["01VERIFONLYPARK00000000"]) {
+    fail $"lap 2 must re-enter the verification-only park UNGATED as the lap's packet: ($v2_packets | to json -r)"
+}
+let v2_packet = ($v2_packets | get 0)
+if ($v2_packet.verdict | default '') != "parked" or ($v2_packet.work_item | default '') != "denkhaus/work#8" {
+    fail $"the re-entry packet names the park and its held claim's item: ($v2_packet | to json -r)"
+}
+if (not (($v2_packet.notes | default []) | any {|n| $n == $VERIF_ONLY_NOTE })) {
+    fail $"the packet carries the evidence note in its context for the blocked review: ($v2_packet | to json -r)"
+}
+if ($v2 | get -o parked_waiting | default []) != ["01POLICYFORKPARK00000000"] {
+    fail $"the evidence-less policy fork still waits in lap 2 — the new class never catches it: ($v2 | to json -r)"
+}
+if ($v2 | get -o parked_verification_only | default []) != [] {
+    fail $"lap 2 parks nothing — a parked shape re-enters as a packet, never a second park: ($v2 | to json -r)"
+}
+if ((($v2 | get -o parked_sweep | default []) | where {|e| $e.run_id == "01VERIFONLYPARK00000000" }) | length) != 1 {
+    fail $"the park rides the sweep surface with its claim: ($v2 | to json -r)"
+}
+# The fast path never re-marks a parked run: exactly one mark (lap 1's
+# park) across both laps.
+let v2_marks = ((open --raw $verif_state | from json | get -o marks | default []) | where {|m| $m.byRun == $ADJUDICATOR_RUN and $m.runId == "01VERIFONLYPARK00000000" })
+if (($v2_marks | length) != 1) {
+    fail $"the verification-only park carries exactly one mark across both laps: ($v2_marks | to json -r)"
+}
+# THE CHAIN (pinned for the already-landed shape, work#2155): the
+# blocked review verifies the note's per-criterion evidence against
+# the tree and the dispose stage writes merge=verified; the closing
+# pass then closes the item, the claim lands, and the park resolves
+# off the blocked column — the sweep drives the run-resolve door.
+let verif_settle = (do {
+    with-env (shim-env $SHIM $verif_state) {
+        with-env {FABRO_RUN_ID: $ADJUDICATOR_RUN} {
+            ^nu $SHIM run mark "01VERIFONLYPARK00000000" merge=verified --server "http://127.0.0.1:1"
+        }
+    }
+} | complete)
+if $verif_settle.exit_code != 0 {
+    fail $"the blocked review's settle mark must record through the verdict door: ($verif_settle.stderr | str substring 0..300)"
+}
+let verif_closing = (drive-envelope ($SCRIPTS_DIR | path join "closing-pass.nu") $verif_state [] $ADJUDICATOR_RUN)
+if $verif_closing.exit_code != 0 {
+    fail $"the closing pass must land the verified park's item: ($verif_closing.stderr | str substring 0..300)"
+}
+let verif_rec = ($verif_closing.envelope | get -o context_updates | default {} | get -o "output.closing" | default null)
+if ($verif_rec | get -o landed | default []) != ["denkhaus/work#8"] {
+    fail $"the verified park's item closes on the verdict: ($verif_rec | to json -r)"
+}
+if ($verif_rec | get -o resolved_parks | default []) != ["01VERIFONLYPARK00000000"] {
+    fail $"the verified park resolves off the blocked column — the claim landed, nothing holds it: ($verif_rec | to json -r)"
+}
+let verif_final = (open --raw $verif_state | from json)
+let verif_item = ($verif_final | get -o items | default [] | where {|it| $it.itemKey == "denkhaus/work#8"} | get -o 0 | default {})
+if ($verif_item | get -o state | default '') != "closed" {
+    fail $"the item closed on the verdict: ($verif_final | get -o items | to json -r)"
+}
+let verif_status = ($verif_final | get -o runs | default [] | where {|r| $r.runId == "01VERIFONLYPARK00000000"} | get -o 0 | default {} | get -o status | default '')
+if ($verif_status | str starts-with "blocked") {
+    fail $"the settled park left the blocked column: ($verif_status)"
+}
+rm -f $verif_state
+
 # --- work#2155: the blocked parks reach the sweep. The production
 # shape of 2026-12-11: a develop run concluded blocked(parked) — the
 # deadlock park — holding a granted claim on an item whose fix merged,
@@ -914,7 +1085,7 @@ rm -f $graph_ok $graph_none
 
 rm -f $state $empty_state
 end-fail-gate
-print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), the zero-work shapes skip LLM-free and the lane-drained filing still packets (work#2171), the verdict door's settled answer is the benign settled-skip (work#2171), the settle chain lands: agent verdict merge=verified, item closes, park resolves, no third lap (work#2165), fact-head dedupe, filter, routing envelope"
+print "adjudicator-fast-path-smoke: ok — trivial marks split by pull request, packets for painpoint/radius/parked runs, the parked re-entry gate (fresh item movement re-enters, stale waits, work#1523), already-landed parks with the claim pinned and the note verbatim (work#1419 fold), blocked finished parks reach the sweep, park with their note and re-enter ungated (work#2155), verification-only parks park on the criteria-met note with the claim pinned, re-enter ungated and ride the verified chain while evidence-less forks stay gated (work#2163), the zero-work shapes skip LLM-free and the lane-drained filing still packets (work#2171), the verdict door's settled answer is the benign settled-skip (work#2171), the settle chain lands: agent verdict merge=verified, item closes, park resolves, no third lap (work#2165), fact-head dedupe, filter, routing envelope"
 
 # Sourcing fast-path.nu imports its `def main`; nu auto-invokes it after
 # the top level runs — exit explicitly so the smoke never reaches it.

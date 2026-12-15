@@ -62,7 +62,14 @@
 #                                                  evidence note for
 #                                                  the item — the
 #                                                  work#2213 class plus
-#                                                  the blob spelling)
+#                                                  the blob spelling —
+#                                                  OR the planner's
+#                                                  verification-only
+#                                                  note on the target,
+#                                                  work#2163: the
+#                                                  criteria-met record
+#                                                  the blocked review
+#                                                  judged)
 #   verified-refuses-merged-pr          verified   the fold says landed
 #                                                  work exists through
 #                                                  the merge flow (the
@@ -148,7 +155,7 @@
 # RECOMMENDATION is rule 1's disposition, never a stage failure.
 
 use ../../../scripts/lib/lap_transport.nu [
-    has-already-landed-note, has-in-lap-landed-evidence, parked-fork-runs,
+    has-already-landed-note, has-in-lap-landed-evidence, has-verification-only-note, parked-fork-runs,
     dispose-refused-note, is-ulid
 ]
 use ../../../scripts/lib/work_channel.nu [
@@ -167,7 +174,7 @@ const RULES = [
     {id: 'verdict-in-grammar', applies: 'all', why: 'the proposed verdict is one of the four verdicts the door writes'}
     {id: 'criteria-cited', applies: 'all', why: 'the proposal cites what it checked: non-empty criteria of claim+source records'}
     {id: 'verified-requires-tree-checks', applies: 'verified', why: 'the per-criterion evidence rides the proposal (tree reads or the blob-diff review)'}
-    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the landed-evidence class — the planner note on the target, the lap landed-evidence note for the item (work#2213), or the lap blob-review-evidence note for the item'}
+    {id: 'verified-requires-landed-note', applies: 'verified', why: 'verified is the landed-evidence class — the planner note on the target (the already-landed note or the verification-only note, work#2163), the lap landed-evidence note for the item (work#2213), or the lap blob-review-evidence note for the item'}
     {id: 'verified-refuses-merged-pr', applies: 'verified', why: 'the fold says landed work exists through the merge flow — no second vouch'}
     {id: 'refused-requires-review-evidence', applies: 'refused', why: 'the refusal names evidence beyond the packet summary and never reasons from the missing pull request'}
     {id: 'parked-requires-fork-note', applies: 'parked', why: 'the lap carries the parked-fork operator question before the park writes'}
@@ -263,11 +270,20 @@ def rule-fails [
             # (work#1419/#1968) OR the lap's own landed-evidence note
             # for the packet's item (the tree check's record, or the
             # blob-diff review note for a patch that exists ONLY as
-            # checkpoint blobs — no commit, no pull request). The
-            # work#2165 protection is untouched: every source is a
-            # recorded observation, never assertion, and the item
-            # reference binds the evidence to THIS packet.
+            # checkpoint blobs — no commit, no pull request). work#2163
+            # adds the planner's verification-only note on the target as
+            # the third planner-evidence source: the criteria-met record
+            # the blocked review judged per criterion (the packet's
+            # evidence note for the class the fast path parks — without
+            # it the verified proposal bounces to the operator and the
+            # item never closes). The work#2165 protection is untouched:
+            # every source is a recorded observation, never assertion,
+            # and the item reference binds the LAP's evidence to THIS
+            # packet (the planner notes ride the target's own claim).
             if (has-already-landed-note $target_observations) {
+                return null
+            }
+            if (has-verification-only-note $target_observations) {
                 return null
             }
             let item = ($entry | default {} | get -o work_item | default '')
