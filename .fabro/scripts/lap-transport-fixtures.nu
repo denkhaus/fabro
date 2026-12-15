@@ -133,6 +133,17 @@ expect (has-in-lap-landed-evidence [(obs 'landed-evidence: denkhaus/work#9 — f
 expect (has-in-lap-landed-evidence [(obs 'the tree check confirmed the fix for denkhaus/work#4')] 'denkhaus/work#4') false "prose without the head never matches"
 expect (has-in-lap-landed-evidence [(obs 'landed-evidence: denkhaus/work#4 — fix in 6d7cf0f0b')] '') false "an empty item reference matches nothing"
 
+# --- 6c. the blob-review-evidence spelling (the PR-less blob-only
+# class): the `fact=blob-review-evidence` head is a landed-evidence
+# spelling — same item-key join, same case/whitespace tolerance, prose
+# under another head never matches, and the note never settles (the
+# dispose mark does).
+expect (has-in-lap-landed-evidence [(obs 'fact=blob-review-evidence denkhaus/work#6 — patch pulled through the checkpoint blob pages; per criterion: c1 PASS (blob); residual: none')] 'denkhaus/work#6') true "the blob-review-evidence note matches its item"
+expect (has-in-lap-landed-evidence [(obs '  FACT=BLOB-REVIEW-EVIDENCE denkhaus/work#7 — per criterion: c1 PASS')] 'denkhaus/work#7') true "the blob head match is case- and whitespace-tolerant"
+expect (has-in-lap-landed-evidence [(obs 'fact=blob-review-evidence denkhaus/work#9 — per criterion: c1 PASS')] 'denkhaus/work#4') false "blob evidence for another item never verifies this packet"
+expect (has-in-lap-landed-evidence [(obs 'the agent reviewed the blob pages for denkhaus/work#4')] 'denkhaus/work#4') false "prose without a landed head never matches"
+expect (settled-runs [(obs 'fact=blob-review-evidence denkhaus/work#4 — per criterion: c1 PASS')]) [] "the blob evidence note never settles — the dispose mark does"
+
 # --- 7. routed notes (work#1146): the registry's classes escalate.
 expect (routed-notes [
     (obs "fact=lane-drained lane=develop\nthe develop lane holds no open item")
@@ -163,7 +174,7 @@ expect (is-ulid "too-short") false "a token that is not 26 chars never passes"
 # file plus its smoke" criterion: the grammar's home is singular.
 let MODULE = ($DIR | path join 'lib' 'lap_transport.nu')
 let module_text = (open --raw $MODULE)
-for needle in ['verdict:' 'parked-fork:' 'park-resolved:' 'packets_emitted' 'already landed:' 'landed-evidence:' 'lane-drained'] {
+for needle in ['verdict:' 'parked-fork:' 'park-resolved:' 'packets_emitted' 'already landed:' 'landed-evidence:' 'blob-review-evidence' 'lane-drained'] {
     if not ($module_text | str contains $needle) {
         fail $"the module must name the head \($needle\) — the registry's home"
     }

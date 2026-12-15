@@ -90,6 +90,15 @@ const HEADS = {
     # the work#2165 protection intact (evidence sits in recorded
     # observations, never in assertion).
     landed_evidence: 'landed-evidence:'
+    # The adjudicate pass's blob-diff review evidence note (the
+    # PR-less blob-only class): `fact=blob-review-evidence <item key> —
+    # per criterion: ...` — the agent pulled the run's FULL patch
+    # through the checkpoint blob pages and reviewed it per criterion.
+    # The landed-evidence spelling for a patch that exists ONLY as
+    # checkpoint blobs (no commit, no pull request to cite). NOT a
+    # settling head: the dispose stage's verified rule reads it beside
+    # `landed-evidence:`, the work#2165 protection intact.
+    blob_review_evidence: 'fact=blob-review-evidence'
 }
 
 # The note heads that drop a packet in the settle filter (work#1906,
@@ -271,17 +280,24 @@ export def has-already-landed-note [observations: list<any>]: nothing -> bool {
     (already-landed-note-of $observations) != null
 }
 
-# Pure (work#2213): whether the LAP's own observations carry the
-# landed-evidence note for the ITEM — the `landed-evidence:` head the
-# adjudicate prompt mandates for a verified proposal whose packet has
-# no planner note, the item key the join. Evidence for another item
-# never verifies this packet, and prose that merely mentions the item
-# under another head never matches.
+# Pure (work#2213): whether the LAP's own observations carry a
+# landed-evidence note for the ITEM — the item key is the join. Two
+# spellings qualify: the `landed-evidence:` head the adjudicate prompt
+# mandates when the packet has no planner note and the tree check ran,
+# and the `fact=blob-review-evidence` head for a patch that exists ONLY
+# as checkpoint blobs (no commit, no pull request — the agent pulled
+# the full patch through the blob pages and reviewed it per criterion).
+# Evidence for another item never verifies this packet, and prose that
+# merely mentions the item under another head never matches.
 export def has-in-lap-landed-evidence [observations: list<any>, item_key: string]: nothing -> bool {
     if ($item_key | is-empty) { return false }
+    let heads = [$HEADS.landed_evidence $HEADS.blob_review_evidence]
     not (($observations
         | where {|o| ($o.category? == 'note')}
-        | where {|o| ($o.text | str trim | str lowercase | str starts-with ($HEADS.landed_evidence | str lowercase))}
+        | where {|o|
+            let lowered = ($o.text | str trim | str lowercase)
+            ($heads | any {|head| ($lowered | str starts-with ($head | str lowercase))})
+        }
         | where {|o| ($o.text | str contains $item_key)}
         | is-empty))
 }

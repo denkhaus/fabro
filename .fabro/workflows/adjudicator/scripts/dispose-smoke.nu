@@ -16,7 +16,9 @@
 #   verified-requires-tree-checks the already-landed tree evidence rides the proposal
 #   verified-requires-landed-note the target carries the already-landed note
 #                                 OR the lap records the landed-evidence note
-#                                 for the item (work#2213)
+#                                 for the item (work#2213) OR the lap records
+#                                 the blob-review-evidence note for the item
+#                                 (the PR-less blob-only class)
 #   verified-refuses-merged-pr    the fold says landed work exists (merged PR)
 #   refused-requires-review-evidence the refusal names evidence beyond the packet
 #   parked-requires-fork-note     the lap's parked-fork note is present
@@ -225,6 +227,19 @@ write-shim-state $nopr_state (base-state [(run-entry $RUN_NOPR null)] [])
 let nopr = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $nopr_state [] $LAP_RUN (rec $RUN_NOPR "enabled" (good-criteria) []))
 assert-dispositioned "enabled without a pull request" $nopr $nopr_state $RUN_NOPR "enabled-requires-pull-request"
 
+# --- Arm 7b (the enabled arms are UNCHANGED by the blob class): a lap
+# carrying the blob-review-evidence note for the item never substitutes
+# the pull request — enabled stays the with-PR verdict, and the lap
+# evidence never leaks into the enabled grammar.
+let eblob_state = (mktemp -t adjudicator-dispose-eblob.XXXXXX.json)
+write-shim-state $eblob_state (base-state [
+    {runId: $RUN_NOPR, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "fact=blob-review-evidence denkhaus/work#31 — patch pulled through the checkpoint blob pages; per criterion: c1 PASS (blob); residual: none")
+])
+let eblob = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $eblob_state [] $LAP_RUN (rec $RUN_NOPR "enabled" (good-criteria) []))
+assert-dispositioned "enabled with lap blob evidence but no PR" $eblob $eblob_state $RUN_NOPR "enabled-requires-pull-request"
+
 # --- Arm 8 (rule: landed-note-refuses-enabled): the class table parks
 # landed work — an enabled proposal on an already-landed target is the
 # fold contradiction.
@@ -258,6 +273,10 @@ assert-dispositioned "verified without the landed note" $vonote $vonote_state $R
 # with NO planner note on the target (the 01M9KB2306 shape, the park
 # that could never settle through the line before).
 const RUN_INLAP = "01EVDGRABX0000000000000001"
+# The blob-evidence arms (the PR-less blob-only class): the patch
+# exists ONLY as checkpoint blobs — no commit, no pull request.
+const RUN_BLOB = "01BBEVDTX00000000000000003"
+const RUN_BLOBOTHER = "01BBEVDTY00000000000000004"
 let inlap_state = (mktemp -t adjudicator-dispose-inlap.XXXXXX.json)
 write-shim-state $inlap_state (base-state [
     {runId: $RUN_INLAP, workflowSlug: "develop", status: "succeeded", pullRequest: {state: "open"}, claimedItem: "denkhaus/work#31", project: "fabro"}
@@ -289,6 +308,56 @@ write-shim-state $misref_state (base-state [
 ])
 let misref = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $misref_state [] $LAP_RUN (rec $RUN_MISREF "verified" (good-criteria) ["c1 PASS at src/lib.rs (commit d371e0c55)"]))
 assert-dispositioned "verified on evidence for another item" $misref $misref_state $RUN_MISREF "verified-requires-landed-note"
+
+# --- Arm 10d (the blob-evidence pass path): the PR-less blob-only
+# class — the patch exists ONLY as checkpoint blobs (no commit, no PR),
+# the agent pulled the full patch through the blob pages and reviewed
+# it per criterion, and the lap records the blob-review-evidence note
+# for the item. The verified proposal passes WITHOUT any planner note
+# and WITHOUT a pull request — the packet cycle this class drains.
+let blob_criteria = [{claim: "the patch carries the criterion's behavior", source: "blob pages src/lib.rs"}, {claim: "the painpoint's defect is absent on the patch", source: "painpoint fact=patch-visibility"}]
+let blob_state = (mktemp -t adjudicator-dispose-blob.XXXXXX.json)
+write-shim-state $blob_state (base-state [
+    {runId: $RUN_BLOB, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "fact=blob-review-evidence denkhaus/work#31 — patch pulled through the checkpoint blob pages; per criterion: c1 PASS at src/lib.rs (blob), c2 PASS at tests/lib_rs (blob); residual: none")
+])
+let blob = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $blob_state [] $LAP_RUN (rec $RUN_BLOB "verified" $blob_criteria ["c1 PASS at src/lib.rs (blob diff)"]))
+if $blob.exit_code != 0 {
+    fail $"the blob-evidence verified flow must mark: ($blob.stderr | str substring 0..300)"
+}
+if ($blob.envelope | get -o preferred_next_label) != "Disposed, next" {
+    fail $"the blob-accepted proposal routes to the settle filter: ($blob.envelope | get -o preferred_next_label)"
+}
+let blob_marks = ((open --raw $blob_state | from json) | get -o marks | default [] | where {|m| $m.runId == $RUN_BLOB})
+if ($blob_marks | length) != 1 or ($blob_marks | get 0 | get verdict) != "verified" {
+    fail $"the blob-review evidence accepts the verified verdict: ($blob_marks | to json -r)"
+}
+
+# --- Arm 10e (the blob item-reference join): a blob-review-evidence
+# note for ANOTHER item never verifies this packet — the work#2165
+# protection holds for the blob spelling exactly as for the tree-check
+# spelling.
+let blobother_state = (mktemp -t adjudicator-dispose-blobother.XXXXXX.json)
+write-shim-state $blobother_state (base-state [
+    {runId: $RUN_BLOBOTHER, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "fact=blob-review-evidence denkhaus/work#99 — patch pulled through the checkpoint blob pages; per criterion: c1 PASS (blob); residual: none")
+])
+let blobother = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $blobother_state [] $LAP_RUN (rec $RUN_BLOBOTHER "verified" (good-criteria) ["c1 PASS at src/lib.rs (blob diff)"]))
+assert-dispositioned "verified on blob evidence for another item" $blobother $blobother_state $RUN_BLOBOTHER "verified-requires-landed-note"
+
+# --- Arm 10f (the blob head requirement): prose that merely mentions
+# the blob review never satisfies the rule — the deterministic head is
+# the trigger, never a narration.
+let blobprose_state = (mktemp -t adjudicator-dispose-blobprose.XXXXXX.json)
+write-shim-state $blobprose_state (base-state [
+    {runId: $RUN_BLOB, workflowSlug: "develop", status: "succeeded", pullRequest: null, claimedItem: "denkhaus/work#31", project: "fabro"}
+] [
+    (note $LAP_RUN 1 "the agent pulled the checkpoint blob pages for denkhaus/work#31 and reviewed the patch")
+])
+let blobprose = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $blobprose_state [] $LAP_RUN (rec $RUN_BLOB "verified" (good-criteria) ["c1 PASS at src/lib.rs (blob diff)"]))
+assert-dispositioned "verified on blob-review prose without the head" $blobprose $blobprose_state $RUN_BLOB "verified-requires-landed-note"
 
 # --- Arm 11 (rule: verified-refuses-merged-pr): the fold says landed
 # work exists through the merge flow — a merged pull request owns the
@@ -342,6 +411,23 @@ if $rok.exit_code != 0 {
 let rok_marks = ((open --raw $rok_state | from json) | get -o marks | default [] | where {|m| $m.runId == $RUN_REFUSED})
 if ($rok_marks | length) != 1 or ($rok_marks | get 0 | get verdict) != "refused" {
     fail $"exactly one refused verdict per packet: ($rok_marks | to json -r)"
+}
+
+# --- Arm 15b (the refused arms are UNCHANGED by the blob class): a
+# refusal citing the blob review names evidence beyond the packet
+# summary (source != packet) and marks — the new landed-evidence
+# spelling never disturbs the refusal grammar.
+let rblob_state = (mktemp -t adjudicator-dispose-rblob.XXXXXX.json)
+write-shim-state $rblob_state (base-state [(run-entry $RUN_REFUSED {state: "open"})] [
+    (note $LAP_RUN 1 "fact=blob-review-evidence denkhaus/work#31 — patch pulled through the checkpoint blob pages; per criterion: c1 FAIL (blob); residual: the demand is not delivered")
+])
+let rblob = (drive-envelope ($SCRIPTS_DIR | path join "dispose.nu") $rblob_state [] $LAP_RUN (rec $RUN_REFUSED "refused" [{claim: "the patch does not carry the claimed demand — the criterion's behavior is absent on the blob diff", source: "blob pages src/lib.rs"}] []))
+if $rblob.exit_code != 0 {
+    fail $"a refusal with blob-sourced review evidence must mark: ($rblob.stderr | str substring 0..300)"
+}
+let rblob_marks = ((open --raw $rblob_state | from json) | get -o marks | default [] | where {|m| $m.runId == $RUN_REFUSED})
+if ($rblob_marks | length) != 1 or ($rblob_marks | get 0 | get verdict) != "refused" {
+    fail $"exactly one refused verdict per packet: ($rblob_marks | to json -r)"
 }
 
 # --- Arm 16 (rule: parked-requires-fork-note): the operator question
