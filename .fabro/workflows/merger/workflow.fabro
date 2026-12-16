@@ -116,18 +116,37 @@ digraph Merger {
         x.observations="required"
     ]
 
+    // The park-resolve stage (denkhaus/work#2329): every lap ends by
+    // settling EVERY resumable park to the terminal verdict its own
+    // conclusion recorded, through the run-resolve door — whatever
+    // verdict the park carries and whatever workflow parked it. It is
+    // LLM-free (the door is mechanical: it never invents a verdict), and
+    // it is NO reaper (ADR-0061 decision 6): nothing here archives or
+    // deletes a run. A park without a recorded verdict is left alone and
+    // named in the lap output. The stage reaches this node on a
+    // "parks only" lap too (the fast path's Queue empty route): the
+    // declared fire condition admits the lap when a park waits.
+    park_resolve [
+        label="Park resolve: settle every resumable park",
+        shape=parallelogram,
+        script="nu .fabro/workflows/merger/scripts/resolve-parks.nu",
+        timeout="10m",
+        max_retries=1
+    ]
+
     start -> env_guard
     env_guard -> fast_path
 
-    // The empty worklist is natural completion: every merge-enabled run
-    // carries a settled closable verdict.
-    fast_path -> exit [label="Queue empty", condition="preferred_label=\"Queue empty\""]
+    // An empty merge queue continues into the park resolve: the parks
+    // are this lap's remaining work (the 2026-12-16 backlog — 106
+    // blocked runs, every queue empty — took the resolve door no lap).
+    fast_path -> park_resolve [label="Queue empty", condition="preferred_label=\"Queue empty\""]
     fast_path -> resolve [label="Runs pending integration"]
 
     // The pass works packets serially; a verdict on one run routes the
     // next visit. The self-edge is bounded by max_visits.
     resolve -> resolve [label="Next run", condition="preferred_label=\"Next run\""]
-    resolve -> exit [label="Queue settled", condition="preferred_label=\"Queue settled\""]
+    resolve -> park_resolve [label="Queue settled", condition="preferred_label=\"Queue settled\""]
     // An unresolvable conflict parks the run and CONTINUES: the sweep
     // never waits on a human. The same edge covers a parked run the
     // operator resolved — the next pass re-integrates it.
@@ -140,4 +159,9 @@ digraph Merger {
     // resolution outcome exits softly — no verdict happens silently.
     resolve -> exit [x.kind="soft", label="Unrouted resolution outcome (queue stays)"]
     fast_path -> exit [x.kind="soft", label="Fast path failed (queue stays, next pass re-enters)", condition="outcome=failed"]
+    park_resolve -> exit [label="Parks settled"]
+    // A failed resolve call is a soft exit: the merge work of this lap
+    // already landed, and every unsettled park waits for the next lap
+    // (the door is idempotent).
+    park_resolve -> exit [x.kind="soft", label="Park resolve failed (parks stay, next pass re-enters)", condition="outcome=failed"]
 }

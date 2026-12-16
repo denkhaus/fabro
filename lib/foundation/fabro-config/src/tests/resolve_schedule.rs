@@ -18,7 +18,7 @@ fn resolve(source: &str) -> std::result::Result<WorkflowSettings, crate::Resolve
 }
 
 #[test]
-fn all_four_kinds_resolve_into_the_dense_conditions() {
+fn all_five_kinds_resolve_into_the_dense_conditions() {
     let settings = resolve(
         r#"
 _version = 1
@@ -41,6 +41,13 @@ triage = "untriaged"
 [[schedule.when_empty]]
 kind = "claim_pool"
 lanes = ["planner", "tester"]
+
+[[schedule.when_empty]]
+kind = "resumable_parks"
+
+[[schedule.when_empty]]
+kind = "resumable_parks"
+workflow = "develop"
 "#,
     )
     .expect("the schedule declaration should resolve");
@@ -65,6 +72,10 @@ lanes = ["planner", "tester"]
             },
             WhenEmptyCondition::ClaimPool {
                 lanes: Some(vec!["planner".to_string(), "tester".to_string(),]),
+            },
+            WhenEmptyCondition::ResumableParks { workflow: None },
+            WhenEmptyCondition::ResumableParks {
+                workflow: Some("develop".to_string()),
             },
         ],
     });
@@ -349,6 +360,26 @@ kind = "labeled_pull_requests"
             "expected {path} in the error, got: {error}"
         );
     }
+}
+
+/// The park worklist (denkhaus/work#2329) owns `workflow` only: a key
+/// another kind owns is refused at the park's path.
+#[test]
+fn a_resumable_parks_condition_refuses_a_foreign_key() {
+    let error = resolve(
+        r#"
+_version = 1
+
+[[schedule.when_empty]]
+kind = "resumable_parks"
+label = "merge:enabled"
+"#,
+    )
+    .expect_err("a foreign key is refused");
+    assert!(
+        error.to_string().contains("schedule.when_empty[0].label"),
+        "expected the foreign key's path in the error, got: {error}"
+    );
 }
 
 #[test]

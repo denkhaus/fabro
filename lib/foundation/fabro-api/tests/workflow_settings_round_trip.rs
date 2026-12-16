@@ -124,6 +124,9 @@ category = "painpoint"
 [[schedule.when_empty]]
 kind = "claim_pool"
 lanes = ["planner"]
+
+[[schedule.when_empty]]
+kind = "resumable_parks"
 "#,
     );
 
@@ -141,6 +144,7 @@ lanes = ["planner"]
                 {"kind": "labeled_pull_requests", "label": "merge:enabled"},
                 {"kind": "observation_feed", "category": "painpoint"},
                 {"kind": "claim_pool", "lanes": ["planner"]},
+                {"kind": "resumable_parks"},
             ],
         })
     );

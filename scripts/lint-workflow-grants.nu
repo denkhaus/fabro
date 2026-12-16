@@ -44,7 +44,11 @@ const ALLOWED = [
         work_item_close: true
         merge: true
         resolve_push: true
-        run_resolve: false
+        # work#2329: the lap's park-resolve stage settles every resumable
+        # park to its recorded terminal verdict through the run-resolve
+        # door — the park-shape guard lives at the door, the scope is
+        # unconditional by operator decision. No archive, no delete.
+        run_resolve: true
         run_content_read: false
     }
     {

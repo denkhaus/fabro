@@ -638,6 +638,7 @@ export * from './when-empty-claim-pool-condition';
 export * from './when-empty-condition';
 export * from './when-empty-labeled-pull-requests-condition';
 export * from './when-empty-observation-feed-condition';
+export * from './when-empty-resumable-parks-condition';
 export * from './when-empty-run-queue-condition';
 export * from './work-claim';
 export * from './work-claim-event';

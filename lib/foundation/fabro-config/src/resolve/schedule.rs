@@ -20,6 +20,7 @@ enum ConditionKind {
     ObservationFeed,
     ClaimPool,
     LabeledPullRequests,
+    ResumableParks,
 }
 
 impl ConditionKind {
@@ -40,6 +41,7 @@ impl ConditionKind {
             Self::ObservationFeed => &["category", "triage"],
             Self::ClaimPool => &["lanes"],
             Self::LabeledPullRequests => &["label"],
+            Self::ResumableParks => &["workflow"],
         }
     }
 }
@@ -147,6 +149,9 @@ fn resolve_condition(
         ConditionKind::ClaimPool => resolve_claim_pool(condition, &path, errors),
         ConditionKind::LabeledPullRequests => WhenEmptyCondition::LabeledPullRequests {
             label: required(condition, "label", kind, &path, errors).to_owned(),
+        },
+        ConditionKind::ResumableParks => WhenEmptyCondition::ResumableParks {
+            workflow: condition.text("workflow").map(str::to_owned),
         },
     }
 }
