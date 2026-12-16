@@ -6,7 +6,8 @@ use cli_table::format::{Border, Separator};
 use cli_table::{Cell, CellStruct, Style, Table};
 use fabro_api::types;
 use fabro_automation::{
-    ProviderWindowKind, QuietCause, ScheduleSkipState, ScheduleTrigger, TICK_WINDOW_INTERVALS,
+    ProviderWindowKind, QuietCause, ScheduleSkipReason, ScheduleSkipState, ScheduleTrigger,
+    TICK_WINDOW_INTERVALS,
 };
 use fabro_types::{Run, RunStatus};
 use fabro_util::terminal::Styles;
@@ -40,6 +41,13 @@ pub(super) async fn status_command(
                         // derived health state per schedule trigger, as
                         // the server stamped it.
                         "health": row.health,
+                        // denkhaus/work#2330: every schedule trigger's
+                        // runtime read model, as the server stamped it —
+                        // the skip record (why the newest slot produced no
+                        // run), the breaker, the quiet-cause verdict, the
+                        // health state and the enablement. The generated
+                        // types serialize themselves; no twin shape.
+                        "triggers": row.triggers,
                     })
                 })
                 .collect();
@@ -81,6 +89,52 @@ struct StatusRow {
     /// model: (trigger expression, state name). Rendered as flags for
     /// the two ALARM arms, carried in full for the JSON stream.
     health:       Vec<(String, String)>,
+    /// Every schedule trigger's runtime read model
+    /// (denkhaus/work#2330): the skip record, the breaker, the
+    /// quiet-cause verdict, the health state and the enablement, each
+    /// the server's own typed field serialized. Carried for the JSON
+    /// stream only.
+    triggers:     Vec<serde_json::Value>,
+    /// The skip state of every ENABLED schedule trigger that carries a
+    /// skip record (denkhaus/work#2330): `idle (worklist_empty, ..)` or
+    /// `held by lap (overlap_held, ..)`. Rendered in the status cell
+    /// when the drift flags are empty — the record itself names the
+    /// state, so an idle schedule never reads as a blank `ok` when the
+    /// server's quiet-cause verdict is absent.
+    states:       Vec<String>,
+}
+
+/// One schedule trigger's runtime read model for the JSON stream
+/// (denkhaus/work#2330). The values are the generated types' own
+/// fields; absent ones serialize as `null` so the shape is stable.
+fn trigger_read_model(schedule: &ScheduleTrigger) -> serde_json::Value {
+    serde_json::json!({
+        "id": schedule.id,
+        "expression": schedule.expression,
+        "enabled": schedule.enabled,
+        "skip": schedule.skip,
+        "breaker": schedule.breaker,
+        "quiet_cause": schedule.quiet_cause,
+        "health": schedule.health,
+        "enabled_at": schedule.enabled_at,
+    })
+}
+
+/// The state a trigger's skip record names (denkhaus/work#2330):
+/// a worklist-empty skip is `idle`, an overlap-held skip is
+/// `held by lap` naming the holding run. `None` without a record.
+pub(super) fn skip_state(schedule: &ScheduleTrigger) -> Option<String> {
+    let skip = schedule.skip.as_ref()?;
+    Some(match skip.reason {
+        ScheduleSkipReason::WorklistEmpty => {
+            format!("idle (worklist_empty, {})", skip.at.to_rfc3339())
+        }
+        ScheduleSkipReason::OverlapHeld => format!(
+            "held by lap (overlap_held, {}, {})",
+            skip.held_by_run.as_deref().unwrap_or("<unnamed lap>"),
+            skip.at.to_rfc3339()
+        ),
+    })
 }
 
 async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
@@ -120,6 +174,17 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
                 )
             })
             .collect::<Vec<_>>();
+        // denkhaus/work#2330: the runtime read model rides the row for
+        // the JSON stream; the skip state of the enabled triggers
+        // renders in the cell when no flag does. A disabled schedule
+        // contributes no state — its old record is not its present.
+        let triggers = schedule_triggers(automation)
+            .map(trigger_read_model)
+            .collect::<Vec<_>>();
+        let states = schedule_triggers(automation)
+            .filter(|schedule| schedule.enabled)
+            .filter_map(skip_state)
+            .collect::<Vec<_>>();
         rows.push(StatusRow {
             id: automation.id.to_string(),
             schedule,
@@ -128,6 +193,8 @@ async fn status_snapshot(ctx: &CommandContext) -> Result<Vec<StatusRow>> {
             flags,
             fire_drift,
             health,
+            triggers,
+            states,
         });
     }
     Ok(rows)
@@ -419,10 +486,15 @@ fn render_table(ctx: &CommandContext, rows: &[StatusRow]) -> Result<()> {
                 row.last_success
                     .map_or_else(|| "never".to_string(), |success| success.to_rfc3339())
                     .cell(),
-                if row.flags.is_empty() {
-                    "ok".to_string().cell()
-                } else {
+                // A flagless row names its skip state when a trigger
+                // carries one (denkhaus/work#2330): an idle schedule
+                // says so instead of reading as a blank `ok`.
+                if !row.flags.is_empty() {
                     row.flags.join("; ").cell()
+                } else if !row.states.is_empty() {
+                    row.states.join("; ").cell()
+                } else {
+                    "ok".to_string().cell()
                 },
             ]
         })
@@ -467,6 +539,8 @@ mod tests {
             flags: flags.iter().map(|flag| (*flag).to_string()).collect(),
             fire_drift: flags.iter().any(|flag| (*flag).starts_with("fire drift")),
             health: Vec::new(),
+            triggers: Vec::new(),
+            states: Vec::new(),
         }
     }
 
@@ -750,12 +824,167 @@ mod tests {
             flags:        flags.clone(),
             fire_drift:   flags.iter().any(|flag| flag.starts_with("fire drift")),
             health:       Vec::new(),
+            triggers:     Vec::new(),
+            states:       Vec::new(),
         };
         assert!(!row.fire_drift);
         assert!(
             wedge_warning(&[row.clone(), row]).is_none(),
             "idle rows never raise the wedge alarm"
         );
+    }
+
+    /// denkhaus/work#2330: the skip record alone names the state — a
+    /// worklist-empty skip reads `idle (worklist_empty, ..)`, an
+    /// overlap-held skip `held by lap (overlap_held, ..)` with the
+    /// holding run — regardless of the quiet-cause verdict. Without a
+    /// record there is no state.
+    #[test]
+    fn the_skip_record_names_idle_and_held_by_lap_without_the_quiet_cause() {
+        let skipped_at = (test_now() - chrono::Duration::minutes(15)).to_rfc3339();
+        let idle = automation_json(
+            "triager",
+            "Triager",
+            "triage",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "skip": { "at": skipped_at, "reason": "worklist_empty" }
+            }),
+        );
+        let schedule = super::super::schedule_triggers(&idle)
+            .next()
+            .expect("one schedule");
+        assert_eq!(
+            super::skip_state(schedule).as_deref(),
+            Some(format!("idle (worklist_empty, {skipped_at})").as_str())
+        );
+
+        let held = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "quiet_cause": "held_by_lap",
+                "skip": {
+                    "at": skipped_at,
+                    "reason": "overlap_held",
+                    "held_by_run": "01M9R6PEPB32W1R5GDE9H8HGNX"
+                }
+            }),
+        );
+        let schedule = super::super::schedule_triggers(&held)
+            .next()
+            .expect("one schedule");
+        assert_eq!(
+            super::skip_state(schedule).as_deref(),
+            Some(
+                format!("held by lap (overlap_held, 01M9R6PEPB32W1R5GDE9H8HGNX, {skipped_at})")
+                    .as_str()
+            )
+        );
+
+        let unskipped = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "quiet_cause": "drift_lag"
+            }),
+        );
+        let schedule = super::super::schedule_triggers(&unskipped)
+            .next()
+            .expect("one schedule");
+        assert!(
+            super::skip_state(schedule).is_none(),
+            "no record, no state: the drift flags own the cell"
+        );
+    }
+
+    /// denkhaus/work#2330: the JSON read model carries every runtime
+    /// field of the schedule trigger as the server sent it — the skip
+    /// record, the breaker, the quiet-cause verdict, the health state
+    /// and the enablement — with `null` where the server sent nothing.
+    #[test]
+    fn the_trigger_read_model_carries_every_runtime_field() {
+        let automation = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": true,
+                "expression": "*/15 * * * *",
+                "quiet_cause": "idle",
+                "health": "healthy",
+                "enabled_at": "2026-11-01T08:00:00Z",
+                "skip": { "at": "2026-11-28T09:00:00Z", "reason": "worklist_empty" },
+                "breaker": {
+                    "signature": "park|merge|boundary",
+                    "consecutive_count": 0,
+                    "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X"
+                }
+            }),
+        );
+        let schedule = super::super::schedule_triggers(&automation)
+            .next()
+            .expect("one schedule");
+        let model = super::trigger_read_model(schedule);
+        assert_eq!(
+            model,
+            serde_json::json!({
+                "id": "schedule",
+                "expression": "*/15 * * * *",
+                "enabled": true,
+                "skip": { "at": "2026-11-28T09:00:00Z", "reason": "worklist_empty" },
+                "breaker": {
+                    "signature": "park|merge|boundary",
+                    "consecutive_count": 0,
+                    "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X"
+                },
+                "quiet_cause": "idle",
+                "health": "healthy",
+                "enabled_at": "2026-11-01T08:00:00Z"
+            })
+        );
+
+        let bare = automation_json(
+            "merger",
+            "Merger",
+            "merge",
+            None,
+            &serde_json::json!({
+                "id": "schedule",
+                "type": "schedule",
+                "enabled": false,
+                "expression": "*/15 * * * *"
+            }),
+        );
+        let schedule = super::super::schedule_triggers(&bare)
+            .next()
+            .expect("one schedule");
+        let model = super::trigger_read_model(schedule);
+        for absent in ["skip", "breaker", "quiet_cause", "health", "enabled_at"] {
+            assert!(
+                model.get(absent).is_some_and(serde_json::Value::is_null),
+                "{absent} is present as null when the server sent nothing: {model}"
+            );
+        }
     }
 
     /// denkhaus/work#2064: a `held_by_lap` verdict renders the
@@ -814,6 +1043,8 @@ mod tests {
             flags:        flags.clone(),
             fire_drift:   flags.iter().any(|flag| flag.starts_with("fire drift")),
             health:       Vec::new(),
+            triggers:     Vec::new(),
+            states:       Vec::new(),
         };
         assert!(!row.fire_drift);
         assert!(

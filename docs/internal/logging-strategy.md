@@ -163,6 +163,38 @@ debug!(node = %id, handler = %handler_type, "Executing pipeline node");
 debug!(node = %id, duration_ms = elapsed, "Pipeline node complete");
 ```
 
+## Shipping: an INFO line reaches rootprint only when curated
+
+Production log analysis runs against rootprint, not the host file. The
+rootprint Vector shipper (`compose/rootprint-vector.yaml`, mirrored from
+fabro-tofu `modules/rootprint-vector`, ADR-0005) forwards WARN/ERROR
+always and INFO only for the **curated** set: the targets in its
+allow-list regex plus a few message prefixes. Every other INFO line —
+including a correct, well-fielded one — stays on the host and is
+invisible to an operator reading rootprint.
+
+An INFO line that is the **only record** of a state an operator must be
+able to distinguish from a failure (an idle gear vs a broken one, a
+held fire vs a lost one) therefore needs three things, not one:
+
+1. the emit site (this document's field rules),
+2. the target in the Vector curated-INFO allow-list,
+3. a row in `scripts/lint-log-curation.nu`'s `REQUIRED` table naming
+   the decision.
+
+The lint is the net: it fails when a required target is missing from
+the allow-list, when the keep filter stops honoring the curated flag, or
+when a required target resolves to no module. Decision record:
+
+| Target | Why curated |
+|--------|-------------|
+| `fabro_server::server::schedule_when_empty` | The worklist-empty schedule skip (denkhaus/work#1716, denkhaus/work#2330): `Scheduled fire skipped: every declared worklist is empty` is the only log record of a gear sitting idle. On 2026-12-16 the triager and the merger skipped every slot for an hour while the adjudicator fired; rootprint held no line for either, and the operator read the silence as a broken line. |
+| `fabro_server::server::automation_scheduler` | Scheduler lifecycle milestones (ADR-0005). |
+| `fabro_server::server::handler::workflow_versions` | Workflow-version store registrations (ADR-0005). |
+
+To admit a new curated target, decide it here first, then add it to the
+Vector regex and the lint's `REQUIRED` table in the same change.
+
 ## Cross-Package Guidelines
 
 Every crate that does meaningful work should emit tracing events. The `tracing` dependency is workspace-level — add it to any crate's `Cargo.toml` with:

@@ -6,7 +6,7 @@ mod pause;
 mod runs;
 mod set_schedule;
 mod show;
-mod status;
+pub(super) mod status;
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};

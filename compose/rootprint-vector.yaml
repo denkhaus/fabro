@@ -77,8 +77,14 @@ transforms:
         # (verified against the denkhaus fork AND origin/main 2026-09-15);
         # the next fabro release bakes the observability feature in —
         # the two registration targets flow the day the image digest is
-        # bumped, with no further change here
-        if match(tgt, r'^(fabro_server::server::(automation_scheduler|fork_line_recovery|approval_expiry|pull_request_supervisor|handler::workflow_versions)|fabro_tool::workflow_version)$') {
+        # bumped, with no further change here.
+        # worklist-empty schedule skip (denkhaus/work#2330): the
+        # scheduler's "every declared worklist is empty" line is the ONLY
+        # record of a gear sitting idle — without it rootprint cannot
+        # tell an idle gear from a broken one (2026-12-16: triager and
+        # merger skipped every slot for an hour, no line shipped).
+        # Pinned by scripts/lint-log-curation.nu.
+        if match(tgt, r'^(fabro_server::server::(automation_scheduler|fork_line_recovery|approval_expiry|pull_request_supervisor|schedule_when_empty|handler::workflow_versions)|fabro_tool::workflow_version)$') {
           .curated_info = true
         }
         if starts_with(msg, "Run created from intent") { .curated_info = true }

@@ -169,6 +169,87 @@ fn list_json_returns_the_definitions() {
     mock.assert();
 }
 
+/// denkhaus/work#2330: `list --json` emits the automation as the server
+/// sent it, so every schedule trigger carries its runtime read model —
+/// the skip record, the breaker, the quiet cause, the health and the
+/// enablement. Pinned on the schedule trigger alone.
+#[test]
+fn list_json_carries_the_schedule_triggers_read_model() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method("GET").path("/api/v1/automations");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "data": [automation_json_with_skip(
+                        "triager-fabro",
+                        "1111111111111111111111111111111111111111111111111111111111111111"
+                    )],
+                    "meta": { "total": 1 }
+                })
+                .to_string(),
+            );
+    });
+    context.set_http_target(&server.base_url());
+
+    let output = context
+        .command()
+        .args(["--json", "automations", "list"])
+        .output()
+        .expect("command should run");
+
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json output");
+    insta::assert_snapshot!(
+        serde_json::to_string_pretty(&value[0]["triggers"][1]).unwrap(),
+        @r#"
+    {
+      "type": "schedule",
+      "id": "tick",
+      "enabled": true,
+      "expression": "*/5 * * * *",
+      "breaker": {
+        "signature": "park|triage|boundary",
+        "consecutive_count": 0,
+        "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X"
+      },
+      "skip": {
+        "at": "2026-11-28T09:00:00Z",
+        "reason": "worklist_empty"
+      },
+      "quiet_cause": "idle",
+      "enabled_at": "2026-11-01T08:00:00Z",
+      "health": "healthy"
+    }
+    "#
+    );
+    mock.assert();
+}
+
+/// An automation whose schedule trigger carries the full runtime read
+/// model the server stamps on every read.
+fn automation_json_with_skip(id: &str, revision: &str) -> serde_json::Value {
+    let mut automation = automation_json(id, revision, None);
+    automation["triggers"][1] = serde_json::json!({
+        "id": "tick",
+        "type": "schedule",
+        "enabled": true,
+        "expression": "*/5 * * * *",
+        "enabled_at": "2026-11-01T08:00:00Z",
+        "quiet_cause": "idle",
+        "health": "healthy",
+        "skip": { "at": "2026-11-28T09:00:00Z", "reason": "worklist_empty" },
+        "breaker": {
+            "signature": "park|triage|boundary",
+            "consecutive_count": 0,
+            "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X"
+        }
+    });
+    automation
+}
+
 #[test]
 fn auto_alias_reaches_the_family() {
     let context = test_context!();

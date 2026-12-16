@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use fabro_test::test_context;
+use fabro_test::{fabro_snapshot, test_context};
 use httpmock::MockServer;
 
 use super::support::remote_run_summary_json;
@@ -222,5 +222,213 @@ fn status_reports_healthy_automations_as_ok() {
     assert!(
         !stdout.contains("fire drift"),
         "a recent success must not flag drift: {stdout}"
+    );
+}
+
+/// A schedule trigger carrying every runtime field the server stamps
+/// (denkhaus/work#2330): the skip record, the breaker, the quiet-cause
+/// verdict, the health state and the enablement.
+fn idle_schedule_trigger(skip_at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": "tick",
+        "type": "schedule",
+        "enabled": true,
+        "expression": "*/5 * * * *",
+        "enabled_at": "2026-11-01T08:00:00Z",
+        "quiet_cause": "idle",
+        "health": "healthy",
+        "skip": { "at": skip_at, "reason": "worklist_empty" },
+        "breaker": {
+            "signature": "park|conductor|boundary",
+            "consecutive_count": 0,
+            "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X",
+            "paused_at": null
+        }
+    })
+}
+
+fn automation_with_trigger(trigger: serde_json::Value) -> serde_json::Value {
+    let mut automation = automation_json("*/5 * * * *", None, 0, None);
+    automation["triggers"][1] = trigger;
+    automation
+}
+
+fn mock_automation_listing(server: &MockServer, automation: &serde_json::Value) {
+    server.mock(|when, then| {
+        when.method("GET").path("/api/v1/automations");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(serde_json::json!({ "data": [automation], "meta": { "total": 1 } }).to_string());
+    });
+    server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/automations/conductor-fabro/runs");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(runs_response(None).to_string());
+    });
+}
+
+/// denkhaus/work#2330: `status --json` carries every schedule trigger's
+/// runtime read model under `triggers` — the skip record, the breaker,
+/// the quiet cause, the health and the enablement — instead of dropping
+/// them beside the expression-level health list.
+#[test]
+fn status_json_carries_the_schedule_triggers_read_model() {
+    let context = test_context!();
+    let server = MockServer::start();
+    mock_automation_listing(
+        &server,
+        &automation_with_trigger(idle_schedule_trigger("2026-11-28T09:00:00+00:00")),
+    );
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args(["--json", "automations", "status"]);
+    fabro_snapshot!(context.filters(), cmd, @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [
+      {
+        "id": "conductor-fabro",
+        "schedule": "*/5 * * * *",
+        "enabled": true,
+        "last_success": null,
+        "drift": [
+          "idle: schedule */5 * * * * skipped at 2026-11-28T09:00:00+00:00, worklist empty"
+        ],
+        "health": [
+          [
+            "*/5 * * * *",
+            "healthy"
+          ]
+        ],
+        "triggers": [
+          {
+            "id": "tick",
+            "expression": "*/5 * * * *",
+            "enabled": true,
+            "skip": {
+              "at": "2026-11-28T09:00:00Z",
+              "reason": "worklist_empty"
+            },
+            "breaker": {
+              "signature": "park|conductor|boundary",
+              "consecutive_count": 0,
+              "last_run_id": "[ULID]"
+            },
+            "quiet_cause": "idle",
+            "health": "healthy",
+            "enabled_at": "2026-11-01T08:00:00Z"
+          }
+        ]
+      }
+    ]
+    ----- stderr -----
+    "#);
+}
+
+/// denkhaus/work#2330: an idle schedule renders as such in the table —
+/// `idle (worklist_empty, ..)` from the skip record itself. The server's
+/// quiet-cause verdict is absent here (the run-history read it depends
+/// on can fail unstamped), which is exactly the case that used to read
+/// as a blank `ok`.
+#[test]
+fn status_table_names_an_idle_schedule_from_the_skip_record_alone() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mut trigger = idle_schedule_trigger("2026-11-28T09:00:00+00:00");
+    trigger["quiet_cause"] = serde_json::Value::Null;
+    trigger["health"] = serde_json::Value::Null;
+    mock_automation_listing(&server, &automation_with_trigger(trigger));
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args(["automations", "status"]);
+    fabro_snapshot!(context.filters(), cmd, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ID               SCHEDULE     ENABLED  LAST SUCCESS  STATUS                                           
+     conductor-fabro  */5 * * * *  true     never         idle (worklist_empty, 2026-11-28T09:00:00+00:00)
+    ----- stderr -----
+    ");
+}
+
+/// denkhaus/work#2330: a disabled schedule stays `exempt` — its old skip
+/// record is not its present state, so the trigger read model still
+/// carries the record while the table keeps its quiet cell.
+#[test]
+fn a_disabled_schedule_stays_exempt_with_an_old_skip_record() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mut trigger = idle_schedule_trigger("2026-11-28T09:00:00+00:00");
+    trigger["enabled"] = serde_json::json!(false);
+    trigger["quiet_cause"] = serde_json::json!("disabled");
+    trigger["health"] = serde_json::json!("exempt");
+    mock_automation_listing(&server, &automation_with_trigger(trigger));
+    context.set_http_target(&server.base_url());
+
+    let mut cmd = context.command();
+    cmd.args(["--json", "automations", "status"]);
+    fabro_snapshot!(context.filters(), cmd, @r#"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    [
+      {
+        "id": "conductor-fabro",
+        "schedule": "*/5 * * * *",
+        "enabled": false,
+        "last_success": null,
+        "drift": [],
+        "health": [
+          [
+            "*/5 * * * *",
+            "exempt"
+          ]
+        ],
+        "triggers": [
+          {
+            "id": "tick",
+            "expression": "*/5 * * * *",
+            "enabled": false,
+            "skip": {
+              "at": "2026-11-28T09:00:00Z",
+              "reason": "worklist_empty"
+            },
+            "breaker": {
+              "signature": "park|conductor|boundary",
+              "consecutive_count": 0,
+              "last_run_id": "[ULID]"
+            },
+            "quiet_cause": "disabled",
+            "health": "exempt",
+            "enabled_at": "2026-11-01T08:00:00Z"
+          }
+        ]
+      }
+    ]
+    ----- stderr -----
+    "#);
+
+    // The table keeps the exempt schedule's quiet cell: no state from a
+    // disabled trigger.
+    let output = context
+        .command()
+        .args(["automations", "status"])
+        .output()
+        .expect("command should run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("idle"),
+        "a disabled schedule renders no idle state: {stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.split_whitespace().next_back() == Some("ok")),
+        "a disabled schedule keeps its quiet cell: {stdout}"
     );
 }
