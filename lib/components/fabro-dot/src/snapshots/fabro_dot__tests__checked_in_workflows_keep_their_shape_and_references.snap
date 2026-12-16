@@ -26,11 +26,12 @@ expression: report
 .fabro/workflows/hello/workflow.fabro: Hello nodes=3 edges=2
   goal-inline
   inline@greet
-.fabro/workflows/merger/workflow.fabro: Merger nodes=5 edges=10
+.fabro/workflows/merger/workflow.fabro: Merger nodes=6 edges=12
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard
   script-argument:.fabro/workflows/merger/scripts/fast-path.nu@fast_path
   file:prompt:prompts/resolve.md@resolve
+  script-argument:.fabro/workflows/merger/scripts/resolve-parks.nu@park_resolve
 .fabro/workflows/triager/workflow.fabro: Triager nodes=5 edges=7
   goal-inline
   script-argument:.fabro/scripts/toolchain-guard.sh@env_guard

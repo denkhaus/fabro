@@ -30,10 +30,13 @@ import type { WhenEmptyLabeledPullRequestsCondition } from './when-empty-labeled
 import type { WhenEmptyObservationFeedCondition } from './when-empty-observation-feed-condition';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { WhenEmptyResumableParksCondition } from './when-empty-resumable-parks-condition';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { WhenEmptyRunQueueCondition } from './when-empty-run-queue-condition';
 
 /**
  * @type WhenEmptyCondition
  * One declared worklist of `[[schedule.when_empty]]`. Unknown `kind` values are reported as configuration errors when the workflow definition is resolved.
  */
-export type WhenEmptyCondition = { kind: 'claim_pool' } & WhenEmptyClaimPoolCondition | { kind: 'labeled_pull_requests' } & WhenEmptyLabeledPullRequestsCondition | { kind: 'observation_feed' } & WhenEmptyObservationFeedCondition | { kind: 'run_queue' } & WhenEmptyRunQueueCondition;
+export type WhenEmptyCondition = { kind: 'claim_pool' } & WhenEmptyClaimPoolCondition | { kind: 'labeled_pull_requests' } & WhenEmptyLabeledPullRequestsCondition | { kind: 'observation_feed' } & WhenEmptyObservationFeedCondition | { kind: 'resumable_parks' } & WhenEmptyResumableParksCondition | { kind: 'run_queue' } & WhenEmptyRunQueueCondition;

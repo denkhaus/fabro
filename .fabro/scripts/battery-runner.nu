@@ -163,6 +163,12 @@ const SMOKES = [
     # mark through the door, the merge_conflict packet, the malformed
     # PR-less park, parked re-entry, workflow filter — through the shim.
     '.fabro/workflows/merger/scripts/fast-path-smoke.nu'
+    # The merger's park-resolve stage (denkhaus/work#2329): every
+    # resumable park drives the run-resolve door once and settles to its
+    # recorded verdict, a conclusion-less park is named and left alone,
+    # no archive or delete call, the parks-only and settled-lap routes —
+    # through the shim.
+    '.fabro/workflows/merger/scripts/resolve-parks-smoke.nu'
     # The triager sweep (ADR-0044, work#1775): the feed read PER
     # CATEGORY (painpoint + deferred), deferred-born packets carrying
     # their category, filed/note records excluded, fact-head dedupe,

@@ -660,6 +660,7 @@ Each entry has a `kind` and the keys of that kind:
 | `observation_feed` | `category`; optional `triage` (default `untriaged`) | Observation records of that category in that triage state. |
 | `claim_pool` | optional `lanes` | Free work items of the automation's work project. Without `lanes`: every lane the project declares. |
 | `labeled_pull_requests` | `label` | Open pull requests with that label on the automation's git target. |
+| `resumable_parks` | optional `workflow` | Unarchived runs in a resumable park (`blocked(parked)`, `blocked(soft_stop)`, `blocked(quota_rate_limit)`), whatever verdicts they carry. Without `workflow`: every workflow's parks. |
 
 <Note>
 The check reads each worklist before the fire. A read that cannot decide does not skip: the slot fires and the run's own pass re-checks. The same holds when no forge is configured for `labeled_pull_requests`.

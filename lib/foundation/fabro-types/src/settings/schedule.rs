@@ -54,6 +54,14 @@ pub enum WhenEmptyCondition {
     },
     /// Open pull requests carrying `label` on the automation's git target.
     LabeledPullRequests { label: String },
+    /// Resumable parks — unarchived runs in a park the run-resolve door
+    /// settles (`blocked(parked)`, `blocked(soft_stop)`,
+    /// `blocked(quota_rate_limit)`), whatever verdicts they carry.
+    /// Absent `workflow`: every workflow's parks.
+    ResumableParks {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<String>,
+    },
 }
 
 impl WhenEmptyCondition {

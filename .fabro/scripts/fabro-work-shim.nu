@@ -545,6 +545,13 @@ def main [
             if $terminal {
                 print ({run_id: $run_id, park_settled: false, terminal_status: $status, by_run: $writer} | to json --raw)
             } else if ($status | str starts-with "blocked") {
+                # A fixture run carrying an explicit null conclusion is
+                # the conclusion-less park (work#2329): the real door
+                # refuses it typed and writes nothing.
+                if (($target | columns | where {|c| $c == 'conclusion'} | is-not-empty) and ($target.conclusion == null)) {
+                    print -e $"run ($run_id) carries no recorded conclusion — the resolve door settles the verdict the run recorded, never invents one [resolve_no_recorded_verdict]"
+                    exit 1
+                }
                 let recorded = ($target | get -o conclusion | default 'succeeded(completed)')
                 let updated = ($runs | each {|r| if $r.runId == $run_id { $r | upsert status $recorded } else { $r } })
                 save-state $p ($logged | upsert runs $updated)
@@ -695,7 +702,15 @@ def main [
                 | where {|r| ($workflow | is-empty) or ($r.workflowSlug == $workflow)}
                 | each {|r|
                     let started = ((date now) - (($r | get -o startedMinutesAgo | default 60) * 1min))
-                    {run_id: $r.runId, workflow_name: $r.workflowSlug, workflow_slug: $r.workflowSlug, status: {kind: $r.status}, start_time: ($started | format date "%+"), wall_time_ms: ($r | get -o wallMs | default 0), labels: []}
+                    # The status is the real CLI's wire shape (the RunStatus
+                    # object): a `blocked(<reason>)` fixture spelling
+                    # renders kind plus blocked_reason, like `ps --json`.
+                    let status = (if ($r.status | str starts-with "blocked\(") {
+                        {kind: "blocked", blocked_reason: ($r.status | str replace -r '^blocked\(' '' | str replace -r '\)$' '')}
+                    } else {
+                        {kind: $r.status}
+                    })
+                    {run_id: $r.runId, workflow_name: $r.workflowSlug, workflow_slug: $r.workflowSlug, status: $status, start_time: ($started | format date "%+"), wall_time_ms: ($r | get -o wallMs | default 0), labels: []}
                 })
             $rows | to json --raw | print
         }

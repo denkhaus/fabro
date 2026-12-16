@@ -671,6 +671,7 @@ models/when-empty-claim-pool-condition.ts
 models/when-empty-condition.ts
 models/when-empty-labeled-pull-requests-condition.ts
 models/when-empty-observation-feed-condition.ts
+models/when-empty-resumable-parks-condition.ts
 models/when-empty-run-queue-condition.ts
 models/work-claim-event-list-response.ts
 models/work-claim-event.ts

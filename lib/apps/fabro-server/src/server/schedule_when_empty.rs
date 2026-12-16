@@ -6,9 +6,9 @@
 //!
 //! The engine knows no workflow by name: the conditions name generic
 //! worklists (`run_queue`, `observation_feed`, `claim_pool`,
-//! `labeled_pull_requests`), and only the project's definition decides
-//! which of them a workflow waits on. A workflow that declares nothing
-//! fires at every slot.
+//! `labeled_pull_requests`, `resumable_parks`), and only the project's
+//! definition decides which of them a workflow waits on. A workflow that
+//! declares nothing fires at every slot.
 //!
 //! Fail-open contract: the scheduler is the line's heartbeat, so an
 //! UNDECIDABLE read never skips — only a positive "every declared
@@ -41,6 +41,12 @@ pub(crate) enum WorklistError {
         field:    OrchestrationField,
         verdict:  Option<OrchestrationVerdict>,
         requires: Option<VerdictRequirement>,
+        workflow: Option<String>,
+        #[source]
+        source:   fabro_store::Error,
+    },
+    #[error("the resumable park read failed for workflow {workflow:?}")]
+    ResumableParks {
         workflow: Option<String>,
         #[source]
         source:   fabro_store::Error,
@@ -337,6 +343,26 @@ async fn read_worklist(
         }
         WhenEmptyCondition::LabeledPullRequests { label } => {
             read_label_door(state, automation, label).await
+        }
+        WhenEmptyCondition::ResumableParks { workflow } => {
+            // The same store read and the same reason set the
+            // run-resolve door's eligibility derives from
+            // (denkhaus/work#2329): a park the door would settle holds
+            // the fire, whatever verdicts the park carries.
+            let runs = state
+                .stores
+                .run_summaries
+                .resumable_parks(workflow.as_deref(), 1, Utc::now())
+                .await
+                .map_err(|source| WorklistError::ResumableParks {
+                    workflow: workflow.clone(),
+                    source,
+                })?;
+            Ok(if runs.is_empty() {
+                Worklist::Empty
+            } else {
+                Worklist::HoldsWork
+            })
         }
     }
 }
@@ -645,6 +671,141 @@ mod tests {
             matches!(result, Err(WorklistError::TriageState { .. })),
             "a typo in the declaration must fire, never skip: {result:?}"
         );
+    }
+
+    /// Seed a stored projection in `status` so a fire-time worklist read
+    /// finds it.
+    async fn seed_run(
+        state: &AppState,
+        run_id: fabro_types::RunId,
+        status: fabro_types::RunStatus,
+    ) {
+        let now = Utc::now();
+        let mut projection = fabro_types::RunProjection::new(
+            "seeded run".to_string(),
+            fabro_types::RunSpec {
+                run_id,
+                settings: fabro_types::WorkflowSettings::default(),
+                graph: fabro_types::RunGraph::new("seeded"),
+                graph_source: None,
+                workflow_slug: Some("sweeper".to_string()),
+                workflow_version_id: None,
+                target: None,
+                automation: None,
+                source_directory: None,
+                labels: std::collections::HashMap::default(),
+                provenance: fabro_types::test_support::test_run_provenance(),
+                definition_blob: None,
+                spec_blob: None,
+                git: None,
+                fork_source_ref: None,
+                admission: fabro_types::PetriAdmission::default(),
+            },
+            now,
+        );
+        projection.status = status;
+        let pool = state.stores.run_summaries.pool();
+        let mut transaction = pool.begin().await.expect("seed tx");
+        fabro_store::RunSummaryStore::write_petri_run_row_on_connection(
+            &mut transaction,
+            &run_id,
+            &projection,
+        )
+        .await
+        .expect("seed write");
+        transaction.commit().await.expect("seed commit");
+    }
+
+    /// The park worklist (denkhaus/work#2329): a resumable park holds the
+    /// fire. The production shape of 2026-12-16 — 106 blocked runs, every
+    /// queue empty, the gear skipping every slot — is the second half:
+    /// WITHOUT the `resumable_parks` condition the same store reads every
+    /// worklist empty and the fire is skipped; the declaration is what
+    /// admits the lap.
+    #[tokio::test]
+    async fn a_resumable_park_holds_the_fire_only_when_declared() {
+        use fabro_types::{BlockedReason, RunStatus};
+
+        let state = state();
+        for reason in [
+            BlockedReason::Parked,
+            BlockedReason::SoftStop,
+            BlockedReason::QuotaRateLimit,
+        ] {
+            seed_run(
+                state.as_ref(),
+                fabro_types::RunId::new(),
+                RunStatus::Blocked {
+                    blocked_reason: reason,
+                },
+            )
+            .await;
+        }
+
+        let queues_only = schedule(&[WhenEmptyCondition::RunQueue {
+            field:    OrchestrationField::Closable,
+            verdict:  None,
+            requires: Some(VerdictRequirement {
+                field:   OrchestrationField::Merge,
+                verdict: OrchestrationVerdict::Enabled,
+            }),
+            workflow: Some("sweeper".to_string()),
+        }]);
+        let skip = declared_worklists_empty(state.as_ref(), &automation(), &queues_only)
+            .await
+            .expect("the queue read decides");
+        assert!(
+            skip,
+            "without the park worklist the parks are invisible: every queue reads empty and \
+             the slot is skipped — the 2026-12-16 blind spot"
+        );
+
+        let mut declared = queues_only.when_empty.clone();
+        declared.push(WhenEmptyCondition::ResumableParks { workflow: None });
+        let skip = declared_worklists_empty(state.as_ref(), &automation(), &schedule(&declared))
+            .await
+            .expect("the park read decides");
+        assert!(
+            !skip,
+            "a resumable park is work: the declared park worklist holds the fire"
+        );
+
+        // The workflow filter narrows the park worklist like every other.
+        let skip = declared_worklists_empty(
+            state.as_ref(),
+            &automation(),
+            &schedule(&[WhenEmptyCondition::ResumableParks {
+                workflow: Some("another-gear".to_string()),
+            }]),
+        )
+        .await
+        .expect("the park read decides");
+        assert!(skip, "another workflow's parks do not hold this fire");
+    }
+
+    /// An active block is not a resumable park: a run waiting for an
+    /// answer never holds the declared park worklist.
+    #[tokio::test]
+    async fn an_active_block_is_not_a_resumable_park() {
+        use fabro_types::{BlockedReason, RunStatus};
+
+        let state = state();
+        seed_run(
+            state.as_ref(),
+            fabro_types::RunId::new(),
+            RunStatus::Blocked {
+                blocked_reason: BlockedReason::HumanInputRequired,
+            },
+        )
+        .await;
+        let skip = declared_worklists_empty(
+            state.as_ref(),
+            &automation(),
+            &schedule(&[WhenEmptyCondition::ResumableParks { workflow: None }]),
+        )
+        .await
+        .expect("the park read decides");
+        assert!(skip, "an active block is not a park");
     }
 
     /// The never-stuck pin (work#1585), carried over from the retired

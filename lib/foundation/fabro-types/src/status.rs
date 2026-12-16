@@ -148,12 +148,25 @@ impl RunStatus {
     /// waits for an answer, not for a resume.
     #[must_use]
     pub fn is_resumable_park(self) -> bool {
-        matches!(self, Self::Blocked {
-            blocked_reason: BlockedReason::QuotaRateLimit
-                | BlockedReason::Parked
-                | BlockedReason::SoftStop,
-        })
+        match self {
+            Self::Blocked { blocked_reason } => {
+                Self::RESUMABLE_PARK_REASONS.contains(&blocked_reason)
+            }
+            _ => false,
+        }
     }
+
+    /// The blocked reasons the run-resolve door settles — the parks
+    /// [`Self::is_resumable_park`] admits, as one slice every consumer
+    /// derives its park set from: the fire-time worklist read
+    /// (`when_empty` kind `resumable_parks`) binds exactly these reasons,
+    /// so the store's SQL set and the predicate cannot drift. The active
+    /// block (`HumanInputRequired`) and `OwnerPending` are NOT here.
+    pub const RESUMABLE_PARK_REASONS: [BlockedReason; 3] = [
+        BlockedReason::QuotaRateLimit,
+        BlockedReason::Parked,
+        BlockedReason::SoftStop,
+    ];
 
     /// Whether the run is a park whose WORKER HAS FINISHED
     /// (denkhaus/work#2130): the run stands in the blocked column only
@@ -978,6 +991,33 @@ mod tests {
             }),
             "the resolve door settles a soft-stop park to its recorded verdict"
         );
+    }
+
+    /// The park set and the predicate are one source
+    /// (denkhaus/work#2329): the slice the store's park reads bind is
+    /// exactly the set `is_resumable_park` admits, over EVERY blocked
+    /// reason — a variant added to one and not the other fails here.
+    #[test]
+    fn the_resumable_park_reasons_are_exactly_the_predicate() {
+        let every_reason = [
+            BlockedReason::HumanInputRequired,
+            BlockedReason::QuotaRateLimit,
+            BlockedReason::OwnerPending,
+            BlockedReason::Parked,
+            BlockedReason::SoftStop,
+        ];
+        for reason in every_reason {
+            let park = RunStatus::Blocked {
+                blocked_reason: reason,
+            };
+            assert_eq!(
+                park.is_resumable_park(),
+                RunStatus::RESUMABLE_PARK_REASONS.contains(&reason),
+                "{reason} must read the same through the predicate and the slice"
+            );
+        }
+        assert_eq!(RunStatus::RESUMABLE_PARK_REASONS.len(), 3);
+        assert!(!RunStatus::Running.is_resumable_park());
     }
 
     /// denkhaus/work#2130: the finished-park set — the parks whose

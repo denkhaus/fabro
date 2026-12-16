@@ -684,6 +684,45 @@ impl RunSummaryStore {
         decode_run_rows(&rows, now)
     }
 
+    /// The resumable parks (denkhaus/work#2329): every unarchived run
+    /// standing in a park the run-resolve door settles — the statuses
+    /// [`RunStatus::is_resumable_park`] admits (`blocked(parked)`,
+    /// `blocked(soft_stop)`, `blocked(quota_rate_limit)`). The reason set
+    /// is bound from [`RunStatus::RESUMABLE_PARK_REASONS`], the slice the
+    /// predicate itself matches, so this list and the door cannot drift.
+    /// An optional `workflow` narrows to one workflow's runs. A park is
+    /// listed whatever verdicts it carries: the 2026-12-16 backlog sat on
+    /// `merge=refused` parks no verdict-filtered queue reads.
+    pub async fn resumable_parks(
+        &self,
+        workflow: Option<&str>,
+        limit: u32,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Run>> {
+        let mut query = QueryBuilder::<Sqlite>::new(SELECT_RUN_SUMMARIES_SQL);
+        query.push(
+            " WHERE status = 'blocked' AND json_extract(runs.summary_json, \
+             '$.lifecycle.status.blocked_reason') IN (",
+        );
+        let mut separated = query.separated(", ");
+        for reason in RunStatus::RESUMABLE_PARK_REASONS {
+            separated.push_bind(reason.to_string());
+        }
+        query.push(") AND archived_at_ms IS NULL");
+        if let Some(workflow) = workflow {
+            query.push(" AND workflow_slug = ").push_bind(workflow);
+        }
+        push_order(
+            &mut query,
+            RunSummarySort::CreatedAt,
+            RunSummarySortDirection::Desc,
+            now,
+        );
+        query.push(" LIMIT ").push_bind(i64::from(limit));
+        let rows = query.build().fetch_all(&self.pool).await?;
+        decode_run_rows(&rows, now)
+    }
+
     /// The newest non-terminal run of an automation (including children of
     /// its runs), for overlap-policy skip logging (fabro-09ea, fork).
     ///
@@ -2347,6 +2386,122 @@ mod tests {
         assert!(
             !archived.iter().any(|run| run.id == parked.spec.run_id),
             "the operator's archive removes a park from the worklist (work#1321)"
+        );
+    }
+
+    /// The resumable-park worklist (denkhaus/work#2329): exactly the
+    /// parks the run-resolve door settles, whatever verdict they carry.
+    /// The active block (`human_input_required`), the owner park, and a
+    /// terminal run stay out; an archived park leaves; the workflow
+    /// filter narrows.
+    #[tokio::test]
+    async fn resumable_parks_list_exactly_the_resolve_doors_parks() {
+        use fabro_types::{BlockedReason, RunStatus};
+
+        let (_directory, store) = store().await;
+        let base = dt("2026-12-16T08:00:00Z");
+        let park = |reason: BlockedReason| RunStatus::Blocked {
+            blocked_reason: reason,
+        };
+        let mut parked = projection(run_id(41, 1), "parked on a refused merge verdict", base);
+        parked.status = park(BlockedReason::Parked);
+        parked.spec.workflow_slug = Some("develop".to_string());
+        let mut soft_stopped = projection(
+            run_id(42, 2),
+            "a soft-stopped lap of another gear",
+            base + chrono::Duration::seconds(10),
+        );
+        soft_stopped.status = park(BlockedReason::SoftStop);
+        soft_stopped.spec.workflow_slug = Some("smoke".to_string());
+        let mut quota = projection(
+            run_id(43, 3),
+            "quota park",
+            base + chrono::Duration::seconds(20),
+        );
+        quota.status = park(BlockedReason::QuotaRateLimit);
+        quota.spec.workflow_slug = Some("develop".to_string());
+        let mut asking = projection(
+            run_id(44, 4),
+            "active block waiting for an answer",
+            base + chrono::Duration::seconds(30),
+        );
+        asking.status = park(BlockedReason::HumanInputRequired);
+        asking.spec.workflow_slug = Some("develop".to_string());
+        let mut owner_pending = projection(
+            run_id(45, 5),
+            "owner park",
+            base + chrono::Duration::seconds(40),
+        );
+        owner_pending.status = park(BlockedReason::OwnerPending);
+        owner_pending.spec.workflow_slug = Some("develop".to_string());
+        let mut terminal = projection(
+            run_id(46, 6),
+            "a terminal run",
+            base + chrono::Duration::seconds(50),
+        );
+        terminal.status = sample_status(RunStatusKind::Succeeded);
+        terminal.spec.workflow_slug = Some("develop".to_string());
+        for run in [
+            &parked,
+            &soft_stopped,
+            &quota,
+            &asking,
+            &owner_pending,
+            &terminal,
+        ] {
+            write(&store, run).await;
+        }
+
+        let now = dt("2026-12-16T09:00:00Z");
+        let ids = |runs: Vec<fabro_types::Run>| {
+            let mut ids = runs
+                .iter()
+                .map(|run| run.id.to_string())
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        let develop = store
+            .resumable_parks(Some("develop"), 50, now)
+            .await
+            .expect("the park worklist reads");
+        let mut want = [parked.spec.run_id, quota.spec.run_id]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        want.sort_unstable();
+        assert_eq!(
+            ids(develop),
+            want,
+            "parked and quota parks list; the active block, the owner park and the terminal \
+             run stay out"
+        );
+
+        let every = store
+            .resumable_parks(None, 50, now)
+            .await
+            .expect("the unfiltered park worklist reads");
+        assert_eq!(
+            every.len(),
+            3,
+            "without a workflow filter every gear's park lists: {:?}",
+            ids(every)
+        );
+
+        sqlx::query("UPDATE runs SET archived_at_ms = ? WHERE id = ?")
+            .bind(now.timestamp_millis())
+            .bind(quota.spec.run_id.to_string())
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        let after_archive = store
+            .resumable_parks(None, 50, now)
+            .await
+            .expect("the park worklist reads after archiving");
+        assert_eq!(
+            after_archive.len(),
+            2,
+            "an archived park is out of circulation (work#1321)"
         );
     }
 
