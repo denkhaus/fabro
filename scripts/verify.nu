@@ -526,6 +526,25 @@ def stage-implementer [] {
         red-verdict-exit $t.base 'safety-invariants' 'board fixtures' ["nu" "scripts/safety-invariants-fixtures.nu"] ($res.stdout + $res.stderr)
     }
     print "verify: PASS safety-invariants"
+    # The log-curation lane (denkhaus/work#2330): the rootprint shipper
+    # ships INFO only for allow-listed targets, so a lifecycle INFO line
+    # whose target is missing from compose/rootprint-vector.yaml never
+    # leaves the host — the worklist-empty schedule skip idled for an
+    # hour with no record. UNCONDITIONAL, before the nothing-to-verify
+    # return: pure nu, no cargo, and the allow-list can drift under any
+    # diff.
+    print "== log-curation lane (curated-INFO allow-list, work#2330) =="
+    let res = (do { ^nu scripts/lint-log-curation.nu } | complete)
+    if ($res.exit_code != 0) {
+        print (output-tail ($res.stdout + $res.stderr) 3000)
+        print "verify: FAIL log-curation"
+        # No inherited-red probe (work#1771): a POLICY verdict — the
+        # allow-list itself is the violation, and the lint does not
+        # exist on the base to classify against.
+        $env.LAST_VERIFY_FAIL = "log-curation"
+        exit 1
+    }
+    print "verify: PASS log-curation"
     if $t.api_spec {
         print "== api-mock-sync lane \(spec required-field diff, work#1773\) =="
         let res = (do { ^nu scripts/lint-api-mock-sync.nu --base $t.base } | complete)

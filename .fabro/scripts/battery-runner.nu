@@ -246,6 +246,11 @@ const SMOKES = [
     # allow-list of every [run.grants] block under .fabro/workflows/, and
     # exactly one declaring workflow per verdict field.
     'scripts/lint-workflow-grants.nu'
+    # Log-curation lint (denkhaus/work#2330): the rootprint shipper's
+    # curated-INFO allow-list must name every target whose INFO line is
+    # an operator-visible milestone — the worklist-empty schedule skip
+    # idled for an hour with no shipped line before this gate existed.
+    'scripts/lint-log-curation.nu'
 ]
 
 # Registered checked-in fixture batteries (seed fabro-ac84): the gate

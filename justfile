@@ -314,6 +314,12 @@ lint-engine-coupling:
 lint-workflow-grants:
     nu scripts/lint-workflow-grants.nu
 
+# Log-curation lint (denkhaus/work#2330): the rootprint shipper's
+# curated-INFO allow-list names every target whose INFO line is an
+# operator-visible milestone (the worklist-empty schedule skip).
+lint-log-curation:
+    nu scripts/lint-log-curation.nu
+
 # Vendored fork crates (fabro-eeee/work#1253, ADR-0034): vendor/petri,
 # vendor/pebble, and vendor/sandbox-driver are SNAPSHOTS of the denkhaus
 # fork branches, consumed

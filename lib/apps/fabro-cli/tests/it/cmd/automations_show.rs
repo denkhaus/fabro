@@ -136,3 +136,112 @@ fn show_json_returns_the_definition() {
     );
     mock.assert();
 }
+
+/// An automation whose schedule trigger carries the runtime read model
+/// the server stamps on every read (denkhaus/work#2330): a worklist-empty
+/// skip record, its quiet-cause verdict, its health and its enablement.
+fn idle_automation_json() -> serde_json::Value {
+    let mut automation =
+        automation_json("1111111111111111111111111111111111111111111111111111111111111111");
+    automation["triggers"][1]["skip"] = serde_json::json!({
+        "at": "2026-11-28T09:00:00Z",
+        "reason": "worklist_empty"
+    });
+    automation["triggers"][1]["quiet_cause"] = serde_json::json!("idle");
+    automation["triggers"][1]["health"] = serde_json::json!("healthy");
+    automation["triggers"][1]["enabled_at"] = serde_json::json!("2026-11-01T08:00:00Z");
+    automation
+}
+
+/// denkhaus/work#2330: `show --json` emits the automation as the server
+/// sent it, so the schedule trigger carries its skip record, breaker,
+/// quiet cause, health and enablement. Pinned on the schedule trigger
+/// alone.
+#[test]
+fn show_json_carries_the_schedule_triggers_read_model() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/automations/conductor-fabro");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(idle_automation_json().to_string());
+    });
+    context.set_http_target(&server.base_url());
+
+    let output = context
+        .command()
+        .args(["--json", "automations", "show", "conductor-fabro"])
+        .output()
+        .expect("command should run");
+
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json output");
+    insta::assert_snapshot!(
+        serde_json::to_string_pretty(&value["triggers"][1]).unwrap(),
+        @r#"
+    {
+      "type": "schedule",
+      "id": "every-30",
+      "enabled": true,
+      "expression": "*/30 * * * *",
+      "breaker": {
+        "signature": "api_transient|zai|rate_limited",
+        "consecutive_count": 2,
+        "last_run_id": "01M2ZSYQR4ZM8N6HD67TT3AT3X"
+      },
+      "skip": {
+        "at": "2026-11-28T09:00:00Z",
+        "reason": "worklist_empty"
+      },
+      "quiet_cause": "idle",
+      "enabled_at": "2026-11-01T08:00:00Z",
+      "health": "healthy"
+    }
+    "#
+    );
+    mock.assert();
+}
+
+/// denkhaus/work#2330: the `show` table names the schedule trigger's
+/// skip state, quiet cause and health — an idle schedule says so.
+#[test]
+fn show_renders_the_schedule_triggers_skip_state() {
+    let context = test_context!();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method("GET")
+            .path("/api/v1/automations/conductor-fabro");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .body(idle_automation_json().to_string());
+    });
+    context.set_http_target(&server.base_url());
+
+    let output = context
+        .command()
+        .args(["automations", "show", "conductor-fabro"])
+        .output()
+        .expect("command should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "skip",
+        "idle (worklist_empty, 2026-11-28T09:00:00+00:00)",
+        "quiet cause",
+        "idle",
+        "health",
+        "healthy",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "automations show should render {expected}: {stdout}"
+        );
+    }
+    mock.assert();
+}

@@ -173,6 +173,30 @@ fn trigger_rows(automation: &types::Automation) -> Vec<Vec<CellStruct>> {
                     }
                     _ => {}
                 }
+                // The runtime read model (denkhaus/work#2330): the skip
+                // record names why the newest slot produced no run; the
+                // quiet-cause verdict and the health state are the
+                // server's classification of the line. An idle schedule
+                // says so here instead of reading as a quiet trigger.
+                rows.push(field_row(
+                    use_color,
+                    "  skip",
+                    super::status::skip_state(schedule).unwrap_or_else(|| "-".to_string()),
+                ));
+                rows.push(field_row(
+                    use_color,
+                    "  quiet cause",
+                    schedule
+                        .quiet_cause
+                        .map_or_else(|| "-".to_string(), |cause| cause.to_string()),
+                ));
+                rows.push(field_row(
+                    use_color,
+                    "  health",
+                    schedule
+                        .health
+                        .map_or_else(|| "-".to_string(), |health| health.to_string()),
+                ));
             }
         }
     }
